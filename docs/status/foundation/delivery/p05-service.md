@@ -165,93 +165,160 @@ Expected results at discovery HEAD `032d25f17f`: queue lines show `P04-READY` an
 
 ## 7. Release review submission (P05-SERVICE-05)
 
-Append-only after §6 without renumbering. HEAD `81f63f2437` on `codex/erpx-dioxus-foundation`; pattern slice read at swept state `b0d37d155b` ("service sweep enforces code-aware not-found and strict snake_case parsing") in `products/service/ui-dioxus/` (`port.rs`, `screens.rs`, `tests/screen_tests.rs`), read together with the server routes its port calls. Submitting evidence for review is not certification and authorizes no release (see (e)).
+Refresh of the stale submission text (which recorded HEAD `81f63f2437`, a read-only 4-method slice, and 21 tests). This text replaces it from live evidence at HEAD `6777bc0fd5` on `codex/erpx-dioxus-foundation`. The in-scope files (`products/service/ui-dioxus/src/{lib,port,screens}.rs`, `products/service/ui-dioxus/tests/screen_tests.rs`, `apps/launcher/src/service.rs`, `platform/ui/src/foundation.rs`) were modified in the working tree at inspection, and the container bind-mounts this checkout, so the run below tested that live tree, not committed HEAD alone. Submitting evidence for review is not certification and authorizes no release (see (e)).
 
-Pattern slice, exactly: `ServicePort` (`products/service/ui-dioxus/src/port.rs`) exposes four read methods — `list_jobs`, `get_job`, `list_exceptions`, `get_exception` — implemented by `HttpServicePort` over `GET` only: `/api/v1/holdings/{slug}/field-service/workspace`, `/orders/{id}/detail`, `/operations`, `/operations/{id}`. Screens (`screens.rs`): `ServiceHome`, `JobList`, `JobRecord`, `ExceptionList`, `ExceptionRecord`. Consumers found: Shell panel in `platform/ui/src/foundation.rs` (`ServicePanel` renders `ServiceHome`+`JobList`+`ExceptionList`) and standalone `apps/launcher/src/service.rs` (`ServiceStandalone` renders `ServiceHome` only). `JobRecord`/`ExceptionRecord` are exported but no consumer found renders them. No test renders a Dioxus component; screen helpers (`job_rows`, `exception_rows`, `pick_job`, `pick_exception`, `find_job`, `find_exception`, `error_line`, `retryable`, `stamp`) are unit-tested, loading/empty visuals are code-read only.
+Live slice, exactly: crate `erpx-service-product-ui` (`products/service/ui-dioxus/`, `port.rs` 4647 lines, `screens.rs` 6401 lines, `tests/screen_tests.rs` 3743 lines). `ServicePort` (`src/port.rs:391`) has 22 methods: 10 reads (`list_jobs`, `get_job`, `get_job_detail`, `dispatch_roster`, `list_exceptions`, `get_exception`, `get_exception_detail`, `get_support`, `open_context`, `list_collaboration`) and 12 writes (`reserve_part`, `visit_action`, `complete_visit`, `resume_visit`, `report_visit_exception`, `release_billing`, `exception_action`, `open_exception`, `create_relation`, `remove_relation`, `create_card`, `change_card`), all implemented by `HttpServicePort` with `GET`/`POST`, expected-version and idempotency-key bodies, and post-then-re-read verification. Screens (`src/screens.rs`, 7 exported): `ServiceHome`, `JobList`, `JobRecord`, `ExceptionList`, `ExceptionRecord`, `SupportRecord`, `CollaborationList`. Detail screens now render validated payloads J08 `parts`/`consumptions`/`history`/`stock`/`lots`/`billing` (as `line_of` rows), J09 source record + `history` + write/review access, and J11 `managedInFieldService` text + `history`.
 
-Verbatim crate suite for this submission (Foundation container `erpx-foundation-erpx-3595247530-arm64-workspace-1`, bind-mounted checkout, `cargo test --locked -p erpx-service-product-ui`, 21 passed):
+Consumers as they exist now differ by host. Standalone `apps/launcher/src/service.rs` (`ServiceStandalone`, routed from `main.rs` `Product::Service`) wires all 7 screens as tabs (`Home`, `Jobs`, `Job`, `Exceptions`, `Exception`, `Support`, `Collaboration`); the three record tabs open `JobRecord`/`ExceptionRecord`/`SupportRecord` through manual number-lookup forms (trimmed id, 1–100 chars) on an `HttpServicePort` built from `select::stand("SERVICE")` + `live_transport()` + optional window context. That file carries 2 unit tests (tab key/label uniqueness, lookup bounds), not run by the family suite below. Shell `platform/ui/src/foundation.rs` (`ServicePanel`, `live_service_port()` from `live_config()`/`live_context()` with blocked-transport fallback) renders only 3 of the 7 screens (`ServiceHome`, `JobList`, `ExceptionList`), gated by `service_active()` (area `field_service` plus a server section or tile entitlement; two `foundation.rs` unit tests pin that gate, also not run below). No test in `screen_tests.rs` renders a Dioxus component (no `VirtualDom`/render harness in the file); screen helpers (`actions_for`, `queue_counts`, `filter_jobs`, draft validators, `exception_actions_for`, collab row/action helpers, `stamp`/`stamp_at`) are unit-tested directly.
+
+Verbatim family suite for this submission (Foundation container, Docker context `colima-erpx-foundation`, `ERPX_FOUNDATION_KEY=checkout-arch-rust1.99.1`, `docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace`, `/workspace/erpx`, `ERPX_BUN_BIN=/usr/local/bin/bun CARGO_BUILD_JOBS=1 cargo test --locked -p erpx-service-product-ui --test screen_tests`, 99 passed, 0 failed; compile waited 13m14s on the shared build lock, tests ran in 0.02s; 2 warnings: unused `CollabPage` import at `screens.rs:8`, non-snake-case `ServiceHome` at `screens.rs:2731`):
 
 ```text
-    Finished `test` profile [unoptimized] target(s) in 0.14s
-     Running unittests src/lib.rs (target/debug/deps/erpx_service_product_ui-dad17d4d3393873b)
+    Finished `test` profile [unoptimized] target(s) in 13m 14s
+     Running tests/screen_tests.rs (target/debug/deps/screen_tests-bea3244553579fe4)
 
-running 0 tests
-
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-     Running tests/screen_tests.rs (target/debug/deps/screen_tests-ec8d6009383e308c)
-
-running 21 tests
-test empty_pages_have_no_rows ... ok
+running 99 tests
+test empty_slug_fails_closed_without_transport ... ok
 test error_lines_and_retry_flags ... ok
-test http_get_exception_malformed_is_unavailable ... ok
-test http_get_exception_parse_detail ... ok
+test exception_actions_fail_closed_without_proven_actor_or_independence ... ok
+test http_by_id_exception_detail_is_not_bounded_list ... ok
+test context_department_without_branch_headers ... ok
+test empty_pages_have_no_rows ... ok
+test http_by_id_reads_preserve_not_found_denied_and_transport ... ok
+test http_by_id_job_detail_is_not_bounded_list ... ok
+test http_change_card_result_unknown_when_reread_stale ... ok
+test http_change_card_validation_skips_network ... ok
+test http_collab_create_relation_shape_and_conflict ... ok
+test http_change_card_complete_posts_and_rereads ... ok
+test http_collab_list_shape_and_parse ... ok
+test http_change_card_forbidden_stops_after_post ... ok
+test http_complete_visit_forbidden_stops_after_post ... ok
+test http_complete_visit_validation_skips_network ... ok
+test http_complete_visit_posts_then_rereads ... ok
+test http_create_card_forbidden_stops_after_post ... ok
+test http_complete_visit_result_unknown_when_reread_missing ... ok
+test http_create_card_posts_and_rereads ... ok
+test http_create_relation_result_unknown_on_receipt_mismatch ... ok
+test http_create_relation_validation_skips_network ... ok
+test http_create_card_result_unknown_on_receipt_mismatch ... ok
+test http_denied_and_invalid_details_stay_errors ... ok
+test http_create_card_validation_skips_network ... ok
+test http_detail_reads_preserve_not_found_semantics ... ok
+test http_detail_empty_id_stays_local ... ok
+test http_exception_action_forbidden_stops_after_post ... ok
+test http_detail_reads_map_transport_and_denied_errors ... ok
+test http_exception_action_posts_then_rereads ... ok
+test http_exception_action_result_unknown_when_reread_missing ... ok
+test http_exception_detail_actor_and_resolver ... ok
 test http_generic_404_detail_is_error_not_none ... ok
-test http_get_job_malformed_is_unavailable ... ok
+test http_get_exception_detail_full_fidelity ... ok
+test http_get_exception_malformed_is_unavailable ... ok
+test http_dispatch_roster_from_workspace ... ok
+test http_get_exception_parse_detail ... ok
 test http_get_job_parse_detail ... ok
+test http_get_job_detail_full_fidelity ... ok
+test http_exception_action_validation_skips_network ... ok
+test http_get_job_malformed_is_unavailable ... ok
+test http_list_exceptions_parse_page ... ok
+test http_get_exception_missing_owner_or_policy_is_unavailable ... ok
+test http_list_jobs_can_work_defaults_fail_closed ... ok
 test http_list_exceptions_malformed_is_unavailable ... ok
 test http_list_jobs_malformed_is_unavailable ... ok
-test http_list_exceptions_parse_page ... ok
 test http_list_jobs_parse_page ... ok
-test http_not_found_detail_is_none ... ok
+test http_list_jobs_can_release_billing_defaults_fail_closed ... ok
 test http_list_jobs_request_shape ... ok
-test http_unauthorized_maps_to_error ... ok
-test http_unavailable_on_transport_and_server_errors ... ok
+test http_open_context_filters_to_published_field_policies ... ok
+test http_open_context_malformed_is_unavailable ... ok
+test http_open_exception_forbidden_stops_after_post ... ok
+test http_open_exception_unknown_receipt_holds_replay_lock ... ok
+test http_open_exception_posts_then_rereads ... ok
+test http_release_billing_forbidden_stops_after_post ... ok
+test http_open_exception_validation_skips_network ... ok
+test http_release_billing_posts_then_rereads ... ok
+test http_release_billing_result_unknown_when_reread_missing ... ok
+test http_release_billing_validation_skips_network ... ok
+test http_remove_relation_forbidden_stops_after_post ... ok
+test http_not_found_detail_is_none ... ok
+test http_remove_relation_result_unknown_when_still_present ... ok
+test http_remove_relation_validation_skips_network ... ok
+test http_remove_relation_posts_and_rereads_absent ... ok
+test http_report_visit_exception_forbidden_stops_after_post ... ok
+test http_report_visit_exception_result_unknown_when_reread_missing ... ok
+test http_reserve_part_forbidden_stops_after_post ... ok
+test http_reserve_part_posts_verifies_and_reads_back ... ok
+test http_reserve_part_result_unknown_on_receipt_mismatch ... ok
+test http_report_visit_exception_validation_skips_network ... ok
+test http_report_visit_exception_posts_then_rereads ... ok
+test http_reserve_part_validation_skips_network ... ok
+test http_resume_visit_posts_then_rereads ... ok
+test http_resume_visit_result_unknown_when_reread_missing ... ok
+test http_resume_visit_forbidden_stops_after_post ... ok
+test http_resume_visit_validation_skips_network ... ok
+test http_support_not_found_denied_and_foreign_company ... ok
+test http_support_request_shape_and_parse ... ok
+test http_unauthenticated_and_forbidden_map_to_errors ... ok
 test http_validation_errors_stay_local ... ok
-test mock_exception_list_then_record_selection ... ok
+test http_unavailable_on_transport_and_server_errors ... ok
+test http_visit_forbidden_stops_after_post ... ok
+test http_visit_result_unknown_when_reread_missing ... ok
+test http_visit_validation_skips_network ... ok
+test http_visit_schedule_posts_then_rereads ... ok
+test mock_collab_list_rows_and_role_gated_actions ... ok
+test mock_collab_mutations_return_key_bound_receipts ... ok
+test mock_detail_roster_and_open_context_derive_from_records ... ok
+test http_workspace_reads_map_transport_denied_and_not_found ... ok
+test mock_exception_list_then_by_id_record ... ok
 test mock_failure_surfaces_error ... ok
-test http_denied_and_invalid_details_stay_errors ... ok
-test mock_list_then_record_selection ... ok
+test mock_list_then_by_id_record ... ok
+test mock_reserve_part_uses_detail_stock_and_role_gate ... ok
+test mock_support_read_then_missing ... ok
+test role_gated_action_sets_follow_status_and_rights ... ok
 test stamp_formats_schedule ... ok
+test standalone_no_context_sends_no_context_headers ... ok
+test post_carries_context_headers_and_idempotency_key ... ok
+test window_contexts_stay_independent ... ok
 
-test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-   Doc-tests erpx_service_product_ui
-
-running 0 tests
-
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 99 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 ```
 
 ### (a) Journey-to-evidence
 
 | Journey (§2) | Verdict | Evidence (methods / screens / tests in `products/service/ui-dioxus/tests/screen_tests.rs`) or absent remainder |
 | --- | --- | --- |
-| J01–J06 entry/shell/launch | Absent remainder in this crate | No login/entry/shell surface; consumed from shared P04/`platform-workplace` shell per §3. No evidence here |
-| J07 jobs list (`T-358dacb0bc13`) | Covered (slice, read half) | `list_jobs` (`GET .../field-service/workspace`, parses `data.orders[]` only); `JobList`, `ServiceHome` Jobs tile. Found: `http_list_jobs_parse_page`, `http_list_jobs_request_shape`, `mock_list_then_record_selection`. Malformed: `http_list_jobs_malformed_is_unavailable` (missing `data`/`orders`, wrong types, `state` for `status`, camelCase `technicianId`/`scheduledAt`/`exceptionReason`, string `version`, empty `id`, string `scheduled_at`, row missing `issue`). Denied/transport: see (b). Remainder: customer preparation absent; workspace `agreements`/`customers`/`assets`/`tickets`/`people`/`nodes` payloads discarded by the port (fixture in `http_list_jobs_request_shape` proves shape only); parts-setup entry absent |
-| J08 job detail, all variants (`T-816b5dc8c57f` group) | Covered (slice, read half) | `get_job` (`GET .../orders/{id}/detail`); inline detail in `JobList` plus standalone `JobRecord`. Found: `http_get_job_parse_detail`, `mock_list_then_record_selection`. Not-found, code-aware: 404+`FIELD_SERVICE_ORDER_NOT_FOUND` → `None` (`http_not_found_detail_is_none`); other 404 codes stay errors (see (d)). Malformed: `http_get_job_malformed_is_unavailable` (missing `order`/`spares.stock`/`spares.lots`/`parts`/`consumptions`/`history`/`canEditVisitFiles`, `billing` as string, missing `exception_reason`, returned id ≠ path id). Remainder: `[recordSection]` variants and `@record` drawer resolution absent (`JobRecord` is slot-agnostic but unwired); screen renders only order fields (issue/site/status/technician/scheduled/version/exception) — validated `parts`/`consumptions`/`history`/`billing`/`spares` are discarded, so visit files, sections, billing release and Finance links have no evidence here |
-| J09 operations exceptions list/detail (`T-d8f1cd8d3326`, `T-6c530307c3b1`) | Covered (slice, read half) | `list_exceptions` (`GET .../operations`) / `get_exception` (`GET .../operations/{id}`); `ExceptionList`, `ExceptionRecord`, `ServiceHome` Exceptions tile. Found: `http_list_exceptions_parse_page`, `http_get_exception_parse_detail`, `mock_exception_list_then_record_selection`. Not-found, code-aware: 404+`OPERATIONS_EXCEPTION_NOT_FOUND` → `None` (`http_not_found_detail_is_none`). Malformed: `http_list_exceptions_malformed_is_unavailable`, `http_get_exception_malformed_is_unavailable` (missing `history`/`source`/`canWrite`/`canReview`, non-bool `canWrite`, id mismatch). Remainder: `history`/`source`/`canWrite`/`canReview` validated but not rendered; accountable actions are writes (absent) |
-| J10 collaboration list | Absent remainder | No port method/screen. Server route `GET`/`POST .../field-service/collaboration` exists in the composition router (see (d)) but is uncalled |
-| J11 support-ticket readback | Absent remainder | No port method/screen. Server route `GET .../field-service/support/{ticket_id}` exists uncalled; both `managedInFieldService` branches unproven here; J11 stays read-only elsewhere per §2 |
-| J12 parts settings | Absent remainder | No port method/screen. Server `parts-setup`/`prerequisites`/`stock` routes exist uncalled; settings-administrator denied matrix (§5) has no port-side evidence |
-| J13 initial-stock settings | Absent remainder | No port method/screen. Server `initial-physical-stock` selection/record/flow routes exist uncalled |
-| Agreements/customers/assets | Absent remainder | No port kind; workspace payload fields discarded (J07 remainder) |
-| All writes | Absent remainder | No write methods; test transport `Rec::post` records and errors "post is not used by reads". Agreement/request/order create, reserve/issue, visit start/complete/recovery, billing release, parts-setup and initial-count writes, operations/collaboration commands: none |
+| J01–J06 entry/shell/launch | Absent remainder in this crate | No login/entry/shell surface in the crate; standalone entry is the launcher host and Shell entry is shared `platform/ui` per §3. No evidence here |
+| J07 jobs list (`T-358dacb0bc13`) | Covered (slice) | `list_jobs` (`GET .../field-service/workspace`, parses `data.orders[]`, fail-closed `can_work`/`can_release_billing` defaults); `JobList` (queue counts/filter), `ServiceHome` tiles. Tests: `http_list_jobs_parse_page`, `http_list_jobs_request_shape`, `http_list_jobs_can_work_defaults_fail_closed`, `http_list_jobs_can_release_billing_defaults_fail_closed`, `mock_list_then_by_id_record`. Remainder: customer preparation absent (only the completion `customer_confirmation` field exists); workspace `agreements`/`customers`/`assets`/`tickets`/`nodes` payloads still discarded (`people` is now consumed by roster/open-context) |
+| J08 job detail + visit/parts/billing writes (`T-816b5dc8c57f` group) | Covered (slice, standalone; Shell list only) | `get_job`/`get_job_detail` full fidelity (`parts`/`consumptions`/`history`/`stock`/`lots`/`billing` rendered; `http_get_job_detail_full_fidelity`, `http_by_id_job_detail_is_not_bounded_list`); `JobList` inline detail + standalone `JobRecord` (launcher lookup tab). Writes with simulated post-then-re-read: `visit_action` schedule/dispatch/start, `complete_visit`, `resume_visit`, `report_visit_exception`, `reserve_part`, `release_billing` (each: posts-then-rereads, validation-skips-network, forbidden-stops-after-post, result-unknown variants). Remainder: `[recordSection]` variants and `@record` drawer resolution absent (no record-section code in crate, launcher, or Shell panel); visit-file upload/purposes absent (`can_edit_visit_files` rendered as a flag only); Finance journal/invoice links absent (no Finance reference in the crate); agreement/order creation absent |
+| J09 operations exceptions (`T-d8f1cd8d3326`, `T-6c530307c3b1`) | Covered (slice) | `list_exceptions`/`get_exception`/`get_exception_detail` (source, history, write/review rendered); `ExceptionList` in both hosts, `ExceptionRecord` standalone-only; `exception_action` (11 actions) and `open_exception` writes. Tests: `http_list_exceptions_parse_page`, `http_get_exception_detail_full_fidelity`, `http_exception_action_posts_then_rereads`, `http_open_exception_posts_then_rereads` + validation/forbidden/result-unknown variants, `exception_actions_fail_closed_without_proven_actor_or_independence`. Remainder: Shell panel does not render `ExceptionRecord`; section/drawer variants absent as J08 |
+| J10 collaboration list | Covered (slice, standalone only) | `list_collaboration`, `create_relation`, `remove_relation`, `create_card`, `change_card` (complete/reassign/cancel); `CollaborationList` wired only in the launcher. Tests: `http_collab_list_shape_and_parse`, `http_collab_create_relation_shape_and_conflict`, remove/create/change-card post-then-re-read + validation/forbidden/result-unknown variants, `mock_collab_*`. Remainder: not rendered in Shell |
+| J11 support-ticket readback | Covered (slice, read-only, standalone only) | `get_support`; `SupportRecord` renders title/status/version/source/issue, both `managedInFieldService` branches (`support_managed_text`), and history. Tests: `http_support_request_shape_and_parse`, `http_support_not_found_denied_and_foreign_company`, `mock_support_read_then_missing`. Remainder: not rendered in Shell; stays read-only per §2 |
+| J12 parts settings | Absent remainder | No parts-setup/prerequisites/stock-settings port method or screen (zero `parts-setup` hits in the crate). `reserve_part` is order parts reservation (J08), not the settings-administrator surface; the §5 denied matrix has no evidence here |
+| J13 initial-stock settings | Absent remainder | No initial-physical-stock port method or screen (zero hits in the crate) |
+| Agreements/customers/assets | Absent remainder | No create/read port kind for agreements or orders; workspace payload fields discarded (J07 remainder) |
+| All writes | Covered (slice, simulated only) | The 12 write methods in the header paragraph, each with recording-transport post-then-re-read, local-validation, forbidden, and result-unknown tests named in J08–J10. No write has live evidence (see (c)) |
 
 ### (b) Allowed / denied roles
 
-Allowed (server side, code-read): the composition router (`platform/composition/src/field_service_reservation_read_http.rs`, `reservation_read_router`) binds targets to exact `(host, holding_slug, company)` triples, requires a Holding audience (`RequestAudience::Holding`, else generic `NOT_FOUND`), validates `x-erpx-workspace-branch`/`-department` slugs (`INVALID_WORKSPACE_SELECTOR`), and rejects a mismatched `Origin` with `ORIGIN_FORBIDDEN`. The port sends holding context headers (`x-erpx-context-company`/`-assignment`/`-revision`/`-assignment-version`, optional branch/department) replacing stale caller context headers; `http_list_jobs_request_shape` proves the sent values, host and `accept` headers against the recording transport.
+Allowed shaping (simulated): the port sends holding-scoped URLs with percent-escaped slug/id and context headers (`x-erpx-context-company`/`-assignment`/`-revision`/`-assignment-version`, optional branch/department), replacing stale caller context. Proven by `http_list_jobs_request_shape`, `standalone_no_context_sends_no_context_headers`, `context_department_without_branch_headers`, `window_contexts_stay_independent`, and `post_carries_context_headers_and_idempotency_key`. Role gates fail closed in helpers: `actions_for` (status + `can_work`), `reserve_open` (`can_use_parts`), `billing_release_open` (`can_release_billing`), `exception_actions_for` (proven actor/independence), `card_actions` (write/review) — `role_gated_action_sets_follow_status_and_rights`, `mock_reserve_part_uses_detail_stock_and_role_gate`, `http_list_jobs_can_work_defaults_fail_closed`, `http_list_jobs_can_release_billing_defaults_fail_closed`.
 
-Denied handling in the slice: HTTP 401 and 403 both map to `ServiceError::Unauthorized` (`FetchError::into_error` has no `Forbidden` variant, so anonymous and signed-in-but-forbidden present identically); 400/422 → `Invalid`, other 5xx and transport failures → `Unavailable`, 404 → `NotFound` (except code-aware detail `None`, (a)/(d)). Evidence: `http_unauthorized_maps_to_error` (401 `UNAUTHENTICATED` on `list_jobs`, 403 `FORBIDDEN` on `get_exception`); `http_denied_and_invalid_details_stay_errors` (403 `ORIGIN_FORBIDDEN` on `get_job` and 403 `FORBIDDEN` on `list_jobs` stay `Unauthorized` never `None`, 422 `FIELD_SERVICE_WORKSPACE_DETAIL_INVALID` on `get_exception` stays `Invalid`, transport-down on `get_job` stays `Unavailable`); `http_unavailable_on_transport_and_server_errors` (transport error and 503 `FIELD_SERVICE_READ_UNAVAILABLE` → `Unavailable`); `http_validation_errors_stay_local` (empty slug/id → `Invalid` before any transport call). Screens map `Unauthorized` to the sign-in-required block with retry (`fail_block`, `error_line`/`retryable` in `error_lines_and_retry_flags`).
+Denied handling is now split by status (`FetchError::into_error`, `port.rs`): 401 → `Unauthorized`, 403 → `Forbidden` (distinct permission text in `error_line`; the stale 401/403 conflation is fixed), 409 → `Conflict`, 400/422 → `Invalid`, 404 → `NotFound` (except code-aware detail `None`, (d)), transport/other 5xx → `Unavailable`. Evidence: `http_unauthenticated_and_forbidden_map_to_errors`, `http_denied_and_invalid_details_stay_errors`, `http_detail_reads_map_transport_and_denied_errors`, `http_workspace_reads_map_transport_denied_and_not_found`, `http_by_id_reads_preserve_not_found_denied_and_transport`, plus per-write `*_forbidden_stops_after_post` tests.
 
-Unproven: no test exercises a live signed-in, signed-out, wrong-holding, ordinary-member-on-settings, or stock/finance parts-entry role against the real gateway, so holding/company/branch/department isolation, the §2 finer permission splits, expiry/revocation and Shell-cache denial are all unproven for this slice; only the status→error mapping above is proven (simulated responses). Consequence, code-read: a forbidden (403) actor is told their session has expired and to sign in again — the 401/403 conflation is recorded as a code issue in (d), not fixed here.
+Unproven: no test exercises a live signed-in, signed-out, wrong-holding, ordinary-member-on-settings, stock/finance parts-entry, expired, or revoked actor against the real gateway, so holding/company/branch/department isolation, the §2 finer permission splits, Shell-cache denial, and trust freshness are all unproven for this slice; only the simulated status→error mapping and helper gates above are proven. The Shell `service_active` gate and the launcher lookup bounds are code-read with unit tests in their own files, not executed by this run.
 
 ### (c) Data round trips
 
-Proven (recording transport `Rec` and in-process `Mock` only): request shape — holding-scoped URLs with percent-escaped slug/id, `host`/`accept` headers, context headers overriding a stale company header (`http_list_jobs_request_shape`); strict snake_case row parsing with malformed → `Unavailable` (wrong/missing/renamed fields, string numbers, empty ids, id mismatch; tests in (a)); code-aware not-found (only the exact `FIELD_SERVICE_ORDER_NOT_FOUND`/`OPERATIONS_EXCEPTION_NOT_FOUND` codes on 404 become `None`, (d)); nullable `scheduled_at`/`exception_reason` → empty/`None` without malformed failure (`http_list_jobs_parse_page`); transport/503 → `Unavailable`; local validation before any call. Reads-change-no-state is code-read only (the four port methods are `GET` handlers).
+Proven (recording transports `Rec`/`Map`/`SeqB` and the in-crate `Mock` only): request shape and context/idempotency headers; strict snake_case parsing with malformed → `Unavailable` across workspace, detail, roster, open-context, support, and collaboration reads; code-aware not-found (only the exact detail codes on 404 become `None`; a generic 404 stays an error, `http_generic_404_detail_is_error_not_none`); fail-closed flag defaults; and, for every write family, simulated post-then-re-read success, local validation before any transport call (`*_validation_skips_network`), forbidden stopping after the post, and result-unknown handling when the re-read is missing, mismatched, still present (remove-relation), or stale (change-card), including the open-exception replay hold (`http_open_exception_unknown_receipt_holds_replay_lock`).
 
-Still owed and labeled unproven: any live round trip against PostgreSQL through a running server — no crate test touches the gateway or a database, and fixture field names (`orders[]`/`technician_id`/`scheduled_at`, detail `order`/`spares`/`billing`/`canEditVisitFiles`, operations `exceptions[]`/`row`/`source`) were authored to the port's expected names and cross-checked by reading server code (`FieldServiceOrderDetail` in `platform/composition/src/field_service_detail.rs`, operations rows in `field_operations_command.rs`), not by a live call. There are no writes in the slice, so no create/update/re-read, idempotency/replay, stale-version refusal, or denial-leaves-no-partial-write behavior exists to prove; every write round trip in §3 (`-04`) remains entirely open.
+Still owed and labeled unproven: any live round trip against PostgreSQL through a running server — no crate test touches the gateway or a database, and fixture field names were authored to the port's expected names and cross-checked by reading server code, not by a live call. Idempotency/replay, expected-version refusal, and denial-leaves-no-partial-write are therefore proven only as client-side simulated behaviour, not as server outcomes. No rendered DOM exists: no test renders any of the 7 screens, so loading/empty/error/denied visuals, `JobList` filtering UI, draft forms, and launcher lookup tabs are code-read only. Inline `#[test]` counts in `port.rs` (71) and `screens.rs` (33) by source count were not executed by this `--test screen_tests` run.
 
 ### (d) Server gaps and code issues (reported, not fixed here)
 
-- Routes are correctly field-service-scoped: `reservation_read_router` in `platform/composition/src/field_service_reservation_read_http.rs` mounts `workspace`, `operations`, `operations/{id}`, `orders/{id}/detail` (plus collaboration, support, parts-setup, initial-stock and write routes the slice does not call) under `/api/v1/holdings/{holding_slug}/field-service/`, keyed by exact registered `(host, slug, company)` targets. Owner-local routers make the same scoping (`workspace_detail_http.rs`: workspace/detail paths only).
-- Generic `NOT_FOUND` for unconfigured modes is now an honest error state, not a false not-found: unmatched host/slug, non-Holding audience, or no configured target returns 404 `NOT_FOUND` "Not found." (`missing()` in the composition router and in owner `workspace_detail_http.rs`/`reservation_read_http.rs`). The port is code-aware (`get_opt` in `port.rs`): only 404 with exactly `FIELD_SERVICE_ORDER_NOT_FOUND` (`field_service_detail.rs` `not_found()`) or `OPERATIONS_EXCEPTION_NOT_FOUND` (`field_operations_command.rs`) becomes `None` → the "not found" screen; a generic `NOT_FOUND`, a foreign record's code, or a codeless 404 becomes `ServiceError::NotFound` → the error block (`http_generic_404_detail_is_error_not_none`; list 404 likewise in `http_not_found_detail_is_none`). An unconfigured or misrouted deployment therefore shows an error instead of claiming the record is absent — but the generic body gives the operator no way to distinguish "unconfigured" from other routing misses; recorded, not fixed.
-- 401/403 conflation (client-visible): permission/origin denials (403) render the same sign-in-expired text as unauthenticated (401). See (b).
-- Detail payloads validated then discarded (client): `get_job` requires `spares.stock`/`lots`, `parts`, `consumptions`, `history`, `billing`, `canEditVisitFiles` and `get_exception` requires `history`, `source`, `canWrite`, `canReview`, but the screens render none of them — J08 sections/visit files/billing/Finance links and J09 history/actions cannot be evidenced from this slice even though the server sends the data.
-- Minor (code-read): `ServiceHome` tiles show error text but offer no retry (only list/record screens use `fail_block` with retry); `stamp()` renders the raw epoch-millis integer (`1700003600000`), not a formatted date (`stamp_formats_schedule` asserts this); `JobRecord`/`ExceptionRecord` duplicate the inline detail patterns in `JobList`/`ExceptionList` and have no consumer; `pick_*`/`find_*` helpers are tested but no screen calls them; the `Mock` sample's second job has an empty `issue` that the HTTP parser would reject as malformed (`job_of` requires non-empty `issue`), a mock/HTTP divergence.
+- Shell/standalone asymmetry is now the largest wiring gap: standalone renders 7 screens, Shell renders 3 (`ServicePanel` in `platform/ui/src/foundation.rs`). `JobRecord`, `ExceptionRecord`, `SupportRecord`, and `CollaborationList` have no Shell consumer; record/support tabs in the launcher need a manually typed number rather than list-row navigation (list-inline detail in `JobList`/`ExceptionList` does navigate by selection).
+- No `[recordSection]` or `@record` drawer resolution exists in the crate, the launcher service screen, or the Shell panel (grep: no record-section handling in any of them), so the J08/J09 section matrix and drawer forms in §3 `-04` remain unproven even though full detail payloads now render.
+- J12/J13 and agreement/order creation are absent from the port (see (a)); the settings-administrator denied matrix (§5) cannot be evidenced from this crate.
+- Generic `NOT_FOUND` for unconfigured modes stays an honest error, not a false not-found: the port is code-aware (only 404 with the exact order/exception detail codes becomes `None` → not-found screen; generic/foreign/codeless 404 becomes `ServiceError::NotFound` → error block). The generic body still gives an operator no way to distinguish "unconfigured" from other routing misses; recorded, not fixed.
+- Detail payloads are now rendered (the stale "validated then discarded" issue is fixed for parts/consumptions/history/stock/lots/billing, exception source/history, and support history), but visit files render only as an editable flag and billing renders as line rows with no Finance link resolution.
+- Minor (code-read / build): 2 warnings in the run above (unused `CollabPage` import, non-snake-case `ServiceHome`); `ServiceHome` tiles show error text with no retry (only list/record screens use `fail_block` with retry). Fixed since the stale text: 401/403 conflation (distinct `Forbidden`), and `stamp()` now formats a UTC timestamp via `stamp_at` instead of raw epoch-millis.
 
 ### (e) Recommendation
 
-GO to submit the pattern slice — jobs list/detail and operations list/detail reads (J07, J08 read half, J09 read half) with found/not-found/malformed/denied/transport evidence above — for release review as a pattern slice only. NO-GO for certifying or releasing the SERVICE family, for retiring any legacy route, or for any certification claim: J01–J06 (shared shell), J08 sections/drawer/visit-file/billing rendering, J09 history/actions, J10 collaboration, J11 support readback, J12 parts settings, J13 initial stock, agreements/customers/assets, and every write command remain absent with no allowed+denied or round-trip evidence (§3 `-05`: any gap keeps the task open, not waived). Blockers before family release review can pass: (1) live PostgreSQL round-trip witness on a candidate — rerun one allowed and one denied live case per the `-05` rule in §3 against a restored holding; (2) port methods + screens + allowed/denied tests for J10, J11, J12, J13 and the discarded workspace kinds; (3) write commands with idempotency/expected-version/re-read witnesses; (4) J08 section matrix in full-page and drawer forms with visit-file purposes and Finance link resolution, and J09 history/action rendering; (5) the settings-administrator denied matrix from §5. Reviewer next action: rerun the verbatim suite above, then execute blocker (1) before any readiness status changes. Until blockers close, no SERVICE journey may be retired per §4.
-
-REV-SERVICE-06B verification: 44 passed, 0 failed in the Foundation Dev Container; server suite 105 passed previously.
+GO to submit the expanded slice — J07 jobs, J08 job detail + visit/parts-reserve/billing-release writes, J09 exceptions + actions/open, J10 collaboration, J11 support readback (J07–J11 as scoped in (a)), with 99/99 simulated screen tests and full standalone wiring (7 screens) plus the 3-screen Shell panel — for release review as a pattern slice only. NO-GO for certifying or releasing the SERVICE family, for retiring any legacy route, or for any certification claim: J01–J06 shared entry, J08 `[recordSection]`/`@record`/visit-file/Finance-link rendering, J12 parts settings, J13 initial stock, agreement/order creation and customer preparation remain absent, and no allowed+denied live case or rendered-DOM evidence exists (§3 `-05`: any gap keeps the task open, not waived; §4 retirement criteria unmet). Blockers before family release review can pass: (1) live PostgreSQL round-trip witness on a candidate — rerun one allowed and one denied live case per the `-05` rule in §3 against a restored holding, including one write re-read by an independent path (SQL or legacy Next); (2) rendered-DOM/browser witness for the 7 screens (Blitz primary, Web fallback; narrow/medium/wide, keyboard, screen-reader, reduced-motion, loading/empty/error states per GOAL.md); (3) Shell wiring for `JobRecord`/`ExceptionRecord`/`SupportRecord`/`CollaborationList`, or an explicit reviewed decision that they are standalone-only; (4) J08 section matrix in full-page and drawer forms with visit-file purposes and Finance link resolution; (5) J12/J13 port methods + screens + the settings-administrator denied matrix from §5; (6) agreement/order creation and customer preparation, or an explicit reviewed exclusion; (7) a crate-wide candidate run (inline `port.rs`/`screens.rs` tests, launcher service tests, Shell gate tests) on the integrated tree. Reviewer next action: rerun the verbatim suite above, then execute blocker (1) before any readiness status changes. Until blockers close, no SERVICE journey may be retired per §4.

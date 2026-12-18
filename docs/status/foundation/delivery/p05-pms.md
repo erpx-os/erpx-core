@@ -160,110 +160,80 @@ ls tests/unit/pms tests/integration/pms
 bun run typecheck
 ```
 
-## 5. Release review submission
+## 7. Release review submission
 
-Appended after §6 without renumbering earlier sections. This submission covers `P05-PMS-05` for the Dioxus pattern slice only: `products/pms/ui` (`erpx-pms-product-ui`, swept state at commit `9baf6726b3`) exposing two read-only server surfaces through `PmsPort` (`list_rooms`/`get_room` over `GET /api/v1/holdings/{holdingSlug}/pms/rooms`, `list_stays`/`get_stay` over `GET /api/v1/holdings/{holdingSlug}/pms/front-desk`) and five screens (`PmsHome`, `RoomList`, `RoomRecord`, `StayList`, `StayRecord`). Submission for review is not certification and retires nothing (§4 criteria still apply). Unproven claims are labelled unproven.
+Supersedes the earlier appended release-review text (five screens, four reads, 23 tests, trailing "56 passed, 0 failed across 3 targets" note) in full; do not cite those numbers. This submission covers `P05-PMS-05` for the Dioxus pattern slice as it exists live in the working tree at HEAD `6777bc0fd500ca4a67e1f903b378ca71992503be` with uncommitted changes in the PMS paths read as-is: `products/pms/ui` (`erpx-pms-product-ui`) with 13 screens (`PmsHome`, `RoomList`, `RoomRecord`, `StayList`, `StayRecord`, `Reservations`, `ReservationRecord`, `GuestAccounts`, `Guests`, `Housekeeping`, `NightAudit`, `Cashier`, `Today`) behind `PmsPort` (23 methods: required reads `list_rooms`/`get_room`/`list_stays`/`get_stay`; 17 further reads the HTTP port overrides — filtered room/stay lists, `get_folio`, guest choices, tasks, nights, cashier shifts, reservations, guest accounts, guests, `today`; and two writes, `stay_action` and `section_action`, covering 9 stay operations and 19 section operations). Submission for review is not certification and retires nothing (§4 criteria still apply). Unproven claims are labelled unproven.
 
-Test run in the Foundation container (`cargo test --locked -p erpx-pms-product-ui`), verbatim result lines:
+Test run in the Foundation container (context `colima-erpx-foundation`, `ERPX_FOUNDATION_KEY=checkout-arch-rust1.99.1`, `docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace`, `cd /workspace/erpx`, `ERPX_BUN_BIN=/usr/local/bin/bun CARGO_BUILD_JOBS=1 cargo test --locked -p erpx-pms-product-ui --test screen_tests`), verbatim result lines, exit 0:
 
 ```text
-running 23 tests
-test empty_pages_have_no_rows ... ok
-test error_lines_and_retry_flags ... ok
-test http_detail_denied_and_transport_fail ... ok
-test http_get_room_parse_selected ... ok
-test http_get_room_absent_and_selected_rules ... ok
-test http_get_stay_parse_selected ... ok
-test http_get_stay_absent_is_none ... ok
-test http_list_rooms_empty_ids_page_is_empty ... ok
-test http_list_rooms_malformed_payloads_fail ... ok
-test http_list_rooms_malformed_rows_fail ... ok
-test http_list_rooms_request_shape ... ok
-test http_list_rooms_parse_page ... ok
-test http_list_stays_parse_page ... ok
-test http_list_stays_price_derivation_and_redaction ... ok
-test http_list_stays_malformed_rows_fail ... ok
-test http_unauthorized_maps_to_error ... ok
-test http_not_found_is_error_not_none ... ok
-test http_unavailable_on_transport_and_server_errors ... ok
-test http_validation_errors_stay_local ... ok
-test mock_failure_surfaces_error ... ok
-test mock_list_then_record_selection ... ok
-test mock_stay_list_then_record_selection ... ok
-test money_formats_minor_units ... ok
-test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 97 tests
+test result: ok. 97 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
 ```
 
-Unit tests in `src/lib.rs`: 0. Doc-tests: 0. All 23 tests use in-memory recording/mock transports; none touches PostgreSQL or a live gateway.
+The 97 count matches the 97 `#[test]` functions in `products/pms/ui/tests/screen_tests.rs`. Every test runs against recording, route-recording or in-memory mock transports; none touches PostgreSQL, a live gateway or rendered DOM (the file contains no `VirtualDom` test).
+
+- Found/parse: room/stay lists and details, folio, guest choices, tasks, nights with day controls, today dashboard, reservations, accounts by role, cashier shifts, guest directory (`http_list_rooms_parse_page`, `http_list_stays_parse_page`, `http_get_room_parse_detail`, `http_get_folio_detail_reads`, `http_list_tasks_parse_page`, `http_list_nights_parse_page_and_day_controls`, `http_today_parse_dashboard`, `http_list_reservations_parse_page`, `http_list_cashier_parses_shifts_and_gates`, `http_list_guests_parse_and_url`).
+- Absent/malformed: 200-absent and wrong-kind details resolve per `http_detail_absent_kind_and_shape_rules`, `http_get_stay_detail_found_and_missing`, `http_get_shift_detail_and_wrong_kind`; malformed payloads/rows fail `Unavailable` with no partial data (`http_list_rooms_malformed_payloads_fail`, `http_list_rooms_malformed_rows_fail`, `http_list_stays_malformed_rows_fail`, `http_list_guests_malformed_rows_fail`); empty pages hold no rows (`http_list_rooms_empty_ids_page_is_empty`, `empty_pages_have_no_rows`).
+- Denied/transport/validation: 401/403 map to `Unauthorized`, transport/503 to `Unavailable`, 404 to `NotFound` never `None` (`http_unauthorized_maps_to_error`, `http_detail_denied_and_transport_fail`, `http_unavailable_on_transport_and_server_errors`, `http_not_found_is_error_not_none`, `mock_failure_surfaces_error`); write statuses 400/409/422 map to `Invalid` (`http_write_post_failures_map_statuses`); local validation sends zero requests (`http_validation_errors_stay_local`).
+- Gates mirror server permission names at unit level: `can_frontdesk_matches_server_stay_permission`, `stay_state_gates_match_server`, `section_gates_match_server`, `route_gate_matches_server_stay_states`, `cashier_gates_follow_role_and_shift_state`, `guest_gates_and_filter_hold`, `folio_lines_by_role_hold`; filter/term validation (`filter_validation_rules_hold`, `section_filter_validation_holds`, `section_command_rejects_bad_terms`).
+- Command envelopes: intent-reuse/idempotency-key rules and envelope-plus-validation holds for stay, section, cashier and guest commands including bounds (`intent_key_reuse_rules_hold`, `stay_command_envelope_and_validation_hold`, `section_command_envelope_and_validation_hold`, `cashier_section_commands_envelope_and_validation_hold`, `build_guest_save_command_shapes`, `build_service_request_command_shapes`, `build_section_charge_add_bounds_hold`); default-trait writes fail closed (`default_port_write_actions_fail_closed`, `mock_port_without_cashier_fails_closed`).
+- Writes use fresh detail facts: each `http_section_action_*`/`http_stay_action_*` test (task complete/inspect/assign, room targets, maintenance close, night resume/start, reservation create/cancel/no-show, charge add, shift open/close/review, guest save/create, service request, stay move-room/preview-checkout, guest-account route) posts only after a detail/list facts read; screens lock every action while a result is unknown (`screens_lock_every_action_while_result_unknown`).
+- Helpers and CSS source: `money_formats_minor_units`, `error_lines_and_retry_flags`, `page_cursor_display_and_previous_step_by_server_page`, `screens_source_has_no_mock_rows`, `today_helpers_count_and_filter`, `route_account_options_keep_same_booking_open_bills`, `css_uses_horizon_pulse_tokens`, `css_keyboard_focus_and_reduced_motion_hold`; stay price derivation/redaction parsing (`http_list_stays_price_derivation_and_redaction`); permissions carried on stay reads (`http_get_stay_carries_permissions`, `http_list_stays_carries_permissions`).
+
+### Standalone and Shell wiring (live, code-read)
+
+Standalone (`apps/launcher`): `main.rs` routes `select::Product::Pms` to `pms::PmsStandalone` (slug `pms` in `select.rs`). `pms.rs` builds `HttpPmsPort::new(stand.base, stand.slug, stand.headers, erpx_ui::live_transport())` plus `with_context(select::context("PMS"))` when present, and mounts all 13 crate screens behind a 13-tab nav (`Screen::all()`); record screens open by typed number/ID lookup (`ready()`: non-blank, at most 100 chars). Its two unit tests (`every_screen_has_unique_key_and_label`, `lookup_ready_needs_short_nonblank_text`) exist in source but were not run in this lane.
+
+Shell (`platform/ui`): `foundation.rs` depends on `erpx-pms-product-ui`; `live_pms_port()` builds the same HTTP port from `live_config()`/`live_context()` with `client_transport`, falling back to `blocked_transport` on config error (cookie/host headers on native). `pms_active()` requires area `pms` plus entitlement (a `pms` section or a PMS tile). `PmsPanel` mounts only `PmsHome`, `RoomList` and `StayList` stacked; the other 10 crate screens are not mounted in the Shell. Its two `pms_active` unit tests exist in source but were not run in this lane. PMS CSS travels with the crate (`screens.rs` embeds `pms.css` via `include_str!`), so both hosts render the same crate components unchanged.
 
 ### Journey-to-evidence
 
 | Journey (§2) | Verdict | Evidence or remainder |
 | --- | --- | --- |
-| J-01 Enter PMS (entry/launch/work-role) | Absent | No entry, launch or work-role screen or port method. `PmsHome` is a post-entry tile summary only. Remainder. |
-| J-02 Backoffice navigation (twelve pages) | Partial (read-only) | Only the Rooms list and Front Office stay list exist (`RoomList`, `StayList`, `PmsHome` tiles). No navigation shell; dashboard, reservations, housekeeping, guest-accounts, cashier, minibar, guests, reports, night-audit and settings pages absent. |
-| J-03 Record detail (parallel slot) | Partial (rooms/stays) | `get_room`/`RoomRecord` and `get_stay`/`StayRecord` plus inline records in lists. Found: `http_get_room_parse_selected`, `http_get_stay_parse_selected`. All other record kinds/sections absent. |
-| J-04 Reservations commands | Absent | No `reservation.*`/`block.*` port method or screen. Real server routes exist; port performs reads only. |
-| J-05 Front Desk stay lifecycle | Partial (read-only) | Stay list/detail reads found (`http_list_stays_parse_page`, `http_get_stay_parse_selected`). Every lifecycle command (`stay.assign/check_in/check_out/...`) absent. |
-| J-06 Rooms and Housekeeping | Partial (room board read) | `list_rooms`/`get_room` found (`http_list_rooms_parse_page`, `http_get_room_parse_selected`, `http_list_rooms_empty_ids_page_is_empty`). Housekeeping reads beyond the board, cleaning/inspection/DND/maintenance commands absent. Port sends only `page`/`selectedId`; no date-range, search or filter parameters. |
-| J-07 Guest Accounts and payments | Absent | No guest-account, charge, payment, refund, credit or OTA port method or screen. |
-| J-08 Cashier shifts and refunds | Absent | No shift/cash/refund port method or screen. |
-| J-09 Minibar/linen/lost property | Absent | No inventory port method or screen. |
-| J-10 Guests directory/service requests | Absent | Guest rows inside a front-desk snapshot are filtered out (`kind == "stay"` only); no guest list/detail/request surface. |
-| J-11 Reports and Documents | Absent | No report or document port method or screen. |
-| J-12 Settings, setup, Property readiness | Absent | No property/room-type/rate/accounting port method or screen. The port reads `property.config.currency` only to label stay totals. |
-| J-13 Cutover import | Absent | No import preview/approve/apply port method or screen. |
-| J-14 Night Audit | Absent | No `night.*` port method or screen. |
-| J-15 Front (location) workspace | Absent | No front-session surface. The port calls holding-scoped backoffice URLs with holding context headers, not front company/location routes or parameters. |
-| J-16 Company Today / Front home | Absent | No home/Today feed, post or handover port method or screen. `PmsHome` tiles are record counts, not the J-16 work queues. |
-| J-17 Front-access public auth/assets | Absent | No front-access screen or route in the slice. |
-| J-18 Approvals queue | Absent | No approval port method or screen. |
-| J-19 Public direct booking | Absent | No booking catalog/quote/payment/manage port method or screen. Ownership gap G2 (§2) unchanged. |
+| J-01 Enter PMS (entry/launch/work-role) | Absent | No entry/launch/work-role screen or port op in crate; host product selection is launcher/Shell platform, not PMS entry parity. |
+| J-02 Backoffice navigation (twelve pages) | Partial | Standalone 13-tab nav covers Home/Today/Rooms/Stays/Reservations/Accounts/Guests/Housekeeping/NightAudit/Cashier plus records; Shell mounts Home/Rooms/Stays reads only. Minibar, reports, settings, setup, import, approvals, documents screens absent. |
+| J-03 Record detail (parallel slot) | Partial | Room/Stay/Reservation records (`get_*` + screens, standalone lookup). Other record kinds/sections absent; Shell mounts no record. |
+| J-04 Reservations commands | Partial | `reservation.create/cancel/no_show` writes + list/detail reads with envelope tests. `block.create/release` absent. |
+| J-05 Front Desk stay lifecycle | Partial | Nine stay ops (assign/move/guest/route/check-in/preview/check-out/cancel/no-show) + reads. `stay.replace` and `stay.change_dates` absent. |
+| J-06 Rooms and Housekeeping | Partial | Room board reads/filters; `task.create/assign/start/complete/inspect`; `maintenance.open/close`. Room writes (save/DND/observe) absent. |
+| J-07 Guest Accounts and payments | Partial (narrow) | Account list/detail reads, `charge.add`, folio read, guest-account route. Payment, refund, credit, OTA settle, transfer/merge/close, charge reverse/import absent. |
+| J-08 Cashier shifts and refunds | Partial | Cashier list/detail; `shift.open`, `cash.move`, `shift.close`, `shift.review`. `refund.*` absent. |
+| J-09 Minibar/linen/lost property | Absent | No minibar/linen/lost op or screen; Housekeeping screen is tasks/maintenance only. |
+| J-10 Guests directory/service requests | Partial | Guest list/detail/search; `guest.save` and `guest.service_request` writes (envelope + HTTP tests). |
+| J-11 Reports and Documents | Absent | No reports/documents op or screen (`get_folio` is a J-07 read, not J-11 documents). |
+| J-12 Settings, setup, Property readiness | Absent | No property/room-type/rate/accounting/settings/setup op or screen; room types parsed only as reservation form options. |
+| J-13 Cutover import | Absent | No import preview/approve/apply op or screen. |
+| J-14 Night Audit | Partial | Night list/detail + day controls; `night.start`/`night.resume`. No `night.step` op; Business Date advance unproven. |
+| J-15 Front (location) workspace | Absent | No front-session/location surface; all calls use holding-scoped `/api/v1/holdings/{holdingSlug}/pms` URLs. |
+| J-16 Company Today / Front home | Partial | `Today` dashboard read (`?view=dashboard`) + count/stay helpers, standalone only. No post/handover write, no polling; Shell does not mount Today. |
+| J-17 Front-access public auth/assets | Absent | No front-access screen or route in slice. |
+| J-18 Approvals queue | Absent | No refund/credit approval op or screen; `shift.review` (J-08 variance) and `can_approve` helper only. |
+| J-19 Public direct booking | Absent | No booking catalog/quote/payment/manage op or screen; ownership gap G2 unchanged. |
 | J-20 POS-delegated front records | Absent (out of slice) | No POS receipt surface; POS ownership boundary G4 unchanged. |
-
-Found/absent/malformed/denied/transport proof for the covered reads, all against the recording transport (`Rec`) or the in-memory `Mock` in `products/pms/ui/tests/screen_tests.rs`:
-
-- Found: `http_list_rooms_parse_page` (listMeta order `r1,r2` from unordered records, `next_cursor` from `page+1`), `http_list_stays_parse_page` (stay fields, summed `prices[].total`, THB currency), `http_get_room_parse_selected`, `http_get_stay_parse_selected`, `http_list_stays_price_derivation_and_redaction` (missing `total` derived from `net+service+tax`; `status` accepted for `state`; empty `roomId` allowed), `mock_list_then_record_selection`, `mock_stay_list_then_record_selection`.
-- Absent means `Ok(None)` from a 200 payload: `http_get_room_absent_and_selected_rules` (id not in records and not `selectedId` → `None`; `snapshot: null` → `None` for both reads), `http_get_stay_absent_is_none`. If the server echoes the requested id as `selectedId` but omits the record, the port fails `Unavailable` ("selected room/stay missing") instead of reporting absence.
-- Malformed payloads fail `Unavailable`, never partial data: `http_list_rooms_malformed_payloads_fail` (missing snapshot/listMeta/records, non-array records, missing/non-string/empty `ids`, missing `page`/`hasNext`, id absent from records), `http_list_rooms_malformed_rows_fail` (missing/empty/wrong-type room `number`/`typeId`/`building`/`floor`/`active`/`cleanliness`), `http_list_stays_malformed_rows_fail` (missing stay fields, malformed `prices` and parts, string `adults`, missing property currency).
-- Denied: `http_unauthorized_maps_to_error` (401 and 403 → `Unauthorized`), `http_detail_denied_and_transport_fail` (403 on detail reads).
-- Transport/server failure: `http_unavailable_on_transport_and_server_errors` (transport error and 503 → `Unavailable`), `http_detail_denied_and_transport_fail` (transport error and 503 on detail reads), `mock_failure_surfaces_error`.
-- Local validation (no request sent): `http_validation_errors_stay_local` (empty holding slug, empty room/stay id, non-numeric page cursor → `Invalid`, zero recorded calls).
-- Request shape: `http_list_rooms_request_shape` (`GET .../pms/rooms?page=2`, `accept: application/json`, caller context headers replace stale `x-erpx-context-*` values, branch header sent, department header omitted when absent).
-- Screen helpers: `empty_pages_have_no_rows`, `money_formats_minor_units`, `error_lines_and_retry_flags`.
 
 ### Allowed and denied roles
 
-Server gate (code-read, not exercised live in this run): both composed reads in `platform/composition/src/pms.rs` require the holding/company scope to match and then `pms.read` (`require_permission("pms.read")` before `pms_room_board` and `pms_front_desk`). No narrower section permission applies to these two reads; the §2 section gates (`pms.cashier`/`pms.reports`, `pms.reports`, `pms.audit`/`pms.reports`) and every separate-person rule belong to absent command surfaces and remain unproven in the slice.
-
-Client mapping is proved by recording-transport tests only: HTTP 401 and 403 map to `PmsError::Unauthorized`; screens render the sign-in-required failure block (`role="alert"`, "Sign-in required — your session has expired...") with a Try again action, and `error_lines_and_retry_flags` proves `Unauthorized` is retryable while `NotFound` and `Invalid` are not. Denied list and detail reads therefore surface an error state and no record data. Unproven: any real gateway authorization decision, any named operating role (Reservation, Front Desk, Cashier, Housekeeping, Supervisor, Maintenance, Night Auditor, PMS Manager, Finance preparer/approver), wrong-holding and unassigned-location denial end to end, and server visibility redaction against a live actor (the empty-`prices` redaction case is proved only as client parsing of a synthetic payload).
-
-404 semantics: the server raises `PMS_NOT_FOUND` ("Hotel not found in this workspace.", also the generic `NOT_FOUND`) when no Property/workspace resolves, and `PMS_RECORD_NOT_FOUND` for item-level misses on other surfaces. For the two board reads the server instead filters `listMeta.ids` and `listMeta.selectedId` to the visible record set and returns HTTP 200 with the id simply absent. The port passes an empty not-found code set, so every HTTP 404 — `PMS_NOT_FOUND`, `NOT_FOUND` and `PMS_RECORD_NOT_FOUND` alike — maps to `PmsError::NotFound` and an error state, never to `Ok(None)`; absence of a room or stay is proved only by the 200 payload (`http_not_found_is_error_not_none`, `http_get_room_absent_and_selected_rules`, `http_get_stay_absent_is_none`). The screens' "Room/Stay not found" card is therefore reachable only via 200-absent, not via HTTP 404.
+Server gate (code-read in `platform/composition/src/pms.rs`, not exercised live in this run): composed PMS routes call `require_permission` per surface/operation (`pms.read` for boards/dashboards, `pms.reservations`, `pms.frontdesk`, `pms.cashier`, `pms.approve`, `pms.reports`, plus a dynamic per-operation permission for command dispatch). Client `can_*` predicates mirror those names and are unit-proved against them; screens hide amounts/actions by role from carried permissions. HTTP mapping is test-proved: 401/403 to `Unauthorized` (retryable sign-in block), 404 to `NotFound` (never `None`), 400/409/422 to `Invalid`, transport/other to `Unavailable`; 200-absent/wrong-kind details follow `http_detail_absent_kind_and_shape_rules`. Unproven: any named operating role end-to-end (Reservation, Front Desk, Cashier, Housekeeping, Supervisor, Maintenance, Night Auditor, PMS Manager, Finance preparer/approver), wrong-holding and unassigned-location denial (J-15 surface absent), separate-person rules against live actors, and server redaction against a live actor.
 
 ### Data round trips
 
-Proved (recording transport): the port emits the exact GET shape the composed routes consume (holding-slug path, `page` cursor derived from `hasNext`/`page`, `selectedId` lookup, context headers from the verified `Context` replacing stale caller context headers, `accept: application/json`) and strictly parses the `{data:{snapshot:{property,records,listMeta}}}` envelope back into typed `Room`/`Stay` pages, preserving `listMeta.ids` order and deriving stay totals from nightly `prices`. The recording transport's `post` fails by construction ("post is not used by reads"): the slice contains no write of any kind.
+Proved (recording transports): exact GET shapes (holding path; page/status/q/date filters; `selectedId`; `view=detail|choices|dashboard`; verified `Context` headers replacing stale `x-erpx-context-*`; `accept: application/json`) and strict `{data:{snapshot:{property,records,listMeta}}}` parsing preserving `listMeta.ids` order. Writes POST the command envelope to the holding PMS URL with `content-type: application/json` and `idempotency-key` from the intent, only after a fresh detail/list facts read; intent-reuse rules refuse changed terms after an unknown result at unit level.
 
-Still owed (unproven): every live round trip — seeded PostgreSQL Property/room/stay rows read back through the signed gateway and composition path, pagination beyond page one against real `hasNext` data, and all command round trips with `Idempotency-Key`, `expectedVersion`, receipt replay and changed-body conflict (§3/-04). No database, gateway or browser evidence exists for this slice yet; the 23 tests above must not be read as round-trip proof.
+Still owed (unproven): every live round trip — seeded PostgreSQL rows read/written through the signed gateway and composition path, receipt replay and changed-body conflict, stale-version rejection, pagination against real `hasNext`, `night.step` progression — and rendered DOM in standalone or Shell (no DOM assertion exists; launcher and Shell unit tests are present in source but were not run in this lane). The 97 tests above must not be read as round-trip or rendering proof.
 
 ### Known server notes
 
-- The board and front-desk reads validate the envelope, not inner room/stay fields. `validate_board_data`/`validate_front_desk_data` check Property company/branch scope, record/id counts, date-range length and ordering, that every `ids` entry exists in `records`, and (via `validate_record`) only that each record has a bounded non-empty `id`/`kind`, `version >= 1`, `updated_at >= 0` and an object `data`. Inner fields the port requires (`number`, `typeId`, `cleanliness`, `active`; stay `guestId`, `arrival`/`departure`, `adults`, `state`, `prices[]`) are not validated server-side; a row violating them passes the server and fails strict client parsing as `Unavailable`. Client strictness therefore keys off the retained TypeScript engine schemas (`modules/pms/ui/src/lib/pms-engine.ts`, `modules/pms/server/src/domain/pms-model.ts`), which remain the parity oracle.
-- Server read failures use `PMS_BOARD_READ_INVALID` / `PMS_FRONT_DESK_READ_INVALID` (and bounded-read limits); the port maps the resulting 503 envelopes to `Unavailable` with the server message (`http_unavailable_on_transport_and_server_errors`, `http_detail_denied_and_transport_fail`).
-- Visibility redaction is server-side (`visible_records`): actors without pricing/financial/guest-detail capability receive filtered kinds and emptied stay `prices`. The port trusts that redaction; redacted stays parse with `total_minor == 0` (`http_list_stays_price_derivation_and_redaction`).
-- Malformed inner data surfaces client-side as `Unavailable`, indistinguishable from transport failure in the screens (same retry affordance). Reviewers should not read a green malformed-payload test as server validation.
+- Composition validates envelopes, scope and counts; inner row fields the port requires are enforced client-side, so malformed inner rows pass server gates and fail port parsing as `Unavailable` — the same screen affordance as transport failure. Retained TypeScript engine/schemas remain the parity oracle for inner fields (§4).
+- Server board/front-desk 503s (`PMS_BOARD_READ_INVALID` / `PMS_FRONT_DESK_READ_INVALID`) map to `Unavailable` with the server message. Visibility redaction is server-side (`visible_records`); the port trusts it and parses emptied stay prices as zero totals.
 
 ### Recommendation: go / no-go
 
-GO for release review of the pattern slice only (rooms board read + front-desk stay reads, strict parsing, found/absent/malformed/denied/transport behaviour as tabled above). NO-GO for PMS family certification and for retiring any legacy route, screen or TS export.
+GO for release review of the expanded Dioxus pattern slice only (13 screens; reads, gate predicates and write envelopes proved at the transport boundary as tabled above). NO-GO for PMS family certification and for retiring any legacy route, screen or TS export.
 
 Blockers to certification (none blocks reviewing the slice; all block calling the family done):
 
-1. All PMS commands absent (J-04–J-14, J-18), Company Today (J-16) and public booking (J-19) have real server routes but no port methods or screens; J-01, J-15 and J-17 entry/front surfaces absent.
-2. No live PostgreSQL/gateway round trip for even the covered reads; no write, idempotency or version evidence anywhere in the slice.
-3. Role evidence covers only the `pms.read` gate mapping at the transport boundary; the §3 role matrix, section gates and separate-person rules are unproven.
-4. Gaps G1–G5 (§2) stand: command-intent derivation, J-19 booking ownership, department-scope decision, POS boundary, and all 232 trace cases still `not_verified`/`pending_owner_review`. P04-READY (§5 entry criteria) remains the dispatch gate recorded earlier in this document.
-
-
-
-Container verification: 56 passed, 0 failed across 3 targets.
+1. Absent/partial journeys: J-01, J-09, J-11, J-12, J-13, J-15, J-17, J-18, J-19, J-20 absent outright; J-04–J-08, J-10, J-14, J-16 partial (missing ops listed in the table, including `block.*`, `stay.replace/change_dates`, room writes, payment/refund/credit/OTA, `night.step`, Today post/handover).
+2. No live PostgreSQL/gateway round trip for any read or write, and no rendered-DOM evidence; Shell mounts 3 of 13 screens, so Shell parity for the remaining screens is unwired, not merely untested.
+3. Role evidence is unit predicates plus HTTP mapping only; live authorization, wrong-holding denial and separate-person enforcement are unproven.
+4. Gaps G1–G5 (§2) stand: command-intent derivation, J-19 booking ownership, department-scope decision, POS boundary, and all 232 trace cases still `not_verified`/`pending_owner_review`. Queue read live in this run: `P05-PMS-02`, `P05-PMS-03`, `P05-PMS-05` are `review`, `P05-PMS-04` is `done`, `P04-READY` is `review` — review state is not certification, and the §4 retirement criteria remain unmet (no live parity proof; TypeScript consumers retained).

@@ -644,195 +644,342 @@ bun scripts/testing/ts-execution-kpi.ts
 
 ## 7. Release review submission (P05-PEOPLE-05)
 
-Submission only: this section compiles the evidence that exists at HEAD
-`20a10fff30` for the Dioxus pattern slice swept in `ec5e65ad03`. It is not
-certification, not P04-READY, and not release authorization. Anything below
-labelled unproven was not exercised against a live native server or database.
+Submission only: this section was refreshed on 2026-12-18 against the live
+working tree at HEAD `6777bc0fd500ca4a67e1f903b378ca71992503be`, including the
+uncommitted changes then present in `products/people/ui-dioxus/`,
+`apps/launcher/src/people.rs`, and `platform/ui/src/foundation.rs`. It
+supersedes the stale text that cited HEAD `20a10fff30`, 27 tests, four read
+methods, and no standalone/Shell mounts. It is not certification, not
+P04-READY, and not release authorization. Anything labelled unproven below
+was not exercised against a live native server or database and was not
+observed in a rendered DOM.
 
 Crate under review: `products/people/ui-dioxus/` (`erpx-people-product-ui`):
-`src/port.rs` (`PeoplePort`, `HttpPeoplePort`), `src/screens.rs`
-(`PeopleHome`, `PersonList`, `PersonRecord`, `RunList`, `RunRecord`), and
-`tests/screen_tests.rs` (27 tests). The port exposes exactly four read
-methods and no write, filter, cursor, or pagination parameter:
-`list_people` → `GET /api/v1/holdings/{slug}/people-payroll/people-list`,
-`get_person` → `GET .../people/{id}` (`data.person`),
-`list_runs` → `GET .../people/payroll/runs`, and
-`get_run` → `GET .../people/payroll/runs/{id}` (`data.run`).
+`src/port.rs` (2902 lines), `src/screens.rs` (4604 lines), `src/people.css`
+(52 lines), and `tests/screen_tests.rs` (3576 lines, 88 `#[test]` functions).
+The `PeoplePort` trait in `src/port.rs` now has 22 methods, not four:
+`list_people`, `get_person`, `get_person_profile`, `list_runs`, `get_run`,
+`get_leave_summary`, `preview_leave`, `create_leave`, `get_leave`,
+`cancel_leave`, `decide_leave`, `list_overtime`, `get_overtime`,
+`preview_overtime`, `create_overtime`, `command_overtime`, `list_payslips`,
+`list_run_payslips`, `get_payslip`, `get_payslip_export`, `get_benefits`, and
+`get_benefit_detail`. Writes exist only for leave and overtime; there is no
+payroll-run write, benefits command, roster, organization, evaluation,
+clearance, hire-handoff, HR-settings, users-access, or payroll-settings
+method. The 13 exported screens in `src/screens.rs` are `PeopleHome`,
+`PersonList`, `PersonRecord`, `RunList`, `RunRecord`, `LeaveList`,
+`OvertimeList`, `PayslipList`, `RunPayslipList`, `PayslipRecord`,
+`BenefitsList`, `MyBenefitsList`, and `BenefitRecord`.
+
+HTTP routes are built as `{base}/api/v1/holdings/{slug}` plus a suffix:
+`/people-payroll/people-list`, `/people/{id}`, `/people/payroll/runs`,
+`/people/payroll/runs/{id}` (`data.run`), `/leave/summary`,
+`POST /leave-requests/preview`, `POST /leave-requests`,
+`GET /leave-requests/{id}`, `/leave-requests/{id}/transition`,
+`/leave-requests/{id}/approve`, `/leave-requests/{id}/cancellation-review`,
+`/overtime-requests`, `POST /overtime-requests/preview`,
+`POST /overtime-requests`, `/overtime-requests/{id}`,
+`/people/payroll/payslips`, `/people/payroll/runs/{id}/payslips`,
+`/people/payroll/payslips/{id}`, `/people/payroll/payslips/{id}/export`
+(raw body, HTML-head and 1,000,000-byte checks), `/benefits` (with
+`x-erpx-benefits-personal: 1` when personal), and `/benefits/{id}`.
+`get_person_profile` is a two-leg read: the person raw record, then
+`/people/explorer-detail?kind=person&id={engagement_id}&tab=Profile` with
+`&archived=true` derived from the person status.
 
 ### 7.1 Journey-to-evidence table
 
 | Journey (§2) | Dioxus evidence | Verdict |
 | --- | --- | --- |
-| J01 entry (sign-in, launch, work-role, holding frame) | No entry flow or holding frame in the crate. `PeopleError::Unauthorized` renders sign-in text only (`error_lines_and_retry_flags`). | Absent |
-| J02 directory (narrow slice only) | `list_people`/`get_person` reads. Found: `http_list_people_parse_array`, `http_get_person_parse_nested`, `http_get_person_parse_trimmed`. Not-found: `http_not_found_detail_is_none` (`PERSON_NOT_FOUND` → `None`). Malformed: `http_list_people_malformed_is_unavailable`, `http_get_person_malformed_is_unavailable`, `http_list_people_null_names_are_not_the_id`. Denied/transport: §7.2. Explorers (branch/company/department/level/position/team/unassigned), current/archived, record-pane and requested-section variants have no port method. | Partial (list/detail reads only) |
+| J01 entry (sign-in, launch, work-role, holding frame) | No entry flow or holding frame in the crate. `PeopleError::Unauthorized` renders sign-in text only (`error_lines_and_retry_flags`). Entry/selection is supplied by the launcher/Shell hosts, not this crate. | Absent in crate; host-wired only |
+| J02 directory | `list_people`/`get_person`/`get_person_profile` reads, client-side filter/pager helpers. Tests: `http_list_people_parse_array`, `http_get_person_parse_nested`, `http_get_person_profile_full_two_leg`, `http_get_person_profile_trimmed_leg_and_restricted_private`. Restricted profile (`fields: None`) has a dedicated notice. Explorer kinds other than the profile leg, current/archived lists as standalone journeys, and record-pane/requested-section variants have no dedicated port method. | Partial (list/detail/profile reads) |
 | J03 organization, drafts, moves | No port method, no screen. | Absent |
-| J04 roster | No port method, no screen. | Absent |
+| J04 roster | No roster port method or screen. `roster_shift_id` is only an overtime-details field. | Absent |
 | J05 external / unclassified | No port method, no screen. | Absent |
 | J06 hire handoffs | No port method, no screen. | Absent |
 | J07 clearance | No port method, no screen. | Absent |
 | J08 evaluation | No port method, no screen; compensation omission unproven. | Absent |
 | J09 HR settings | No port method, no screen. | Absent |
 | J10 users-access | No port method, no screen; IAM boundary (G6) untouched. | Absent |
-| J11 payroll (narrow slice only) | `list_runs`/`get_run` reads. Found: `http_list_runs_parse_array`, `http_list_runs_parse_totals_net`, `http_get_run_parse_detail`. Not-found: `http_not_found_detail_is_none` (`PAYROLL_RUN_NOT_FOUND` → `None`). Malformed: `http_list_runs_malformed_is_unavailable`, `http_get_run_malformed_is_unavailable`. Net presence is honest: explicit zero stays `Some(0)` and renders `0.00 THB`, while a draft with `totals_json: "{}"` and null net stays `None` and renders blank (`http_list_runs_net_presence_rules`). Workspace, dashboard, and pay-month record variants have no port method. | Partial (runs list/detail reads only) |
+| J11 payroll runs | `list_runs`/`get_run` reads only. Tests: `http_list_runs_parse_array`, `http_list_runs_parse_totals_net`, `http_list_runs_net_presence_rules`, `http_get_run_parse_detail`. Workspace, dashboard, pay-month record, and every run write (create/calculate/approve/post/correct/cancel) have no port method. | Partial (runs list/detail reads only) |
 | J12 payroll settings / posting | No port method, no screen. | Absent |
-| J13 advances / recoveries / history | No port method, no screen. | Absent |
-| J14 payslips | No port method, no screen; retained-bytes download unproven. | Absent |
-| J15 benefits | No port method, no screen in this crate. | Absent |
-| J16 / Shell task surface | No self-service port method and no `tasks/people_payroll` deep link. | Absent |
+| J13 advances / recoveries / history | No payroll-advance, recovery, or history port method or screen. | Absent |
+| J14 payslips | `list_payslips`/`list_run_payslips`/`get_payslip`/`get_payslip_export` reads. Tests: `http_list_payslips_parse_and_shape`, `http_list_run_payslips_parse_and_shape`, `http_get_payslip_parse_statutory_detail`, `http_get_payslip_parse_company_detail`, `http_get_payslip_export_raw_bytes`, `mock_payslip_list_detail_export_and_gates`. Retained-bytes behaviour is proven only against canned export bodies. | Partial (list/detail/export reads) |
+| J15 benefits | `get_benefits`/`get_benefit_detail` reads in `BenefitsList`/`MyBenefitsList`/`BenefitRecord`; screen gate helpers for plan/window/dependent/election actions are present and unit-tested (`benefit_gate_matrix`, `benefit_election_gate_matrix`, `mock_benefits_workspace_detail_and_gates`), but the port has no benefits write method, so those actions are gates over read data, not exercised commands. | Partial (workspace/detail reads; no write) |
+| J16 / Shell task surface | Leave and overtime self-service now have port methods and screens (`LeaveList`, `OvertimeList`; tests in §7.5). No `tasks/people_payroll` deep link exists in the crate, launcher, or Shell panel. | Partial (leave/overtime); task deep link absent |
 
-Screen-level helpers are covered at unit level only
-(`mock_people_list_then_record_selection`, `mock_run_list_then_record_selection`,
-`empty_pages_have_no_rows`, `run_title_falls_back_to_period_range`,
-`money_formats_minor_units`). No mounted Dioxus render, keyboard,
-reduced-motion, offline, or viewport evidence is recorded in this crate.
+Screen-level helpers are covered at unit level only. No mounted Dioxus
+render, browser DOM, keyboard walk, reduced-motion, offline, or viewport
+evidence is recorded in this crate: `tests/screen_tests.rs` uses a recording
+`Rec` transport and a `Mock` port, with no `VirtualDom`/test-renderer
+harness and no listener on the canned `127.0.0.1:4100` base URL.
 
-### 7.2 Allowed and denied summary (from tests)
+### 7.2 Standalone and Shell wiring (live inspection)
+
+Standalone (`apps/launcher`): `apps/launcher/Cargo.toml` depends on
+`erpx-people-product-ui`; `apps/launcher/src/main.rs` registers
+`select::Product::People => people::PeopleStandalone`. In
+`apps/launcher/src/people.rs`, `PeopleStandalone` builds one
+`HttpPeoplePort` from `select::stand("PEOPLE")` (base, slug, headers),
+attaches `select::context("PEOPLE")` when present, and uses
+`erpx_ui::live_transport()`. Its `Screen` enum has 13 variants matching the
+13 exported crate screens, navigated by a tab bar; `Person`, `Run`,
+`RunPayslips`, `Payslip`, and `Benefit` records open through a manual
+ID-lookup box (non-blank ID required, Enter or Open). The file carries 2
+unit tests (`every_screen_has_unique_key_and_label`,
+`lookup_open_requires_a_nonblank_id`); they were inspected, not run in this
+lane. This proves wiring by inspection only — no standalone opening,
+rendered DOM, or live call is recorded here.
+
+Shell (`platform/ui`): `platform/ui/Cargo.toml` depends on
+`erpx-people-product-ui`. In `platform/ui/src/foundation.rs`,
+`live_people_port` builds the same `HttpPeoplePort` from the live config
+(fingerprint transport, blocked transport on config error, optional live
+context), and `PeoplePanel` mounts only three of the thirteen screens —
+`PeopleHome`, `PersonList`, and `RunList` — inside a `People` card. The
+panel is gated by `people_active` (area must be exactly `people_payroll`
+with a server section/tile entitlement; see the two
+`people_active_*` unit tests in the same file) and rendered only when
+`people_on` is true. `PersonRecord`, `RunRecord`, `LeaveList`,
+`OvertimeList`, the payslip screens, and the benefits screens are therefore
+mounted standalone but not in Shell. This corrects the expectation in the
+2026-12-17 lead update below that Shell mounts for `LeaveList`,
+`PersonRecord`, and `RunRecord` were proven: on live inspection they are
+not in `PeoplePanel`.
+
+### 7.3 Allowed and denied summary (from tests)
 
 - Allowed: HTTP 200 with the expected envelope parses into typed rows
-  (list/detail found tests above). An empty list is a valid empty page,
-  not an error.
+  (list/detail/profile, leave, overtime, payslip, and benefits found tests
+  in §7.1/§7.5). An empty list is a valid empty page, not an error
+  (`empty_pages_have_no_rows`).
 - Denied: 401 and 403 map to `PeopleError::Unauthorized` on lists and
   details, never to `None`
   (`http_unauthorized_maps_to_error`,
   `http_detail_denied_is_unauthorized_not_none`, including server code
-  `PERSON_DETAILS_FORBIDDEN`).
-- Not-found is code-aware on details only: 404 with `PERSON_NOT_FOUND`
-  (`get_person`) or `PAYROLL_RUN_NOT_FOUND` (`get_run`) returns `None`;
-  any other 404 code, or a codeless 404, is `PeopleError::NotFound`, and a
-  list 404 is also `NotFound`
-  (`http_not_found_detail_is_none`, `http_detail_generic_404_is_not_none`).
-- Local validation: empty holding slug or empty record id fails as
-  `PeopleError::Invalid` before any transport call
-  (`http_validation_errors_stay_local`).
+  `PERSON_DETAILS_FORBIDDEN`; leave/overtime/payslip/benefits error tests
+  map forbidden the same way).
+- Not-found is code-aware on person/run/profile details only: 404 with
+  `PERSON_NOT_FOUND`, `PAYROLL_RUN_NOT_FOUND`, or
+  `EXPLORER_ITEM_NOT_FOUND` returns `None`; any other 404 code, or a
+  codeless 404, is `PeopleError::NotFound`, and a list 404 is also
+  `NotFound`
+  (`http_not_found_detail_is_none`, `http_detail_generic_404_is_not_none`,
+  `http_get_person_profile_not_found_legs`).
+- Local validation: empty holding slug, empty record id, invalid leave/
+  overtime details, duplicate/changed plan input, and invalid idempotency
+  keys fail as `PeopleError::Invalid` before any transport call, and a
+  result-unknown create/cancel/decide reuses its key instead of minting a
+  second command (`http_validation_errors_stay_local`,
+  `http_create_leave_local_validation_stays_local`,
+  `http_create_leave_result_unknown_lock_reuses_key`,
+  `leave_plan_gates_and_lock`, `cancel_plan_gates_and_result_unknown_lock`,
+  `leave_decide_plan_changed_input_remints_key`,
+  `overtime_create_plan_changed_details_remints_key`,
+  `overtime_command_plan_lock_and_changed_input`).
 - Transport and malformed bodies: transport failure, 5xx, missing envelope,
-  wrong row shape, and id mismatch on detail all map to
-  `PeopleError::Unavailable`
+  wrong row shape, id mismatch on detail, malformed leave/overtime/
+  payslip/benefits bodies, and non-HTML or oversized payslip exports all
+  map to `PeopleError::Unavailable`
   (`http_unavailable_on_transport_and_server_errors`,
-  `http_detail_transport_is_unavailable`, malformed tests in §7.1).
+  `http_detail_transport_is_unavailable`, malformed tests in §7.1,
+  `http_payslip_malformed_is_unavailable`,
+  `http_get_benefits_malformed_is_unavailable`).
 - Unproven: signed-out vs other-holding actors against the live server,
   purchase fences, compensation omission, own-recipient payslip/benefits
-  axes, and every write command in §3. No test in this crate proves them.
+  axes, record-reads-by-id-only against a live owner
+  (`http_record_reads_are_by_id_only` is recording-transport only), and
+  every write command in §3 beyond the leave/overtime request shapes.
 
-### 7.3 Round-trip statement
+### 7.4 Round-trip statement
 
-Proven: recording-transport round trips only. `Rec` (a fake `Transport`)
-captures the request URL and headers and replays canned JSON, and `Mock`
-proves screen row selection without HTTP. The request-shape test
-(`http_list_people_request_shape`) proves the URL, `host`, `accept`, and
-context headers the client sends.
+Proven: recording-transport and mock round trips only. `Rec` (a fake
+`Transport`) captures the request method, URL, and headers (and POST body)
+and replays canned JSON; `Mock` proves screen row selection and gate
+helpers without HTTP. The request-shape tests prove the URLs, `host`,
+`accept`, context headers, and idempotency keys the client sends, for
+people, runs, profile, leave, overtime, payslips, and benefits.
 
 Owed (unproven): any round trip against the live native owner routes and a
 real database — including holding/company scoping, branch/department
-filtering, cross-holding denial, and persisted payroll data rendering
-unchanged. No live-DB proof, browser proof, or standalone/Shell opening is
-recorded here, so no §3 round trip (payroll prepare→approve→post, payslip,
-recovery installment, roster publish, benefit election) is claimed.
+filtering, cross-holding denial, persisted payroll data rendering
+unchanged, and a leave/overtime command persisting server-side and
+re-reading identically. No live-DB proof, browser/rendered-DOM proof, or
+standalone/Shell opening is recorded here, so no §3 round trip (payroll
+prepare→approve→post, payslip retained bytes from a posted run, recovery
+installment, roster publish, benefit election write) is claimed.
 
-### 7.4 Server gaps the client cannot close alone
+### 7.5 Server/client gaps the client cannot close alone
 
 - Person detail carries `branch_id`, never `branch_name`: the list route
-  joins `organization_nodes` for `branch_name`, but the detail payload
-  carries only `branch_id`, so `PersonRecord` shows the id where the list
-  shows the name. Showing the name needs an organization lookup route or a
+  joins `organization_nodes` for `branch_name`, but `person_detail_of`
+  reads `branch_id`, so `PersonRecord` shows the id where the list shows
+  the name. Showing the name needs an organization lookup route or a
   detail payload change server-side.
-- Payment-only run net is blank in the client: on the payment-only detail
-  path the server sets the run `totals_json` to `"{}"` and puts the money in
-  the sibling `paymentBatch`, while `run_of` reads only the run row
-  (`net_payable_minor` / `totals_json.net`). A payment-only run therefore
-  renders an empty net cell even when the batch carries a total.
-- Branch header translation is presumed, unverified direct-to-native: the
-  port sends branch/department as `x-erpx-workspace-branch` /
-  `x-erpx-workspace-department` from `Context`, while the native
-  people-list ingress reads `x-erpx-context-branch` /
-  `x-erpx-context-department` (the directory-access ingress reads the
-  workspace names). Direct-to-native branch filtering therefore depends on
-  gateway translation that no test here exercises.
+- Payment-only run net can still be blank in the client: `get_run` reads
+  only `data.run` and `net_of` reads only that row's `net_payable_minor` /
+  `totals_json.net`, with no sibling payment-batch net read. A run whose
+  money lives only in the payment batch therefore renders an empty net.
+- Branch-header translation is no longer the stale risk for the people
+  list/profile legs: the port sends `x-erpx-workspace-branch` /
+  `x-erpx-workspace-department` from `Context`, and the native
+  people-list ingress now reads exactly those names (rejecting the legacy
+  `x-erpx-context-branch`/`x-erpx-context-department`). Direct-to-native
+  filtering for those legs is therefore header-compatible by inspection;
+  it remains unproven live (§7.4), and other owner routes were not checked
+  here.
 - Runs over 2000 error server-side with no client cursor: the runs read
   fetches `LIMIT 2001` and rejects more than `RUN_LIMIT` (2000) rows as
-  source-invalid. A history cursor route exists for payroll history, but
-  the runs list route and the `list_runs` port method have no cursor, so
+  source-invalid. A server `runs-page` cursor route exists, but
+  `list_runs` still calls `/people/payroll/runs` with no cursor, so
   holdings past the limit get an error instead of a next page.
 
-### 7.5 Verbatim crate evidence
+### 7.6 Verbatim crate evidence
 
-Run in the Foundation container (bind-mounted checkout), 2026-12-16:
+Run in the Foundation container (bind-mounted checkout), 2026-12-18,
+`CARGO_BUILD_JOBS=1`, `ERPX_BUN_BIN=/usr/local/bin/bun`. The shared build
+lock delayed the run (`Blocking waiting for file lock on build directory`,
+finished in 11m 40s) but did not change the result:
 
 ```bash
-DOCKER_CONTEXT=colima-erpx-foundation docker ps
-DOCKER_CONTEXT=colima-erpx-foundation ERPX_FOUNDATION_KEY=erpx-3595247530-arm64 docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace sh -c 'export PATH=/usr/local/cargo/bin:$PATH RUSTC_WRAPPER=""; cargo test --locked -p erpx-people-product-ui'
+DOCKER_CONTEXT=colima-erpx-foundation ERPX_FOUNDATION_KEY=checkout-arch-rust1.99.1 docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace sh -c 'cd /workspace/erpx && export ERPX_BUN_BIN=/usr/local/bin/bun CARGO_BUILD_JOBS=1 && cargo test --locked -p erpx-people-product-ui --test screen_tests'
 ```
 
 ```text
-    Finished `test` profile [unoptimized] target(s) in 0.13s
-     Running unittests src/lib.rs (target/debug/deps/erpx_people_product_ui-81f3382ff4dd389b)
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   /workspace/erpx/modules/ai-platform/server/Cargo.toml
+workspace: /workspace/erpx/Cargo.toml
+    Blocking waiting for file lock on build directory
+    Finished `test` profile [unoptimized] target(s) in 11m 40s
+     Running tests/screen_tests.rs (target/debug/deps/screen_tests-d09719cb37711416)
 
-running 0 tests
-
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-     Running tests/screen_tests.rs (target/debug/deps/screen_tests-e8c30ef2c08434c3)
-
-running 27 tests
+running 88 tests
+test benefit_election_gate_matrix ... ok
+test benefit_rows_and_election_filter ... ok
+test benefit_gate_matrix ... ok
 test empty_pages_have_no_rows ... ok
+test cancel_plan_gates_and_result_unknown_lock ... ok
+test http_benefit_validation_stays_local ... ok
+test http_benefits_errors_map_honestly ... ok
+test http_cancel_leave_forbidden_and_server_validation ... ok
 test error_lines_and_retry_flags ... ok
-test http_detail_denied_is_unauthorized_not_none ... ok
+test http_cancel_leave_errors ... ok
+test http_command_overtime_server_validation_and_local ... ok
+test http_command_overtime_shape_and_parse ... ok
+test http_create_leave_errors ... ok
+test http_cancel_leave_request_shape_and_parse ... ok
+test http_create_leave_local_validation_stays_local ... ok
+test http_command_overtime_errors ... ok
+test http_create_leave_request_shape_and_parse ... ok
+test http_create_overtime_forbidden_unknown_and_validation ... ok
+test http_create_leave_result_unknown_lock_reuses_key ... ok
+test http_create_leave_forbidden_and_server_validation ... ok
+test http_decide_leave_errors ... ok
+test http_create_overtime_shape_and_parse ... ok
+test http_decide_leave_server_validation_and_local ... ok
 test http_detail_generic_404_is_not_none ... ok
+test http_detail_denied_is_unauthorized_not_none ... ok
 test http_detail_transport_is_unavailable ... ok
+test http_decide_leave_shapes_and_parse ... ok
+test http_get_benefit_detail_parse_shape_and_mismatch ... ok
+test http_get_benefits_parse_workspace_and_purchase ... ok
+test http_get_benefits_malformed_is_unavailable ... ok
+test http_get_leave_errors ... ok
+test http_get_benefits_request_shape_and_personal_header ... ok
+test http_get_leave_summary_errors ... ok
+test http_get_overtime_parse_decide_detail ... ok
+test http_get_payslip_export_raw_bytes ... ok
+test http_get_payslip_parse_company_detail ... ok
+test http_get_leave_parse_detail ... ok
 test http_get_person_malformed_is_unavailable ... ok
 test http_get_person_parse_nested ... ok
 test http_get_person_parse_trimmed ... ok
+test http_get_payslip_parse_statutory_detail ... ok
+test http_get_person_profile_archived_flag_from_status ... ok
+test http_get_person_profile_denied_and_malformed_legs ... ok
+test http_get_person_profile_full_two_leg ... ok
+test http_get_leave_summary_parse_and_setup ... ok
 test http_get_run_malformed_is_unavailable ... ok
-test http_get_run_parse_detail ... ok
+test http_get_person_profile_trimmed_leg_and_restricted_private ... ok
+test http_get_person_profile_not_found_legs ... ok
+test http_list_overtime_parse_and_shape ... ok
 test http_list_people_malformed_is_unavailable ... ok
+test http_get_run_parse_detail ... ok
 test http_list_people_null_names_are_not_the_id ... ok
 test http_list_people_parse_array ... ok
 test http_list_people_request_shape ... ok
+test http_list_run_payslips_parse_and_shape ... ok
 test http_list_runs_malformed_is_unavailable ... ok
 test http_list_runs_net_presence_rules ... ok
 test http_list_runs_parse_array ... ok
 test http_list_runs_parse_totals_net ... ok
 test http_not_found_detail_is_none ... ok
-test http_unauthorized_maps_to_error ... ok
+test http_payslip_errors_map_honestly ... ok
+test http_overtime_errors ... ok
+test http_payslip_validation_stays_local ... ok
+test http_list_payslips_parse_and_shape ... ok
+test http_preview_leave_request_shape_and_parse ... ok
+test http_preview_leave_errors ... ok
+test http_payslip_malformed_is_unavailable ... ok
+test http_preview_overtime_shape_and_parse ... ok
+test http_record_reads_preserve_error_semantics ... ok
+test http_preview_overtime_errors ... ok
 test http_unavailable_on_transport_and_server_errors ... ok
-test http_validation_errors_stay_local ... ok
+test http_record_reads_are_by_id_only ... ok
+test leave_decide_plan_changed_input_remints_key ... ok
+test leave_decide_plan_gates ... ok
+test leave_plan_gates_and_lock ... ok
+test mock_benefits_workspace_detail_and_gates ... ok
 test mock_failure_surfaces_error ... ok
+test mock_payslip_list_detail_export_and_gates ... ok
 test mock_people_list_then_record_selection ... ok
+test http_validation_errors_stay_local ... ok
+test http_unauthorized_maps_to_error ... ok
 test mock_run_list_then_record_selection ... ok
-test run_title_falls_back_to_period_range ... ok
 test money_formats_minor_units ... ok
+test overtime_create_plan_changed_details_remints_key ... ok
+test overtime_command_plan_lock_and_changed_input ... ok
+test overtime_form_and_plan_gates ... ok
+test run_title_falls_back_to_period_range ... ok
+test overtime_filter_and_rows ... ok
 
-test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-   Doc-tests erpx_people_product_ui
-
-running 0 tests
-
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 88 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 ```
 
-### 7.6 Recommendation: NO-GO for release
+### 7.7 Recommendation: NO-GO for release
 
-Recommend **no-go** for release of the People family. The crate proves an
-honest read-only pattern slice (people list/detail and payroll runs
-list/detail, with code-aware not-found, denied, malformed, and transport
-handling), but release blockers remain:
+Recommend **no-go** for release of the People family. The crate now proves
+a broad honest pattern slice (people list/detail/profile, payroll runs
+list/detail, leave and overtime read/preview/create/cancel/decide shapes,
+payslip list/detail/export reads, and benefits workspace/detail reads,
+with code-aware not-found, denied, malformed, transport, and local
+validation handling; 88 passed in the container, §7.6), and both hosts
+wire it — 13 screens standalone, 3 screens in Shell (§7.2). Release
+blockers remain:
 
-1. J01 and J03–J10 plus J12–J16 and the Shell task surface have no port
-   methods or screens; most of §2 is absent, not partially evidenced.
-2. No live round trip: recording-transport tests only; live native-server
-   and database proof, browser render proof, and standalone/Shell opening
-   are all owed (§7.3).
-3. Server gaps in §7.4 (detail `branch_name`, payment-only net blank,
-   branch-header translation, >2000-runs error) are open and cannot be
+1. J03–J10 plus J12–J13, the J01 entry flow in-crate, and the Shell
+   `tasks/people_payroll` deep link have no port methods or screens; most
+   of §2 is still absent, not partially evidenced (§7.1).
+2. No live round trip and no rendered DOM: recording-transport and mock
+   tests only; live native-server/database proof, browser render proof,
+   and standalone/Shell opening are all owed (§7.4). Shell also mounts
+   only `PeopleHome`/`PersonList`/`RunList`, so `LeaveList`,
+   `PersonRecord`, and `RunRecord` are unproven in Shell even by wiring
+   inspection (§7.2).
+3. Client/server gaps in §7.5 (detail `branch_name`, payment-only net
+   blank, >2000-runs error with no client cursor) are open and cannot be
    closed client-side alone.
-4. No write journey is implemented or proven (payroll lifecycle, roster,
-   evaluation, benefits commands, clearance, hire handoffs), so the §3
-   `-04` correctness cases beyond read allow/deny remain unproven.
+4. No payroll-run or benefits write journey is implemented or proven
+   (payroll lifecycle, roster, evaluation, benefits commands, clearance,
+   hire handoffs), so the §3 `-04` correctness cases beyond leave/overtime
+   request shapes and read allow/deny remain unproven.
 
-Next executable step: keep P05-PEOPLE-05 as submitted-not-certified; extend
-the port journey-by-journey (J03–J16) and prove each against the live native
-owner before re-submission. Retained-TS retirement deltas (§4) remain zero
-for People until a Dioxus surface passes its live round trip.
+Next executable step: keep P05-PEOPLE-05 as submitted-not-certified;
+extend the port journey-by-journey (J03–J10, J12–J13, payroll/benefits
+writes, Shell task deep link, and the remaining Shell mounts), prove each
+against the live native owner and a rendered standalone/Shell DOM before
+re-submission. Retained-TS retirement deltas (§4) remain zero for People
+until a Dioxus surface passes its live round trip.
 
 
 ## 2026-12-17 lead acceptance update

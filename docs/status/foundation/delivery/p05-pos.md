@@ -177,125 +177,186 @@ Health note: this scope made no runtime claims. Live behaviour (sign-in, sale co
 
 ## 7. Release review submission (P05-POS-05)
 
-Appended for `P05-POS-05` ("Submit for release review") on branch `codex/erpx-dioxus-foundation`, checkout HEAD `4832027a36`, against the current swept pattern slice in `products/pos/ui/` (crate `erpx-pos-product-ui`; pattern slice `514024edf6`, optional context stamp `47679ae4b9`, correctness sweep `b5fa709cc3`). This section is append-only and does not re-judge the entry criteria in §5 (the `P04-READY` gate recorded there unchanged). Submission for review is not certification and not release authorization (see §3 `-05`): anything marked unproven below must be treated as unproven by the reviewer.
+Refreshed for `P05-POS-05` ("Submit for release review") on branch `codex/erpx-dioxus-foundation` at checkout HEAD `6777bc0fd500ca4a67e1f903b378ca71992503be`. This rewrite replaces the earlier §7 pattern-slice submission (checkout `4832027a36`, 21 read-only tests), which no longer describes live code. **The POS expansion below is uncommitted working-tree state, not part of HEAD**: `products/pos/ui/src/{lib,port,screens}.rs`, `products/pos/ui/tests/screen_tests.rs`, `apps/launcher/src/pos.rs` and `platform/ui/src/foundation.rs` are modified against HEAD (+2917/-35 across those six paths at inspection). A reviewer checking out HEAD will not reproduce this section; the owning lane must commit the slice before any SHA can be reviewed. Queue read (read-only, this run): `P04-READY` is `review`, `P05-POS-01` is `done`, `P05-POS-02` through `P05-POS-05` are `review`. §5 still records the `P04-READY` gate as `planned`; that section is unchanged by this task, and on either reading the gate is not `done`. Submission for review is not certification and not release authorization (see §3 `-05`): anything marked unproven below must be treated as unproven by the reviewer.
 
-The pattern slice is read-only. `PosPort` (`products/pos/ui/src/port.rs`) exposes exactly four methods over two record kinds — `list_sales`, `get_sale` (direct `?sale={id}` detail read), `list_shifts`, `get_shift` (derived by selecting from the complete shifts list; there is no single-shift server read) — implemented by `HttpPosPort` over `GET` only against the single server route `GET /api/v1/holdings/{holding_slug}/pos/workspace` (`modules/pos/server/src/adapters/read_http.rs`, `read_workspace`). Screens (`products/pos/ui/src/screens.rs`) are `PosHome`, `SaleList`, `SaleRecord`, `ShiftList`, `ShiftRecord`. There is no write/command method, no form, and no other port kind. Recording-transport evidence is in `products/pos/ui/tests/screen_tests.rs` (`Rec` transport and a `Mock` port); screens themselves have no rendered-DOM tests, only pure-helper tests (`money`, `error_line`, `retryable`, `sale_rows`, `shift_rows`, `pick_sale`, `pick_shift`). Two previously landed items are part of this slice and are evidenced here rather than re-claimed as new: the optional context stamp (module/destination/proof headers emitted only when the `Context` carries them) and beta admission for the `pos` destination (see allowed/denied below).
+The crate (`products/pos/ui/`, `erpx-pos-product-ui`) is no longer read-only. `PosPort` (`products/pos/ui/src/port.rs`) declares 25 methods: four required reads (`list_sales`, `get_sale`, `list_shifts`, `get_shift`) plus 21 defaulted methods that fail closed with `Unavailable` on any port that does not override them. `HttpPosPort` overrides all 25 over three server surfaces: `GET /api/v1/holdings/{holding_slug}/pos/workspace` (sales history page/cursor/search, `?sale=` detail, shifts list and direct `?tab=shifts&shift=` detail), `GET /api/v1/holdings/{holding_slug}/pos/front-workspace` (kitchen queue, ticket refunds), and `POST /api/v1/holdings/{holding_slug}/pos/commands/{operation}` with an `idempotency-key` header (derived `command_key` namespaces for line/payment/kitchen/shift/cash/refund-review commands; caller nonce for `sale.create` and `refund.request`), plus `POST .../pos/cash/create` for cash movements. Record kinds now include `Ticket` (sale + lines + payments + shifts + refunds), `KitchenItem`, `Register`, `CashMovement` and `Refund`; `PosError` splits `Unauthorized` (401) from `Forbidden` (403). Screens (`products/pos/ui/src/screens.rs`, 8 exported components): `PosHome`, `CashTicket` (full selling ticket: add/set/remove line, hold/resume, cash payment, complete, return request, refund review), `SaleList` (list, lookup/search, create-sale form, inline ticket), `SaleRecord` (wrapper rendering `CashTicket`), `ShiftList` (open/close/review, cash movement create/approve, inline shift detail), `ShiftRecord`, `KitchenList` (transition/cancel), `HistoryList` (completed-only filter, lookup/search, inline ticket). Every command receipt is strictly checked (id, state and `version+1`, with completion also accepting same-version replay); malformed success bodies fail closed as `Unavailable`.
 
-Verbatim crate test result, run in the Foundation container (`erpx-foundation-erpx-3595247530-arm64-workspace-1`, bind-mounted checkout) with `cargo test --locked -p erpx-pos-product-ui`:
+Verbatim crate test result, run in the Foundation container (`colima-erpx-foundation`, key `checkout-arch-rust1.99.1`, container `erpx-foundation-checkout-arch-rust1991-workspace-1`) with ERPX_BUN_BIN=/usr/local/bin/bun and CARGO_BUILD_JOBS=1:
+
+```bash
+docker-compose -f .devcontainer/foundation/compose.yaml exec -T -e ERPX_BUN_BIN=/usr/local/bin/bun -e CARGO_BUILD_JOBS=1 workspace cargo test --locked -p erpx-pos-product-ui --test screen_tests
+```
 
 ```text
-    Finished `test` profile [unoptimized] target(s) in 0.17s
-     Running unittests src/lib.rs (target/debug/deps/erpx_pos_product_ui-6c9aff71cd77f029)
+Blocking waiting for file lock on build directory
+Finished `test` profile [unoptimized] target(s) in 10m 32s
+Running tests/screen_tests.rs (target/debug/deps/screen_tests-cf72e524eb2f66dd)
 
-running 0 tests
-
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-     Running tests/screen_tests.rs (target/debug/deps/screen_tests-049470e46c4a91f0)
-
-running 21 tests
-test empty_pages_have_no_rows ... ok
+running 74 tests
+test add_line_helpers_gate_and_land ... ok
+test create_helpers_match_server_bounds ... ok
+test css_keyboard_focus_and_reduced_motion_hold ... ok
+test css_uses_horizon_pulse_tokens ... ok
 test error_lines_and_retry_flags ... ok
-test http_get_sale_parse_workspace ... ok
+test history_helpers_filter_completed ... ok
+test empty_pages_have_no_rows ... ok
+test http_add_line_sends_idempotent_command ... ok
+test http_approve_refund_sends_idempotent_command ... ok
+test http_cancel_kitchen_validates_and_sends ... ok
+test http_add_line_validation_and_receipt_fail_closed ... ok
+test http_cash_movement_posts_to_cash_route ... ok
+test http_approve_cash_movement_posts_and_receipts ... ok
+test http_close_shift_posts_and_receipts ... ok
+test http_create_sale_validation_and_receipt_fail_closed ... FAILED
+test http_create_sale_sends_nonce_key_and_parses_receipt ... ok
+test http_get_shift_by_id_request_shape ... ok
 test http_get_sale_malformed_success_is_unavailable ... ok
-test http_get_shift_selects_from_list ... ok
-test http_list_shifts_parse_page ... ok
+test http_get_sale_parse_workspace ... ok
+test http_get_shift_list_response_is_not_a_detail ... ok
+test http_get_shift_malformed_success_is_unavailable ... ok
+test http_get_ticket_by_id_and_refunds ... ok
+test http_get_ticket_not_found_denied_transport_and_empty ... ok
+test http_get_ticket_parses_refunded_minor ... ok
+test http_get_ticket_refunds_failure_stays_unknown ... ok
+test http_list_kitchen_denied_and_down ... ok
+test http_list_kitchen_missing_or_malformed_fails_closed ... ok
 test http_list_sales_parse_page ... ok
+test http_list_kitchen_request_and_parse ... ok
 test http_list_sales_request_shape ... ok
+test http_list_shifts_malformed_register_and_missing_lists ... ok
+test http_list_shifts_parse_page ... ok
+test http_list_shifts_parses_registers_movements_permissions ... ok
 test http_lists_malformed_row_is_unavailable ... ok
 test http_lists_missing_rows_are_unavailable ... ok
 test http_not_found_detail_is_none ... ok
+test http_open_shift_posts_and_receipts ... ok
 test http_port_emits_stamp_when_context_carries_it ... ok
-test http_record_reads_propagate_transport_and_denied ... ok
-test http_unauthorized_maps_to_error ... ok
 test http_port_omits_stamp_when_context_has_none ... ok
-test http_unavailable_on_transport_and_server_errors ... ok
+test http_record_reads_propagate_transport_and_denied ... ok
+test http_refund_review_receipt_and_validation_fail_closed ... ok
+test http_reject_refund_sends_idempotent_command ... ok
+test http_review_shift_posts_and_receipts ... ok
+test http_search_sales_server_query_shape ... ok
+test http_set_line_qty_discount_bound_stays_local ... ok
+test http_transition_kitchen_receipt_and_validation_fail_closed ... ok
+test http_transition_kitchen_sends_idempotent_command ... ok
+test http_unauthorized_maps_to_error ... ok
 test http_validation_errors_stay_local ... ok
+test kitchen_helpers_match_legacy_flow ... ok
+test kitchen_landed_helpers ... ok
+test kitchen_permissions_gate_actions_and_cancel ... ok
+test kitchen_reason_station_and_filter_helpers ... ok
+test line_editable_matches_server_states ... ok
+test lookup_ready_bounds_match_port ... ok
+test lookup_sale_id_requires_exact_match ... ok
+test mock_default_create_and_add_fail_closed ... ok
+test mock_default_kitchen_port_fails_closed ... ok
+test mock_default_shift_port_fails_closed ... ok
+test mock_default_ticket_and_search_fail_closed ... ok
 test mock_failure_surfaces_error ... ok
+test mock_port_refund_review_defaults_unavailable ... ok
 test mock_sale_list_then_record_selection ... ok
-test money_formats_minor_units ... ok
+test http_unavailable_on_transport_and_server_errors ... ok
 test mock_shift_list_then_record_selection ... ok
+test option_summary_parses_snapshot ... ok
+test refund_review_landed_and_done_text ... ok
+test money_formats_minor_units ... ok
+test refund_reviewable_requires_approve_role_and_requested_state ... ok
+test refunded_payment_reduces_paid_and_due ... ok
+test return_reason_ok_bounds_match_port ... ok
+test shift_text_and_landed_helpers ... ok
+test shift_helpers_gate_actions_by_role_and_state ... ok
+test screens_source_has_no_mock_rows ... ok
 
-test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+failures:
 
-   Doc-tests erpx_pos_product_ui
+---- http_create_sale_validation_and_receipt_fail_closed stdout ----
 
-running 0 tests
+thread 'http_create_sale_validation_and_receipt_fail_closed' (287616) panicked at products/pos/ui/tests/screen_tests.rs:2437:9:
+assertion `left == right` failed
+ left: Unavailable("missing data envelope")
+right: Unavailable("sale creation receipt mismatch")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+failures:
+    http_create_sale_validation_and_receipt_fail_closed
+
+test result: FAILED. 73 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p erpx-pos-product-ui --test screen_tests`
 ```
 
-Unit tests in `src/lib.rs`: 0. Doc-tests: 0. All 21 tests use an in-memory recording transport or mock port; none touches PostgreSQL or a live gateway.
+Exact counts: 74 run, **73 passed, 1 failed**, 0 ignored. The 10m32s build time is dominated by the shared-target file-lock queue (`Blocking waiting for file lock on build directory`); test execution itself took 0.01s. Unit tests in crate `src/`: 0 (no `#[cfg(test)]` under `products/pos/ui/src/`). Doc-tests were not run by this invocation (`--test screen_tests` only). Host-side POS tests were inspected, not executed, in this lane (see wiring below). All 73 passing tests use in-memory fakes (`Rec` GET transport, `CmdRec` POST transport, routed transport, `Mock` port); none touches PostgreSQL, a live gateway, or a rendered DOM. The single failure is message-level, not behavioural: for body `{"context":{}}` (no `data` envelope) the test expects `Unavailable("sale creation receipt mismatch")` but `data_of` fails first with `Unavailable("missing data envelope")`. The create still fails closed; owning lane must align test expectation or port message. Because the panic aborts that test at line 2437, its later denied (403) and transport-down assertions never executed in this run.
 
 ### Journey-to-evidence table (§2 journeys 1–19)
 
-Verdicts: **Covered (slice)** means the port method and screen exist and the cited recording-transport/mock tests prove found, not-found, malformed, denied and transport behavior at the port/helper level (read-only; no write exists in this crate). **Partial** means a named sub-surface exists but the journey as inventoried is mostly absent. **Absent remainder** means no port kind, screen or write exists in this crate; where server workspace data already exists, the trait extension needed to reach it is named.
+Verdicts: **Covered (slice)** means the port method(s) and screen exist and the cited fake-transport/mock/helper tests prove found, not-found, malformed, denied, transport, validation and receipt behaviour at port/helper level, for reads and now writes. It does not mean live-proven. **Partial** means a named sub-surface exists but the journey as inventoried is mostly absent. **Absent remainder** means no port kind or screen exists in this crate.
 
 | Journey (§2) | Verdict | Port method / screen | Evidence (test names) or remainder |
 | --- | --- | --- | --- |
-| 1. Front sign-in and account recovery | Absent remainder | none; denial text only in `fail_block` | `http_unauthorized_maps_to_error`, `error_lines_and_retry_flags` prove 401/403 → sign-in-required error line; no form, recovery flow or session handling |
-| 2. Launch, work-role choice, company picker, account continue | Absent remainder | none | context sent as headers only (`http_list_sales_request_shape`); no launch/role-choice screen |
-| 3. POS front home | Partial | `PosHome` tiles from first pages of `list_sales` + `list_shifts` | first-page parse proven by `http_list_sales_parse_page`, `http_list_shifts_parse_page`; legacy destination-index links/work queues absent; tile rendering has no direct test |
-| 4. Selling at the counter | Partial (read-only) | `list_sales` (`?tab=history`), `get_sale` (direct `?sale=`); `SaleList`/`SaleRecord` | found `http_list_sales_parse_page`, `http_get_sale_parse_workspace`, `mock_sale_list_then_record_selection`; not-found `http_not_found_detail_is_none` (404 → `None`), `pick_sale` Missing in `mock_sale_list_then_record_selection`; malformed `http_get_sale_malformed_success_is_unavailable`, `http_lists_malformed_row_is_unavailable`; denied/transport `http_unauthorized_maps_to_error`, `http_unavailable_on_transport_and_server_errors`, `http_record_reads_propagate_transport_and_denied`. Entire write side absent: no `sale.create/add/update_line/complete/cancel` etc. port method or form |
-| 5. Cashier operations | Absent remainder | none | no cash-movement port kind/screen; trait extension needed (`list_cash_movements`). Server data exists: `?tab=shifts` workspace payload carries `cashMovements`/`cashSummary` (`PosWorkspaceTab::reads_cash` is shifts-only), but the port drops them |
-| 6. Kitchen queue | Absent remainder | none | no kitchen port kind/screen; trait extension needed (`list_kitchen` + lifecycle commands). Server accepts `?tab=kitchen` (`PosWorkspaceTab::Kitchen`) and the front workspace serves kitchen rows; unused by this crate |
-| 7. Shifts, shift receipt, approvals | Partial (shift reads) | `list_shifts` (`?tab=shifts`), `get_shift` (complete-list selection); `ShiftList`/`ShiftRecord` | found `http_list_shifts_parse_page`, `http_get_shift_selects_from_list`, `mock_shift_list_then_record_selection`; absent `http_get_shift_selects_from_list` (empty list → `None`); malformed `http_lists_missing_rows_are_unavailable`, `http_lists_malformed_row_is_unavailable`; denied/transport `http_record_reads_propagate_transport_and_denied`, `http_unavailable_on_transport_and_server_errors`. Shift receipt section, shift approvals and all `shift.open/close/review` writes absent |
-| 8. Sales history, receipts, reversals | Partial (history reads) | history list/record are Journey 4 reads above | same sale evidence as Journey 4 (`?tab=history` is the server history sales page; `sales_page_active` gate). Receipt/reversal surfaces absent: `get_sale` parses the sale only and drops server `lines`/`payments`; no receipt, refund or reversal port kind/screen |
-| 9. Hotel front lists (PMS boundary) | Absent remainder | none | no port kind/screen; §2 ownership-split gap (shared `pos`/`pms` front entry) unchanged and unproven here |
-| 10. Holding admin home, reports, approvals | Absent remainder | none (`PosHome` tiles are counts, not the holding destination index) | no reports/approvals port kind/screen; server `?tab=reports` and backoffice read exist but are unused; trait extension needed |
-| 11. POS settings | Absent remainder | none | no settings port kind/screen; server `?tab=settings`/`catalog` and workspace `settings` payload exist but are unused; trait extension needed |
-| 12. Startup prerequisites and accounting prep/approval | Absent remainder | none | no startup/accounting port kind/screen; server startup facts/read surfaces exist cross-owner (Finance/Commerce masters); unproven here |
-| 13. Initial physical stock settings and count | Absent remainder | none | no port kind/screen; writes are Inventory-owned per §2/§5 census blocker; unproven here |
-| 14. Day close and day report | Absent remainder | none | no day-close/day-report port kind/screen; trait extension needed. Server data exists: `day_close` in the workspace payload, dedicated `pos/day-report` read route, and day prepare/confirm commands; all unused by this crate |
-| 15. Stripe provider payments | Absent remainder | none | no provider port kind/screen; §5 composition blockers (Stripe TH realm/OAuth, webhook holding resolution) unchanged |
-| 16. Room charges and reversals | Absent remainder | none | no room-charge port kind/screen; trait extension needed. Server gate exists (`roomChargeEnabled` entitlement; POS records, PMS decides); §2 journey-16 census-vs-domain conflict not resolved by this submission |
-| 17. Catalogue images | Absent remainder | none | no image port kind/screen; Files-owner blocker (§2/§5) unchanged |
-| 18. Record drawer and requested-section views | Partial (2 kinds) | inline `SaleRecord`/`ShiftRecord` + `not_found` blocks | sale/shift record evidence as Journeys 4/7; no drawer/parallel-route (`@record`) resolution and no `recordSection` handling; all other record kinds absent |
-| 19. Scoped branding and install assets | Absent remainder | none | no manifest/icon/logo port kind/screen |
+| 1. Front sign-in and account recovery | Absent remainder | none in crate; denial blocks only | `http_unauthorized_maps_to_error`, `error_lines_and_retry_flags` prove 401→sign-in text; no form, recovery or session handling in crate. Host sign-in is outside this crate |
+| 2. Launch, work-role choice, company picker, account continue | Partial (host) | no crate screen; slug/context consumed by port | Hosts own selection (launcher `select::Product::Pos`, Shell sections/tiles; see wiring). Crate sends company/assignment/revision/version/branch headers (`http_list_sales_request_shape`); no launch/role-choice flow in crate |
+| 3. POS front home | Partial | `PosHome` tiles from `list_sales` + `list_shifts` | Parse proven by `http_list_sales_parse_page`, `http_list_shifts_parse_page`, `http_list_shifts_parses_registers_movements_permissions`; legacy destination-index links/work queues absent; tile rendering untested |
+| 4. Selling at the counter | Covered (slice) | `create_sale` (SaleList form → inline `CashTicket`); `get_ticket`, `add_line`, `set_line_qty`, `remove_line`, `hold_sale`, `resume_sale`, `record_cash_payment`, `complete_sale` in `CashTicket`; `SaleRecord` wraps `CashTicket` | Found/parse `http_create_sale_sends_nonce_key_and_parses_receipt`, `http_add_line_sends_idempotent_command`, `http_get_ticket_by_id_and_refunds`, `http_get_ticket_parses_refunded_minor`; gating `line_editable_matches_server_states`, `add_line_helpers_gate_and_land`, `create_helpers_match_server_bounds`, `refunded_payment_reduces_paid_and_due`; validation/receipt fail-closed `http_add_line_validation_and_receipt_fail_closed`, `http_set_line_qty_discount_bound_stays_local`. One failure: `http_create_sale_validation_and_receipt_fail_closed` (receipt-message mismatch above). No live sale round trip |
+| 5. Cashier operations | Covered (slice) | `list_shifts` (registers/movements/permissions), `create_cash_movement`, `approve_cash_movement` in `ShiftList` | `http_list_shifts_parses_registers_movements_permissions`, `http_cash_movement_posts_to_cash_route`, `http_approve_cash_movement_posts_and_receipts`, `shift_helpers_gate_actions_by_role_and_state`; malformed registers/missing lists fail closed (`http_list_shifts_malformed_register_and_missing_lists`) |
+| 6. Kitchen queue | Covered (slice) | `list_kitchen`, `transition_kitchen`, `cancel_kitchen` in `KitchenList` via front-workspace | `http_list_kitchen_request_and_parse`, `http_list_kitchen_missing_or_malformed_fails_closed`, `http_list_kitchen_denied_and_down`, `http_transition_kitchen_sends_idempotent_command`, `http_transition_kitchen_receipt_and_validation_fail_closed`, `http_cancel_kitchen_validates_and_sends`, `kitchen_helpers_match_legacy_flow`, `kitchen_permissions_gate_actions_and_cancel`, `kitchen_landed_helpers` |
+| 7. Shifts, shift receipt, approvals | Partial | `open_shift`, `close_shift`, `review_shift`, `get_shift` (direct `?tab=shifts&shift=`); `ShiftList` inline detail, `ShiftRecord` | Writes/reads proven at slice level (`http_open_shift_posts_and_receipts`, `http_close_shift_posts_and_receipts`, `http_review_shift_posts_and_receipts`, `http_get_shift_by_id_request_shape`, `http_get_shift_malformed_success_is_unavailable`, `http_get_shift_list_response_is_not_a_detail`). Dedicated holding approvals surface and shift-receipt section beyond `shift_detail` fields absent |
+| 8. Sales history, receipts, reversals | Partial | `HistoryList` (completed filter, lookup via `get_sale`/`search_sales`, inline `CashTicket`); refund request/review in `CashTicket` (`request_return`, `approve_refund`, `reject_refund`); `timeline` detail | `history_helpers_filter_completed`, `http_search_sales_server_query_shape`, `http_approve_refund_sends_idempotent_command`, `http_reject_refund_sends_idempotent_command`, `http_refund_review_receipt_and_validation_fail_closed`, `refund_reviewable_requires_approve_role_and_requested_state`, `http_get_ticket_refunds_failure_stays_unknown`. Print/receipt-section surfaces absent; rendering unproven |
+| 9. Hotel front lists (PMS boundary) | Absent remainder | none | No port kind/screen; §2 ownership-split gap (shared `pos`/`pms` front entry) unchanged |
+| 10. Holding admin home, reports, approvals | Absent remainder | none (`PosHome` tiles are counts, not the holding destination index) | No reports/approvals holding port kind/screen; server surfaces unused by this crate |
+| 11. POS settings | Absent remainder | none | No settings/catalogue/register port kind/screen in crate |
+| 12. Startup prerequisites and accounting prep/approval | Absent remainder | none | No startup/accounting port kind/screen; cross-owner Finance/Commerce masters unproven here |
+| 13. Initial physical stock settings and count | Absent remainder | none | No port kind/screen; writes Inventory-owned per §2/§5 census blocker |
+| 14. Day close and day report | Absent remainder | none | No day-close/day-report port kind/screen; server `day_close`/`day-report` surfaces unused by this crate |
+| 15. Stripe provider payments | Absent remainder | none (cash only: `record_cash_payment` hardcodes `method: cash`) | No provider port kind/screen; §5 composition blockers (Stripe TH realm/OAuth, webhook holding resolution) unchanged |
+| 16. Room charges and reversals | Absent remainder | none | No room-charge port kind/screen; §2 journey-16 census-vs-domain conflict not resolved by this submission |
+| 17. Catalogue images | Absent remainder | none | No image port kind/screen; Files-owner blocker (§2/§5) unchanged |
+| 18. Record drawer and requested-section views | Partial | `SaleRecord` (ticket wrapper), `ShiftRecord`, inline picks in lists | Sale/shift record evidence as Journeys 4/7/8; no `@record` drawer/parallel-route resolution and no `recordSection` handling in crate |
+| 19. Scoped branding and install assets | Absent remainder | none | No manifest/icon/logo port kind/screen in crate |
+
+### Standalone and Shell wiring (inspected live, not executed in this lane)
+
+Standalone (`apps/launcher`): `main.rs` routes `select::Product::Pos` to `pos::PosStandalone` (`apps/launcher/src/pos.rs`). Six signal-switched tabs — Home, Sales, Ticket, Kitchen, History, Shifts — rendering `PosHome`, `SaleList`, `SaleRecord` (hence `CashTicket`), `KitchenList`, `HistoryList`, `ShiftList` from one `HttpPosPort` built from `select::stand("POS")` + `erpx_ui::live_transport()`, with context stamped `module=pos`/`destination=pos` and proof from `ERPX_INBOX_COOKIE` when present. Ticket entry is a lookup box gated by `lookup_ready`. There is no `ShiftRecord`-by-id tab (shift detail is inline in `ShiftList`) and no router/deep-link state. Its two unit tests (`standalone_context_carries_pos_stamp`, `every_screen_has_unique_key_and_label`) were read, not run, in this lane.
+
+Shell (`platform/ui`): `PosPanel` (`platform/ui/src/foundation.rs`) mounts only when `pos_active` holds — selected area `pos` plus a `pos` server section or POS tile — and offers eight tiles: Home, Sales, Ticket (`CashTicket` directly), Shifts, Sale record, Shift record, Kitchen, History. Sale/shift records open from id boxes gated by `pos_id`. The port comes from `live_pos_port()` (`live_config`/`live_context`, `blocked_transport` fallback on config error) stamped `module=pos`/`destination=pos` with the same cookie proof. Shell is therefore a superset of standalone (explicit record-by-id tabs); both consume the identical crate screens with no POS-specific routing, window-context isolation, or deep-link handling in either host. Shell POS tests (`pos_active_*` ×2, `live_pos_context_carries_pos_stamp`, `pos_id_trims_and_rejects_empty`) were read, not run, in this lane. Neither host has rendered-DOM tests for POS.
 
 ### Allowed and denied roles
 
-Server side (code-read, not exercised live in this run): the single route the port uses is authorized in composition by `PosBackend::workspace()` (`platform/composition/src/pos.rs`), which builds the work-authorization request itself — permission `pos.read`, `module: pos`, `destination: pos`, `api: true` (`read_access()`) — and executes it through `HoldingWorkAuthorizer` from the product cookie proof plus the DB session, additionally checking that the session holding/company match the composed backend. The server therefore derives module and destination from the route-built request, never from client-supplied headers. The client stamp is emitted by `HttpPosPort::send_headers` (`x-erpx-context-module`, `x-erpx-context-destination`, `x-erpx-context-proof`) only when the `Context` carries those values, replacing any stale caller-supplied context headers; `http_port_emits_stamp_when_context_carries_it` and `http_port_omits_stamp_when_context_has_none` prove emit/omit behaviour, and `http_list_sales_request_shape` proves company/assignment/revision/version/branch headers (department omitted when absent). Beta admission for this destination already landed: `"pos"` is in the `api=true` prefix list of `beta_destination_allowed` (`modules/identity-access/server/src/domain/work_admission.rs`), mirroring sibling single-segment roots such as `billing`.
+Server side (code-read, not exercised live): composition `workspace_access` (`platform/composition/src/pos.rs`) builds the work-authorization request itself — standard mode requires exactly `pos.read`, `module: pos`, `destination: pos`, `api: true` — and derives module/destination from the route-built request, never from client headers. The client stamp (`x-erpx-context-module/destination/proof`, emitted only when `Context` carries them, replacing stale caller headers) is proven by `http_port_emits_stamp_when_context_carries_it` and `http_port_omits_stamp_when_context_has_none`. Beta admission for API reads already landed and still stands: `"pos"` is in the `api=true` list of `beta_destination_allowed` (`modules/identity-access/server/src/domain/work_admission.rs`). Server operations the port posts all exist in `modules/pos/server/src/domain/commands.rs` (code-read: `sale.*`, `payment.create`, `refund.*`, `kitchen.*`, `shift.*`, `cash.approve`), and the server parses direct `?shift=` reads (`modules/pos/server/src/adapters/read_http.rs`).
 
-Client side: HTTP 401 and 403 both map to `PosError::Unauthorized`; screens render the sign-in-required block (`SIGN_IN_TEXT`, retryable) and no record data. Proven at port/helper level by `http_unauthorized_maps_to_error` (401 on sale list, 403 on sale detail), `http_record_reads_propagate_transport_and_denied` (403 on shift list and shift detail), `error_lines_and_retry_flags` and `mock_failure_surfaces_error`. A 404 on the direct sale detail maps to `Ok(None)` (not-found card, `http_not_found_detail_is_none`), while a 404 on the shifts list propagates as a `NotFound` error — see code issues below.
+Client side: 401 maps to `PosError::Unauthorized` (sign-in-required text) and 403 to `PosError::Forbidden` (distinct permission text) — the earlier §7 conflation defect is fixed, with distinct `error_line`/`retryable` behaviour proven by `error_lines_and_retry_flags` and `http_unauthorized_maps_to_error`. Screens additionally gate actions on the server permissions payload (`pos.sell`, `pos.approve`, `pos.kitchen`): `line_editable`, `holdable`/`resumable`, `refund_reviewable`, `kitchen_can_act`/`kitchen_can_cancel`, `shift_can_*`, `blockers`. Gating logic is proven against fabricated payloads, including the fail-closed defaults (`mock_default_*_fail_closed` ×5). Detail-read 404s map to `Ok(None)` (not-found card) for sale, ticket and now shift (`http_not_found_detail_is_none`, `http_get_ticket_not_found_denied_transport_and_empty`); a list-read 404 still surfaces as a `NotFound` error block.
 
-Unproven: no test exercises a live signed-in, signed-out, wrong-holding/company/branch/department, or under-privileged role against the real gateway, so holding isolation, `pos.read` vs finer permissions (`pos.sell`, `pos.kitchen`, `pos.approve`, `pos.configure`, `pos.reports`), the package-capability gate (`sales_history`/`shifts_history`/`kitchen_history`), expiry/revocation and Shell-cache denial are all unproven for this slice. Those finer permissions belong to write/report surfaces that do not exist in this crate. Note also that 401 (unauthenticated) and 403 (authenticated but forbidden) are conflated into the same "session has expired, sign in again" screen text; recorded as a code issue below, not fixed here.
+Unproven: no test exercises a live signed-in, signed-out, wrong-holding/company/branch/department, under-privileged, expired or revoked actor against the real gateway. Holding isolation, per-permission server enforcement (`pos.sell`/`pos.kitchen`/`pos.approve`/`pos.configure`/`pos.reports` beyond `pos.read`), package-capability gates, expiry/revocation and Shell-cache denial are all unproven for this slice. The denied/transport assertions inside the one failing test did not execute (see above); equivalent denied coverage exists in sibling tests (`http_list_kitchen_denied_and_down`, `http_record_reads_propagate_transport_and_denied`).
 
 ### Data round-trip statement
 
-Proven by the recording-transport and mock tests: request shape (holding-scoped URL `/api/v1/holdings/{slug}/pos/workspace` with `?tab=history[&cursor=]` cursor escaping, `?tab=shifts`, `?sale={id}`; `host`/`accept` headers; verified-context headers replacing stale caller values); response parsing with strict malformed-body rejection to `Unavailable` (missing `data` envelope, missing `sales`/`salesPage.items`/`shifts` lists, id-less rows, null/missing/mismatched sale detail `http_get_sale_malformed_success_is_unavailable`); minor-unit values preserved as `i64` through parsing (`total_minor` 12345, `opening_minor` 10000) and display formatting (`money_formats_minor_units`); sales pagination cursor surfaced from `salesPage.nextCursor`; local validation (empty slug/id) failing before any transport call (`http_validation_errors_stay_local`, zero recorded calls).
+Proven by fakes only: request shapes (holding-scoped workspace/front-workspace URLs, `?tab=history` cursor/`q` escaping, `?sale=`, `?tab=shifts&shift=`, `?tab=kitchen`; verified-context headers replacing stale values); command bodies with `expectedVersion`, deterministic idempotency keys and caller nonces; strict receipt checks (id/state/version) and strict malformed-body rejection to `Unavailable` (missing envelope/lists, id-less or mismatched rows, malformed lines/payments/registers/movements/refunds/kitchen rows); local validation failing before any transport call (zero recorded calls); minor-unit `i64` preservation and display (`money_formats_minor_units`), ticket `due_minor` net of succeeded/refunded payments; ticket refunds degrading to `refunds_known=false` with a timeline warning when the second front-workspace read fails. `screens_source_has_no_mock_rows` proves no fixture rows leaked into shipped screens/port.
 
-Not proven and requiring live proof: every read against the real gateway and PostgreSQL (no live server is exercised by this crate's tests; `Rec`/`Mock` are in-process fakes whose fixtures were authored to the port's expected field names — `sales`/`salesPage.items`/`nextCursor`, `sale`, `shifts`, `total_minor`/`business_date`, `register_name`/`opening_minor` — cross-checked against server code by reading, not by a live call); server-side holding/company/branch scoping of returned rows; history pagination beyond page one against real cursor data; money equality end-to-end in minor units against real rows. There are no writes in the slice, so no create/update/complete round trip, no idempotency/replay safety, no denial-leaves-no-partial-write, and no re-read-after-write behaviour is proven — the fake transport explicitly fails `POST` with "post is not used by reads". Any `-04` round-trip claim for mutations remains entirely open.
+Not proven and requiring live proof: every read and write against the real gateway and PostgreSQL. No live server is exercised; `Rec` fails POSTs ("post is not used by reads"), `CmdRec` fails GETs, and routed fixtures were authored to the port's expected field names. The parser accepts both snake_case and camelCase keys (`text_of`/`minor_of` dual lookup), which tolerates drift but also masks it — fixture-to-server alignment is code-read only, never call-proven. Server-side scoping of returned rows, history pagination beyond page one against real cursors (shifts carry no cursor at all: `next_cursor` always `None`), money equality end-to-end, write-then-readback by the same IDs, replay/idempotency safety against the real command handlers, and denial-leaves-no-partial-write are all open. There are **no rendered-DOM tests** for any POS screen in the crate or either host: evidence is pure helpers, fake-transport port calls and CSS source assertions (`css_uses_horizon_pulse_tokens`, `css_keyboard_focus_and_reduced_motion_hold`) only, so layout, focus, reduced-motion behaviour and `use_resource` wiring in a real renderer remain entirely unproven.
 
 ### Known server gaps affecting journeys
 
-- **Page (non-API) destination still beta-denied.** `beta_destination_allowed` admits `"pos"` only on the `api=true` branch; the `api=false` branch admits only the shell roots (`home`, `feed`, `work`, `people`, `settings`, `inbox`, one-id roots), so a page destination `pos` stays denied exactly like `billing`. Composition always builds `api: true` for the POS workspace/command reads, so the covered reads are unaffected; only a future non-API page-entry path through the same destination would hit the denial. Recorded as a gap, not a defect of the covered slice.
-- **No single-shift read.** There is no `?shift=` detail parameter; `get_shift` derives the record by fetching the complete shifts list and selecting by id. Absence is therefore concluded from list membership, and a list-level 404 surfaces as a `NotFound` error instead of `Ok(None)` (unlike `get_sale`). The shifts list also carries no cursor in this port (`next_cursor` always `None`), so the derivation assumes the server list is complete within its bounded read.
-- **Sale detail drops lines/payments.** The `?sale=` workspace detail returns `lines` and `payments` alongside `sale`; the port parses `sale` only. Receipt/payment/reversal detail (Journey 8) cannot be built on the current trait without extension.
-- **Sale number fallback (benign).** `sale_of` falls back to the sale id when `number` is empty or missing. Display-only, consistent between list and detail, and covered implicitly by the parse tests; a sale whose server row genuinely lacks a number renders its id as the title. No action required.
+- **Suite red (1/74) + uncommitted tree.** `http_create_sale_validation_and_receipt_fail_closed` fails on receipt-message expectation (above), and the whole slice is uncommitted. There is currently no green, reviewable SHA for this crate. Fail-closed behaviour itself held in every failing-path assertion that executed.
+- **Page (non-API) destination still beta-denied.** `beta_destination_allowed` admits `"pos"` only on the `api=true` branch; the `api=false` branch admits only shell roots, so a future non-API page-entry path through destination `pos` would be denied. Covered API reads are unaffected. Recorded as a gap, not a defect of the covered slice.
+- **Shifts list carries no cursor.** `list_shifts` always returns `next_cursor: None`; `get_shift` no longer needs the complete list (direct `?shift=` is server-supported and client-tested), but list completeness still rests on the server's bounded shifts read.
+- **Ticket refunds are best-effort.** If the refunds read fails, the ticket still renders with `refunds_known=false`; refund review then stays gated off, but return actions must be re-checked against that flag in the UI. No other detail read tolerates partial failure this way.
+- **Sale number fallback (benign).** `sale_of` falls back to the sale id when `number` is empty/missing. Display-only and consistent between list and detail. No action required.
 
-Code issues found during this review and deliberately not fixed (docs-only task):
-
-1. **401/403 conflation (client-visible).** Permission denials (403) render the same sign-in-expired text as unauthenticated (401).
-2. **404 asymmetry.** `get_sale` maps 404 to `Ok(None)` (not-found card) while `list_shifts`/`get_shift` map 404 to a `NotFound` error block, because shift detail rides on the list read (`http_not_found_detail_is_none` proves both).
-3. **Empty-id inconsistency (minor, client).** `SaleRecord`/`ShiftRecord` screens short-circuit an empty id to `Ok(None)` (not-found block), while the port's `get_sale("")`/`get_shift("")` return `Invalid` without a transport call. Both are safe (no write, no data), but the same input yields different states depending on entry point.
-
-No other defects were observed in the slice; strict parsing, transport/denied propagation on record reads, and stamp emit/omit behaved as tested.
+Code issues from the earlier §7, re-checked against live code: (1) 401/403 conflation — **fixed** (distinct variants and texts). (2) 404 asymmetry — **fixed for detail reads** (sale/ticket/shift all `Ok(None)`); list-read 404 remains an error block by design. (3) Empty-id inconsistency — **contained**: hosts reject empty ids before opening records (`pos_id`, `lookup_ready`), and the port consistently returns `Invalid` without a transport call. No new defects were observed beyond the red assertion above; strict parsing, receipt checks and stamp emit/omit behaved as tested.
 
 ### Recommendation: go / no-go for release review
 
-**GO for release review of the pattern slice as a pattern; NO-GO for release of the POS product, for route retirement, or for any certification claim.**
+**NO-GO for release-review approval in the current state — and NO-GO for release of the POS product, for route retirement, or for any certification claim.**
 
-The slice proves one repeatable read pattern — holding-scoped list + record open for sales (history sales page plus direct `?sale=` detail) and shifts (complete-list selection), with found/not-found/malformed/denied/transport states, strict parsing, and the optional context stamp plus beta admission already landed — well enough to review as the pattern for the remaining families. That is the whole of the GO.
+The slice is materially stronger than the earlier pattern submission: selling, cashier, kitchen, shift and refund writes now exist behind strict receipts, role gating and fail-closed defaults, in both hosts. That progress does not clear review while the crate suite is red and uncommitted, and no live evidence exists. Blockers:
 
-Blockers that keep POS itself out of release and keep every legacy POS route retained:
+1. **No reviewable green SHA:** 73/74 tests pass (1 receipt-message failure, owning lane to fix) and the expansion is uncommitted working-tree state. Commit the slice, fix the assertion, rerun to green before review.
+2. **No live data round trip:** zero tests against the real gateway/PostgreSQL for reads or writes; fixture field alignment (dual snake/camel parsing) is code-read only; idempotency/replay against real handlers unproven.
+3. **No rendered-DOM evidence:** zero component/render tests for any screen in crate or hosts; shown behaviour rests on helpers, fakes and CSS source checks.
+4. **Coverage gaps:** Journeys 1, 9–17 and 19 absent in crate; 2, 3, 7, 8 and 18 only partial (host entry, home tiles, holding approvals/receipt surfaces, record-drawer routing). Server data already exists for several of these (day close, settings/reports) but needs trait/screen work before review.
+5. **Denied-role evidence is simulated:** fabricated 401/403/404 and permission payloads only; no live signed-out, wrong-scope, under-privileged, expired or revoked case has been run for this slice.
+6. **Entry/external gates stand:** `P04-READY` is `review`, not `done` (§5 gate uncertified on either reading), and §5 external blockers are unchanged — Stripe TH realm/OAuth composition, Files-owned images, Inventory-owned initial-stock writes, PMS room-charge decision path.
 
-1. No live data round trip: zero tests against the real gateway/PostgreSQL; fixture field names unproven live; no write path exists to round-trip.
-2. Coverage is 2 record kinds (Sale, Shift) out of 19 journeys; Journeys 5 (cashier), 6 (kitchen), 10–17 and 19 are absent remainders even though server workspace data already exists for kitchen, cash movements, settings/reports, day close and room charges — each needs a trait extension plus screens before it can be reviewed. Journey 4's write side (selling) is likewise entirely absent.
-3. Server gaps above: complete-list shift derivation with its 404 asymmetry, and sale detail dropping lines/payments.
-4. Denied-role evidence is simulated (recorded 401/403/404), not live: no signed-out, wrong-scope or under-privileged live case has been run for this slice, and 403 renders misleading sign-in text.
-5. No Shell-integration, window-context, desktop/mobile or accessibility evidence exists in this crate; the §5 `P04-READY` entry gate was not re-evaluated by this submission.
-6. §5 external blockers stand unchanged: Stripe TH realm/OAuth composition, Files-owned images, Inventory-owned initial-stock writes, and the PMS room-charge decision path.
-
-Reviewer next action: rerun the crate suite command above, then pick one allowed and one denied live case per the `-05` rule in §3 against a restored candidate holding before any readiness status changes. Until blockers 1–4 close, no POS journey may be retired per §4.
+Reviewer next action: owning lane fixes the one failing expectation and commits; rerun `cargo test --locked -p erpx-pos-product-ui --test screen_tests` in the Foundation container to green, then run one allowed and one denied live case per the `-05` rule in §3 against a restored candidate holding before any readiness status changes. Until blockers 1–3 close, no POS journey may be retired per §4.
 

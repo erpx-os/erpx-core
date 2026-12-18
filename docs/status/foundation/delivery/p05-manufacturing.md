@@ -187,114 +187,158 @@ Expected results at discovery HEAD `032d25f17f`: queue lines show `P04-READY` an
 
 ## 7. Release review submission (P05-MANUFACTURING-05)
 
-Appended for `P05-MANUFACTURING-05` ("Submit for release review") on branch `codex/erpx-dioxus-foundation`, checkout HEAD `4832027a36` at submission, against the current swept pattern slice in `products/manufacturing/ui/` (crate `erpx-manufacturing-product-ui`; pattern slice `8c36343699`, list-derivation fix `bbefa5ab16`, correctness sweep `be095d5f3a`). This section is append-only; the earlier `## 5` entry-criteria section above is retained unchanged and its checkboxes are not re-judged here. Submission for review is not certification and not release authorization (see §3 `-05`): anything marked unproven below must be treated as unproven by the reviewer.
+Refreshed for `P05-MANUFACTURING-05` ("Submit for release review") on branch `codex/erpx-dioxus-foundation`, checkout HEAD `6777bc0fd5` at refresh. This section replaces the earlier submission in full; the earlier `## 5` entry-criteria section above and the `## 2026-12-17 lead acceptance update` below are unchanged. Queue at refresh: `P05-MANUFACTURING-01` done, `-02` review, `-03` review, `-04` done, `-05` review. Submission for review is not certification and not release authorization (see §3 `-05`): anything marked unproven below must be treated as unproven by the reviewer.
 
-The pattern slice is read-only. `ManufacturingPort` (`products/manufacturing/ui/src/port.rs`) exposes exactly four methods — `list_specs`, `get_spec`, `list_scenarios`, `get_scenario` — implemented by `HttpManufacturingPort` over `GET` only. Both record reads are list derivations: `get_spec` lists specifications and finds the id, `get_scenario` lists the planning workspace and finds the id (one list request per record open, proven by `calls.len() == 1` in the derivation tests). Screens (`products/manufacturing/ui/src/screens.rs`) are `ManufacturingHome`, `SpecList`, `SpecRecord`, `ScenarioList`, `ScenarioRecord`. There is no write/command method, no form, no manufacturing-order port kind, and no settings port kind. Recording-transport evidence is in `products/manufacturing/ui/tests/screen_tests.rs` (`Rec` transport and a `Mock` port); screens themselves have no rendered-DOM tests, only pure-helper tests (`qty`, `error_line`, `retryable`, `spec_rows`, `scenario_rows`, `pick_spec`, `pick_scenario`, `find_spec`, `find_scenario`).
+Live-evidence caveat: the port/screen expansion in `products/manufacturing/ui/src/port.rs` (1826 lines) and `screens.rs` (4389 lines) is committed, but three wiring/test files are uncommitted working-tree changes at refresh (`apps/launcher/src/manufacturing.rs` +236, `platform/ui/src/foundation.rs` +569, `products/manufacturing/ui/tests/screen_tests.rs` +1015; 1808 insertions, 12 deletions across the three). The test run and wiring inspection below therefore describe the live checkout, not HEAD alone. The lead must integrate those three files before any count here can be cited as committed evidence.
 
-Verbatim crate test result, run in the Foundation container (`erpx-foundation-erpx-3595247530-arm64-workspace-1`, bind-mounted checkout) with `cargo test --locked -p erpx-manufacturing-product-ui`:
+The crate is no longer the read-only four-method slice described in the superseded text. `ManufacturingPort` (`products/manufacturing/ui/src/port.rs`) now declares `access`, the four reads `list_specs`/`get_spec`/`list_scenarios`/`get_scenario`, spec create/review, scenario calculate/cancel, recommendation list/list-by-scenario/get/review, order-events list, and nine order writes (`reserve_order`, `issue_order`, `report_order`, `pass_qc_order`, `fail_qc_order`, `rework_order`, `complete_order_operation`, `cancel_order`, `scrap_order`), each command carrying an expected version and an idempotency key. Trait defaults return `ManufacturingError::Invalid` ("unavailable here"); `HttpManufacturingPort` implements the real `GET`/`POST` paths. Record reads are selector reads, not list derivations: `get_spec` uses `/manufacturing/specifications?specification={id}`, `get_scenario` uses `/planning/workspace?scenario={id}`, and `get_recommendation` uses `/planning/workspace?recommendation={id}`, with mismatched or wrong-count replies rejected. Screens (`products/manufacturing/ui/src/screens.rs`, exported from `lib.rs`) are `ManufacturingHome`, `SpecList`, `SpecRecord`, `ScenarioList`, `ScenarioRecord`, and `OrderRecord` (built on the internal `OrderPanel`), with right-drawer forms for new specification and new planning scenario and status/access-gated action panels. There is still no sign-in form, entry/launch handler, orders list, or settings (configuration/posting/initial-stock) port kind or screen in this crate. Errors are now distinct variants — `Unauthorized`, `Forbidden`, `NotFound`, `Unavailable`, `Invalid`, `Conflict` — mapped by `map_status` from 401/403/404/409/400|422.
+
+Standalone wiring as it exists now: `apps/launcher/src/main.rs` dispatches `Product::Manufacturing` to `manufacturing::ManufacturingStandalone`, and `apps/launcher/src/select.rs` maps the `manufacturing` slug both ways. `ManufacturingStandalone` builds one `HttpManufacturingPort` over `erpx_ui::live_transport()` (with `select::stand`/`select::context` for base, slug, headers and window context) behind six tabs — Home, Specifications, Specification, Scenarios, Scenario, Work order — where record tabs take a typed ID through the `lookup` helper (Enter or Open, `ready()` = trimmed, non-blank, ≤180 chars, no whitespace/control) and mount `SpecRecord`/`ScenarioRecord`/`OrderRecord`. The launcher file carries 2 unit tests (`every_screen_has_unique_key_and_label`, `lookup_ready_needs_short_nonblank_text`); those were inspected here, not run in this lane.
+
+Shell wiring as it exists now: `platform/ui/src/foundation.rs` builds `live_manufacturing_port()` the same HTTP way (cookie/`ERPX_INBOX_COOKIE` header, live config base/slug, non-wasm `host` header, `live_context()`), rebuilds it on confirmed-company change, and mounts `ManufacturingPanel` only when `manufacturing_active(area, sections, tiles)` holds (area `manufacturing` plus a manufacturing section or tile). The panel embeds exactly three screens — `ManufacturingHome`, `SpecList`, `ScenarioList`. `SpecRecord`, `ScenarioRecord`, and `OrderRecord` are not mounted in Shell, and no settings surface is mounted anywhere. Source tests for `manufacturing_active` and port rebuild exist in that file; they were inspected here, not run in this lane.
+
+Verbatim `screen_tests` result, run in the Foundation container (`colima-erpx-foundation`, key `checkout-arch-rust1.99.1`, service `workspace`, container `erpx-foundation-checkout-arch-rust1991-workspace-1`) with `ERPX_BUN_BIN=/usr/local/bin/bun CARGO_BUILD_JOBS=1 cargo test --locked -p erpx-manufacturing-product-ui --test screen_tests` from `/workspace/erpx`. The run waited on the shared build-directory lock behind other lanes (`Finished` line reports 11m 13s); test execution itself reports 0.01s:
 
 ```text
-running 0 tests
-
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-
-running 20 tests
-test error_lines_and_retry_flags ... ok
+running 69 tests
+test css_uses_horizon_pulse_tokens_and_reduced_motion ... ok
+test access_gating_helpers_follow_server_permissions ... ok
+test draft_calculate_validates_dates_quantities_and_capacity ... ok
+test draft_report_complete_and_allocations_validate ... ok
+test draft_spec_validates_and_builds_command ... ok
 test empty_pages_have_no_rows ... ok
-test http_get_records_transport_failure_is_error ... ok
-test http_get_scenario_derives_record_from_workspace ... ok
+test error_lines_and_retry_flags ... ok
+test http_access_defaults_to_none_without_permissions ... ok
+test http_access_does_not_leak_between_ports ... ok
+test http_cancel_order_write_paths ... ok
+test http_cancel_scenario_write_paths ... ok
+test http_command_validation_stays_local ... ok
+test http_complete_order_operation_write_paths ... ok
+test http_context_sends_branch_and_department ... ok
+test http_calculate_scenario_write_paths ... ok
+test http_contexts_do_not_leak_between_ports ... ok
+test http_create_and_calculate_post_real_commands ... ok
+test http_create_spec_write_paths ... ok
+test http_fail_qc_order_write_paths ... ok
+test http_get_recommendation_reads_record_by_id ... ok
+test http_get_records_denied_is_error_not_none ... ok
 test http_get_records_missing_id_is_none ... ok
-test http_get_spec_derives_record_from_list ... ok
+test http_get_records_transport_failure_is_error ... ok
+test http_get_scenario_reads_record_by_id ... ok
+test http_get_spec_reads_record_by_id ... ok
+test http_issue_order_write_paths ... ok
+test http_list_order_events_rejects_foreign_order_rows ... ok
+test http_list_scenario_recommendations_reads_by_scenario ... ok
 test http_list_scenarios_parse_page ... ok
 test http_list_specs_parse_page ... ok
 test http_list_specs_request_shape ... ok
 test http_malformed_rows_are_unavailable ... ok
 test http_missing_collection_is_unavailable ... ok
 test http_not_found_list_maps_to_error ... ok
-test http_unauthorized_maps_to_error ... ok
+test http_order_events_carry_review_only_access_gate ... ok
+test http_order_execution_validation_stays_local ... ok
+test http_pages_carry_context_permissions_and_role ... ok
+test http_pass_qc_order_write_paths ... ok
+test http_record_reads_escape_selector_ids ... ok
+test http_record_reads_reject_mismatched_or_wrong_count_records ... ok
+test http_report_order_write_paths ... ok
+test http_report_qc_rework_complete_post_real_commands ... ok
+test http_reserve_and_issue_post_real_commands ... ok
+test http_order_execution_receipts_bind_status_version_and_id ... ok
+test http_reserve_order_write_paths ... ok
+test http_review_recommendation_write_paths ... ok
+test http_review_spec_write_paths ... ok
+test http_rework_order_write_paths ... ok
+test http_scrap_order_write_paths ... ok
+test http_unauthorized_and_forbidden_map_distinctly ... ok
 test http_unavailable_on_transport_and_server_errors ... ok
 test http_validation_errors_stay_local ... ok
+test http_without_context_sends_no_company_or_branch_headers ... ok
+test mock_access_and_pages_carry_sample_access ... ok
+test mock_default_execution_is_unavailable ... ok
 test mock_failure_surfaces_error ... ok
+test mock_order_events_feed_record_panel_actions ... ok
 test mock_scenario_list_then_record_selection ... ok
+test mock_scenario_recommendations_scope_to_scenario ... ok
 test mock_spec_list_then_record_selection ... ok
+test order_actions_for_gates_page_by_current_status_and_role ... ok
+test order_actions_labels_and_statuses_match_server ... ok
 test qty_formats_milli_units ... ok
-test http_get_records_denied_is_error_not_none ... ok
+test qty_text_rejects_trailing_dot_quantities ... ok
+test reserve_expiry_bounds_hold_minutes ... ok
+test state_gating_helpers_match_server_transitions ... ok
+test totals_and_order_event_helpers_use_loaded_rows ... ok
+test http_review_cancel_and_scrap_bind_receipts ... ok
+test drawer_markup_is_modal_and_keyboard_operable ... ok
 
-test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-   Doc-tests erpx_manufacturing_product_ui
-
-running 0 tests
-
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 69 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 ```
 
 ### Journey-to-evidence table (§2 journeys J01–J17)
 
-Verdicts: **Covered (slice)** means the port method and screen exist and the cited recording-transport/mock tests prove found, absent, malformed, denied and transport behavior at the port/helper level. **Partial** means a named sub-surface exists but the journey as inventoried is mostly absent. **Absent remainder** means no port kind, screen or write exists in this crate.
+Verdicts: **Covered (slice)** means the port method and screen exist and the cited recording-transport/mock tests prove found, absent, malformed, denied, transport and write-path behavior at the port/helper level with in-process fakes only. **Partial** means a named sub-surface or wiring exists but the journey as inventoried is mostly absent or unproven live/rendered. **Absent remainder** means no port kind, screen or handler exists in this crate.
 
 | Journey | Verdict | Port method / screen | Evidence (test names) or remainder |
 | --- | --- | --- | --- |
-| J01 sign-in form | Absent remainder | none; denial text only in `fail_block` | `http_unauthorized_maps_to_error`, `http_get_records_denied_is_error_not_none`, `error_lines_and_retry_flags` prove 401/403 → sign-in-required error line; no form, return-path sanitization or session flow |
+| J01 sign-in form | Absent remainder | none; denial text only in `fail_block` | `http_unauthorized_and_forbidden_map_distinctly`, `error_lines_and_retry_flags` prove 401 → sign-in-required line and 403 → distinct permission line; no form, return-path sanitization or session flow |
 | J02 continue after sign-in | Absent remainder | none | no route/screen |
-| J03 product-entry chooser | Absent remainder | none | no screen; context headers exist in port only |
-| J04 launch handler | Absent remainder | none | no route/screen |
-| J05 choose work role | Absent remainder | none | context sent as headers (`http_list_specs_request_shape`); no role-choice UI |
-| J06 app root workspace entry | Absent remainder | none in this crate | `ManufacturingHome` is a standalone screen, not the workspace entry route; entry routing proof is out of crate scope and unproven here |
-| J07 app/holding shells | Absent remainder | none in this crate | standalone screens only; shared Shell/entry shells are not this crate's surface and are unproven here |
-| J08 production home | Partial | `ManufacturingHome` tiles from `list_specs` + `list_scenarios` counts | first-read parse proven by `http_list_specs_parse_page`, `http_list_scenarios_parse_page`; destination-index links/tiles of the legacy home are absent; tile rendering itself has no direct test |
-| J09 manufacturing orders list | Absent remainder | none | no order port kind/screen, and no comparable GET workspace route for orders in the owner adapters (only `POST /manufacturing/orders/{id}/{action}` exists; see server gaps) |
-| J10 manufacturing order record | Absent remainder | none | no order port kind/screen; the only inline `not_found` blocks in this crate are for specifications and scenarios |
-| J11 manufacturing specification record | Covered (slice) | `list_specs`/`get_spec` (list derivation); `SpecList`/`SpecRecord` | found `http_list_specs_parse_page`, `http_get_spec_derives_record_from_list`, `mock_spec_list_then_record_selection`; absent `http_get_records_missing_id_is_none`; malformed `http_malformed_rows_are_unavailable`, `http_missing_collection_is_unavailable`; denied `http_get_records_denied_is_error_not_none`; transport `http_get_records_transport_failure_is_error`, `http_unavailable_on_transport_and_server_errors` |
-| J12 production planning list | Covered (slice) | `list_scenarios`; `ScenarioList` | found `http_list_scenarios_parse_page`, `mock_scenario_list_then_record_selection`; absent/malformed/denied/transport proven by the same shared tests as J11 (`http_get_records_missing_id_is_none`, `http_malformed_rows_are_unavailable`, `http_get_records_denied_is_error_not_none`, `http_get_records_transport_failure_is_error`) |
-| J13 planning scenario record | Covered (slice) | `get_scenario` (workspace derivation); `ScenarioList`/`ScenarioRecord` | found `http_get_scenario_derives_record_from_workspace`, `mock_scenario_list_then_record_selection`; absent `http_get_records_missing_id_is_none`; malformed `http_malformed_rows_are_unavailable`, `http_missing_collection_is_unavailable`; denied `http_get_records_denied_is_error_not_none`; transport `http_get_records_transport_failure_is_error` |
+| J03 product-entry chooser | Partial (wiring only) | launcher `Product::Manufacturing` slug mapping | `select.rs` maps `manufacturing` both ways and launcher root dispatches to `ManufacturingStandalone`; no chooser screen in this crate and no live entry proof |
+| J04 launch handler | Absent remainder | none | no `GET`/`POST` launch semantics in this crate; dispatcher existence is not a launch handler |
+| J05 choose work role | Absent remainder | context headers only | `http_context_sends_branch_and_department`, `http_contexts_do_not_leak_between_ports`; no role-choice UI |
+| J06 app root workspace entry | Partial (wiring only) | `ManufacturingStandalone` root dispatch; Shell `ManufacturingPanel` mount | entry routing exists as code in launcher/Shell; workspace-entry behavior, return destination and live launch are unproven |
+| J07 app/holding shells | Partial (wiring only) | standalone tab shell; Shell panel gated by `manufacturing_active` | shared layouts themselves are not this crate's surface; no live or rendered Shell proof in this run |
+| J08 production home | Partial | `ManufacturingHome` tiles from `list_specs` + `list_scenarios` + `list_recommendations` | parse proven by `http_list_specs_parse_page`, `http_list_scenarios_parse_page`; legacy destination-index links and tile rendering have no rendered-DOM test |
+| J09 manufacturing orders list | Absent remainder | none | no orders-list port kind/screen; orders are reachable only by typed ID through order events (see J10) |
+| J10 manufacturing order record | Covered (slice) | `list_order_events`; `OrderRecord`/`OrderPanel`; nine order writes | found/scope `mock_order_events_feed_record_panel_actions`, `http_list_order_events_rejects_foreign_order_rows`; gating `order_actions_labels_and_statuses_match_server`, `order_actions_for_gates_page_by_current_status_and_role`, `http_order_events_carry_review_only_access_gate`; writes `http_reserve_order_write_paths`, `http_issue_order_write_paths`, `http_report_order_write_paths`, `http_pass_qc_order_write_paths`, `http_fail_qc_order_write_paths`, `http_rework_order_write_paths`, `http_complete_order_operation_write_paths`, `http_cancel_order_write_paths`, `http_scrap_order_write_paths`, `http_order_execution_receipts_bind_status_version_and_id` |
+| J11 manufacturing specification record | Covered (slice) | `list_specs`/`get_spec` (selector read); `SpecList`/`SpecRecord`; `create_spec`/`review_spec` | found `http_list_specs_parse_page`, `http_get_spec_reads_record_by_id`, `mock_spec_list_then_record_selection`; absent `http_get_records_missing_id_is_none`; malformed `http_malformed_rows_are_unavailable`, `http_missing_collection_is_unavailable`; denied `http_get_records_denied_is_error_not_none`; writes `http_create_spec_write_paths`, `http_review_spec_write_paths`, `draft_spec_validates_and_builds_command` |
+| J12 production planning list | Covered (slice) | `list_scenarios`; `ScenarioList`; `calculate_scenario`/`cancel_scenario` | found `http_list_scenarios_parse_page`, `mock_scenario_list_then_record_selection`; absent/malformed/denied/transport proven by the shared tests in J11; writes `http_calculate_scenario_write_paths`, `http_cancel_scenario_write_paths`, `draft_calculate_validates_dates_quantities_and_capacity` |
+| J13 planning scenario record | Covered (slice) | `get_scenario` (selector read); `ScenarioRecord`; recommendation list/review | found `http_get_scenario_reads_record_by_id`, `mock_scenario_list_then_record_selection`, `mock_scenario_recommendations_scope_to_scenario`; absent `http_get_records_missing_id_is_none`; malformed/denied/transport as J11; review `http_review_recommendation_write_paths`, `http_get_recommendation_reads_record_by_id`, `http_list_scenario_recommendations_reads_by_scenario` |
 | J14 manufacturing settings configuration | Absent remainder | none | no settings port kind/screen; the administer-settings tier for J14 is unproven in this crate |
-| J15 manufacturing posting settings | Absent remainder | none | no posting-setup port kind/screen in this crate (owner-side posting routes exist server-side; no client slice consumes them here) |
+| J15 manufacturing posting settings | Absent remainder | none in this crate | no posting-setup port kind/screen here (owner-side posting routes exist server-side; no client slice consumes them here) |
 | J16 manufacturing initial-stock settings | Absent remainder | none | Inventory-owned journey (§2); no initial-stock port kind/screen in this crate |
-| J17 `@record` catch-all | Absent remainder | none | inline `not_found` blocks exist in `SpecRecord`/`ScenarioRecord`; no drawer/parallel-route resolution, no `recordSection` handling |
+| J17 `@record` catch-all | Partial | inline `not_found` blocks; standalone ID lookup | `SpecRecord`/`ScenarioRecord`/`OrderRecord` not-found states exist as screens; no `@record` drawer/parallel-route resolution and no `recordSection` handling |
 
-Note on J11/J13 versus the §2 discovery finding: at discovery the legacy specification/scenario routes rendered `DestinationIndex`. In this slice both records render real detail fields (`spec_detail`: name, mode, output product, batch quantity, expected yield, state, version, line/operation counts; `scenario_detail`: specification + version, demand, due date, capacity, state, version, shortage count), each derived from its list read. That closes the rendering question for the slice only; the full legacy variant matrix (full page, section, drawer, pane-section) remains absent per J17.
+Note on J11/J13 versus the §2 discovery finding: at discovery the legacy specification/scenario routes rendered `DestinationIndex`. In this slice both records render real detail fields, the server now accepts selector reads (`?specification=`, `?scenario=`, `?recommendation=`, including server-side selector parsing in `bom_http.rs`), and mismatched/wrong-count selector replies are rejected client-side (`http_record_reads_reject_mismatched_or_wrong_count_records`). That closes the rendering question for the slice only; the full legacy variant matrix (full page, section, drawer, pane-section) remains absent per J17.
 
 ### Allowed and denied roles
 
-Server side (read routes the port uses, composed in `platform/composition/src/manufacturing.rs` over `modules/manufacturing/server/src/adapters/bom_http.rs` and `planning_http.rs`): `GET /api/v1/holdings/{holding_slug}/manufacturing/specifications` (`bom_router`) and `GET /api/v1/holdings/{holding_slug}/planning/workspace` (`planning_router`) both require work permission `records.read` — `bom_access()`/`planning_access()` authorize with `permission: "records.read"` (modules `manufacturing`/`planning` respectively) and the handlers re-check `current.require_permission("records.read")` plus holding/company scope (`scope()` error on mismatch) before `bom_register`/`planning_workspace`. The `records.write` specification gate (`specification_access()`) covers specification commands only and is not used by this read slice. The port sends holding context as headers (`x-erpx-context-company`, `-assignment`, `-revision`, `-assignment-version`, optional branch/department), replacing any stale caller-supplied context headers; `http_list_specs_request_shape` proves the sent values, host and `accept` headers against the recording transport.
+Server side (read routes the port uses): `GET /api/v1/holdings/{holding_slug}/manufacturing/specifications` and `GET /api/v1/holdings/{holding_slug}/planning/workspace` are composed in `platform/composition/src/manufacturing.rs` (`bom_access()`/`planning_access()` require permission `records.read`; `specification_access()` requires `records.write` for specification commands) over `modules/manufacturing/server/src/adapters/bom_http.rs` and `planning_http.rs`, with handlers re-checking permission and holding/company scope. The order-events read `GET /api/v1/holdings/{holding_slug}/production/orders/{order_id}/events` is the owner-local router in `modules/manufacturing/server/src/adapters/order_events_http.rs`; its live mount in the composed gateway was not verified in this lane and remains part of the live proof owed. The port sends holding context as headers (`x-erpx-context-company`, `-assignment`, `-revision`, `-assignment-version`, optional branch/department), replacing stale caller-supplied context headers; `http_list_specs_request_shape`, `http_without_context_sends_no_company_or_branch_headers`, `http_context_sends_branch_and_department`, and `http_contexts_do_not_leak_between_ports` prove the sent values at the recording transport, including the no-context case sending no company/branch headers at all.
 
-Client side: HTTP 401 and 403 both map to `ManufacturingError::Unauthorized`; screens render the sign-in-required block (`SIGN_IN_TEXT`, retryable). Denied record derivations surface as that error, never as an absent record: `http_get_records_denied_is_error_not_none` (401 spec derivation, 403 scenario derivation). List-level denial/transport proven by `http_unauthorized_maps_to_error`, `http_unavailable_on_transport_and_server_errors`, `error_lines_and_retry_flags`, `mock_failure_surfaces_error`.
+Client side: HTTP 401 maps to `ManufacturingError::Unauthorized` (sign-in-required text, retryable) and 403 to the distinct `Forbidden` variant (permission text, retryable); the earlier 401/403 conflation is fixed and now proven by `http_unauthorized_and_forbidden_map_distinctly` and `error_lines_and_retry_flags`. Denied record reads surface as that error, never as an absent record (`http_get_records_denied_is_error_not_none`). Page bodies also carry context permissions/role into the port (`http_pages_carry_context_permissions_and_role`, `http_access_defaults_to_none_without_permissions`, `http_access_does_not_leak_between_ports`), and screen helpers gate actions on them (`access_gating_helpers_follow_server_permissions`, `order_access_ok`/`allowed_order_actions`: pass-qc/scrap need review, other order actions need write; `create_note`, `spec_review_note`, `rec_review_note`, `scenario_cancel_note`, `order_note`).
 
-Unproven: no test exercises a live signed-in, signed-out, wrong-holding or under-privileged role against the real gateway, so holding isolation, the finer code-derived matrix noted in §2 (`canWrite`/`canReview` for commands, `inventory.read`/`inventory.prepare` for initial-stock preparation, the three administer-settings tiers for J14–J16), and expiry/revocation are all unproven for this slice. Note also that 401 (unauthenticated) and 403 (authenticated but forbidden, e.g. missing `records.read`) are conflated into the same "session has expired, sign in again" screen text; a forbidden user is told to sign in again. Recorded as a code issue below, not fixed here.
+Unproven: no test exercises a live signed-in, signed-out, wrong-holding or under-privileged role against the real gateway, so holding isolation, live expiry/revocation, and the finer code-derived matrix in §2 (`canWrite`/`canReview` beyond the helpers above, `inventory.read`/`inventory.prepare` for initial-stock preparation, the three administer-settings tiers for J14–J16) remain unproven for this slice. Helper-level gating is not a live denial proof.
 
 ### Data round-trip statement
 
-Proven by the recording-transport and mock tests (recording-transport proof only): request shape (holding-scoped URLs `/api/v1/holdings/{slug}/manufacturing/specifications`, `/planning/workspace`; context-header replacement; `host`/`accept` pass-through in `http_list_specs_request_shape`); response parsing with strict malformed rejection to `Unavailable` — missing `data` envelope or missing/non-array `specifications`/`scenarios` collection (`http_missing_collection_is_unavailable`), and any row missing a required field or with a wrong-typed value (specification without `lines`, without `id`, string `batch_quantity_milli`; scenario without `shortages`, without `due_date`) (`http_malformed_rows_are_unavailable`); milli values preserved as `i64` through parsing (`10000`, `2500`, scenario `25000`) and display formatting (`qty_formats_milli_units`, grouped thousands, fixed 3 decimals); record derivation by single list read with found/absent distinction (`http_get_spec_derives_record_from_list`, `http_get_scenario_derives_record_from_workspace`, `http_get_records_missing_id_is_none`); list `404` → `NotFound` error (`http_not_found_list_maps_to_error`); local validation (empty slug/id) failing before any transport call for the slug case (`http_validation_errors_stay_local`, zero recorded calls).
+Proven by the recording-transport and mock tests (fake-transport proof only): request shape (holding-scoped URLs, selector escaping in `http_record_reads_escape_selector_ids`, context-header replacement and pass-through, `idempotency-key` header and local key validation); response parsing with strict malformed rejection to `Unavailable` (missing envelope/collection, rows missing required fields or with wrong-typed values) and wrong-count/foreign-row rejection for selector and order-events reads; milli values preserved as `i64` through parsing and display (`qty_formats_milli_units`, grouped thousands, fixed 3 decimals, `qty_text_rejects_trailing_dot_quantities`); found/absent distinction for records (`http_get_records_missing_id_is_none`); list `404` → `NotFound` (`http_not_found_list_maps_to_error`); draft validation staying local with zero transport calls (`http_validation_errors_stay_local`, `http_command_validation_stays_local`, `http_order_execution_validation_stays_local`, plus `draft_spec_*`, `draft_calculate_*`, `draft_report_*` validators); and write-path request/receipt binding at the fake transport (URLs, bodies, expected versions, and receipt status/version/id binding in `http_order_execution_receipts_bind_status_version_and_id` and `http_review_cancel_and_scrap_bind_receipts`).
 
-Not proven and requiring live proof (live DB proof owed): every read against the real gateway and PostgreSQL (no live server is exercised by this crate's tests; `Rec`/`Mock` are in-process fakes whose fixtures were authored to the port's expected field names — `specifications[]` with `status`/`lines[]`/`operations[]`, `scenarios[]` with `status`/`shortages[]` — cross-checked against server code by reading, not by a live call); server-side holding/company scoping of returned rows; milli-quantity equality end-to-end against real rows. There are no writes in the slice, so no create/update/post round trip, expected-version/CAS rejection, idempotency/replay safety, retained-draft recovery, denial-leaves-no-partial-write, or re-read-after-write behavior is proven — the fake transport explicitly fails `POST` with "post is not used by reads". Any `-04` round-trip claim for mutations (order actions, QC, planning calculate/cancel/release/review, posting setup) remains entirely open.
+Not proven and requiring live proof (live DB proof owed): every read and write against the real gateway and PostgreSQL (no live server is exercised by this crate's tests; `Rec`/`Mock` are in-process fakes whose fixtures were authored to the port's expected field names, cross-checked against server code by reading, not by a live call); server-side holding/company scoping of returned rows; create/update/post persistence, expected-version/CAS rejection, idempotency/replay safety, retained-draft recovery if a command is left uncertain, denial-leaves-no-partial-write, and re-read-after-write for every command family (spec create/review, scenario calculate/cancel, recommendation review, all nine order actions); milli-quantity equality end-to-end against real rows. No `-04` round-trip claim for mutations may be treated as live-proven from this suite.
+
+Rendered DOM is also unproven: this crate's tests contain no Dioxus `VirtualDom`/rendered-output test. The two appearance tests are source-text checks — `css_uses_horizon_pulse_tokens_and_reduced_motion` asserts stylesheet tokens/focus/reduced-motion strings, and `drawer_markup_is_modal_and_keyboard_operable` counts `role: "dialog"`/`aria_modal` instances and Escape handlers in `screens.rs` text. Drawer and form element assembly in the live rsx is therefore inspected, not rendered-tested, and no browser, Blitz, Web/WASM, keyboard-focus, screen-reader, or viewport evidence exists in this run. Standalone and Shell launches were likewise inspected as wiring only, not launched here.
 
 ### Known server gaps affecting journeys
 
-- **No `GET`-by-id for specifications or scenarios.** The mounted read routes are exactly two: `GET /manufacturing/specifications` (`bom_router`, the full BOM register) and `GET /planning/workspace` (`planning_router`, scenarios plus recommendations/resources/calendar/allocations). There is no `/manufacturing/specifications/{id}` and no `/planning/scenarios/{id}` read, so `get_spec`/`get_scenario` derive records by listing and finding the id. The derivation is bounded, not silently truncated: the specification register is capped at `MAX_SPECIFICATIONS = 200` (`modules/manufacturing/server/src/domain/bom.rs`, adapter fetches bound+1 as a sentinel) and the planning workspace at `MAX_SCENARIOS = 200` (`modules/planning/server/src/domain/planning.rs`); exceeding either bound fails the whole read via `limit_exceeded()` (`MANUFACTURING_BOM_LIMIT` / `PLANNING_WORKSPACE_LIMIT`, `FailureKind::Unavailable` → HTTP 503). Within the bound the list is therefore complete-or-error, so an absent derivation result means "not in the complete bounded register", never "cut off". Costs remain: every record open re-reads the full register/workspace, and selecting a row in `SpecList`/`ScenarioList` issues a second list request for the derivation.
-- **No GET workspace route for manufacturing orders.** The owner adapters expose order access only as writes: `POST /api/v1/holdings/{holding_slug}/manufacturing/orders/{id}/{action}` (`manufacturing_order_http_router`) and the production-root native order dispatch in `platform/composition/src/manufacturing.rs`. No `GET` orders list/detail route exists for this crate to consume, and the legacy presenter read (`productionWorkspace(a, "manufacturing")`, §2 J09) has no HTTP GET counterpart here. J09/J10 therefore cannot be started from this pattern without a new server read route (or an explicit reuse decision); they are absent remainders, not deferred derivations.
-- **401/403 conflation (client-visible).** Permission denials (403, e.g. missing `records.read`) render the same sign-in-expired text as unauthenticated (401). See allowed/denied above.
-- **List-404 masking in record derivation (client-visible).** `get_spec`/`get_scenario` map a `404` from the underlying list route to `Ok(None)`, so a route/holding-level 404 is indistinguishable from a genuinely absent record (`http_get_records_missing_id_is_none`, second half); list reads themselves map `404` to a `NotFound` error (`http_not_found_list_maps_to_error`). The user cannot tell "register unavailable" from "record does not exist" on the record screens.
-- **Empty-id inconsistency (minor, client).** `SpecRecord`/`ScenarioRecord` screens short-circuit an empty id to `Ok(None)` (not-found block), while the port's `get_spec("")`/`get_scenario("")` return `Invalid` without a transport call. Both are safe (no write, no data), but the same input yields different states depending on entry point.
-
-Code issues found during this review and deliberately not fixed (docs-only task): the 401/403 conflation, the list-404 masking in derivation, and the empty-id inconsistency above; plus the double-fetch on row selection in `SpecList`/`ScenarioList` (list + derivation re-list) noted under the bounded-derivation gap. No other defects were observed in the slice; strict parsing, malformed-row rejection and transport-error mapping behaved as tested.
+- **No orders list.** There is still no `GET` orders list/detail route in this crate's surface: orders are read only as events by ID (`GET /production/orders/{order_id}/events`, `order_events_http.rs`) and written via `POST /manufacturing/orders/{id}/{action}`-style paths and the production-root dispatch in composition. J09 therefore remains an absent remainder; J10 works only when the caller already knows an order ID (standalone lookup, typed by hand).
+- **No settings client surface.** J14–J16 have no port kind or screen in this crate. Posting-setup and initial-stock preparation exist only as owner-side server surface (§2, §4); nothing here consumes them, so the three administer-settings tiers stay unproven client-side.
+- **Shell panel is narrower than standalone.** Shell mounts home/spec-list/scenario-list only; spec record, scenario record, and order record exist only in standalone. A Shell user selects a row inside a list panel but cannot open the separately mounted record screens from Shell in this wiring.
+- **Selector reads, not path reads.** There is no `/manufacturing/specifications/{id}` or `/planning/scenarios/{id}` GET path; record reads depend on the `?specification=`/`?scenario=`/`?recommendation=` selectors on the list/workspace routes. Within-bound completeness questions from the superseded text are replaced by the client-side mismatched/wrong-count rejection proven above, but live selector behavior against real data is still unproven.
+- **List-404 masking persists in part.** List reads map `404` to `NotFound` (`http_not_found_list_maps_to_error`); record selector reads map a missing record to `Ok(None)`/not-found (`http_get_records_missing_id_is_none`). A route/holding-level failure on a record screen is therefore still hard for a user to distinguish from a genuinely absent record. The earlier empty-id screen/port inconsistency should be re-checked by the reviewer against current `check_record` behavior before being cited either way.
 
 ### Recommendation: go / no-go for release review
 
-**GO for release review of the pattern slice as a pattern; NO-GO for release of the Manufacturing product, for route retirement, or for any certification claim.**
+**NO-GO for release of the Manufacturing product, for route retirement, and for any certification claim. GO only to continue this slice into live verification.**
 
-The slice proves one repeatable read pattern — holding-scoped list + record open for specifications (via register derivation) and planning scenarios (via workspace derivation), with found/absent/malformed/denied/transport states — well enough to review as the pattern for the remaining families. That is the whole of the GO.
+The slice now proves, at fake-transport level, a much wider pattern than the superseded text described — spec and scenario lists/records with create/review/calculate/cancel, recommendation review, and a full order-event record with nine gated writes, distinct 401/403 handling, strict parsing, and local draft validation (69 passed, 0 failed above). That is enough to keep the slice in review and send it to live proof. It is not release evidence.
 
 Blockers that keep Manufacturing itself out of release and keep every legacy Manufacturing/Planning route retained:
 
-1. No live data round trip: zero tests against the real gateway/PostgreSQL; fixture field names unproven live; no write path exists to round-trip (recording-transport proof only, live DB proof owed).
-2. Coverage is 2 list+record pairs slice-covered (J11 specifications, J12/J13 planning scenarios) plus home tiles (J08 partial) out of 17 journeys; manufacturing orders (J09/J10), posting settings (J15), initial-stock settings (J16), settings configuration (J14), entry/shell journeys (J01–J07) and the `@record` catch-all (J17) are absent remainders.
-3. Server gaps above: no GET-by-id for specifications/scenarios (bounded list derivation instead), and no GET workspace route for orders at all.
-4. Denied-role evidence is simulated (recorded 401/403), not live: no signed-out, wrong-holding, settings-tier or under-privileged live case has been run for this slice, and 403 renders misleading sign-in text.
-5. No Shell-integration, window-context, desktop/mobile or accessibility evidence exists in this crate; the §5 entry-criteria gate above (including P04-READY) was not re-evaluated by this submission.
+1. No live data round trip: zero tests against the real gateway/PostgreSQL; fixture field names unproven live; no persistence, CAS, replay, or re-read-after-write proof for any read or write (fake-transport proof only, live DB proof owed).
+2. No rendered-DOM proof: no `VirtualDom`/browser/Blitz evidence; drawer/CSS tests are source-text assertions; standalone and Shell launches were inspected as wiring, not executed, in this run. The launcher (2 tests) and Shell (manufacturing-active/port-rebuild tests) suites in source were not run in this lane.
+3. Uncommitted evidence base: the standalone wiring, Shell wiring, and the expanded `screen_tests.rs` (+1808/−12 across the three files) are working-tree changes at HEAD `6777bc0fd5`, not committed evidence until the lead integrates them.
+4. Coverage gaps remain: J09 orders list, J14 settings configuration, J15 posting settings, J16 initial-stock settings, and the entry/launch semantics of J01–J07 are absent or wiring-only; J17 `@record` section/drawer resolution is absent; Shell mounts no record screens.
+5. Denied-role evidence is simulated (recorded 401/403 and helper gating), not live: no signed-out, wrong-holding, settings-tier or under-privileged live case has been run for this slice.
 
-Reviewer next action: rerun the crate suite command above, then pick one allowed and one denied live case per the `-05` rule in §3 against a restored candidate holding before any readiness status changes. Until blockers 1–4 close, no Manufacturing journey may be retired per §4.
+Reviewer next action: confirm the three uncommitted files are integrated, rerun the crate suite command above on the integrated tree, then run one allowed and one denied live case per the `-05` rule in §3 against a restored candidate holding — including a rendered standalone launch and a Shell panel launch — before any readiness status changes. Until blockers 1–4 close, no Manufacturing journey may be retired per §4.
 
 ## 2026-12-17 lead acceptance update
 

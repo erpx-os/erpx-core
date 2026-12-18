@@ -1,0 +1,142 @@
+# P03-QUALITY evidence
+
+Worker evidence lane for `P03-QUALITY` (queue status `blocked`, evidence `delivery/p03-quality.md`). This file records only fresh read-only verification at the HEAD below. It supersedes the command results and GitHub permission snapshot in [p03-quality.md](p03-quality.md) where they differ; it does not edit that file, the queue, or any code.
+
+- HEAD: `6777bc0fd500ca4a67e1f903b378ca71992503be` (`git rev-parse HEAD`)
+- Execution: Docker context `colima-erpx-foundation`, `ERPX_FOUNDATION_KEY=checkout-arch-rust1.99.1`, `docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace` in `/workspace/erpx` for every Cargo invocation; `ERPX_BUN_BIN=/usr/local/bin/bun` and `CARGO_BUILD_JOBS=1` set inside the exec. Container `erpx-foundation-checkout-arch-rust1991-workspace-1` was up; `rustc 1.99.1 (58cf8f9c3 2026-10-13)`, `cargo 1.99.1 (5f94df478 2026-08-27)`. No Cargo ran on the host. Host use was limited to read-only `git show`/`git log`/`git diff` inspection and read-only `gh` probes (credential transport); no GitHub mutation, no Git writes.
+- Worktree caution: the checkout was dirty with other lanes' uncommitted changes (100+ paths) when the container checks ran through the bind mount. `Cargo.lock` and four manifests carried uncommitted edits (`modules/manufacturing/server/Cargo.toml`, `modules/platform-administration/server/Cargo.toml`, `modules/quality/server/Cargo.toml`, `modules/work-projection/server/Cargo.toml`). Dirty-only effects on inventory rows are marked below and were checked against `git show HEAD:` manifests. `crates.csv` and the mounts inventory were unmodified before and after (`git status` clean for both paths; mounts SHA-256 `792a906ee86c36405d32aebfeee4248e237df714296741b9218c82d38dddd086` identical before and after its check).
+
+## Verdicts by queue clause
+
+| Clause | Verdict | Gate |
+| --- | --- | --- |
+| Code quality | Failed with evidence | G1: 5 of 6 required commands pass; `foundation-crates.py --check` exits 1 |
+| Shared Rust reuse | Proven (name/owner scan) | 72 metadata rows: 0 duplicate names, 0 duplicate owner+layer pairs |
+| No added comments | Pass on the five-crate gate; open on a repo-wide reading | G2 |
+| Caller test results | Cited, not rerun | G3 |
+| Contracts | Proven (local) | Trace and mounts checks pass (counts below) |
+| Documentation | Proven (local) | Progress check passes; full Markdown pass cited, not rerun |
+| Markdown sync with GitHub Projects | Prior blocker stale; read-only plan clean | G5 lead steps only |
+| Dependency direction | Proven under the encoded `check.py` rules | Edge now depends on the shared-server crate (note below) |
+| Adapter swapping | Open live limb | G4 |
+| Maintenance points | Failed with evidence (quantified) | G1: workspace 47 → 72 members since `crates.csv` regen |
+
+## Required commands (container, `/workspace/erpx`)
+
+```text
+$ python3 scripts/testing/foundation/check.py --self-test
+self-test: 12 cases passed
+EXIT:0
+
+$ python3 scripts/testing/foundation/check.py
+inspected=erpx-ui,erpx-client,erpx-catalog,erpx-edge,erpx-launcher findings=0 source=cargo
+PASS
+EXIT:0
+
+$ python3 scripts/docs/foundation-progress.py
+weighted overall 35.89% (35.8889/100) normalized 31.96% (29.7222/93) raw 38.93% (51/131)
+141 tasks, handoff and collision checks passed
+EXIT:0
+
+$ python3 scripts/docs/foundation-crates.py --check
+ValueError: crates.csv differs from Cargo metadata
+EXIT:1
+
+$ python3 scripts/docs/foundation-trace.py --check
+trace check ok: 1681 cases, 427 alias groups
+EXIT:0
+
+$ python3 scripts/docs/foundation-mounts.py --check
+routes=1897 jobs=72 -> docs/status/foundation/mounts/inventory.json
+EXIT:0
+```
+
+Exit codes are each command's own, run in one container exec with `CARGO_BUILD_JOBS=1`. The mounts check left `docs/status/foundation/mounts/inventory.json` byte-identical (hash above, `MOUNTS_UNCHANGED`).
+
+## Inventory drift (`crates.csv` vs Cargo metadata)
+
+`crates.csv` holds 47 rows; current `cargo metadata --locked --no-deps --offline` (via the checker's own `rows()` recomputation, in memory, no file written) returns 72 workspace members. `crates.csv` was last regenerated in `806486f27b4bdfd2abb5e3045df8733202d937ee` (2026-12-16). HEAD `Cargo.toml` lists 72 members (parsed with `tomllib`, no globs), so the growth is committed, not dirty-tree only.
+
+Absent from `crates.csv` (25 crates, 0 removed): `erpx-account-product-ui`, `erpx-admin-product-ui`, `erpx-ai-platform-server`, `erpx-apps-product-ui`, `erpx-assets-product-ui`, `erpx-booking-product-ui`, `erpx-crm-product-ui`, `erpx-customer-product-ui`, `erpx-finance-product-ui`, `erpx-forms-product-ui`, `erpx-it-product-ui`, `erpx-learn-product-ui`, `erpx-legal-portal-product-ui`, `erpx-legal-product-ui`, `erpx-manufacturing-product-ui`, `erpx-people-product-ui`, `erpx-pms-product-ui`, `erpx-portal-product-ui`, `erpx-pos-product-ui`, `erpx-projects-product-ui`, `erpx-recruit-product-ui`, `erpx-sales-product-ui`, `erpx-service-product-ui`, `erpx-supply-product-ui`, `erpx-support-product-ui`.
+
+Changed rows (18). `deps` = `dependencies`, `users` = `local_consumers`. Deltas are metadata minus `crates.csv`.
+
+| Crate | Fields | Delta |
+| --- | --- | --- |
+| `erpx-client` | deps; users | deps gain `getrandom;hex;percent-encoding;serde_json;sha2` (`web-sys` already in csv); users `erpx-ui` → launcher + product UIs + ui |
+| `erpx-commerce-server` | users | +`erpx-manufacturing-server` (dirty knock-on) |
+| `erpx-commercial-server` | users | +`erpx-work-projection-server` (dirty knock-on) |
+| `erpx-crm-server` | deps; users | +`erpx-identity-access-server` in both |
+| `erpx-edge` | deps | +`erpx-platform-shared-server` |
+| `erpx-files-server` | users | +`erpx-platform-administration-server`; +`erpx-work-projection-server` (dirty knock-on) |
+| `erpx-finance-server` | users | +`erpx-talent-server` |
+| `erpx-identity-access-server` | deps; users | +`erpx-crm-server` in both |
+| `erpx-inventory-server` | users | +`erpx-maintenance-server` |
+| `erpx-launcher` | deps | gains product-ui crates, `erpx-client`, `serde`, `serde_json` |
+| `erpx-maintenance-server` | deps | +`erpx-inventory-server` |
+| `erpx-manufacturing-server` | deps | +`erpx-commerce-server` (dirty-only) |
+| `erpx-people-payroll-server` | users | +`erpx-work-projection-server` |
+| `erpx-platform-administration-server` | deps | +`erpx-files-server` (dirty-only) |
+| `erpx-platform-shared-server` | deps; users | deps +`hex;ring`; users +`erpx-edge` |
+| `erpx-talent-server` | deps | +`erpx-finance-server` |
+| `erpx-ui` | deps | gains product-ui crates + `web-sys` |
+| `erpx-work-projection-server` | deps | +`erpx-commercial-server` (dirty), +`erpx-manufacturing-server`, +`erpx-people-payroll-server` |
+
+Attribution: the three dirty-only dependency adds match the uncommitted manifest diffs exactly (`manufacturing` +`erpx-commerce-server`, `platform-administration` +`erpx-files-server`, `work-projection` +`erpx-commercial-server`; the dirty `quality` manifest adds only a `[[test]]` target and changes no row). Every other delta is present at clean HEAD: `git show HEAD:platform/edge/Cargo.toml` carries `erpx-platform-shared-server = { workspace = true, features = ["edge-identity"] }`, and the focus-crate manifests with expanded deps (`platform/client`, `platform/ui`, `apps/launcher`) are unmodified in the dirty tree. On a settled tree the check still fails on the 25 absent crates and the remaining changed rows. Regenerating `crates.csv` (`python3 scripts/docs/foundation-crates.py` without `--check`) is lead work and was not done here.
+
+## Code policy: no added comments
+
+Method (host read-only `git`, commit-to-commit so the dirty tree cannot pollute it): added lines in `*.rs`/`*.ts`/`*.tsx`/`*.mts`/`*.cts` diffs whose first non-space token is `//` (covers `///` and `//!`) or `/*`, excluding `+++` headers. The encoded gate, `scripts/testing/foundation/check.py`, scans only the five Foundation crates (`erpx-ui`, `erpx-client`, `erpx-catalog`, `erpx-edge`, `erpx-launcher`) and reported `findings=0` in the container run above.
+
+- The `f037456033` episode (84 added lines in 25 files, recorded in [p03-quality.md](p03-quality.md)) is remediated at HEAD: removal commits `ebe192a951` (owner crates) and `603ff528ec` (composition cleanup) are ancestors of HEAD, and net `git diff f037456033^..HEAD` over those same 25 files contains 0 added line-start comment lines.
+- Last 10 commits at HEAD add exactly 1 such line: `a78379e53e` ("commercial platform overview"), `modules/commercial/server/src/adapters/platform_overview.rs`, `/// both reads on its per-Holding pool.` The other 9 commits add 0. That file is outside the five gated crates.
+- Net `f037456033^..HEAD` repo-wide adds 245 line-start comment lines. The largest share (83) is `platform/composition/src/private_development_api.rs`, which entered `platform/` by rename in `d44d6e25ec` (`rename {src => platform}/composition/src/private_development_api.rs (95%)`); a net diff counts a moved file's pre-existing comments as additions, so 83 overstates newly authored comments. Every other file contributes at most 10.
+
+Verdict: the five-crate gate passes and the original 84-line failure is closed. A repo-wide reading of "no added comments" still fails by the 1 last-10 line (and by the 245 net count with the move caveat). See G2.
+
+## Shared Rust reuse
+
+`git log --diff-filter=A --name-only --pretty=format: d1f9fee6ee..HEAD -- '**Cargo.toml' 'Cargo.toml'` (unique paths) lists 32 manifests added since the baseline: the 5 Foundation crates, `fixtures/external-product` (detached), `modules/ai-platform/server`, `modules/sessions/server`, and 24 product UIs under `products/`. The container name/owner scan over all 72 metadata rows found 0 duplicate crate names and 0 duplicate owner+layer pairs. Limit, unchanged from the prior note: a name/owner scan cannot prove two differently named crates do not implement the same behavior. `check.py` (`findings=0`) additionally pins workspace-inherit settings and renderer ownership for the five focus crates.
+
+## Dependency direction and adapter seams
+
+Encoded rules (`check.py`): `NO_SERVER = {erpx-ui, erpx-client, erpx-catalog}` may not depend on `axum`/`sqlx` or any `*-server` crate; only `erpx-launcher` may select a renderer. The container run reported `findings=0`. Current focus-crate graph (dirty tree; direct local = workspace-member deps):
+
+| Crate | Direct local | Transitive local | Note |
+| --- | --- | --- | --- |
+| `erpx-edge` | `erpx-platform-shared-server` | same | Shared-server dep is committed at HEAD (`edge-identity` feature); edge is outside `NO_SERVER`, so the gate permits it. The prior note's "edge has no local dep" no longer holds. |
+| `erpx-client` | none | none | External deps only (`getrandom`, `hex`, `percent-encoding`, `serde_json`, `sha2`, `web-sys`) |
+| `erpx-catalog` | none | none | External deps only (`hex`, `ring`, `serde`, `serde_json`) |
+| `erpx-ui` | product-ui crates + `erpx-client` | same set | No composition edge, no `*-server` edge |
+| `erpx-launcher` | product-ui crates + `erpx-client` + `erpx-ui` | same set | No composition edge, no `*-server` edge; sole renderer selector |
+
+The inward `erpx-platform-composition` → `erpx-catalog` edge stands as designed. Swap seams remain as recorded in [p03.md](p03.md) (edge upstream port, `Transport`/`InboxPort` ports, catalog verify/store ports); crate boundaries prove the seams exist, not that a live swap was exercised. See G4.
+
+## Caller test results (cited, not rerun)
+
+No broad suite was rerun in this lane, per the focused-checks policy in [GOAL.md](../../GOAL.md). The citations in [p03-quality.md](p03-quality.md) section (d) from [verification.md](verification.md) stand as recorded (Batch C reproduce set, `catalog_verify_http` 11/11, composition/root checks, Batch D shadow matrix). A clean-tree rerun is outstanding; see G3. No `cargo test` was invoked here, so no fresh pass count is claimed.
+
+## GitHub permission and sync claims (correction)
+
+The prior snapshot in [p03-quality.md](p03-quality.md) ("token scopes are `read:project` only; no project write scope"; "no `erpx-os` organization project exists yet") is stale on both points. Fresh read-only probes this run (`gh` 2.107.0, account `fluke-jesadakorn`):
+
+- `gh auth status` and the `X-Oauth-Scopes` response header agree: `gist, project, read:org, repo, workflow`. The token now carries the `project` write scope; `read:project` no longer appears.
+- The organization project exists: GraphQL `organization(login:"erpx-os").projectsV2` returns `totalCount: 1`, node number 1 "ERPX Community Roadmap" (`https://github.com/orgs/erpx-os/projects/1`); `gh project view 1 --owner erpx-os` reports 29 fields and 29 items, public, not closed.
+- `gh api orgs/erpx-os/projects` still returns HTTP 404, but that is the retired Projects Classic REST endpoint; it is not evidence of absence now that GraphQL lists the v2 project.
+- Dry run `python3 scripts/community/sync.py plan` exited 0 with `summary: skip=40` (milestones M00/P00–P08/P00-COMMUNITY and their 29 managed issues all "remote unchanged"); zero pending creates or updates at probe time.
+- Live pull request checked per [p03.md](p03.md): [PR #60](https://github.com/erpx-os/erpx-core/pull/60) is OPEN with head `6777bc0fd500ca4a67e1f903b378ca71992503be` (equal to local HEAD); `gh pr checks` reports no checks on the branch, consistent with `[skip ci]` milestone pushes and the deferred final-CI gate. No rollup was captured beyond that line.
+
+No GitHub write of any kind was made in this lane. The queue in this repository remains authoritative; GitHub status alone never certifies completion.
+
+## Exact unmet gates
+
+- G1 — Inventory/maintenance points (blocks Code quality). `python3 scripts/docs/foundation-crates.py --check` exits 1: `crates.csv` (47 rows, regen `806486f27b`) vs 72 metadata members; 25 crates absent, 18 rows changed (3 dependency adds dirty-only, the rest at clean HEAD). Unblock: lead regenerates `crates.csv` on a settled tree and reruns `--check` to exit 0. Not done here (single-file scope).
+- G2 — No-added-comments, repo-wide reading. Five-crate gate passes; `f037456033` files net 0. Still open: 1 added line in the last 10 commits (`a78379e53e`, `modules/commercial/server/src/adapters/platform_overview.rs`), and 245 net adds since `f037456033^` (83 attributable to the `d44d6e25ec` rename of `private_development_api.rs`). Unblock: lead ruling on scope (five-crate vs repo-wide) and, if repo-wide, a removal assignment. Not done here.
+- G3 — Caller suites. Verification.md results are cited, not rerun; no fresh `cargo test` evidence in this lane. Unblock: clean-tree focused rerun by the lead, with broad suites deferred to the final P08 CI gate per [GOAL.md](../../GOAL.md).
+- G4 — Live adapter proof. Real-service adapter swapping, the remaining platform matrix, and release bundle size stay unchecked in [p03.md](p03.md) (P03-QUALITY item 2); [PR #60](https://github.com/erpx-os/erpx-core/pull/60) is open at HEAD with no reported checks, so final-CI certification remains owed at the P08 gate. Unblock: live swap exercise and matrix/bundle evidence under their owning tasks.
+- G5 — GitHub sync ritual (lead-owned remainder only). Permission and project existence now pass and `sync.py plan` shows 0 pending; outstanding are the lead-only steps per [AGENTS.md](../../AGENTS.md): execute a sync batch when a delta exists, verify remote state independently afterward, and maintainer configuration of the fifteen UI-only views in `docs/community/views.md` (not inspected in this lane). No external blocker remains on this clause.
+
+## Method limits
+
+Inventory and graph numbers come from the dirty bind-mounted tree; dirty-only deltas are marked and cross-checked at HEAD, but a settled-tree rerun may still shift the three dirty rows. Comment counts use net/per-commit diffs over `*.rs`/`*.ts`/`*.tsx`/`*.mts`/`*.cts` added lines only; moved files inflate net counts (noted at `private_development_api.rs`). Reuse evidence is a name/owner scan, not a behavioral equivalence proof. GitHub evidence is read-only (auth scopes, GraphQL project list/view, sync dry-run plan, PR head/checks line); no sync mutation and no view inspection were performed. Nothing outside this file was written; the mounts inventory was hash-guarded and left byte-identical.
+

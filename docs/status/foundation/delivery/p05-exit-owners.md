@@ -1,274 +1,217 @@
-# P05-EXIT-NEXT-MAP follow-up: proposed owners for the 253 unassigned cases
+# P05-EXIT-NEXT-MAP follow-up: every case still without a verified owner
 
-Task `P05-EXIT-NEXT-MAP` (owner assignment follow-up). This document proposes an owning module or family for every unassigned case group in [p05-exit-next.md](p05-exit-next.md). It changes no register, queue state or code, and it assigns nothing by itself: every row below is a proposal for the lead to accept or reject.
+Task `P05-EXIT-NEXT-MAP` (owner follow-up). This document supersedes the previous version of this file, which proposed owners for 253 `unassigned_pending_review` cases at HEAD `8665a490d58383cb0fd32e37e0ae4b3b5bce3080`. It changes no register, queue state or code, and it assigns nothing: every crate below is the register value in [cases.csv](../trace/cases.csv) `rust_crates_proposed`, copied verbatim, and every retirement still needs the proof in §3.
 
-Checkout HEAD for every count below is `8665a490d58383cb0fd32e37e0ae4b3b5bce3080` (`git rev-parse HEAD`, confirmed before counting). The [exit map](p05-exit-next.md) was counted at `c0a5b0f86d3515ed43a9ae2eaa616629d5074242`; §5 re-checks that its headline counts still hold at this HEAD.
+Checkout HEAD for every count below is `6777bc0fd500ca4a67e1f903b378ca71992503be` (container `git rev-parse HEAD` and host agree). Counts were taken in the Foundation container (`DOCKER_CONTEXT=colima-erpx-foundation`, `ERPX_FOUNDATION_KEY=checkout-arch-rust1.99.1`, `docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace`, workdir `/workspace/erpx`); no cargo ran in this docs-only lane. Sources: [p05-exit-next.md](p05-exit-next.md), [cases.csv](../trace/cases.csv), and, only for the recorded-owner joins stated beside each count, [routes.csv](../inventory/routes.csv) `verified_owner` (1513 route rows, joined on `source_id` 1513 of 1513) and [background-candidates.csv](../inventory/background-candidates.csv) `owner` (168 rows, joined on `source_id` 168 of 168). Reading rule, as in the exit map: only counted numbers are stated; no route equivalence is inferred from a similar name, a shared prefix or a proposed crate.
 
-Sources used, and only these: [cases.csv](../trace/cases.csv), the seven files in [intents/](../intents/), [mounts/](../mounts/) (`README.md` plus `inventory.json`, baseline `d1f9fee6ee1be2b888a6421271c0c0aa555f23da`), [owners.csv](../inventory/owners.csv), and the 18 family scope documents [p05-apps.md](p05-apps.md) through [p05-support.md](p05-support.md) in this directory. No route equivalence is inferred from a similar name alone: a proposal names the exact register columns and values that support it, and §3 records where registers disagree.
+## 1. Headline counts: proven 0, recorded owner 121, proposed crate 1649
 
-Confidence labels, applied uniformly:
+Definitions, applied uniformly. **Proven** means [cases.csv](../trace/cases.csv) `verification_status=verified` and `signoff_status=signed_off` (exit map §2.1): 0 of 1681 cases. **Recorded owner** means a non-empty owner cell: [routes.csv](../inventory/routes.csv) `verified_owner` for route cases, [background-candidates.csv](../inventory/background-candidates.csv) `owner` for background cases. [cases.csv](../trace/cases.csv) has no verified-owner column; its `rust_crates_proposed` is a proposal. **Proposed crate assigned** means `rust_crates_proposed` is not `unassigned_pending_review`.
 
-- **direct** — an exact register match names the owner: the same `source_path` already appears in [cases.csv](../trace/cases.csv) under the proposed owner with a single-crate `rust_crates_proposed`, and [owners.csv](../inventory/owners.csv) has that `owner_folder` row.
-- **proposed** — [owners.csv](../inventory/owners.csv), a family document and [mounts/inventory.json](../mounts/inventory.json) agree on the candidate owner(s), but `review_owner_proposed` itself has no `owner_folder` row, so the crate in [cases.csv](../trace/cases.csv) `rust_crates_proposed` still has to be written by the lead.
-- **needs-review** — registers disagree, or no register names a business owner for the group. The candidate(s) are listed, but a human must decide before any `-02` work claims the cases.
+| Query ([cases.csv](../trace/cases.csv) unless stated) | Count |
+| --- | ---: |
+| Cases total | 1681 (route 1513 + background_candidate 168) |
+| `verification_status=not_verified` | 1681 of 1681 |
+| `signoff_status=pending_owner_review` | 1681 of 1681 |
+| `permission_status=pending_owner_review` | 1681 of 1681 |
+| Proven (verified + signed off) | 0 of 1681 |
+| `rust_crates_proposed=unassigned_pending_review` | 32 (all `source_kind=route`) |
+| Multi-crate proposals (`;` in `rust_crates_proposed`) | 280: `people` 111, `apps` 87, `supply` 81, `customer` 1 |
+| Single-crate proposals | 1369 |
+| Proposed crate assigned (1369 + 280) | 1649 of 1681 |
+| [routes.csv](../inventory/routes.csv) `verified_owner` filled | 69 of 1513 (`it` 55, `account` 7, `customer` 7); empty 1444 |
+| [background-candidates.csv](../inventory/background-candidates.csv) `owner` filled | 52 of 168; empty 116 |
+| Recorded owner present (69 + 52) | 121 of 1681 — still 0 proven |
+| Without recorded owner (1444 + 116) | 1560 of 1681 |
+| Routes with proposed crate but no `verified_owner` | 1412 (= 1444 empty − 32 unassigned) |
 
-Headline result: 253 cases have `rust_crates_proposed=unassigned_pending_review` in [cases.csv](../trace/cases.csv). They fall into 10 `legacy_app` / `review_owner_proposed` groups (§2). Confidence splits as **direct 4, proposed 71, needs-review 178** (§5). All 253 still carry `verification_status=not_verified` and `signoff_status=pending_owner_review` in [cases.csv](../trace/cases.csv), so no proposal here is proof of a replacement.
+Totals by disposition (`candidate_disposition`, §2 partitions every row):
 
-## 1. Register facts that bound every proposal
+| `candidate_disposition` | Cases | Source kind | Proposed crate unassigned | Recorded owner filled | Proof (§3) |
+| --- | ---: | --- | ---: | ---: | --- |
+| `route_pending_owner_review` | 1513 | route | 32 | 69 (routes) | P-ROUTE |
+| `likely_false_positive` | 14 | background_candidate | 0 | 4 | P-FP |
+| `contract_only` | 12 | background_candidate | 0 | 2 | P-CONTRACT |
+| `owner_reviewed_job` | 70 | background_candidate | 0 | 46 | P-JOB-TS / P-JOB-RS |
+| `still_needs_review` | 72 | background_candidate | 0 | 0 | P-STILL |
+| **Total** | **1681** | 1513 + 168 | **32** | **121** | — |
 
-- [cases.csv](../trace/cases.csv) has 1681 rows. Filtering `rust_crates_proposed=unassigned_pending_review` gives 253 rows in 7 `review_owner_proposed` values (§5, command C1).
-- [owners.csv](../inventory/owners.csv) has 39 rows keyed by `owner_folder`, each with `rust_crate`, `server_manifest` and `legacy_products_by_normalized_id`. None of `core-review`, `it`, `customer`, `account`, `platform-composition_pending_review`, `platform-runtime_pending_review` or `lane_projects` appears as an `owner_folder` (command C2). Every proposal below therefore has to pick a different folder than the review lane name, or record that no folder fits.
-- Intent coverage is uneven. [intents/account.csv](../intents/account.csv) (`owner` column) holds all 119 `core-review` rows and all 17 `account` rows; [intents/it.csv](../intents/it.csv) holds all 55 `it` rows and all 26 `customer` rows. The 24 `platform-composition_pending_review`, 8 `platform-runtime_pending_review` and 4 `lane_projects` rows appear in no intent file (command C3).
-- [mounts/inventory.json](../mounts/inventory.json) `counts` is `routes` 1897 and `jobs` 72 at baseline `d1f9fee6ee1be2b888a6421271c0c0aa555f23da`. Its `owner` field is the module name under `modules/<owner>/` or `platform/<segment>` taken from file location ([mounts/README.md](../mounts/README.md)), so a mount `owner` proves where Rust code sits, not which legacy case it replaces. Mount counts below are therefore supporting evidence only, never a join.
-- Dispositions of the 253 rows in [cases.csv](../trace/cases.csv) `candidate_disposition`: `route_pending_owner_review` 217, `candidate_needs_owner_review` 32, `duplicate_of_route_file_likely_false_positive` 4. The 32 are the two platform groups (§3.8, §3.9); the 4 duplicates are §3.10.
+Arithmetic: 1513 + 14 + 12 + 70 + 72 = 1681; 32 + 280 + 1369 = 1681; 121 + 1560 = 1681. Scope of this file: all 1681 cases are partitioned in §2 because none is proven; the 1560 without a recorded owner are the retirement-blocking set, and the 121 with a recorded owner are marked in §2 so the partition sums visibly. Route surface kinds (counted, unchanged from exit-map §1.2): `detail_view` 933, `list_or_index_view` 425, `settings_view` 59, `api_route_handler` 49, `layout_shell` 41, `create_view` 6 = 1513.
 
-## 2. Summary: one proposal per `legacy_app` / `review_owner_proposed` group
+## 2. Exhaustive partition: disposition × review lane (56 groups, sums to 1681)
 
-Query for every row: [cases.csv](../trace/cases.csv) `rust_crates_proposed=unassigned_pending_review` grouped by `legacy_app` and `review_owner_proposed` (command C1). Rows sum to 253.
+Query per row: [cases.csv](../trace/cases.csv) grouped by `candidate_disposition` × `review_owner_proposed`; crate column is `rust_crates_proposed` verbatim with per-value counts where a group holds more than one; owner column is the recorded-owner join defined in §1. Replacement status is uniform per disposition (§3 states it exactly): every group below is **not proven, not signed off, and not retirable** until its proof block completes and the lead wires per-case evidence (G11). `unassigned_pending_review` in a crate cell means no crate is proposed for those cases (§4 lists them case by case).
 
-| `legacy_app` | `review_owner_proposed` | Cases | Proposed owning module / family | Confidence |
-| --- | --- | ---: | --- | --- |
-| `admin` | `core-review` | 119 | No single owner; split candidates in §3.1 | needs-review |
-| `admin` | `it` | 55 | `identity-access` + `organization` (family P05-IT) split in §3.2 | proposed |
-| `account` | `account` | 17 | `identity-access` candidate, `work-projection` conflict (§3.3) | needs-review |
-| `portal` | `customer` | 8 | `customer-360` + `customer-authority` (family P05-CUSTOMER) (§3.4) | proposed |
-| `booking` | `customer` | 7 | Surface P05-CUSTOMER, backend `pms` candidate (§3.5) | needs-review |
-| `legal-portal` | `customer` | 7 | Surface P05-CUSTOMER, backend `legal` + `customer-authority` (§3.6) | needs-review |
-| `forms` | `customer` | 4 | Surface P05-CUSTOMER, backend `marketing` candidate (§3.7) | needs-review |
-| *(empty)* | `platform-composition_pending_review` | 24 | Host `platform/composition`; business owner per file (§3.8) | needs-review |
-| *(empty)* | `platform-runtime_pending_review` | 8 | Host `platform/runtime` (§3.9) | proposed |
-| `projects` | `lane_projects` | 4 | `projects` (`erpx-projects-server`) (§3.10) | direct |
+### 2.1 Routes: `route_pending_owner_review` (1513 cases, 20 review lanes)
 
-Groups `portal`, `booking`, `legal-portal` and `forms` share `review_owner_proposed=customer` (26 cases in total) but are kept separate rows because `legacy_app` differs and §3.4–§3.7 reach different backend candidates. The two platform groups have empty `legacy_app` on all 32 rows (§3.8, §3.9).
+| Review lane | Cases | Proposed Rust crate(s) ([cases.csv](../trace/cases.csv)) | `verified_owner` filled | Status / proof |
+| --- | ---: | --- | ---: | --- |
+| `finance` | 274 | `erpx-finance-server` (274) | 0 | unproven / P-ROUTE |
+| `pms` | 232 | `erpx-pms-server` (232) | 0 | unproven / P-ROUTE |
+| `pos` | 153 | `erpx-pos-server` (153) | 0 | unproven / P-ROUTE |
+| `core-review` | 119 | `erpx-billing-server` (31), `erpx-identity-access-server` (28), `erpx-agent-server` (22), `erpx-brand-server` (12), `erpx-commercial-server` (6), `erpx-platform-administration-server` (3), `erpx-collaboration-server` (1), `erpx-pms-server` (1), `erpx-pos-server` (1), `erpx-work-projection-server` (1), `unassigned_pending_review` (13) | 0 | unproven / P-ROUTE (+ §4 for 13) |
+| `people` | 111 | `erpx-benefits-server;erpx-people-payroll-server` (111) | 0 | unproven / P-ROUTE |
+| `apps` | 87 | `erpx-collaboration-server;erpx-operations-server` (87) | 0 | unproven / P-ROUTE |
+| `sales` | 87 | `erpx-sales-server` (87) | 0 | unproven / P-ROUTE |
+| `legal` | 78 | `erpx-legal-server` (78) | 0 | unproven / P-ROUTE |
+| `supply` | 81 | `erpx-inventory-server;erpx-procurement-server;erpx-quality-server` (81) | 0 | unproven / P-ROUTE |
+| `it` | 55 | `erpx-identity-access-server` (30), `erpx-organization-server` (25) | 55 | owner recorded, unproven / P-ROUTE |
+| `support` | 35 | `erpx-support-server` (35) | 0 | unproven / P-ROUTE |
+| `manufacturing` | 31 | `erpx-manufacturing-server` (31) | 0 | unproven / P-ROUTE |
+| `assets` | 28 | `erpx-assets-server` (28) | 0 | unproven / P-ROUTE |
+| `customer` | 26 | `unassigned_pending_review` (16), `erpx-pms-server` (4), `erpx-legal-server` (2), `erpx-customer-360-server;erpx-customer-authority-server` (1), `erpx-customer-authority-server` (1), `erpx-marketing-server` (1), `erpx-support-server` (1) | 7 | mixed / P-ROUTE (+ §4 for 16) |
+| `learn` | 25 | `erpx-learning-server` (25) | 0 | unproven / P-ROUTE |
+| `service` | 24 | `erpx-field-service-server` (24) | 0 | unproven / P-ROUTE |
+| `recruit` | 23 | `erpx-talent-server` (23) | 0 | unproven / P-ROUTE |
+| `projects` | 21 | `erpx-projects-server` (21) | 0 | unproven / P-ROUTE |
+| `account` | 17 | `erpx-identity-access-server` (12), `erpx-legal-server` (2), `unassigned_pending_review` (3) | 7 | mixed / P-ROUTE (+ §4 for 3) |
+| `crm` | 6 | `erpx-crm-server` (6) | 0 | unproven / P-ROUTE |
+| **Route total** | **1513** | unassigned 32 (13 + 16 + 3) | **69** | proven 0 |
 
-## 3. Evidence per group
+### 2.2 Background candidates (168 cases, 36 disposition × lane groups)
 
-### 3.1 `legacy_app=admin`, `review_owner_proposed=core-review` — 119 cases, needs-review
+| Disposition | Review lane | Cases | Proposed Rust crate | `owner` filled | Status / proof |
+| --- | --- | ---: | --- | ---: | --- |
+| `likely_false_positive` | `lane_projects` | 4 | `erpx-projects-server` | 4 | confirmed duplicate / P-FP |
+| `likely_false_positive` | `projects` | 7 | `erpx-projects-server` | 0 | confirmed / P-FP |
+| `likely_false_positive` | `learning` | 2 | `erpx-learning-server` | 0 | confirmed / P-FP |
+| `likely_false_positive` | `platform-administration` | 1 | `erpx-platform-administration-server` | 0 | confirmed / P-FP |
+| `contract_only` | `people-payroll` | 2 | `erpx-people-payroll-server` | 0 | contract-only / P-CONTRACT |
+| `contract_only` | `workflow` | 2 | `erpx-workflow-server` | 0 | contract-only / P-CONTRACT |
+| `contract_only` | `platform-runtime_pending_review` | 2 | `erpx-platform-runtime-server` | 2 | contract-only / P-CONTRACT |
+| `contract_only` | `collaboration` | 1 | `erpx-collaboration-server` | 0 | contract-only / P-CONTRACT |
+| `contract_only` | `field-service` | 1 | `erpx-field-service-server` | 0 | contract-only / P-CONTRACT |
+| `contract_only` | `files` | 1 | `erpx-files-server` | 0 | contract-only / P-CONTRACT |
+| `contract_only` | `finance` | 1 | `erpx-finance-server` | 0 | contract-only / P-CONTRACT |
+| `contract_only` | `inventory` | 1 | `erpx-inventory-server` | 0 | contract-only / P-CONTRACT |
+| `contract_only` | `operations` | 1 | `erpx-operations-server` | 0 | contract-only / P-CONTRACT |
+| `owner_reviewed_job` | `workflow` | 13 | `erpx-workflow-server` | 13 | RS 5 + TS 8 / P-JOB-RS + P-JOB-TS |
+| `owner_reviewed_job` | `people-payroll` | 7 | `erpx-people-payroll-server` | 7 | TS 7 / P-JOB-TS |
+| `owner_reviewed_job` | `platform-composition_pending_review` | 23 | `erpx-platform-composition` | 0 | RS 23, host only / P-JOB-RS |
+| `owner_reviewed_job` | `platform-runtime_pending_review` | 6 | `erpx-platform-runtime-server` | 5 | RS 4 + TS 2 / P-JOB-RS + P-JOB-TS |
+| `owner_reviewed_job` | `identity-access` | 5 | `erpx-identity-access-server` | 5 | TS 5 / P-JOB-TS |
+| `owner_reviewed_job` | `legal` | 5 | `erpx-legal-server` | 5 | TS 5 / P-JOB-TS |
+| `owner_reviewed_job` | `billing` | 3 | `erpx-billing-server` | 3 | TS 3 / P-JOB-TS |
+| `owner_reviewed_job` | `collaboration` | 2 | `erpx-collaboration-server` | 2 | RS 2 / P-JOB-RS |
+| `owner_reviewed_job` | `operations` | 2 | `erpx-operations-server` | 2 | TS 2 / P-JOB-TS |
+| `owner_reviewed_job` | `organization` | 2 | `erpx-organization-server` | 2 | TS 2 / P-JOB-TS |
+| `owner_reviewed_job` | `pms` | 1 | `erpx-pms-server` | 1 | RS 1 / P-JOB-RS |
+| `owner_reviewed_job` | `records` | 1 | `erpx-records-server` | 1 | RS 1 / P-JOB-RS |
+| `still_needs_review` | `people-payroll` | 46 | `erpx-people-payroll-server` | 0 | undecided / P-STILL |
+| `still_needs_review` | `billing` | 5 | `erpx-billing-server` | 0 | undecided / P-STILL |
+| `still_needs_review` | `collaboration` | 4 | `erpx-collaboration-server` | 0 | undecided / P-STILL |
+| `still_needs_review` | `identity-access` | 4 | `erpx-identity-access-server` | 0 | undecided / P-STILL |
+| `still_needs_review` | `files` | 2 | `erpx-files-server` | 0 | undecided / P-STILL |
+| `still_needs_review` | `legal` | 2 | `erpx-legal-server` | 0 | undecided / P-STILL |
+| `still_needs_review` | `organization` | 2 | `erpx-organization-server` | 0 | undecided / P-STILL |
+| `still_needs_review` | `projects` | 2 | `erpx-projects-server` | 0 | undecided / P-STILL |
+| `still_needs_review` | `talent` | 2 | `erpx-talent-server` | 0 | undecided / P-STILL |
+| `still_needs_review` | `workflow` | 2 | `erpx-workflow-server` | 0 | undecided / P-STILL |
+| `still_needs_review` | `platform-composition_pending_review` | 1 | `erpx-platform-composition` | 0 | undecided / P-STILL |
+| **Background total** | 21 lanes | **168** | unassigned 0 | **52** | proven 0 |
 
-Register values: [cases.csv](../trace/cases.csv) `legacy_app=admin` and `review_owner_proposed=core-review` on 119 route rows (`source_kind=route`; `page.tsx` 114, `layout.tsx` 3, `route.ts` 2), all with `rust_crates_proposed=unassigned_pending_review`. [intents/account.csv](../intents/account.csv) `owner=core-review` covers exactly these 119 `case_id` values (command C3). No [owners.csv](../inventory/owners.csv) `owner_folder=core-review` row exists, and no family document names a `core-review` family: [p05-it.md](p05-it.md) §2 journey J01 states the Admin entry rows (`legacy_app=admin`, `review_owner_proposed=core-review`) are "not `it`-owned", and [p05-apps.md](p05-apps.md) §1.2 treats entry, workspace choice and role choice as APPS/launcher surfaces over `identity-access` and `work-projection` reads.
+Suffix split, counted by `source_path` ending: `owner_reviewed_job` RS 36 + TS 34 = 70 (exit-map §8.4 agrees); `still_needs_review` RS 38 + TS/TSX 34 = 72; `contract_only` RS 8 + TS/TSX 4 = 12; `likely_false_positive` TS/TSX 14 = 14. Partition check: §2.1 (1513) + §2.2 (168) = 1681; 36 background rows (4 + 9 + 12 + 11 per disposition) + 20 route rows = 56 groups.
 
-The 119 rows are not one business area. Counting [cases.csv](../trace/cases.csv) `canonical_url_path` segments (command C4) gives: `erpx-management/billing` 31, `erpx-management/iam` 25, `administration/agents` 21, `administration/brand` 12, `administration/approvals` 4, `erpx-management/usage` 3, `administration/usage` 1, `erpx-management/executive` 1, `erpx-management/records` 1, `administration/other` (`ai`, `business-readiness`, `notifications`, `pilot-features`, `stripe`) 5, and `entry/shell/other` 15 (the two `erpx-management` roots, the `administration` root, three `provider...` paths, and `/`, `/login`, `/product-entry`, `/account/continue`, `/admin/launch`, `/admin/choose-work-role`, holding root and `[...path]`). Sum: 31 + 25 + 21 + 12 + 4 + 3 + 1 + 1 + 1 + 5 + 15 = 119.
+## 3. Exact proof still required before retirement, by disposition
 
-Candidate owners the registers offer, per segment — each a candidate, none an assignment:
+No case retires on a proposed crate, a recorded owner, a mount line or a family adapter proof. The exit map's per-surface proof table (its §4) is the contract; below it is restated as the exact outstanding legs per disposition at this HEAD. The final leg is shared: the lead wires per-case `test_id` evidence and flips `verification_status`/`signoff_status` through the generator (gap G11) — every step-4 section (§9–§26) states that its lane flipped no case, and the counts in §1 confirm 0 flips.
 
-| Segment (cases) | Candidate in [owners.csv](../inventory/owners.csv) | Mount evidence in [mounts/inventory.json](../mounts/inventory.json) |
-| --- | --- | --- |
-| `erpx-management/billing` (31) | `billing` → `erpx-billing-server` | `owner=billing`, 43 routes, paths under `/api/v1/holdings/{holding_slug}/billing/...` |
-| `erpx-management/iam` (25) | `identity-access` → `erpx-identity-access-server` | `owner=identity-access`, 180 routes; [p05-it.md](p05-it.md) §4 also names `platform/workplace/.../erpx-management/iam/` as a cross-owner consumer of the technology components |
-| `administration/agents` (21) | `agent` → `erpx-agent-server`, or `platform-administration` → `erpx-platform-administration-server` | `owner=agent`, 18 routes (`/assistant`, `/agents` paths); `owner=platform-administration`, 28 routes, paths under `/api/v1/holdings/{holding_slug}/agents/evidence` — the two registers point at different folders for the same segment |
-| `administration/brand` (12) | `brand` → `erpx-brand-server` | `owner=brand`, 10 routes, paths under `/api/v1/holdings/{holding_slug}/brand` |
-| `administration/approvals` (4) | `workflow` → `erpx-workflow-server` | `owner=workflow`, 15 routes, paths under `/api/v1/holdings/{holding_slug}/workflow/approvals` |
-| `erpx-management/usage` (3) + `administration/usage` (1) | `commercial` → `erpx-commercial-server` (candidate only for the `provider...` paths below) | `owner=commercial`, 25 routes, paths under `/commercial/companies/{company_id}/packages` |
-| `executive` (1) + `records` (1) + `administration/other` (5) | No single candidate; `records` mounts exist under `owner=records` (21 routes) | `owner=records`, 21 routes, paths under `/records/native-command` |
-| Entry/shell/other (15, including `provider...` 3 and roots 3) | `work-projection` → `erpx-work-projection-server` (account/role reads), or `identity-access`; `commercial` candidate for the 3 `provider...` paths | `owner=work-projection`, 35 routes including `/api/v1/account/switcher-context`; [p05-apps.md](p05-apps.md) §1.2 names `work-projection` for `account/continue` and `launch` reads |
+### P-ROUTE — `route_pending_owner_review`, 1513 cases (§2.1)
 
-Conflicts: (a) no single `owner_folder` covers even the largest segment set, so one proposal for all 119 would misassign at least the billing, iam, agents and brand segments to each other's folders; (b) the `agents` segment has two mount candidates (`agent`, `platform-administration`) and no intent column separates them — [intents/account.csv](../intents/account.csv) `permission` is the uniform text "signed-in administrator of the target holding" sampled on these rows; (c) [p05-it.md](p05-it.md) excludes `platform-administration` as an owner of the technology pages for the neighbouring `it` group (§3.2), which cuts against the `platform-administration` mount candidate here. A human must split this lane before any case in it can be claimed.
+Replacement status: proposal only. Step-4 adapter-level read proofs exist per family (§5), but gateway HTTP proof and per-case wiring are owed for every case, and 1412 cases additionally lack a recorded `verified_owner`.
 
-### 3.2 `legacy_app=admin`, `review_owner_proposed=it` — 55 cases, proposed P05-IT split
+1. **Owner recorded.** Write [routes.csv](../inventory/routes.csv) `verified_owner` for the 1444 empty rows (32 of them first need a proposed crate, §4). Until then the crate in §2.1 does not own the case.
+2. **Permissions.** Per `case_id`, live allowed/denied/failure legs against the register's `expected_allow`/`expected_deny`/`expected_failure`: allowed role succeeds; signed-out, other-holding, wrong-role and scope-denied actors fail closed with no partial data and no writes. `permission_status` must leave `pending_owner_review` (1681 of 1681 today) with a recorded verdict per case.
+3. **Links.** `canonical_url_path` (non-empty on all 1513 route rows) resolves to the Dioxus destination in standalone and Shell. Alias/parallel groups keep working or record a redirect/retirement reason per group — counted at this HEAD: `is_url_alias=true` 990, `alias_group_id` non-empty 998, `is_parallel_view=true` 300, `parallel_slot` non-empty 300, `mirror_group_id` non-empty 109 (gap G6: key on groups, not flags).
+4. **Data.** Create/update through Dioxus, independent re-read of the same holding (SQL or retained Next read), stale-version rejection, and no-write-on-denial on PostgreSQL. No mock-only round trip.
+5. **Standalone + Shell.** The same Dioxus screen serves standalone web/macOS (Blitz primary, DOM fallback) and Shell ("Open in ERPX") with per-window company/branch/role; long forms use the right drawer. A screenshot or scaffold alone does not pass (the APPS sample screen proves 0 cases).
 
-Register values: [cases.csv](../trace/cases.csv) `legacy_app=admin`, `review_owner_proposed=it`, 55 route rows, all `page.tsx`, all with `canonical_url_path` under `/holdings/[holdingSlug]/administration/technology/...`. [intents/it.csv](../intents/it.csv) `owner=it` covers all 55 `case_id` values (command C3). [owners.csv](../inventory/owners.csv) has no `it` row. [p05-it.md](p05-it.md) §1 states there is no `modules/it/` and no `apps/it/`, and its §1 table names two owners: "Identity & access owner" `modules/identity-access/server/` (`erpx-identity-access-server` in [owners.csv](../inventory/owners.csv)) and "Organization owner" `modules/organization/server/` (`erpx-organization-server`). The same table states `modules/platform-administration/` is "Not an owner of these pages" — recorded here because it conflicts with the §3.1 `agents` mount candidate.
+### P-FP — `likely_false_positive`, 14 cases (§2.2)
 
-Proposed split, counting [cases.csv](../trace/cases.csv) `canonical_url_path` segment after `technology/` (command C4): `organization` 25 cases → `organization`; `settings` 14 + `resources` 8 + `directory` 7 + technology root 1 = 30 cases → `identity-access`. Mount support: [mounts/inventory.json](../mounts/inventory.json) `owner=identity-access` has 180 routes and `owner=organization` has 28 routes plus 1 job. Confidence is **proposed**, not direct, because `review_owner_proposed=it` matches no `owner_folder`, and the technology-root case (`/holdings/[holdingSlug]/administration/technology`) sits in neither segment.
+Replacement status: confirmed false positive in exit-map §8.2 (duplicate route files 4, mirrored page files 4, UI support 6), not a missing implementation. Proof owed is register confirmation, not replacement code: the lead confirms the marking per file, fills or explicitly waives the 10 empty `owner` cells (only `lane_projects` 4 are filled), and confirms the 4 duplicate `source_path` values stay owned by their route rows, then retires these rows by register correction. No code deletion is justified by this disposition alone, and no case here may be counted as replaced.
 
-### 3.3 `legacy_app=account`, `review_owner_proposed=account` — 17 cases, needs-review
+### P-CONTRACT — `contract_only`, 12 cases (§2.2)
 
-Register values: [cases.csv](../trace/cases.csv) `legacy_app=account`, `review_owner_proposed=account`, 17 route rows (`page.tsx` 13, `route.ts` 3, `layout.tsx` 1), paths `/signup`, `/login`, `/activate`, `/join`, `/my-access`, `/my-profile`, `/security`, `/forgot-password`, `/reset-password`, `/verify-email`, `/`, `/product-entry`, `/account/launch`, `/account/device-return`, `/legal-portal/continue`, `/legal-portal/enroll` and the layout. [intents/account.csv](../intents/account.csv) `owner=account` covers all 17 (command C3); its `intent` texts describe central account sign-up, sign-in, password and profile journeys ("creating the account is a separate command", "signing in is a separate command").
+Replacement status: confirmed contract-only in exit-map §8.3 (3 prior type-only re-exports + 9 predicate/constant definitions). Proof owed: per-file confirmation that the file defines no claim, drain or run entrypoint (headers state read-only purpose where §8.3 cites them); track the types' implementations under their domain files, which carry their own job proof if they execute. The lead fills or waives the 10 empty `owner` cells (`platform-runtime_pending_review` 2 filled). No job tracking attaches to the barrel itself.
 
-Conflicts: [owners.csv](../inventory/owners.csv) has no `account` folder; no family document owns this group ([p05-exit-next.md](p05-exit-next.md) §2.3 records the same: no queue family, no dedicated P05 document, and not to be folded into the `apps` lane whose intents share `account.csv`). [mounts/inventory.json](../mounts/inventory.json) offers three candidate hosts with `account` paths: `owner=identity-access` (180 routes, including `/api/auth/sign-up/email` and `/api/auth/request-password-reset`), `owner=work-projection` (35 routes, including `/api/v1/account/switcher-context` and `/api/v1/account/role-selection`), and `owner=platform/composition` (236 routes, including `/api/v1/account/time-preference`). [p05-apps.md](p05-apps.md) §1.2 names `identity-access` as the session/SSO authority APPS calls, and `work-projection` as the supplier of `account-switcher` reads. `identity-access` is the strongest candidate, but the registers do not separate central-account pages from launcher account-switching, so this stays needs-review.
+### P-JOB-TS — `owner_reviewed_job` TypeScript rows, 34 of 70 (§2.2)
 
-### 3.4 `legacy_app=portal`, `review_owner_proposed=customer` — 8 cases, proposed P05-CUSTOMER core
+Replacement status: the drain/effects still execute from TypeScript and need a native replacement (exit-map §8.4: billing 3, identity-access 5, legal 5, operations 2, organization 2, people-payroll 7, workflow TS 8, platform-runtime TS 2). By lane, TS counts are in §2.2. Proof owed, per file cluster and then per case:
 
-Register values: [cases.csv](../trace/cases.csv) `legacy_app=portal`, `review_owner_proposed=customer`, 8 route rows (`page.tsx` 6, `layout.tsx` 1, `route.ts` 1 at `/public/launch`), paths under `/customer-portal/...`, `/login` and `/product-entry`. [intents/it.csv](../intents/it.csv) `owner=customer` covers all 8 (command C3); its `permission` values for the holding-scoped rows read "Signed-in customer bound to the path holding".
+1. **Native replacement exists and is loop-called.** The owning crate in §2.2 (`erpx-billing-server`, `erpx-identity-access-server`, `erpx-legal-server`, `erpx-operations-server`, `erpx-organization-server`, `erpx-people-payroll-server`, `erpx-platform-runtime-server`, `erpx-workflow-server`) defines the drain entrypoint the shipped native loop (`platform/composition` cycle / runtime supervisor) actually calls; the retained TS drain in `platform/runtime/server/src/adapters/runtime/jobs.ts` and `scripts/local/jobs.ts` (exit-map §3.2) no longer executes that cluster.
+2. **Permissions and claim safety.** Same allow/deny/failure split per job trigger and per holding binding as P-ROUTE, plus no double-claim proved for queue jobs.
+3. **Data.** Job effect verified by independent re-read of produced rows/events after a real drain; failure leaves no partial writes; replay/retry and lease behaviour match the legacy drain.
+4. **Lifecycle.** Startup, shutdown and per-holding failure isolation proved in the shipped host, not only at adapter level.
 
-[p05-customer.md](p05-customer.md) §1.1–§1.2 names the CUSTOMER core owners as `modules/customer-360/server/` (`erpx-customer-360-server`) and `modules/customer-authority/server/` (`erpx-customer-authority-server`), and its §4 records that both crates already own portal projection, quick-access, attachments, enrollment and support reads. [owners.csv](../inventory/owners.csv) has both folders, each with `legacy_products_by_normalized_id=sales` — which conflicts with `legacy_app=portal` here and is why this is **proposed**, not direct. Mount support: `owner=customer-360`, 19 routes (paths under `/customers/...`); `owner=customer-authority`, 24 routes (paths under `/customer-access/...`). Conflict inside the group: the tickets page (`/customer-portal/[holdingSlug]/tickets`) is stated in [p05-customer.md](p05-customer.md) §1.1 to sit over Support-owned staff ticket operation, so that one case needs the §3.4 boundary recorded in [p05-support.md](p05-support.md) before `-02` claims it.
+### P-JOB-RS — `owner_reviewed_job` Rust rows, 36 of 70 (§2.2)
 
-### 3.5 `legacy_app=booking`, `review_owner_proposed=customer` — 7 cases, needs-review
+Replacement status: already in native code; the owed work is proof, not a new implementation (exit-map §8.4: collaboration 2, pms 1, records 1, workflow RS 5, platform-runtime RS 4, platform-composition 23). Legs 2–4 of P-JOB-TS apply unchanged. One additional leg applies to the 23 composition rows below plus the TS runtime bridge (24 cases; the bridge is counted in P-JOB-TS):
 
-Register values: [cases.csv](../trace/cases.csv) `legacy_app=booking`, `review_owner_proposed=customer`, 7 route rows (`page.tsx` 5, `layout.tsx` 2, no handler), paths under `/book/[holdingSlug]/...` plus `/` and `/product-entry`. [intents/it.csv](../intents/it.csv) `owner=customer` covers all 7, with anonymous/guest `permission` values.
+5. **Business owner decided (24 cases).** The 23 `platform-composition_pending_review` rows carry proposed crate `erpx-platform-composition` (the host) with `owner` empty on 23 of 23, and the runtime TS bridge `native-legal-worker.ts` (1 of the 6 runtime rows, `owner` empty on that row; runtime filled 5 of 6) splits host path from `legal` function. Per exit-map §7.3/§8.4 the lead must assign each file to its business owner or record a platform-host exception before proof can be claimed per case. A mount line or the host crate name alone does not decide this.
 
-[p05-customer.md](p05-customer.md) §1.1 states booking content and transactions are PMS-owned (`@erpx/pms-ui` guest workspace, PMS booking gate) and that CUSTOMER owns only portal entry, invitation/binding and customer-session behavior. [owners.csv](../inventory/owners.csv) `pms` row gives `erpx-pms-server` with `legacy_products_by_normalized_id=pms`, and [mounts/inventory.json](../mounts/inventory.json) gives `owner=pms`, 57 routes. No register row, however, joins `legacy_app=booking` to `pms`: [cases.csv](../trace/cases.csv) proposes no crate, [intents/it.csv](../intents/it.csv) `owner` says `customer`, and [owners.csv](../inventory/owners.csv) maps `pms` to the `pms` product only. The backend candidate is therefore PMS-side (family [p05-pms.md](p05-pms.md)) under a CUSTOMER surface, and a human must confirm that split; needs-review.
+### P-STILL — `still_needs_review`, 72 cases (§2.2)
 
-### 3.6 `legacy_app=legal-portal`, `review_owner_proposed=customer` — 7 cases, needs-review
+Replacement status: undecided. No row has a recorded `owner` (0 of 72 filled) and no proof tier can start until the lead records the missing decision per exit-map §8.5 group: worker-startup request-handler cluster 54 (route-surface reclassification vs background-register drop); legal job-health bridges 4 (collaboration host vs legal subject — no decisive owner); billing retry command 5 (background job vs synchronous route handler); synchronous authorization/reference helpers 9 (job vs request-time helper tracking). After the decision, the row takes P-ROUTE proof if reclassified as a route surface or the applicable P-JOB proof if retained as a job; neither outcome is asserted here. Counted suffixes for the 72: RS 38, TS/TSX 34 (§2.2).
 
-Register values: [cases.csv](../trace/cases.csv) `legacy_app=legal-portal`, `review_owner_proposed=customer`, 7 route rows (`page.tsx` 5, `layout.tsx` 1, `route.ts` 1 at `/public/launch`), paths `/legal-portal/[holdingSlug]`, `/legal-portal/enroll`, `/login`, `/`, `/product-entry`. [intents/it.csv](../intents/it.csv) `owner=customer` covers all 7.
+## 4. The 32 cases with no proposed crate (all route cases, all owner-empty)
 
-[p05-customer.md](p05-customer.md) §1.1 states legal shared documents are Legal-owned (native Legal portal snapshot), while enrollment/invitation binding sits with `customer-authority`. [owners.csv](../inventory/owners.csv) has `legal` → `erpx-legal-server` (`legacy_products_by_normalized_id=legal`) and `customer-authority` → `erpx-customer-authority-server`; [mounts/inventory.json](../mounts/inventory.json) gives `owner=legal`, 48 routes, and `owner=customer-authority`, 24 routes. As in §3.5, no register joins `legacy_app=legal-portal` to either folder, and the enroll/home rows do not separate the Legal backend from the authority binding. Needs-review, candidate split: documents home → `legal` (family [p05-legal.md](p05-legal.md)), enroll/launch → `customer-authority` under the P05-CUSTOMER surface.
+Query: [cases.csv](../trace/cases.csv) `rust_crates_proposed=unassigned_pending_review` (32 rows). All 32 carry `candidate_disposition=route_pending_owner_review`, `verification_status=not_verified`, and empty [routes.csv](../inventory/routes.csv) `verified_owner` (32 of 32). By `semantic_action`: `list_or_index_view` 22, `layout_shell` 8, `api_route_handler` 2; by `file_kind`: `page.tsx` 22, `layout.tsx` 8, `route.ts` 2. No crate is proposed for them in this document; the decision owed is the shell/entry owner (app root, layout, login/product-entry and launch surfaces vs a business owner), recorded per group below as `case_id` + `canonical_url_path`.
 
-### 3.7 `legacy_app=forms`, `review_owner_proposed=customer` — 4 cases, needs-review
+- `admin` / `core-review` (13): `T-65495081e52c` `/`; `T-d9bec43bd656` `/` (layout); `T-ffaa38afbad2` `/holdings/[holdingSlug]` (layout); `T-075f5b4b0a3c` `/holdings/[holdingSlug]/[...path]`; `T-3ed7485f2e4a` `/holdings/[holdingSlug]/administration`; `T-121306802b15` `/holdings/[holdingSlug]/administration/approvals`; `T-698de904927c` `/holdings/[holdingSlug]/administration/approvals/history`; `T-92a0b420e2f9` `/holdings/[holdingSlug]/administration/approvals/issues`; `T-0082d3727e2a` `/holdings/[holdingSlug]/administration/approvals/templates`; `T-a1847f4e4cc5` `/holdings/[holdingSlug]/administration/business-readiness`; `T-169f9e42fb02` `/holdings/[holdingSlug]/erpx-management` (layout); `T-4bdde462e138` `/login`; `T-f42e491869a3` `/product-entry`. The 106 sibling `core-review` cases now carry segment crates in [cases.csv](../trace/cases.csv) (§2.1) but still have `verified_owner` empty on 119 of 119.
+- `portal` / `customer` (5): `T-0ff7f30fa2bc` `/` (layout); `T-988651010b8c` `/`; `T-e457bd1c3690` `/login`; `T-92ee9c443eea` `/product-entry`; `T-77d3d1206f75` `/public/launch` (handler). Sibling tickets/shell split is recorded in exit-map §7.2 (rejected, left unassigned at that step).
+- `legal-portal` / `customer` (5): `T-35c641fcbe58` `/` (layout); `T-6eb0ad5d213b` `/`; `T-1b796968c4de` `/login`; `T-8eeb563c300e` `/product-entry`; `T-b9efe70890cd` `/public/launch` (handler).
+- `booking` / `customer` (3): `T-23d2252f1bf2` `/` (layout); `T-9f96cfdbdff3` `/`; `T-34a680a4c677` `/product-entry`. The 3 booking business pages and 1 legal-portal home assigned in exit-map §7.3 (`pms`, `legal`) are not in this set.
+- `forms` / `customer` (3): `T-916d45f91855` `/`; `T-cf545db9689d` `/` (layout); `T-e8e07121d931` `/product-entry`. The forms business page assigned to `marketing` in §7.3 is not in this set.
+- `account` / `account` (3): `T-5ce38a350364` `/`; `T-9e3157d22597` `/` (layout); `T-54b8f949e0a9` `/product-entry`. The other 14 `account` cases carry `erpx-identity-access-server` (12) or `erpx-legal-server` (2) in §2.1, with `verified_owner` filled on 7 of 17.
 
-Register values: [cases.csv](../trace/cases.csv) `legacy_app=forms`, `review_owner_proposed=customer`, 4 route rows (`page.tsx` 3, `layout.tsx` 1), paths `/forms/[holdingSlug]/[formId]`, `/`, `/product-entry`. [intents/it.csv](../intents/it.csv) `owner=customer` covers all 4, all anonymous.
+Groups sum: 13 + 5 + 5 + 3 + 3 + 3 = 32. Until the lead records a crate and a `verified_owner` for each group, P-ROUTE leg 1 is blocked for these 32 and no other leg can be claimed.
 
-[p05-customer.md](p05-customer.md) §1.1 states public forms are Marketing-owned (`@erpx/marketing-server` presentation queries). [owners.csv](../inventory/owners.csv) `marketing` row gives `erpx-marketing-server` with `legacy_products_by_normalized_id=sales`; [mounts/inventory.json](../mounts/inventory.json) gives `owner=marketing`, 20 routes. There is no `p05-marketing.md` among the 18 family documents, and no register column joins `legacy_app=forms` to `marketing`. Needs-review: a human must create or confirm the Marketing backend assignment (or fold forms into P05-CUSTOMER `customer-360` portal reads) before `-02`.
+## 5. Replacement-status standing and the counted divergence
 
-### 3.8 `legacy_app` empty, `review_owner_proposed=platform-composition_pending_review` — 24 cases, needs-review
+Family step-4 standing is documented in exit-map §27 (counted at its HEAD `70f30863dc4801a700a0d11fe44b29b7dacb2876`) and is not restated as proof here: 11 families clean-live by verbatim run block (POS, FINANCE, SALES, PEOPLE, SUPPLY, SUPPORT, LEGAL, MANUFACTURING, SERVICE, RECRUIT, PMS), 2 live-after-fix by lead prose only (CRM §11.6, PROJECTS §18.6 — verbatim re-run blocks still owed), 5 compile-proven with live runs pending (APPS, ASSETS, CUSTOMER, IT, LEARN). Exit-map §27.2 records People/Apps exit proofs 4/4 and Projects exit 4/4 by lane receipt at base `728d0c5818` without restating the §27 rows; this file keeps both statements as documented states. Every family remains adapter-level only: no gateway HTTP proof, no per-case `test_id` wiring, 0 of 1681 verified (§27, unchanged by §27.2).
 
-Register values: [cases.csv](../trace/cases.csv) `legacy_app` empty and `review_owner_proposed=platform-composition_pending_review` on 24 `background_candidate` rows, all `source_path` under `platform/composition/src/` (§6 lists every file), `semantic_action` `background_job_or_worker` 23 + `worker_startup` 1, `candidate_disposition=candidate_needs_owner_review` on all 24. No intent row covers any of them (command C3). [owners.csv](../inventory/owners.csv) has no `platform/composition` folder and therefore no `rust_crate` value to propose.
+Residual non-family review lanes (exit-map §2.2/§27 lists; counts re-verified at this HEAD, sum 221): `core-review` 119, `platform-composition_pending_review` 24, `account` 17, `workflow` 17, `identity-access` 9, `billing` 8, `platform-runtime_pending_review` 8, `collaboration` 7, `organization` 4, `files` 3, `operations` 3, `platform-administration` 1, `records` 1. Family-owned cases are the complementary 1460 (1681 − 221). Crate assignment in §2 does not create a family task; the queue was not touched by this lane.
 
-Mount evidence is exact at file level: [mounts/inventory.json](../mounts/inventory.json) job rows with `owner=platform/composition` (42 jobs) name 23 of the 24 `source_path` files (command C5); only `attachment_dispatcher_ports.rs` has no job row. That proves the host, not the business owner. The file names themselves span several owners in [owners.csv](../inventory/owners.csv): `legal_*` 6 files (`legal`), `field_*` 3 files plus `service_count_worker.rs` (`field-service`), and singletons naming `customer_portal`, `directory_operation`, `executive_generation`, `files_scan`, `pos_stripe`, `position_gpo`, `quality_alert`, `records_request_ai`, `sales_notification`, `staff_task_alert`, `user_management`, `workflow_projection`, `attachment_dispatcher`. Family documents treat `platform/composition` as the Rust gateway that mounts owner routers (for example [p05-projects.md](p05-projects.md) §1 composition row, [p05-pos.md](p05-pos.md) §1 composition row), not as a business owner. Needs-review: the lead must assign each worker file to its business owner (or to platform host ownership as a recorded exception) case by case; no register does this.
+Counted divergence the lead must reconcile: [cases.csv](../trace/cases.csv) `unassigned_pending_review` fell from 173 at the §27 HEAD (exit-map §7 assigned 80 cases from the original 253 at HEAD `8665a490…`, leaving 173; §27 re-counted 173) to 32 at this HEAD, while [routes.csv](../inventory/routes.csv) `verified_owner` filled stayed at 69 (exit-map §7.1) and [background-candidates.csv](../inventory/background-candidates.csv) `owner` filled stayed at 52 (exit-map §8.4). The proposal column moved; the recorded-owner columns did not. Exit-map §7.4 recorded the generator follow-up behind that divergence. At this HEAD `python3 scripts/docs/foundation-trace.py --check` passes (`trace check ok: 1681 cases, 427 alias groups`, container run this lane), so the registers are generator-consistent now; the remaining gap is semantic, not syntactic: 1412 route cases carry a proposed crate with no recorded owner (§1). Step-5 retirement verdict (exit-map §27.1, unchanged by §27.2): NOT executable — 0 verified, 55 `@erpx/platform-workplace` consumers, and the §3 proofs outstanding.
 
-### 3.9 `legacy_app` empty, `review_owner_proposed=platform-runtime_pending_review` — 8 cases, proposed platform host
+## 6. Reproduction commands and next step
 
-Register values: [cases.csv](../trace/cases.csv) `legacy_app` empty and `review_owner_proposed=platform-runtime_pending_review` on 8 `background_candidate` rows, all `source_path` under `platform/runtime/server/src/` (`adapters/postgres/jobs.rs`, `adapters/postgres/outbox_supervisor.rs`, `adapters/postgres/worker.rs`, `adapters/runtime/jobs.ts`, `adapters/runtime/native-legal-worker.ts`, `domain/jobs.rs`, `domain/outbox-families.ts`, `domain/outbox_families.rs`), all `candidate_needs_owner_review`. No intent row covers any of them.
+Run in the Foundation container at HEAD `6777bc0fd500ca4a67e1f903b378ca71992503be`. If a reader runs cargo, use the same route with `ERPX_BUN_BIN=/usr/local/bin/bun` and `CARGO_BUILD_JOBS=2` set; never run cargo on the host. This lane ran no cargo (docs-only).
 
-Proposed owner is the host itself, `platform/runtime`: all 8 `source_path` values sit under that tree, and [mounts/inventory.json](../mounts/inventory.json) gives `owner=platform/runtime` 21 routes and 4 jobs, including one exact `file` match (`platform/runtime/server/src/adapters/postgres/outbox_supervisor.rs`, job `MOUNT-J-0070`). Confidence is **proposed**, not direct, because [owners.csv](../inventory/owners.csv) has no `platform/runtime` row (its 39 folders are all `modules/<owner>/`), so there is no register `rust_crate` to assign. One conflict to record: `adapters/runtime/native-legal-worker.ts` names the `legal` owner in its file name, so that single case may belong to `legal` (family [p05-legal.md](p05-legal.md)) rather than to the runtime host.
-
-### 3.10 `legacy_app=projects`, `review_owner_proposed=lane_projects` — 4 cases, direct `projects`
-
-Register values: [cases.csv](../trace/cases.csv) `legacy_app=projects`, `review_owner_proposed=lane_projects`, 4 `background_candidate` rows, `semantic_action=page_view_mirrored_as_route`, `candidate_disposition=duplicate_of_route_file_likely_false_positive` on all 4. Their `source_path` values are exactly the 4 workers-settings paths that also appear in the same register as route rows with `review_owner_proposed=projects` and `rust_crates_proposed=erpx-projects-server` (command C6): `.../projects-routines/projects/settings/workers/page.tsx` and `.../workers/[personId]/page.tsx`, each with and without the `@record/` slot. [owners.csv](../inventory/owners.csv) `projects` row gives `erpx-projects-server` with `legacy_products_by_normalized_id=projects`; [mounts/inventory.json](../mounts/inventory.json) gives `owner=projects`, 43 routes. [p05-projects.md](p05-projects.md) §2 records the same four rows ("Four `lane_projects` trace rows duplicate the two workers-settings pages … alongside the owned rows") and instructs reconciliation in `-02` entry without double-counting.
-
-Proposed owner: `projects` / `erpx-projects-server` (family P05-PROJECTS, [p05-projects.md](p05-projects.md)), confidence **direct** by the exact `source_path` match. The assignment does not make these four rows separate journeys: per their `candidate_disposition`, they are duplicate mirrors of the owned route rows and should be retired as duplicates once the lead confirms the marking, not implemented twice.
-
-## 4. Conflicts summary
-
-Where registers disagree, the proposal above follows the family document over file-location mounts, and records the loser:
-
-- §3.1 `core-review` segment `administration/agents`: [mounts/inventory.json](../mounts/inventory.json) `owner=agent` (18 routes) vs `owner=platform-administration` (28 routes, `/agents/evidence` paths). [p05-it.md](p05-it.md) §1 excludes `platform-administration` for the `it` pages; no register resolves the `core-review` segment.
-- §3.3 `account`: [mounts/inventory.json](../mounts/inventory.json) candidate hosts `identity-access` (180 routes), `work-projection` (35 routes) and `platform/composition` (236 routes) all carry `/account/` or `/api/auth/` paths; [p05-apps.md](p05-apps.md) §1.2 supports both `identity-access` (session/SSO authority) and `work-projection` (account-switcher reads).
-- §3.4–§3.7 `customer`: [owners.csv](../inventory/owners.csv) maps `customer-360` and `customer-authority` to `legacy_products_by_normalized_id=sales`, while [cases.csv](../trace/cases.csv) `legacy_app` is `portal`/`booking`/`legal-portal`/`forms`. [p05-customer.md](p05-customer.md) §1.1 further splits backends to PMS, Marketing, Legal and Support per journey, so the surface family and the backend owner differ on 18 of the 26 rows (booking 7 + legal-portal 7 + forms 4).
-- §3.8 platform composition: [mounts/inventory.json](../mounts/inventory.json) `owner=platform/composition` (236 routes, 42 jobs) is a file-location value; family documents ([p05-projects.md](p05-projects.md) §1, [p05-pos.md](p05-pos.md) §1) describe composition as gateway, not business owner.
-- §3.9 platform runtime: host `platform/runtime` (mounts 21 routes, 4 jobs) vs the `legal` name inside `native-legal-worker.ts`.
-- §1 (exit map) headline `verified_owner` 0/1513 comes from [routes.csv](../inventory/routes.csv), which is outside the source list for this follow-up; it is not used as evidence anywhere in §3. Within the allowed sources the equivalent statement is [cases.csv](../trace/cases.csv) `verification_status=not_verified` on 253 of 253 unassigned rows.
-
-## 5. Counts reconciliation
-
-All counts below are [cases.csv](../trace/cases.csv) filters at HEAD `8665a490d58383cb0fd32e37e0ae4b3b5bce3080` (commands C1–C6 in §7). The exit-map headline was re-checked at this HEAD: 253 unassigned, 279 multi-crate proposals (`rust_crates_proposed` containing `;`: `people` 111, `apps` 87, `supply` 81), 1681 cases in total.
-
-By `legacy_app` / `review_owner_proposed` (the §2 rows): 119 + 55 + 17 + 8 + 7 + 7 + 4 + 24 + 8 + 4 = **253**.
-
-By `review_owner_proposed`: `core-review` 119, `it` 55, `customer` 26, `platform-composition_pending_review` 24, `account` 17, `platform-runtime_pending_review` 8, `lane_projects` 4. Sum: **253**.
-
-By confidence (§2): direct 4 (`lane_projects`) + proposed 71 (`it` 55 + `portal`/`customer` 8 + `platform-runtime_pending_review` 8) + needs-review 178 (`core-review` 119 + `account` 17 + `booking`/`customer` 7 + `legal-portal`/`customer` 7 + `forms`/`customer` 4 + `platform-composition_pending_review` 24) = **253**.
-
-By `candidate_disposition`: `route_pending_owner_review` 217 + `candidate_needs_owner_review` 32 + `duplicate_of_route_file_likely_false_positive` 4 = **253**.
-
-Intent coverage check: 119 + 55 + 26 + 17 = 217 covered rows (the `route_pending_owner_review` set), 0 covered among the 32 platform rows and the 4 `lane_projects` rows (commands C3, C6).
-
-## 6. Cases no register can assign (human decision list)
-
-These 178 cases are the needs-review bucket. No register in the allowed source list names a single business owner for them; each group needs a recorded human decision before `-02` work claims it.
-
-| Group (`legacy_app` / `review_owner_proposed`) | Cases | Why no register assigns it | Decision needed |
-| --- | ---: | --- | --- |
-| `admin` / `core-review` | 119 | No `owner_folder=core-review`; segments point at `billing`, `identity-access`, `agent`/`platform-administration`, `brand`, `workflow`, `commercial`, `work-projection` (§3.1 table) | Split the lane per segment; resolve the `agents` candidate conflict |
-| *(empty)* / `platform-composition_pending_review` | 24 | Host proven by `source_path` + mounts, business owner differs per worker file; no intent rows; no `owners.csv` platform row (§3.8) | Assign each of the 24 files to a business owner or record a platform-host exception |
-| `account` / `account` | 17 | No `account` folder, no family document; mounts offer `identity-access`, `work-projection`, `platform/composition` (§3.3) | Confirm central-account owner vs launcher account-switching owner |
-| `booking` / `customer` | 7 | Surface is CUSTOMER, backend candidate `pms` appears in no column joining `booking` (§3.5) | Confirm PMS backend under CUSTOMER surface |
-| `legal-portal` / `customer` | 7 | Legal backend vs `customer-authority` enrollment not separated by any register column (§3.6) | Split documents (`legal`) from enroll/launch (`customer-authority`) |
-| `forms` / `customer` | 4 | Marketing backend candidate from [p05-customer.md](p05-customer.md) prose only; no marketing family document (§3.7) | Confirm Marketing backend or fold into P05-CUSTOMER |
-
-The 24 platform-composition files (§3.8), for the per-file decision: `attachment_dispatcher_ports.rs`, `customer_portal_invitation_worker.rs`, `directory_operation_worker.rs`, `executive_generation_worker.rs`, `field_dependency_worker.rs`, `field_files_cleanup_worker.rs`, `field_push_worker.rs`, `files_scan_worker.rs`, `jobs.rs`, `legal_destruction_worker.rs`, `legal_document_worker.rs`, `legal_pdf_worker.rs`, `legal_runtime_worker.rs`, `legal_system_worker.rs`, `legal_worker_bootstrap.rs`, `pos_stripe_worker.rs`, `position_gpo_worker.rs`, `quality_alert_worker.rs`, `records_request_ai_worker.rs`, `sales_notification_worker.rs`, `service_count_worker.rs`, `staff_task_alert_worker.rs`, `user_management_worker.rs`, `workflow_projection_worker.rs`. File-name tokens above are `source_path` values from [cases.csv](../trace/cases.csv), not business-owner proof.
-
-## 7. Reproduction commands
-
-Run from the repository root at HEAD `8665a490d58383cb0fd32e37e0ae4b3b5bce3080`. Each command prints the count cited beside it in §1–§6.
-
-C1 — unassigned total, per-group counts, multi-crate headline, verification state:
+C1 — disposition totals, unassigned groups, partition size (§1, §2, §4):
 
 ```bash
-python3 - <<'PY'
+export DOCKER_CONTEXT=colima-erpx-foundation ERPX_FOUNDATION_KEY=checkout-arch-rust1.99.1
+docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace python3 - <<'PY'
 import csv, collections
 rows = list(csv.DictReader(open('docs/status/foundation/trace/cases.csv')))
+print('cases', len(rows))
+print('verification', collections.Counter(r['verification_status'] for r in rows))
+print('disposition', sorted(collections.Counter(r['candidate_disposition'] for r in rows).items()))
 un = [r for r in rows if r['rust_crates_proposed'] == 'unassigned_pending_review']
-print('cases', len(rows), 'unassigned', len(un))
-print('by legacy_app/review', sorted(collections.Counter((r['legacy_app'], r['review_owner_proposed']) for r in un).items()))
-print('by review', sorted(collections.Counter(r['review_owner_proposed'] for r in un).items()))
-print('multi-crate', sum(1 for r in rows if ';' in r['rust_crates_proposed']), sorted(collections.Counter(r['review_owner_proposed'] for r in rows if ';' in r['rust_crates_proposed']).items()))
-print('verification', collections.Counter(r['verification_status'] for r in un), collections.Counter(r['signoff_status'] for r in un))
-print('disposition', collections.Counter(r['candidate_disposition'] for r in un))
+print('unassigned', len(un), sorted(collections.Counter((r['legacy_app'], r['review_owner_proposed']) for r in un).items()))
+print('by disposition x review groups', len(set((r['candidate_disposition'], r['review_owner_proposed']) for r in rows)))
 PY
 ```
 
-C2 — `owner_folder` absence and candidate rows in owners.csv:
+C2 — recorded-owner joins (§1, §2 owner columns):
 
 ```bash
-python3 - <<'PY'
-import csv
-rows = list(csv.DictReader(open('docs/status/foundation/inventory/owners.csv')))
-folders = [r['owner_folder'] for r in rows]
-print('owners', len(rows))
-for k in ['core-review', 'it', 'customer', 'account', 'platform-composition_pending_review', 'platform-runtime_pending_review', 'lane_projects']:
-    print(k, k in folders)
-for r in rows:
-    if r['owner_folder'] in ('billing', 'identity-access', 'organization', 'agent', 'platform-administration', 'brand', 'workflow', 'commercial', 'work-projection', 'customer-360', 'customer-authority', 'pms', 'legal', 'marketing', 'projects'):
-        print(r)
-PY
-```
-
-C3 — intent coverage per unassigned group:
-
-```bash
-python3 - <<'PY'
-import csv, collections, glob
-cases = list(csv.DictReader(open('docs/status/foundation/trace/cases.csv')))
-un = [r for r in cases if r['rust_crates_proposed'] == 'unassigned_pending_review']
-intent_owner = {}
-for p in sorted(glob.glob('docs/status/foundation/intents/*.csv')):
-    for r in csv.DictReader(open(p)):
-        intent_owner[r['case_id']] = r['owner']
-for key in sorted(set((r['legacy_app'], r['review_owner_proposed']) for r in un)):
-    grp = [r for r in un if (r['legacy_app'], r['review_owner_proposed']) == key]
-    cov = collections.Counter(intent_owner[r['case_id']] for r in grp if r['case_id'] in intent_owner)
-    print(key, len(grp), 'covered', sum(cov.values()), dict(cov))
-PY
-```
-
-C4 — `core-review` and `it` URL-segment buckets (§3.1, §3.2):
-
-```bash
-python3 - <<'PY'
-import csv, collections
-rows = list(csv.DictReader(open('docs/status/foundation/trace/cases.csv')))
-cr = [r for r in rows if r['review_owner_proposed'] == 'core-review']
-def bucket(p):
-    for seg in ('billing', 'iam', 'usage', 'executive', 'records'):
-        if f'/erpx-management/{seg}' in p:
-            return f'erpx-management/{seg}'
-    if '/administration/agents' in p: return 'administration/agents'
-    if '/administration/brand' in p: return 'administration/brand'
-    if '/administration/approvals' in p: return 'administration/approvals'
-    if '/administration/usage' in p: return 'administration/usage'
-    if '/administration/' in p: return 'administration/other'
-    return 'entry/shell/other'
-print('core-review', sum(collections.Counter(bucket(r['canonical_url_path']) for r in cr).values()), sorted(collections.Counter(bucket(r['canonical_url_path']) for r in cr).items()))
-it = [r for r in rows if r['review_owner_proposed'] == 'it']
-print('it', sum(collections.Counter(r['canonical_url_path'].split('/administration/technology/')[-1].split('/')[0] or '(root)' for r in it).values()), sorted(collections.Counter(r['canonical_url_path'].split('/administration/technology/')[-1].split('/')[0] or '(root)' for r in it).items()))
-PY
-```
-
-C5 — mount counts and platform file matches (§3.8, §3.9):
-
-```bash
-python3 - <<'PY'
-import csv, collections, json
-inv = json.load(open('docs/status/foundation/mounts/inventory.json'))
-print('baseline', inv['baseline'], 'counts', inv['counts'])
-print('routes by owner', {k: v for k, v in sorted(collections.Counter(r['owner'] for r in inv['routes']).items()) if k in ('billing', 'identity-access', 'organization', 'agent', 'platform-administration', 'brand', 'workflow', 'commercial', 'work-projection', 'customer-360', 'customer-authority', 'pms', 'legal', 'marketing', 'projects', 'platform/composition', 'platform/runtime')})
-print('jobs by owner', {k: v for k, v in sorted(collections.Counter(r['owner'] for r in inv['jobs']).items()) if k in ('platform/composition', 'platform/runtime')})
-rows = list(csv.DictReader(open('docs/status/foundation/trace/cases.csv')))
-for grp in ('platform-composition_pending_review', 'platform-runtime_pending_review'):
-    paths = set(r['source_path'] for r in rows if r['review_owner_proposed'] == grp)
-    matched = sorted(set(r['file'] for r in inv['jobs'] if r['file'] in paths))
-    print(grp, len(paths), 'job-file matches', len(matched))
-PY
-```
-
-C6 — `lane_projects` exact `source_path` overlap with owned `projects` rows (§3.10):
-
-```bash
-python3 - <<'PY'
+docker-compose -f .devcontainer/foundation/compose.yaml exec -T workspace python3 - <<'PY'
 import csv
 rows = list(csv.DictReader(open('docs/status/foundation/trace/cases.csv')))
-lane = [r for r in rows if r['review_owner_proposed'] == 'lane_projects']
-owned = {r['source_path'] for r in rows if r['review_owner_proposed'] == 'projects' and r['rust_crates_proposed'] == 'erpx-projects-server'}
-print('lane_projects', len(lane), 'all source_paths owned', all(r['source_path'] in owned for r in lane))
-for r in lane:
-    print(r['source_path'], r['candidate_disposition'])
+rts = {r['source_id']: r for r in csv.DictReader(open('docs/status/foundation/inventory/routes.csv'))}
+bgs = {r['source_id']: r for r in csv.DictReader(open('docs/status/foundation/inventory/background-candidates.csv'))}
+def filled(r):
+    src = rts if r['source_kind'] == 'route' else bgs
+    col = 'verified_owner' if r['source_kind'] == 'route' else 'owner'
+    x = src.get(r['source_id'])
+    return bool(x and x.get(col, '').strip())
+print('route joined', sum(1 for r in rows if r['source_kind'] == 'route' and r['source_id'] in rts),
+      'filled', sum(1 for r in rows if r['source_kind'] == 'route' and filled(r)))
+print('bg joined', sum(1 for r in rows if r['source_kind'] == 'background_candidate' and r['source_id'] in bgs),
+      'filled', sum(1 for r in rows if r['source_kind'] == 'background_candidate' and filled(r)))
 PY
 ```
 
-## 8. Gaps and next step
-
-- This document proposes; it does not write `rust_crates_proposed` back into [cases.csv](../trace/cases.csv) and does not change [owners.csv](../inventory/owners.csv). The 178 needs-review cases (§6) cannot be claimed by `-02` work until the lead records the split decisions there.
-- Mount evidence is file-location based at baseline `d1f9fee6ee1be2b888a6421271c0c0aa555f23da` ([mounts/README.md](../mounts/README.md)); mount `owner` counts support host candidates only and were never joined to case IDs.
-- Next command for the lead: record accept/reject per §2 row (starting with the §6 splits), then regenerate the trace proposal column from the accepted assignments and re-run C1 to confirm `unassigned_pending_review` drops by the accepted count.
-
+Next step for the lead, in order: (1) record crates + `verified_owner` for the 32 in §4; (2) decide the 23 composition rows plus the runtime bridge (P-JOB-RS leg 5) and the 72 P-STILL groups; (3) run the §3 proof legs per family and wire per-case `test_id` evidence. Nothing in this file retires, deletes or assigns anything by itself.
