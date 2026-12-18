@@ -85,9 +85,110 @@ impl Screen {
     }
 }
 
-fn ready(text: &str) -> bool {
+fn id_ok(text: &str) -> bool {
     let text = text.trim();
-    !text.is_empty() && text.chars().count() <= 100
+    !text.is_empty()
+        && text.len() <= 128
+        && text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'-'
+                || byte == b'_'
+                || byte == b'.'
+                || byte == b':'
+        })
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    id_ok(text).then(|| text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Invoice(String),
+    Journal(String),
+    Payment(String),
+    Refund(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/finance/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "finance" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "finance" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "invoice" => Entry::Link(Link::Invoice(id.to_owned())),
+        "journal" => Entry::Link(Link::Journal(id.to_owned())),
+        "payment" => Entry::Link(Link::Payment(id.to_owned())),
+        "refund" => Entry::Link(Link::Refund(id.to_owned())),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_FINANCE_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) = crate::select::setting("ERPX_FINANCE_INVOICE_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/finance/{slug}/invoice/{id}"));
+    }
+    if let Some(id) = crate::select::setting("ERPX_FINANCE_JOURNAL_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/finance/{slug}/journal/{id}"));
+    }
+    if let Some(id) = crate::select::setting("ERPX_FINANCE_PAYMENT_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/finance/{slug}/payment/{id}"));
+    }
+    crate::select::setting("ERPX_FINANCE_REFUND_ID")
+        .and_then(|value| clean_id(&value))
+        .map(|id| format!("/finance/{slug}/refund/{id}"))
 }
 
 fn lookup(
@@ -110,8 +211,7 @@ fn lookup(
                     oninput: move |evt| text.set(evt.value()),
                     onkeydown: move |event| {
                         if event.key() == Key::Named(NamedKey::Enter) {
-                            let query = text.read().trim().to_owned();
-                            if ready(&query) {
+                            if let Some(query) = clean_id(&text.read()) {
                                 picked.set(Some(query));
                             }
                         }
@@ -120,10 +220,9 @@ fn lookup(
                 button {
                     class: "fin-btn fin-btn-ghost",
                     type: "button",
-                    disabled: !ready(&value),
+                    disabled: !id_ok(&value),
                     onclick: move |_| {
-                        let query = text.read().trim().to_owned();
-                        if ready(&query) {
+                        if let Some(query) = clean_id(&text.read()) {
                             picked.set(Some(query));
                         }
                     },
@@ -207,22 +306,56 @@ pub fn FinanceStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn FinancePort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
-    let invoice_text = use_signal(String::new);
-    let invoice_id = use_signal(|| None::<String>);
-    let journal_text = use_signal(String::new);
-    let journal_id = use_signal(|| None::<String>);
-    let payment_text = use_signal(String::new);
-    let payment_id = use_signal(|| None::<String>);
-    let refund_text = use_signal(String::new);
-    let refund_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Invoice(_)) => Screen::Invoice,
+        Entry::Link(Link::Journal(_)) => Screen::Journal,
+        Entry::Link(Link::Payment(_)) => Screen::Payment,
+        Entry::Link(Link::Refund(_)) => Screen::Refund,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_invoice = match &entry {
+        Entry::Link(Link::Invoice(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_journal = match &entry {
+        Entry::Link(Link::Journal(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_payment = match &entry {
+        Entry::Link(Link::Payment(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_refund = match &entry {
+        Entry::Link(Link::Refund(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let invoice_text = use_signal(|| linked_invoice.clone().unwrap_or_default());
+    let invoice_id = use_signal(|| linked_invoice.clone());
+    let journal_text = use_signal(|| linked_journal.clone().unwrap_or_default());
+    let journal_id = use_signal(|| linked_journal.clone());
+    let payment_text = use_signal(|| linked_payment.clone().unwrap_or_default());
+    let payment_id = use_signal(|| linked_payment.clone());
+    let refund_text = use_signal(|| linked_refund.clone().unwrap_or_default());
+    let refund_id = use_signal(|| linked_refund.clone());
     let active = *screen.read();
     let open_invoice = invoice_id.read().clone();
     let open_journal = journal_id.read().clone();
     let open_payment = payment_id.read().clone();
     let open_refund = refund_id.read().clone();
     let view = Port(port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "fin-root",
+                section { class: "fin-card", aria_label: "Finance record link unavailable",
+                    h2 { class: "fin-h2", "Record link unavailable" }
+                    p { class: "fin-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{Screen::Home.key()}",
@@ -316,7 +449,7 @@ pub fn FinanceStandalone() -> Element {
 
 #[cfg(test)]
 mod screen_tests {
-    use super::{ready, Screen};
+    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -330,11 +463,90 @@ mod screen_tests {
     }
 
     #[test]
-    fn lookup_ready_needs_short_nonblank_text() {
-        assert!(ready("INV-1"));
-        assert!(ready("  INV-1  "));
-        assert!(!ready(""));
-        assert!(!ready("   "));
-        assert!(!ready(&"x".repeat(101)));
+    fn lookup_open_requires_a_bounded_valid_id() {
+        assert!(id_ok("INV-1"));
+        assert!(id_ok("  INV-1  "));
+        assert!(id_ok("journal:2026.01_1"));
+        assert!(id_ok(&"x".repeat(128)));
+        assert!(!id_ok(""));
+        assert!(!id_ok("   "));
+        assert!(!id_ok("INV\n1"));
+        assert!(!id_ok("INV 1"));
+        assert!(!id_ok("INV/1"));
+        assert!(!id_ok(&"x".repeat(129)));
+        assert_eq!(clean_id("  INV-1  ").as_deref(), Some("INV-1"));
+        assert_eq!(clean_id(""), None);
+        assert_eq!(clean_id("   "), None);
+        assert_eq!(clean_id("INV 1"), None);
+        assert_eq!(clean_id(&"x".repeat(129)), None);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/finance/acme/invoice/inv-1".to_owned())),
+            Entry::Link(Link::Invoice("inv-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/finance/acme/journal/jrn-1".to_owned())),
+            Entry::Link(Link::Journal("jrn-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/finance/acme/payment/pay-1".to_owned())),
+            Entry::Link(Link::Payment("pay-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/finance/acme/refund/ref-1".to_owned())),
+            Entry::Link(Link::Refund("ref-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/finance/acme/invoice/inv-1?tab=pay".to_owned())),
+            Entry::Link(Link::Invoice("inv-1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/finance/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/nowhere".to_owned())),
+            Entry::Nav
+        );
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/finance/other/invoice/inv-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/finance/acme/invoice/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/finance/acme/invoice".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/finance/acme/bogus/record-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/finance//acme/invoice/inv-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/finance/acme/invoice/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/finance/acme/journal/{}", "x".repeat(129)))
+            ),
+            Entry::Unavailable
+        );
     }
 }
