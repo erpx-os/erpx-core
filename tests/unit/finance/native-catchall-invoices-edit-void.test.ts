@@ -74,6 +74,7 @@ describe('finance catch-all invoices edit/void cutover (row7)', () => {
     expect(http).toContain('get(finance_invoices_page::<C>)');
     expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_journal_read_router(');
     expect(read('scripts/local/native-api-paths.json')).toContain('finance/invoices');
+    expect(JSON.parse(read('scripts/local/native-api-paths.json')) as { holdingPaths: { method: string; path: string }[] }).toMatchObject({ holdingPaths: expect.arrayContaining([{ method: 'GET', path: 'finance/invoices/{id}' }]) });
     // The client always fails closed except for owner routing: payable
     // edits and Rust NATIVE_INVOICE_NOT_OWNED verdicts return undefined,
     // which the route turns into its 503 (never a TS call).

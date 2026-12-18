@@ -1604,6 +1604,10 @@
       "path": "finance/journals/batch-post"
     },
     {
+      "method": "GET",
+      "path": "finance/invoices/{id}"
+    },
+    {
       "method": "POST",
       "path": "finance/invoices/{id}"
     },

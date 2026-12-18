@@ -387,6 +387,53 @@ async fn invoice_page_and_aging_http_routes_accept_real_session() {
         assert_eq!(status, StatusCode::OK, "{value}");
         assert_eq!(value["data"]["items"].as_array().unwrap().len(), 4);
 
+        let detail = Request::builder()
+            .method("GET")
+            .uri("/api/v1/holdings/acme/finance/invoices/aging-current")
+            .header("host", "acme.example.test")
+            .header(
+                "cookie",
+                format!("__Host-erpx-product={}", p.maker_token.expose()),
+            )
+            .header("origin", "https://acme.example.test")
+            .header("x-erpx-context-company", "company")
+            .header("x-erpx-context-assignment", "finance-fixture-a")
+            .header("x-erpx-context-revision", "7")
+            .header("x-erpx-context-assignment-version", "3")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(detail).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 2 * 1024 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["data"]["id"], "aging-current");
+        assert_eq!(value["data"]["invoice_number"], "INV-AGE-CURRENT");
+        assert_eq!(value["data"]["party_name"], "Aging customer");
+        assert_eq!(value["data"]["outstanding_minor"], 10_000);
+
+        let unknown = Request::builder()
+            .method("GET")
+            .uri("/api/v1/holdings/acme/finance/invoices/no-such-invoice")
+            .header("host", "acme.example.test")
+            .header(
+                "cookie",
+                format!("__Host-erpx-product={}", p.maker_token.expose()),
+            )
+            .header("origin", "https://acme.example.test")
+            .header("x-erpx-context-company", "company")
+            .header("x-erpx-context-assignment", "finance-fixture-a")
+            .header("x-erpx-context-revision", "7")
+            .header("x-erpx-context-assignment-version", "3")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(unknown).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 2 * 1024 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(value["error"]["code"], "INVOICE_NOT_FOUND");
+
         let aging = Request::builder()
             .method("GET")
             .uri("/api/v1/holdings/acme/finance/invoices/aging?kind=receivable&asOf=2026-11-04&chartId=chart")

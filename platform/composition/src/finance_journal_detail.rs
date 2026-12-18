@@ -46,6 +46,7 @@ use erpx_finance_server::public::company_money::{
     quote_money_conversion, MONEY_PREFERENCE_OPERATION, MONEY_RATE_OPERATION,
     MONEY_SCALE_OPERATION,
 };
+use erpx_finance_server::public::downstream_reads::ReadFacts;
 use erpx_finance_server::public::finance_owner_write_application::{
     OwnerWriteRepository, execute_command,
 };
@@ -298,6 +299,13 @@ pub struct FinancePeriodCloseWorkspaceResponse {
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 pub struct FinanceInvoicePageResponse {
     pub data: InvoicePage,
+    pub context: FinanceRenderedWorkContext,
+}
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
+pub struct FinanceInvoiceDetailResponse {
+    #[cfg_attr(feature="contracts",ts(type="Record<string, unknown>"),schema(value_type=Object))]
+    pub data: serde_json::Value,
     pub context: FinanceRenderedWorkContext,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -3558,6 +3566,89 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                         let data =
                             read_invoice_page(c, configuration.company.as_str(), &query).await?;
                         Ok(FinanceInvoicePageResponse {
+                            data,
+                            context: rendered(current)?,
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn finance_invoice_detail<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        id: String,
+    ) -> Result<FinanceInvoiceDetailResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company.clone();
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = false;
+            Ok(request)
+        };
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                WorkAuthorizationRequest {
+                    permission: "finance.read".into(),
+                    module: Some("finance".into()),
+                    destination: "finance/invoices".into(),
+                    api: true,
+                },
+                FinanceInvoiceReadSources,
+                move |c, current| {
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    let id = id.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &configuration.holding
+                            || current.selection().workspace().company_id != configuration.company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("finance.read")?;
+                        current.require_permission("module.finance.read")?;
+                        let workspace = current.selection().workspace();
+                        if workspace.branch_id.is_some() || workspace.department_id.is_some() {
+                            return Err(BusinessError::new(
+                                FailureKind::Forbidden,
+                                "COMPANY_SCOPE_REQUIRED",
+                                "Use a Company Finance assignment for the Company invoice view.",
+                            )
+                            .into());
+                        }
+                        Self::require_sales_purchase(
+                            c,
+                            current,
+                            &configuration,
+                            CapabilityPurpose::History,
+                            clock.now(),
+                        )
+                        .await?;
+                        let data = read_invoice_by_id(
+                            c,
+                            configuration.company.as_str(),
+                            &id,
+                            &ReadFacts {
+                                has_permission: true,
+                                purchased: true,
+                                enforcement_disabled: false,
+                            },
+                        )
+                        .await?;
+                        Ok(FinanceInvoiceDetailResponse {
                             data,
                             context: rendered(current)?,
                         })

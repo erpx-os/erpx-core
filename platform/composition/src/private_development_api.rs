@@ -26177,6 +26177,13 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             ] => state
                 .finance_targets
                 .contains(&(host.to_owned(), (*slug).to_owned())),
+            ["", "api", "v1", "holdings", slug, "finance", "invoices", id]
+                if !id.is_empty() =>
+            {
+                state
+                    .finance_targets
+                    .contains(&(host.to_owned(), (*slug).to_owned()))
+            }
             _ => false,
         };
     let finance_sales_invoice_edit = request.method() == axum::http::Method::POST
