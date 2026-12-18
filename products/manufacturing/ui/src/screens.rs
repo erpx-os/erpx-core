@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
@@ -5,7 +6,7 @@ use dioxus::prelude::*;
 use crate::port::{
     Access, CalculateScenario, CalendarCommand, CalendarDay, CompleteOperation, CreateSpec,
     ExistingConfirmInput, ExistingView, FlowAssign, InitialAllocation, InitialFlow, InitialLine,
-    InitialReceipt, InitialRecord, InitialSelection, InitialView, ManufacturingError,
+    InitialProduct, InitialReceipt, InitialRecord, InitialSelection, InitialView, ManufacturingError,
     ManufacturingPort, MasterProduct, MasterWarehouse, MaterialAllocation, Order, OrderEvent,
     OrderEventPage, OrderPage, OutputAllocation, PostingAccount, PostingCommand, PostingConfig,
     PostingInput, PostingView, PrepAccountInput, PrepAccountReceipt, PrepChartInput,
@@ -13,7 +14,7 @@ use crate::port::{
     PrepProfileInput, PrepRateInput, PrepRateReceipt, PrepView, PrepareInitial, Profile,
     ProfileAccount, ProfileView, Recommendation, RecommendationCommand, RecommendationPage,
     ReportOrder, Resource, ResourceCommand, ResourceInput, ResourcePage, SaveCalendar, Scenario,
-    ScenarioPage, Spec, SpecLine, SpecOp, SpecPage,
+    ScenarioPage, Spec, SpecDetail, SpecLine, SpecOp, SpecPage,
 };
 
 const CSS: &str = include_str!("manufacturing.css");
@@ -101,14 +102,14 @@ pub fn review_actions(state: &str) -> Vec<&'static str> {
     }
 }
 
-pub fn scenario_totals(page: &ScenarioPage) -> (i64, usize) {
+pub fn scenario_totals(page: &ScenarioPage) -> Option<(i64, usize)> {
     let mut demand: i64 = 0;
     let mut shortages: usize = 0;
     for scenario in &page.items {
-        demand = demand.saturating_add(scenario.demand_quantity_milli);
-        shortages = shortages.saturating_add(scenario.shortage_count);
+        demand = demand.checked_add(scenario.demand_quantity_milli)?;
+        shortages = shortages.checked_add(scenario.shortage_count)?;
     }
-    (demand, shortages)
+    Some((demand, shortages))
 }
 
 pub fn qty_text_ok(text: &str) -> bool {
@@ -118,7 +119,7 @@ pub fn qty_text_ok(text: &str) -> bool {
         Some((whole, fraction)) => (whole, fraction),
         None => (trimmed, ""),
     };
-    !whole.is_empty()
+    (1..=12).contains(&whole.len())
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && (!dotted || !fraction.is_empty())
         && fraction.len() <= 3
@@ -236,6 +237,146 @@ pub fn draft_spec(
         }],
         operations,
     })
+}
+
+pub fn parse_spec_extra_lines(text: &str, output: &str) -> Result<Vec<SpecLine>, String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        if fields.len() != 2 && fields.len() != 3 {
+            return Err(
+                "Each extra material line needs a product id, quantity and optional group."
+                    .to_owned(),
+            );
+        }
+        let product_id = clean_id(fields[0])
+            .ok_or_else(|| "Give the material product id for each extra line.".to_owned())?;
+        if product_id == output {
+            return Err("The material must differ from the output product.".to_owned());
+        }
+        if !qty_text_ok(fields[1]) {
+            return Err("Extra line quantity must be a positive amount such as 2.25.".to_owned());
+        }
+        let group_raw = if fields.len() == 3 { fields[2] } else { "" };
+        let substitution_group = if group_raw.is_empty() {
+            None
+        } else if (1..=80).contains(&group_raw.chars().count())
+            && !group_raw.chars().any(char::is_control)
+        {
+            Some(group_raw.to_owned())
+        } else {
+            return Err("Substitution group must be at most 80 characters.".to_owned());
+        };
+        out.push(SpecLine {
+            product_id,
+            quantity: fields[1].to_owned(),
+            substitution_group,
+        });
+    }
+    Ok(out)
+}
+
+pub fn parse_spec_extra_ops(text: &str) -> Result<Vec<SpecOp>, String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.splitn(4, ',').map(str::trim).collect();
+        if fields.len() != 4 {
+            return Err(
+                "Each extra operation needs resource id, setup minutes, run minutes and name."
+                    .to_owned(),
+            );
+        }
+        let resource_id = clean_id(fields[0])
+            .ok_or_else(|| "Give the operation resource id for each extra operation.".to_owned())?;
+        let setup_minutes: i64 = fields[1]
+            .parse()
+            .map_err(|_| "Setup minutes must be a whole number, zero or more.".to_owned())?;
+        if setup_minutes < 0 {
+            return Err("Setup minutes must be zero or more.".to_owned());
+        }
+        let run_minutes_per_batch: i64 = fields[2]
+            .parse()
+            .map_err(|_| "Run minutes per batch must be a whole number.".to_owned())?;
+        if run_minutes_per_batch < 1 {
+            return Err("Run minutes per batch must be at least 1.".to_owned());
+        }
+        let name = fields[3];
+        if !(2..=160).contains(&name.chars().count()) {
+            return Err("Give each extra operation a name of at least 2 characters.".to_owned());
+        }
+        out.push(SpecOp {
+            resource_id,
+            name: name.to_owned(),
+            setup_minutes,
+            run_minutes_per_batch,
+        });
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draft_spec_full(
+    name: &str,
+    mode: &str,
+    output: &str,
+    batch: &str,
+    yield_text: &str,
+    line_product: &str,
+    line_qty: &str,
+    line_group: &str,
+    extra_lines_text: &str,
+    op_resource: &str,
+    op_name: &str,
+    op_setup: &str,
+    op_run: &str,
+    extra_ops_text: &str,
+) -> Result<CreateSpec, String> {
+    let mut draft = draft_spec(
+        name,
+        mode,
+        output,
+        batch,
+        yield_text,
+        line_product,
+        line_qty,
+        line_group,
+        op_resource,
+        op_name,
+        op_setup,
+        op_run,
+    )?;
+    let extra_lines = parse_spec_extra_lines(extra_lines_text, &draft.output_product_id)?;
+    let mut products: Vec<String> = draft
+        .lines
+        .iter()
+        .map(|line| line.product_id.clone())
+        .collect();
+    for line in extra_lines {
+        if products.contains(&line.product_id) {
+            return Err("Each material product can appear only once in a specification.".to_owned());
+        }
+        products.push(line.product_id.clone());
+        draft.lines.push(line);
+        if draft.lines.len() > 100 {
+            return Err("A specification can have at most 100 material lines.".to_owned());
+        }
+    }
+    let extra_ops = parse_spec_extra_ops(extra_ops_text)?;
+    for operation in extra_ops {
+        draft.operations.push(operation);
+        if draft.operations.len() > 50 {
+            return Err("A specification can have at most 50 routing operations.".to_owned());
+        }
+    }
+    Ok(draft)
 }
 
 pub fn date_ok(text: &str) -> bool {
@@ -762,7 +903,7 @@ pub fn prep_receipt_ok(intent: &PrepIntent, key: &str, done: &PrepDone) -> bool 
         (PrepIntent::Decision(id, input), PrepDone::Decision(receipt)) => {
             receipt.id == *id
                 && prep_status_for(input.action.trim()) == Some(receipt.status.as_str())
-                && receipt.version == input.expected_version + 1
+                && input.expected_version.checked_add(1) == Some(receipt.version)
         }
         _ => false,
     }
@@ -1690,7 +1831,7 @@ pub fn initial_decide_receipt_ok(
 ) -> bool {
     done.id == id
         && done.status.as_deref() == initial_expected_status(&draft.action)
-        && done.version == draft.expected_version + 1
+        && draft.expected_version.checked_add(1) == Some(done.version)
 }
 
 pub fn initial_master_receipt_ok(kind: &str, key: &str, done: &InitialReceipt) -> bool {
@@ -1698,7 +1839,7 @@ pub fn initial_master_receipt_ok(kind: &str, key: &str, done: &InitialReceipt) -
 }
 
 pub fn initial_flow_receipt_ok(expected_version: i64, id: &str, done: &InitialReceipt) -> bool {
-    done.id == id && done.version == expected_version + 1
+    done.id == id && expected_version.checked_add(1) == Some(done.version)
 }
 
 pub fn now_ms() -> Option<i64> {
@@ -1722,7 +1863,7 @@ fn decimal_nonneg_ok(text: &str, places: usize) -> bool {
         Some((whole, fraction)) => (whole, fraction),
         None => (trimmed, ""),
     };
-    !whole.is_empty()
+    (1..=12).contains(&whole.len())
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && (!dotted || !fraction.is_empty())
         && fraction.len() <= places
@@ -1766,15 +1907,15 @@ pub fn draft_complete(
         .trim()
         .parse()
         .map_err(|_| "Labor minutes must be a whole number, zero or more.".to_owned())?;
-    if labor < 0 {
-        return Err("Labor minutes must be zero or more.".to_owned());
+    if !(0..=1_000_000).contains(&labor) {
+        return Err("Labor minutes must be between 0 and 1000000.".to_owned());
     }
     let machine: i64 = machine_minutes
         .trim()
         .parse()
         .map_err(|_| "Machine minutes must be a whole number, zero or more.".to_owned())?;
-    if machine < 0 {
-        return Err("Machine minutes must be zero or more.".to_owned());
+    if !(0..=1_000_000).contains(&machine) {
+        return Err("Machine minutes must be between 0 and 1000000.".to_owned());
     }
     Ok(CompleteOperation {
         operation_id,
@@ -1785,6 +1926,7 @@ pub fn draft_complete(
 
 pub fn draft_material_allocations(text: &str) -> Result<Vec<MaterialAllocation>, String> {
     let mut out = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -1810,6 +1952,9 @@ pub fn draft_material_allocations(text: &str) -> Result<Vec<MaterialAllocation>,
         if balance_version < 1 {
             return Err("Balance version must be a whole number of at least 1.".to_owned());
         }
+        if !seen.insert((product_id.clone(), lot_id.clone())) {
+            return Err("Each material lot may appear only once.".to_owned());
+        }
         out.push(MaterialAllocation {
             product_id,
             lot_id,
@@ -1825,6 +1970,9 @@ pub fn draft_material_allocations(text: &str) -> Result<Vec<MaterialAllocation>,
 
 pub fn draft_output_allocations(text: &str) -> Result<Vec<OutputAllocation>, String> {
     let mut out = Vec::new();
+    let mut lots: HashSet<String> = HashSet::new();
+    let mut serials: HashSet<String> = HashSet::new();
+    let mut plain = false;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -1861,10 +2009,21 @@ pub fn draft_output_allocations(text: &str) -> Result<Vec<OutputAllocation>, Str
         } else {
             return Err("Output expiry must be a date such as 2027-06-30.".to_owned());
         };
+        let lot_code = identity(fields[1])?;
+        let serial_number = identity(fields[2])?;
+        let dup_lot = lot_code.as_ref().is_some_and(|value| !lots.insert(value.clone()));
+        let dup_serial = serial_number
+            .as_ref()
+            .is_some_and(|value| !serials.insert(value.clone()));
+        let dup_plain = lot_code.is_none() && serial_number.is_none() && plain;
+        plain |= lot_code.is_none() && serial_number.is_none();
+        if dup_lot || dup_serial || dup_plain {
+            return Err("Each output lot may appear only once.".to_owned());
+        }
         out.push(OutputAllocation {
             quantity: fields[0].to_owned(),
-            lot_code: identity(fields[1])?,
-            serial_number: identity(fields[2])?,
+            lot_code,
+            serial_number,
             expiry_date,
         });
         if out.len() > 500 {
@@ -1872,6 +2031,75 @@ pub fn draft_output_allocations(text: &str) -> Result<Vec<OutputAllocation>, Str
         }
     }
     Ok(out)
+}
+
+pub fn require_material_allocations(
+    allocations: &[MaterialAllocation],
+    tracked: bool,
+) -> Result<(), String> {
+    if tracked && allocations.is_empty() {
+        return Err("Give at least one material lot line.".to_owned());
+    }
+    Ok(())
+}
+
+pub fn require_output_allocations(
+    allocations: &[OutputAllocation],
+    tracking_mode: &str,
+) -> Result<(), String> {
+    if tracking_mode == "none" {
+        return Ok(());
+    }
+    if allocations.is_empty() {
+        return Err("Give at least one output lot line.".to_owned());
+    }
+    for allocation in allocations {
+        if tracking_mode == "lot"
+            && !allocation
+                .lot_code
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+        {
+            return Err("Give a lot code for each output lot.".to_owned());
+        }
+        if tracking_mode == "serial"
+            && !allocation
+                .serial_number
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+        {
+            return Err("Give a serial number for each output item.".to_owned());
+        }
+    }
+    Ok(())
+}
+
+pub fn output_tracking_mode(
+    products: Option<&[InitialProduct]>,
+    output_product_id: Option<&str>,
+) -> String {
+    products
+        .and_then(|items| {
+            output_product_id.and_then(|id| items.iter().find(|item| item.id == id))
+        })
+        .map(|item| item.tracking_mode.clone())
+        .unwrap_or_default()
+}
+
+pub fn materials_tracked(
+    products: Option<&[InitialProduct]>,
+    line_product_ids: Option<&[String]>,
+) -> bool {
+    let Some(ids) = line_product_ids else {
+        return true;
+    };
+    ids.iter().any(|id| {
+        products
+            .and_then(|items| items.iter().find(|item| &item.id == id))
+            .map(|item| item.tracking_mode.as_str())
+            .unwrap_or("")
+            != "none"
+    })
 }
 
 pub fn order_event_row(event: &OrderEvent) -> Row {
@@ -2285,6 +2513,54 @@ fn spec_detail(spec: &Spec) -> Element {
     }
 }
 
+fn spec_composition(detail: &SpecDetail) -> Element {
+    rsx! {
+        div { class: "mfg-review",
+            p { class: "mfg-empty-title", "Materials" }
+            div { class: "mfg-rows",
+                for line in &detail.lines {
+                    div { class: "mfg-row", key: "{line.ordinal}",
+                        span {
+                            span { class: "mfg-row-title", "{line.product_id}" }
+                            span { class: "mfg-row-sub",
+                                if let Some(group) = &line.substitution_group {
+                                    "Substitution group {group}"
+                                } else {
+                                    "No substitution group"
+                                }
+                            }
+                        }
+                        span { class: "mfg-row-amount", "{qty(line.quantity_milli)}" }
+                    }
+                }
+            }
+            p { class: "mfg-empty-title", "Routing operations" }
+            if detail.operations.is_empty() {
+                p { class: "mfg-muted", "No routing operations." }
+            }
+            div { class: "mfg-rows",
+                for operation in &detail.operations {
+                    div { class: "mfg-row", key: "{operation.ordinal}",
+                        span {
+                            span { class: "mfg-row-title", "{operation.name}" }
+                            span { class: "mfg-row-sub", "{operation.resource_name} · {operation.resource_id}" }
+                        }
+                        span { class: "mfg-row-amount", "{operation.setup_minutes} + {operation.run_minutes_per_batch} min" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn spec_composition_note() -> Element {
+    rsx! {
+        p { class: "mfg-muted",
+            "Material and operation detail is unavailable here. The counts above come from the specification register."
+        }
+    }
+}
+
 fn scenario_detail(scenario: &Scenario) -> Element {
     let spec_text = format!("{} · v{}", scenario.specification_id, scenario.specification_version);
     rsx! {
@@ -2360,6 +2636,16 @@ pub fn ManufacturingHome(port: Arc<dyn ManufacturingPort>, holding_slug: String)
         let p = third.clone();
         async move { p.list_recommendations().await }
     });
+    let fourth = port.clone();
+    let orders = use_resource(move || {
+        let p = fourth.clone();
+        async move { p.list_orders().await }
+    });
+    let fifth = port.clone();
+    let resources = use_resource(move || {
+        let p = fifth.clone();
+        async move { p.list_resources().await }
+    });
     let got_specs = specs.read();
     let (spec_value, spec_caption) = tile(view((*got_specs).as_ref()), |page: &SpecPage| {
         page.items.len()
@@ -2373,6 +2659,14 @@ pub fn ManufacturingHome(port: Arc<dyn ManufacturingPort>, holding_slug: String)
     let (rec_value, rec_caption) = tile(view((*got_recs).as_ref()), |page: &RecommendationPage| {
         proposed_count(page)
     });
+    let got_orders = orders.read();
+    let (order_value, order_caption) =
+        tile(view((*got_orders).as_ref()), |page: &OrderPage| open_order_count(page));
+    let got_resources = resources.read();
+    let (resource_value, resource_caption) =
+        tile(view((*got_resources).as_ref()), |page: &ResourcePage| {
+            active_resource_count(page)
+        });
     let (demand_value, demand_caption, shortage_value, shortage_caption) =
         match view((*got_scenarios).as_ref()) {
             View::Wait => (
@@ -2387,15 +2681,20 @@ pub fn ManufacturingHome(port: Arc<dyn ManufacturingPort>, holding_slug: String)
                 "!".to_owned(),
                 error_line(error),
             ),
-            View::Ready(page) => {
-                let (demand, shortages) = scenario_totals(page);
-                (
+            View::Ready(page) => match scenario_totals(page) {
+                Some((demand, shortages)) => (
                     qty(demand),
                     "Loaded".to_owned(),
                     shortages.to_string(),
                     "Loaded".to_owned(),
-                )
-            }
+                ),
+                None => (
+                    "!".to_owned(),
+                    "Too large to total".to_owned(),
+                    "!".to_owned(),
+                    "Too large to total".to_owned(),
+                ),
+            },
         };
     rsx! {
         div { class: "mfg-root",
@@ -2426,6 +2725,16 @@ pub fn ManufacturingHome(port: Arc<dyn ManufacturingPort>, holding_slug: String)
                     span { class: "mfg-tile-label", "Proposed recommendations" }
                     span { class: "mfg-tile-value", "{rec_value}" }
                     span { class: "mfg-tile-caption", "{rec_caption}" }
+                }
+                div { class: "mfg-tile",
+                    span { class: "mfg-tile-label", "Open work orders" }
+                    span { class: "mfg-tile-value", "{order_value}" }
+                    span { class: "mfg-tile-caption", "{order_caption}" }
+                }
+                div { class: "mfg-tile",
+                    span { class: "mfg-tile-label", "Active resources" }
+                    span { class: "mfg-tile-value", "{resource_value}" }
+                    span { class: "mfg-tile-caption", "{resource_caption}" }
                 }
             }
         }
@@ -2472,9 +2781,15 @@ struct OrderScrapIntent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ExecKind {
     Reserve { expires_at: i64 },
-    Issue { allocations: Vec<MaterialAllocation> },
+    Issue {
+        allocations: Vec<MaterialAllocation>,
+        tracked: bool,
+    },
     Report { report: ReportOrder },
-    PassQc { allocations: Vec<OutputAllocation> },
+    PassQc {
+        allocations: Vec<OutputAllocation>,
+        tracking_mode: String,
+    },
     FailQc,
     Rework,
     Complete { operation: CompleteOperation },
@@ -2686,6 +3001,16 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
             }
         }
     });
+    let third = port.clone();
+    let detail = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match picked.read().clone() {
+                Some(id) => Some(p.spec_detail(&id).await),
+                None => None,
+            }
+        }
+    });
     let mut review_reason = use_signal(|| String::new());
     let mut review_intent = use_signal(|| None::<ReviewIntent>);
     let mut review_key = use_signal(|| String::new());
@@ -2725,6 +3050,8 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
     let mut f_op_name = use_signal(|| String::new());
     let mut f_op_setup = use_signal(|| String::new());
     let mut f_op_run = use_signal(|| String::new());
+    let mut f_extra_lines = use_signal(|| String::new());
+    let mut f_extra_ops = use_signal(|| String::new());
     let mut create_intent = use_signal(|| None::<CreateSpec>);
     let mut create_key = use_signal(|| String::new());
     let mut create_problem = use_signal(|| None::<String>);
@@ -2757,6 +3084,8 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut d = detail;
+        d.restart();
     });
     let mut current = use_signal(|| None::<Spec>);
     use_effect(move || {
@@ -2805,7 +3134,17 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
     let got_create = create_done.read();
     let (create_receipt, create_error) =
         match ((*got_create).as_ref(), create_intent.read().clone()) {
-            (Some(Some(Ok(done))), Some(_)) => (Some(done.clone()), None),
+            (Some(Some(Ok(done))), Some(_))
+                if done.status == "draft" && done.version == 1 =>
+            {
+                (Some(done.clone()), None)
+            }
+            (Some(Some(Ok(_))), Some(_)) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "specification command result does not match the submitted change".to_owned(),
+                )),
+            ),
             (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
             _ => (None, None),
         };
@@ -2827,6 +3166,9 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
     let op_name_now = f_op_name.read().clone();
     let op_setup_now = f_op_setup.read().clone();
     let op_run_now = f_op_run.read().clone();
+    let extra_lines_now = f_extra_lines.read().clone();
+    let extra_ops_now = f_extra_ops.read().clone();
+    let got_detail = detail.read();
     let retry_review = Callback::new(move |_: ()| {
         review_problem.set(None);
         let mut r = review_done;
@@ -2911,6 +3253,11 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(spec)) => rsx! {
                             {spec_detail(spec)}
+                            match (*got_detail).as_ref() {
+                                Some(Some(Ok(detail))) if detail.specification_id == spec.id => spec_composition(detail),
+                                Some(Some(Err(_))) | Some(Some(Ok(_))) => spec_composition_note(),
+                                _ => rsx! { p { class: "mfg-muted", "Loading composition…" } },
+                            }
                             if let Some(note) = spec_review_note(&list_access, &spec.state) {
                                 p { class: "mfg-muted", "{note}" }
                             }
@@ -3127,6 +3474,16 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                             oninput: move |event| f_line_group.set(event.value()),
                         }
                     }
+                    label { class: "mfg-label", for: "mfg-extra-lines",
+                        "Additional material lines (one per row: product id, quantity, group)"
+                        textarea {
+                            id: "mfg-extra-lines",
+                            class: "mfg-input",
+                            rows: "3",
+                            value: "{extra_lines_now}",
+                            oninput: move |event| f_extra_lines.set(event.value()),
+                        }
+                    }
                     p { class: "mfg-muted", "Optional routing operation — fill every field or leave them all empty." }
                     label { class: "mfg-label", for: "mfg-op-resource",
                         "Operation resource id"
@@ -3162,6 +3519,16 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                             class: "mfg-input",
                             value: "{op_run_now}",
                             oninput: move |event| f_op_run.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-extra-ops",
+                        "Additional routing operations (one per row: resource id, setup, run, name)"
+                        textarea {
+                            id: "mfg-extra-ops",
+                            class: "mfg-input",
+                            rows: "3",
+                            value: "{extra_ops_now}",
+                            oninput: move |event| f_extra_ops.set(event.value()),
                         }
                     }
                     if let Some(message) = &create_problem_now {
@@ -3237,7 +3604,9 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                 let v_op_name = f_op_name.read().clone();
                                 let v_op_setup = f_op_setup.read().clone();
                                 let v_op_run = f_op_run.read().clone();
-                                match draft_spec(
+                                let v_extra_lines = f_extra_lines.read().clone();
+                                let v_extra_ops = f_extra_ops.read().clone();
+                                match draft_spec_full(
                                     &v_name,
                                     &v_mode,
                                     &v_output,
@@ -3246,10 +3615,12 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                     &v_line_product,
                                     &v_line_qty,
                                     &v_line_group,
+                                    &v_extra_lines,
                                     &v_op_resource,
                                     &v_op_name,
                                     &v_op_setup,
                                     &v_op_run,
+                                    &v_extra_ops,
                                 ) {
                                     Ok(draft) => {
                                         let prior = create_intent.read().clone();
@@ -3302,6 +3673,21 @@ pub fn SpecRecord(
             }
         }
     });
+    let detail_port = port.clone();
+    let detail_want = id.clone();
+    let detail = use_resource(move || {
+        let p = detail_port.clone();
+        let want = detail_want.clone();
+        async move {
+            if want.is_empty() {
+                Err(ManufacturingError::Invalid(
+                    "specification id is required".to_owned(),
+                ))
+            } else {
+                p.spec_detail(&want).await
+            }
+        }
+    });
     let access_record = record;
     let access_port = port.clone();
     let access = use_resource(move || {
@@ -3338,9 +3724,12 @@ pub fn SpecRecord(
         }
     });
     let got = record.read();
+    let got_detail = detail.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut d = detail;
+        d.restart();
     });
     let mut current = use_signal(|| None::<Spec>);
     use_effect(move || {
@@ -3353,7 +3742,25 @@ pub fn SpecRecord(
     let got_review = review_done.read();
     let (review_receipt, review_error) = match ((*got_review).as_ref(), review_intent.read().clone())
     {
-        (Some(Some(Ok(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Some(Ok(done))), Some(intent))
+            if done.id == intent.id
+                && intent.version.checked_add(1) == Some(done.version)
+                && done.status
+                    == match intent.action.as_str() {
+                        "approve" => "approved",
+                        "reject" => "rejected",
+                        "retire" => "retired",
+                        _ => "",
+                    } =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Some(Ok(_))), Some(_)) => (
+            None,
+            Some(ManufacturingError::Unavailable(
+                "specification command result does not match the submitted change".to_owned(),
+            )),
+        ),
         (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
@@ -3382,6 +3789,11 @@ pub fn SpecRecord(
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(spec)) => rsx! {
                         {spec_detail(spec)}
+                        match view((*got_detail).as_ref()) {
+                            View::Ready(detail) if detail.specification_id == spec.id => spec_composition(detail),
+                            View::Ready(_) | View::Fail(_) => spec_composition_note(),
+                            View::Wait => rsx! { p { class: "mfg-muted", "Loading composition…" } },
+                        }
                         if let Some(note) = spec_review_note(&access_now, &spec.state) {
                             p { class: "mfg-muted", "{note}" }
                         }
@@ -3505,6 +3917,47 @@ pub fn OrderPanel(
             }
         }
     });
+    let o_track_port = port.clone();
+    let o_tracking = use_resource(move || {
+        let p = o_track_port.clone();
+        async move {
+            match o_order.read().clone() {
+                Some(id) => match p.get_order(&id).await.ok().flatten() {
+                    Some(order) => {
+                        let products = p
+                            .initial_view(&InitialSelection {
+                                warehouse_id: None,
+                                product_id: None,
+                                count_date: None,
+                            })
+                            .await
+                            .ok()
+                            .map(|view| view.products);
+                        let output_id = p
+                            .get_spec(&order.specification_id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|spec| spec.output_product_id);
+                        let lines = p
+                            .spec_detail(&order.specification_id)
+                            .await
+                            .ok()
+                            .map(|detail| {
+                                detail
+                                    .lines
+                                    .into_iter()
+                                    .map(|line| line.product_id)
+                                    .collect::<Vec<String>>()
+                            });
+                        Some((output_id, lines, products))
+                    }
+                    None => None,
+                },
+                None => None,
+            }
+        }
+    });
     let mut o_reason = use_signal(|| String::new());
     let mut o_intent = use_signal(|| None::<OrderCancelIntent>);
     let mut o_key = use_signal(|| String::new());
@@ -3585,13 +4038,14 @@ pub fn OrderPanel(
                             )
                             .await
                         }
-                        ExecKind::Issue { allocations } => {
-                            p.issue_order(
+                        ExecKind::Issue { allocations, tracked } => {
+                            p.issue_order_tracked(
                                 &intent.id,
                                 intent.version,
                                 &intent.reason,
                                 None,
                                 allocations,
+                                *tracked,
                                 &key,
                             )
                             .await
@@ -3607,13 +4061,17 @@ pub fn OrderPanel(
                             )
                             .await
                         }
-                        ExecKind::PassQc { allocations } => {
-                            p.pass_qc_order(
+                        ExecKind::PassQc {
+                            allocations,
+                            tracking_mode,
+                        } => {
+                            p.pass_qc_order_tracked(
                                 &intent.id,
                                 intent.version,
                                 &intent.reason,
                                 None,
                                 allocations,
+                                tracking_mode,
                                 &key,
                             )
                             .await
@@ -3720,6 +4178,7 @@ pub fn OrderPanel(
                     done.id == intent.id
                         && intent.version.checked_add(1) == Some(done.version)
                         && done.status == "cancelled"
+                        && done.journal_id.is_some()
                 }) =>
             {
                 (Some(done.clone()), None)
@@ -3801,6 +4260,15 @@ pub fn OrderPanel(
     let x_op_machine_now = x_op_machine.read().clone();
     let x_issue_allocs_now = x_issue_allocs.read().clone();
     let x_pass_allocs_now = x_pass_allocs.read().clone();
+    let got_o_tracking = o_tracking.read();
+    let (o_output_id, o_line_ids, o_products) = match (*got_o_tracking).as_ref() {
+        Some(Some((output_id, line_ids, products))) => {
+            (output_id.clone(), line_ids.clone(), products.clone())
+        }
+        _ => (None, None, None),
+    };
+    let o_output_mode = output_tracking_mode(o_products.as_deref(), o_output_id.as_deref());
+    let o_materials_tracked = materials_tracked(o_products.as_deref(), o_line_ids.as_deref());
     let x_receipt_title = x_intent_now
         .as_ref()
         .map(|intent| order_action_label(exec_action(&intent.kind)))
@@ -4154,13 +4622,20 @@ pub fn OrderPanel(
                                                 return;
                                             }
                                         };
+                                        if let Err(message) = require_material_allocations(&allocations, o_materials_tracked) {
+                                            x_problem.set(Some(message));
+                                            return;
+                                        }
                                         x_problem.set(None);
                                         let prior = x_intent.read().clone();
                                         let wanted = ExecIntent {
                                             id: x_submit_id_issue.clone(),
                                             version: o_version_now,
                                             reason: x_r_issue.read().trim().to_owned(),
-                                            kind: ExecKind::Issue { allocations },
+                                            kind: ExecKind::Issue {
+                                                allocations,
+                                                tracked: o_materials_tracked,
+                                            },
                                         };
                                         if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
                                             x_problem.set(Some(
@@ -4457,13 +4932,20 @@ pub fn OrderPanel(
                                                 return;
                                             }
                                         };
+                                        if let Err(message) = require_output_allocations(&allocations, &o_output_mode) {
+                                            x_problem.set(Some(message));
+                                            return;
+                                        }
                                         x_problem.set(None);
                                         let prior = x_intent.read().clone();
                                         let wanted = ExecIntent {
                                             id: x_submit_id_pass.clone(),
                                             version: o_version_now,
                                             reason: x_r_pass.read().trim().to_owned(),
-                                            kind: ExecKind::PassQc { allocations },
+                                            kind: ExecKind::PassQc {
+                                                allocations,
+                                                tracking_mode: o_output_mode.clone(),
+                                            },
                                         };
                                         if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
                                             x_problem.set(Some(
@@ -4999,7 +5481,17 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let cancel_busy = cancel_intent.read().is_some() && (*got_cancel).is_none();
     let got_calc = calc_done.read();
     let (calc_receipt, calc_error) = match ((*got_calc).as_ref(), calc_intent.read().clone()) {
-        (Some(Some(Ok(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Some(Ok(done))), Some(_))
+            if done.status == "calculated" && done.version == 1 =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Some(Ok(_))), Some(_)) => (
+            None,
+            Some(ManufacturingError::Unavailable(
+                "planning scenario command result does not match the submitted change".to_owned(),
+            )),
+        ),
         (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
@@ -5624,7 +6116,20 @@ pub fn ScenarioRecord(
     let got_cancel = cancel_done.read();
     let (cancel_receipt, cancel_error) =
         match ((*got_cancel).as_ref(), cancel_intent.read().clone()) {
-            (Some(Some(Ok(done))), Some(_)) => (Some(done.clone()), None),
+            (Some(Some(Ok(done))), Some(intent))
+                if done.id == intent.id
+                    && intent.version.checked_add(1) == Some(done.version)
+                    && done.status == "cancelled" =>
+            {
+                (Some(done.clone()), None)
+            }
+            (Some(Some(Ok(_))), Some(_)) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "planning scenario command result does not match the submitted change"
+                        .to_owned(),
+                )),
+            ),
             (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
             _ => (None, None),
         };
@@ -5640,10 +6145,35 @@ pub fn ScenarioRecord(
     });
     let got_recs = recs.read();
     let got_rec_done = rec_done.read();
-    let (rec_receipt, rec_error) = match ((*got_rec_done).as_ref(), rec_intent.read().clone()) {
-        (Some(Some(Ok(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let rec_intent_now = rec_intent.read().clone();
+    let rec_mine = rec_intent_now.as_ref().is_some_and(|intent| {
+        matches!(view((*got_recs).as_ref()), View::Ready(page) if page.items.iter().any(|rec| rec.id == intent.id && rec.scenario_id == id))
+    });
+    let (rec_receipt, rec_error) = if rec_mine {
+        match ((*got_rec_done).as_ref(), &rec_intent_now) {
+            (Some(Some(Ok(done))), Some(intent))
+                if done.id == intent.id
+                    && intent.version.checked_add(1) == Some(done.version)
+                    && done.status
+                        == match intent.action.as_str() {
+                            "approve" => "approved",
+                            "reject" => "rejected",
+                            _ => "",
+                        } =>
+            {
+                (Some(done.clone()), None)
+            }
+            (Some(Some(Ok(_))), Some(_)) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "recommendation command result does not match the submitted change".to_owned(),
+                )),
+            ),
+            (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
     };
     let rec_busy = rec_intent.read().is_some() && (*got_rec_done).is_none();
     let retry_recs = Callback::new(move |_: ()| {
@@ -8751,5 +9281,234 @@ pub fn ExistingPostingSetup(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn full_draft(extra_lines: &str, extra_ops: &str) -> Result<CreateSpec, String> {
+        draft_spec_full(
+            "Widget A",
+            "bom",
+            "prod-out",
+            "10",
+            "9500",
+            "mat-1",
+            "2",
+            "",
+            extra_lines,
+            "",
+            "",
+            "",
+            "",
+            extra_ops,
+        )
+    }
+
+    #[test]
+    fn draft_spec_full_appends_extra_lines_and_operations() {
+        let draft = full_draft(
+            "mat-2, 3.5, grp-a\nmat-3,1",
+            "res-1, 10, 30, Mix well\nres-2,0,5,Bake",
+        )
+        .expect("draft");
+        assert_eq!(draft.lines.len(), 3);
+        assert_eq!(draft.lines[1].product_id, "mat-2");
+        assert_eq!(draft.lines[1].quantity, "3.5");
+        assert_eq!(draft.lines[1].substitution_group.as_deref(), Some("grp-a"));
+        assert_eq!(draft.lines[2].product_id, "mat-3");
+        assert_eq!(draft.lines[2].substitution_group, None);
+        assert_eq!(draft.operations.len(), 2);
+        assert_eq!(draft.operations[0].resource_id, "res-1");
+        assert_eq!(draft.operations[0].name, "Mix well");
+        assert_eq!(draft.operations[1].setup_minutes, 0);
+    }
+
+    #[test]
+    fn draft_spec_full_rejects_duplicates_output_and_bad_rows() {
+        assert!(full_draft("mat-1, 1", "").is_err());
+        assert!(full_draft("prod-out, 1", "").is_err());
+        assert!(full_draft("mat-2", "").is_err());
+        assert!(full_draft("mat-2, nope", "").is_err());
+        assert!(full_draft("", "res-1, 10, 30").is_err());
+        assert!(full_draft("", "res-1, -1, 30, Mix").is_err());
+        assert!(full_draft("", "res-1, 10, 0, Mix").is_err());
+        assert!(full_draft("", "res-1, 10, 30, X").is_err());
+    }
+
+    #[test]
+    fn draft_spec_full_bounds_line_and_operation_counts() {
+        let mut many_lines = String::new();
+        for index in 0..100 {
+            many_lines.push_str(&format!("mat-x{index}, 1\n"));
+        }
+        assert!(full_draft(&many_lines, "").is_err());
+        let mut many_ops = String::new();
+        for index in 0..51 {
+            many_ops.push_str(&format!("res-{index}, 1, 1, Step {index}\n"));
+        }
+        assert!(full_draft("", &many_ops).is_err());
+        let plain = full_draft("", "").expect("plain");
+        assert_eq!(plain.lines.len(), 1);
+        assert!(plain.operations.is_empty());
+    }
+
+    #[test]
+    fn tracked_guards_require_allocations_and_identity() {
+        assert!(require_material_allocations(&[], true).is_err());
+        assert!(require_material_allocations(&[], false).is_ok());
+        let plain = OutputAllocation {
+            quantity: "1".to_owned(),
+            lot_code: None,
+            serial_number: None,
+            expiry_date: None,
+        };
+        assert!(require_output_allocations(&[], "lot").is_err());
+        assert!(require_output_allocations(&[], "").is_err());
+        assert!(require_output_allocations(&[], "none").is_ok());
+        assert!(require_output_allocations(&[plain.clone()], "lot").is_err());
+        assert!(require_output_allocations(&[plain.clone()], "serial").is_err());
+        assert!(require_output_allocations(&[plain], "none").is_ok());
+        let lot = OutputAllocation {
+            quantity: "1".to_owned(),
+            lot_code: Some("FG-1".to_owned()),
+            serial_number: None,
+            expiry_date: None,
+        };
+        assert!(require_output_allocations(&[lot], "lot").is_ok());
+        let serial = OutputAllocation {
+            quantity: "1".to_owned(),
+            lot_code: None,
+            serial_number: Some("SN-1".to_owned()),
+            expiry_date: None,
+        };
+        assert!(require_output_allocations(&[serial], "serial").is_ok());
+    }
+
+    #[test]
+    fn allocation_drafts_reject_duplicates() {
+        assert!(draft_material_allocations("prod1,lot1,1,1\nprod1,lot1,2,1").is_err());
+        assert!(draft_material_allocations("prod1,lot1,1,1\nprod1,lot2,2,1").is_ok());
+        assert!(draft_output_allocations("1,FG-1,,\n2,FG-1,,").is_err());
+        assert!(draft_output_allocations("1,,SN-1,\n2,,SN-1,").is_err());
+        assert!(draft_output_allocations("1,,,\n2,,,").is_err());
+        assert!(draft_output_allocations("1,FG-1,,\n2,,SN-1,").is_ok());
+    }
+
+    #[test]
+    fn order_quantities_bound_whole_digits() {
+        assert!(!qty_text_ok("1234567890123"));
+        assert!(qty_text_ok("123456789012.5"));
+        assert!(draft_report("1234567890123", "0", "0", "0").is_err());
+        assert!(draft_report("1", "1234567890123", "0", "0").is_err());
+        assert!(draft_report("1", "0", "1234567890123", "0").is_err());
+        assert!(draft_material_allocations("prod1,lot1,1234567890123,1").is_err());
+        assert!(draft_output_allocations("1234567890123,FG-1,,").is_err());
+    }
+
+    #[test]
+    fn complete_operation_minutes_are_bounded() {
+        assert!(draft_complete("op1", "1000000", "0").is_ok());
+        assert!(draft_complete("op1", "1000001", "0").is_err());
+        assert!(draft_complete("op1", "0", "1000001").is_err());
+    }
+
+    #[test]
+    fn scenario_totals_overflow_is_none() {
+        let scenario = |demand: i64, shortages: usize| Scenario {
+            id: "s1".to_owned(),
+            specification_id: "spec1".to_owned(),
+            specification_version: 1,
+            demand_quantity_milli: demand,
+            due_date: "2026-09-01".to_owned(),
+            capacity_minutes: 60,
+            state: "calculated".to_owned(),
+            version: 1,
+            shortage_count: shortages,
+        };
+        let page = ScenarioPage {
+            items: vec![scenario(1000, 1), scenario(2000, 2)],
+            access: Access::none(),
+        };
+        assert_eq!(scenario_totals(&page), Some((3000, 3)));
+        let page = ScenarioPage {
+            items: vec![scenario(i64::MAX, 1), scenario(1, 1)],
+            access: Access::none(),
+        };
+        assert_eq!(scenario_totals(&page), None);
+        let page = ScenarioPage {
+            items: vec![scenario(1, usize::MAX), scenario(1, 1)],
+            access: Access::none(),
+        };
+        assert_eq!(scenario_totals(&page), None);
+    }
+
+    #[test]
+    fn receipt_checks_use_checked_version() {
+        let input = PrepDecisionInput {
+            company_id: "co1".to_owned(),
+            context_key: "k".repeat(64),
+            expected_version: i64::MAX,
+            action: "approve".to_owned(),
+            reason: "approved after checks".to_owned(),
+        };
+        let done = PrepCommand {
+            id: "prof1".to_owned(),
+            status: "approved".to_owned(),
+            version: i64::MIN,
+        };
+        assert!(!prep_receipt_ok(
+            &PrepIntent::Decision("prof1".to_owned(), input),
+            "key-1",
+            &PrepDone::Decision(done),
+        ));
+        let decide = DecideDraft {
+            action: "approve".to_owned(),
+            expected_version: i64::MAX,
+            reason: Some("approved after checks".to_owned()),
+            attachments: Vec::new(),
+        };
+        let receipt = InitialReceipt {
+            id: "cnt1".to_owned(),
+            status: Some("approved".to_owned()),
+            version: i64::MIN,
+            journal_id: None,
+        };
+        assert!(!initial_decide_receipt_ok(&decide, "cnt1", &receipt));
+        assert!(!initial_flow_receipt_ok(i64::MAX, "cnt1", &receipt));
+    }
+
+    #[test]
+    fn tracking_helpers_read_existing_product_fields() {
+        let products = vec![
+            InitialProduct {
+                id: "prod-out".to_owned(),
+                sku: "OUT".to_owned(),
+                name: "Output".to_owned(),
+                unit: "ea".to_owned(),
+                tracking_mode: "lot".to_owned(),
+            },
+            InitialProduct {
+                id: "mat-plain".to_owned(),
+                sku: "MAT".to_owned(),
+                name: "Material".to_owned(),
+                unit: "kg".to_owned(),
+                tracking_mode: "none".to_owned(),
+            },
+        ];
+        assert_eq!(
+            output_tracking_mode(Some(&products), Some("prod-out")),
+            "lot"
+        );
+        assert_eq!(output_tracking_mode(Some(&products), Some("missing")), "");
+        assert_eq!(output_tracking_mode(None, Some("prod-out")), "");
+        let plain = vec!["mat-plain".to_owned()];
+        assert!(!materials_tracked(Some(&products), Some(&plain)));
+        let mixed = vec!["mat-plain".to_owned(), "prod-out".to_owned()];
+        assert!(materials_tracked(Some(&products), Some(&mixed)));
+        assert!(materials_tracked(None, Some(&plain)));
+        assert!(materials_tracked(Some(&products), None));
     }
 }

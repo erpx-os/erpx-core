@@ -15,7 +15,8 @@ pub use port::{
     PrepRateReceipt, PrepView, PrepareInitial, Profile, ProfileAccount, ProfileView,
     Recommendation, RecommendationCommand, RecommendationPage, ReportOrder, Resource,
     ResourceCommand, ResourceInput, ResourcePage, SaveCalendar, Scenario, ScenarioCommand,
-    ScenarioPage, Spec, SpecCommand, SpecLine, SpecOp, SpecPage,
+    ScenarioPage, Spec, SpecCommand, SpecDetail, SpecDetailLine, SpecDetailOperation, SpecLine,
+    SpecOp, SpecPage,
 };
 pub use screens::{
     ExistingPostingSetup, InitialStockRecord, InitialStockSettings, ManufacturingHome,

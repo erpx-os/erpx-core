@@ -1995,7 +1995,7 @@ fn totals_and_order_event_helpers_use_loaded_rows() {
         ],
         access: Access::none(),
     };
-    assert_eq!(scenario_totals(&page), (12_500, 3));
+    assert_eq!(scenario_totals(&page), Some((12_500, 3)));
     let recs = RecommendationPage {
         items: vec![
             Recommendation {

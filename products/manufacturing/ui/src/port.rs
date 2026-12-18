@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -59,6 +60,31 @@ impl Access {
 pub struct SpecPage {
     pub items: Vec<Spec>,
     pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecDetailLine {
+    pub product_id: String,
+    pub quantity_milli: i64,
+    pub substitution_group: Option<String>,
+    pub ordinal: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecDetailOperation {
+    pub resource_id: String,
+    pub resource_name: String,
+    pub name: String,
+    pub setup_minutes: i64,
+    pub run_minutes_per_batch: i64,
+    pub ordinal: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecDetail {
+    pub specification_id: String,
+    pub lines: Vec<SpecDetailLine>,
+    pub operations: Vec<SpecDetailOperation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -834,6 +860,14 @@ pub trait ManufacturingPort: Send + Sync {
 
     fn list_specs<'a>(&'a self) -> Fut<'a, SpecPage>;
     fn get_spec<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Spec>>;
+
+    fn spec_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, SpecDetail> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "specification detail is unavailable here".to_owned(),
+            ))
+        })
+    }
     fn list_scenarios<'a>(&'a self) -> Fut<'a, ScenarioPage>;
     fn get_scenario<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Scenario>>;
 
@@ -1012,6 +1046,23 @@ pub trait ManufacturingPort: Send + Sync {
         })
     }
 
+    fn issue_order_tracked<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        allocations: &'a [MaterialAllocation],
+        tracked: bool,
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_material_allocations(allocations, tracked)?;
+            self.issue_order(id, expected_version, reason, entry_date, allocations, key)
+                .await
+        })
+    }
+
     fn report_order<'a>(
         &'a self,
         _id: &'a str,
@@ -1041,6 +1092,23 @@ pub trait ManufacturingPort: Send + Sync {
             Err(ManufacturingError::Invalid(
                 "work order QC pass is unavailable here".to_owned(),
             ))
+        })
+    }
+
+    fn pass_qc_order_tracked<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        allocations: &'a [OutputAllocation],
+        tracking_mode: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
+            check_output_allocations(allocations, tracking_mode)?;
+            self.pass_qc_order(id, expected_version, reason, entry_date, allocations, key)
+                .await
         })
     }
 
@@ -1630,6 +1698,94 @@ fn specs_of(rows: &[Value]) -> Result<Vec<Spec>, ManufacturingError> {
         .collect()
 }
 
+fn spec_detail_malformed() -> ManufacturingError {
+    ManufacturingError::Unavailable("malformed specification detail row".to_owned())
+}
+
+fn spec_detail_line_of(row: &Value, specification_id: &str) -> Option<SpecDetailLine> {
+    let owner = row.get("specification_id")?.as_str()?;
+    let product_id = row.get("product_id")?.as_str()?;
+    let quantity_milli = row.get("quantity_milli")?.as_i64()?;
+    let ordinal = row.get("ordinal")?.as_i64()?;
+    let substitution_group = match row.get("substitution_group") {
+        Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 80 => {
+            Some(value.clone())
+        }
+        _ => return None,
+    };
+    if owner != specification_id
+        || product_id.trim().is_empty()
+        || product_id.len() > 180
+        || quantity_milli < 1
+        || ordinal < 0
+    {
+        return None;
+    }
+    Some(SpecDetailLine {
+        product_id: product_id.to_owned(),
+        quantity_milli,
+        substitution_group,
+        ordinal,
+    })
+}
+
+fn spec_detail_operation_of(
+    row: &Value,
+    specification_id: &str,
+) -> Option<SpecDetailOperation> {
+    let owner = row.get("specification_id")?.as_str()?;
+    let resource_id = row.get("resource_id")?.as_str()?;
+    let resource_name = row.get("resource_name")?.as_str()?;
+    let name = row.get("name")?.as_str()?;
+    let setup_minutes = row.get("setup_minutes")?.as_i64()?;
+    let run_minutes_per_batch = row.get("run_minutes_per_batch")?.as_i64()?;
+    let ordinal = row.get("ordinal")?.as_i64()?;
+    let name_ok = |value: &str| (2..=160).contains(&value.chars().count());
+    if owner != specification_id
+        || resource_id.trim().is_empty()
+        || resource_id.len() > 180
+        || !name_ok(resource_name)
+        || !name_ok(name)
+        || setup_minutes < 0
+        || run_minutes_per_batch < 1
+        || ordinal < 0
+    {
+        return None;
+    }
+    Some(SpecDetailOperation {
+        resource_id: resource_id.to_owned(),
+        resource_name: resource_name.to_owned(),
+        name: name.to_owned(),
+        setup_minutes,
+        run_minutes_per_batch,
+        ordinal,
+    })
+}
+
+fn spec_detail_of(row: &Value, specification_id: &str) -> Result<SpecDetail, ManufacturingError> {
+    let lines_raw = rows_of(row.get("lines"), "specification lines")?;
+    let operations_raw = rows_of(row.get("operations"), "specification operations")?;
+    if lines_raw.is_empty() || lines_raw.len() > 100 || operations_raw.len() > 50 {
+        return Err(spec_detail_malformed());
+    }
+    let mut lines = Vec::with_capacity(lines_raw.len());
+    for line in lines_raw {
+        lines.push(spec_detail_line_of(line, specification_id).ok_or_else(spec_detail_malformed)?);
+    }
+    let mut operations = Vec::with_capacity(operations_raw.len());
+    for operation in operations_raw {
+        operations.push(
+            spec_detail_operation_of(operation, specification_id).ok_or_else(spec_detail_malformed)?,
+        );
+    }
+    Ok(SpecDetail {
+        specification_id: specification_id.to_owned(),
+        lines,
+        operations,
+    })
+}
+
 fn scenarios_of(rows: &[Value]) -> Result<Vec<Scenario>, ManufacturingError> {
     rows.iter()
         .map(|row| {
@@ -2084,7 +2240,7 @@ fn bound_order_command(
     journal_expected: bool,
 ) -> Result<OrderCommand, ManufacturingError> {
     let command = bound_order_status(body, id, expected_version, "cancelled")?;
-    let journal_ok = journal_expected || command.journal_id.is_none();
+    let journal_ok = command.journal_id.is_some() == journal_expected;
     if !journal_ok {
         return Err(ManufacturingError::Unavailable(
             "work order command result does not match the submitted change".to_owned(),
@@ -2195,6 +2351,7 @@ fn decimal_ok(text: &str, places: usize, allow_zero: bool) -> bool {
         None => (trimmed, ""),
     };
     if whole.is_empty()
+        || !(1..=12).contains(&whole.len())
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || fraction.len() > places
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
@@ -2215,12 +2372,19 @@ fn clean_alloc_id(text: &str) -> bool {
 
 fn check_material_allocations(
     allocations: &[MaterialAllocation],
+    tracked: bool,
 ) -> Result<(), ManufacturingError> {
     if allocations.len() > 500 {
         return Err(ManufacturingError::Invalid(
             "select at most five hundred material lots".to_owned(),
         ));
     }
+    if tracked && allocations.is_empty() {
+        return Err(ManufacturingError::Invalid(
+            "give at least one material lot line".to_owned(),
+        ));
+    }
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
     for allocation in allocations {
         if !clean_alloc_id(&allocation.product_id)
             || !clean_alloc_id(&allocation.lot_id)
@@ -2232,18 +2396,32 @@ fn check_material_allocations(
                     .to_owned(),
             ));
         }
+        if !seen.insert((allocation.product_id.trim(), allocation.lot_id.trim())) {
+            return Err(ManufacturingError::Invalid(
+                "each material lot may appear only once".to_owned(),
+            ));
+        }
     }
     Ok(())
 }
 
 fn check_output_allocations(
     allocations: &[OutputAllocation],
+    tracking_mode: &str,
 ) -> Result<(), ManufacturingError> {
     if allocations.len() > 500 {
         return Err(ManufacturingError::Invalid(
             "select at most five hundred output lots".to_owned(),
         ));
     }
+    if tracking_mode != "none" && allocations.is_empty() {
+        return Err(ManufacturingError::Invalid(
+            "give at least one output lot line".to_owned(),
+        ));
+    }
+    let mut lots: HashSet<&str> = HashSet::new();
+    let mut serials: HashSet<&str> = HashSet::new();
+    let mut plain = false;
     for allocation in allocations {
         let identity_ok = [&allocation.lot_code, &allocation.serial_number]
             .iter()
@@ -2258,10 +2436,36 @@ fn check_output_allocations(
             None => true,
             Some(text) => valid_entry_date(text.trim()),
         };
-        if !decimal_ok(&allocation.quantity, 3, false) || !identity_ok || !expiry_ok {
+        let lot_ok = tracking_mode != "lot"
+            || allocation
+                .lot_code
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty());
+        let serial_ok = tracking_mode != "serial"
+            || allocation
+                .serial_number
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty());
+        if !decimal_ok(&allocation.quantity, 3, false)
+            || !identity_ok
+            || !expiry_ok
+            || !lot_ok
+            || !serial_ok
+        {
             return Err(ManufacturingError::Invalid(
                 "give each output lot a positive quantity and a valid lot identity and expiry"
                     .to_owned(),
+            ));
+        }
+        let lot = allocation.lot_code.as_deref().map(str::trim);
+        let serial = allocation.serial_number.as_deref().map(str::trim);
+        let dup_lot = lot.is_some_and(|value| !lots.insert(value));
+        let dup_serial = serial.is_some_and(|value| !serials.insert(value));
+        let dup_plain = lot.is_none() && serial.is_none() && plain;
+        plain |= lot.is_none() && serial.is_none();
+        if dup_lot || dup_serial || dup_plain {
+            return Err(ManufacturingError::Invalid(
+                "each output lot may appear only once".to_owned(),
             ));
         }
     }
@@ -3704,6 +3908,31 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         })
     }
 
+    fn spec_detail<'a>(&'a self, id: &'a str) -> Fut<'a, SpecDetail> {
+        Box::pin(async move {
+            self.check_record(id, "specification id is required")?;
+            let suffix = format!("/manufacturing/specifications?specification={}", escape(id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let rows = rows_of(data.get("specifications"), "specifications")?;
+            if rows.len() != 1 {
+                return Err(ManufacturingError::Unavailable(
+                    "malformed specification record".to_owned(),
+                ));
+            }
+            let row = &rows[0];
+            let spec = spec_of(row).ok_or_else(|| {
+                ManufacturingError::Unavailable("malformed specification row".to_owned())
+            })?;
+            if spec.id != id {
+                return Err(ManufacturingError::Unavailable(
+                    "specification id mismatch".to_owned(),
+                ));
+            }
+            spec_detail_of(row, id)
+        })
+    }
+
     fn list_scenarios<'a>(&'a self) -> Fut<'a, ScenarioPage> {
         Box::pin(async move {
             let reply = self.get("/planning/workspace")?;
@@ -4114,9 +4343,33 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         key: &'a str,
     ) -> Fut<'a, OrderCommand> {
         Box::pin(async move {
+            self.issue_order_tracked(
+                id,
+                expected_version,
+                reason,
+                entry_date,
+                allocations,
+                false,
+                key,
+            )
+            .await
+        })
+    }
+
+    fn issue_order_tracked<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        allocations: &'a [MaterialAllocation],
+        tracked: bool,
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
             check_key(key)?;
             let entry = order_common(id, expected_version, reason, entry_date)?;
-            check_material_allocations(allocations)?;
+            check_material_allocations(allocations, tracked)?;
             let mut body = serde_json::json!({
                 "expectedVersion": expected_version,
                 "reason": reason.trim(),
@@ -4182,9 +4435,33 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
         key: &'a str,
     ) -> Fut<'a, OrderCommand> {
         Box::pin(async move {
+            self.pass_qc_order_tracked(
+                id,
+                expected_version,
+                reason,
+                entry_date,
+                allocations,
+                "none",
+                key,
+            )
+            .await
+        })
+    }
+
+    fn pass_qc_order_tracked<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        entry_date: Option<&'a str>,
+        allocations: &'a [OutputAllocation],
+        tracking_mode: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, OrderCommand> {
+        Box::pin(async move {
             check_key(key)?;
             let entry = order_common(id, expected_version, reason, entry_date)?;
-            check_output_allocations(allocations)?;
+            check_output_allocations(allocations, tracking_mode)?;
             let mut body = serde_json::json!({
                 "expectedVersion": expected_version,
                 "reason": reason.trim(),
@@ -4263,8 +4540,8 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             check_key(key)?;
             let entry = order_common(id, expected_version, reason, entry_date)?;
             if !clean_alloc_id(&operation.operation_id)
-                || operation.labor_minutes < 0
-                || operation.machine_minutes < 0
+                || !(0..=1_000_000).contains(&operation.labor_minutes)
+                || !(0..=1_000_000).contains(&operation.machine_minutes)
             {
                 return Err(ManufacturingError::Invalid(
                     "give the routing operation and nonnegative labor and machine minutes"
@@ -5083,5 +5360,336 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             }
             Ok(done)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    struct Fixed {
+        reply: (u16, String),
+    }
+
+    impl Transport for Fixed {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+    }
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn port(body: &str) -> HttpManufacturingPort<Fixed> {
+        HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Fixed {
+                reply: (200, body.to_owned()),
+            },
+        )
+    }
+
+    fn detail_body(lines: &str, operations: &str) -> String {
+        format!(
+            "{{\"data\":{{\"specifications\":[{{\"id\":\"spec1\",\"name\":\"Widget A\",\"mode\":\"bom\",\"output_product_id\":\"prod1\",\"batch_quantity_milli\":10000,\"expected_yield_bps\":9500,\"status\":\"approved\",\"version\":3,\"lines\":{lines},\"operations\":{operations}}}]}}}}"
+        )
+    }
+
+    #[test]
+    fn spec_detail_parses_lines_and_operations() {
+        let body = detail_body(
+            "[{\"id\":\"ln1\",\"specification_id\":\"spec1\",\"product_id\":\"mat1\",\"quantity_milli\":2000,\"substitution_group\":\"grp-a\",\"ordinal\":0},{\"id\":\"ln2\",\"specification_id\":\"spec1\",\"product_id\":\"mat2\",\"quantity_milli\":500,\"substitution_group\":null,\"ordinal\":1}]",
+            "[{\"id\":\"op1\",\"specification_id\":\"spec1\",\"resource_id\":\"res1\",\"resource_name\":\"Mixer line\",\"name\":\"Mix\",\"setup_minutes\":15,\"run_minutes_per_batch\":40,\"ordinal\":0}]",
+        );
+        let got = run(port(&body).spec_detail("spec1")).expect("detail");
+        assert_eq!(got.specification_id, "spec1");
+        assert_eq!(got.lines.len(), 2);
+        assert_eq!(got.lines[0].product_id, "mat1");
+        assert_eq!(got.lines[0].quantity_milli, 2000);
+        assert_eq!(got.lines[0].substitution_group.as_deref(), Some("grp-a"));
+        assert_eq!(got.lines[1].substitution_group, None);
+        assert_eq!(got.operations.len(), 1);
+        assert_eq!(got.operations[0].resource_name, "Mixer line");
+        assert_eq!(got.operations[0].run_minutes_per_batch, 40);
+    }
+
+    #[test]
+    fn spec_detail_rejects_foreign_and_malformed_rows() {
+        let foreign = detail_body(
+            "[{\"id\":\"ln1\",\"specification_id\":\"other\",\"product_id\":\"mat1\",\"quantity_milli\":2000,\"substitution_group\":null,\"ordinal\":0}]",
+            "[]",
+        );
+        assert!(matches!(
+            run(port(&foreign).spec_detail("spec1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let bad_qty = detail_body(
+            "[{\"id\":\"ln1\",\"specification_id\":\"spec1\",\"product_id\":\"mat1\",\"quantity_milli\":0,\"substitution_group\":null,\"ordinal\":0}]",
+            "[]",
+        );
+        assert!(matches!(
+            run(port(&bad_qty).spec_detail("spec1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let no_ops = detail_body(
+            "[{\"id\":\"ln1\",\"specification_id\":\"spec1\",\"product_id\":\"mat1\",\"quantity_milli\":2000,\"substitution_group\":null,\"ordinal\":0}]",
+            "[]",
+        );
+        assert!(run(port(&no_ops).spec_detail("spec1")).is_ok());
+        let empty_lines = detail_body("[]", "[]");
+        assert!(matches!(
+            run(port(&empty_lines).spec_detail("spec1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn spec_detail_default_port_is_unavailable() {
+        struct Bare;
+        impl ManufacturingPort for Bare {
+            fn list_specs<'a>(&'a self) -> Fut<'a, SpecPage> {
+                Box::pin(async { Ok(SpecPage { items: Vec::new(), access: Access::none() }) })
+            }
+
+            fn get_spec<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Spec>> {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn list_scenarios<'a>(&'a self) -> Fut<'a, ScenarioPage> {
+                Box::pin(async { Ok(ScenarioPage { items: Vec::new(), access: Access::none() }) })
+            }
+
+            fn get_scenario<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Scenario>> {
+                Box::pin(async { Ok(None) })
+            }
+        }
+        assert!(matches!(
+            run(Bare.spec_detail("spec1")),
+            Err(ManufacturingError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port(&detail_body("[]", "[]")).spec_detail("")),
+            Err(ManufacturingError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn scrap_requires_journal_id() {
+        let null_body =
+            r#"{"data":{"id":"ord1","status":"cancelled","version":4,"journalId":null},"context":{}}"#;
+        let err = run(port(null_body).scrap_order("ord1", 3, "qc failed batch", "key-oscrap-2001"))
+            .expect_err("scrap without journal must fail");
+        assert_eq!(
+            err,
+            ManufacturingError::Unavailable(
+                "work order command result does not match the submitted change".to_owned()
+            )
+        );
+        let jr_body =
+            r#"{"data":{"id":"ord1","status":"cancelled","version":4,"journalId":"jr9"},"context":{}}"#;
+        let done = run(port(jr_body).scrap_order("ord1", 3, "qc failed batch", "key-oscrap-2002"))
+            .expect("scrap with journal");
+        assert_eq!(done.journal_id.as_deref(), Some("jr9"));
+    }
+
+    #[test]
+    fn tracked_issue_and_pass_qc_require_allocations() {
+        let issue_body =
+            r#"{"data":{"id":"ord1","status":"in_progress","version":3,"journalId":null},"context":{}}"#;
+        assert!(matches!(
+            run(port(issue_body).issue_order_tracked(
+                "ord1",
+                2,
+                "issue materials",
+                None,
+                &[],
+                true,
+                "key-issue-2001",
+            )),
+            Err(ManufacturingError::Invalid(_))
+        ));
+        let allocation = MaterialAllocation {
+            product_id: "prod1".to_owned(),
+            lot_id: "lot1".to_owned(),
+            quantity: "2.5".to_owned(),
+            balance_version: 4,
+        };
+        let dup = vec![allocation.clone(), allocation.clone()];
+        assert!(matches!(
+            run(port(issue_body).issue_order_tracked(
+                "ord1",
+                2,
+                "issue materials",
+                None,
+                &dup,
+                true,
+                "key-issue-2002",
+            )),
+            Err(ManufacturingError::Invalid(_))
+        ));
+        let huge = vec![MaterialAllocation {
+            quantity: "1234567890123".to_owned(),
+            ..allocation.clone()
+        }];
+        assert!(matches!(
+            run(port(issue_body).issue_order_tracked(
+                "ord1",
+                2,
+                "issue materials",
+                None,
+                &huge,
+                true,
+                "key-issue-2003",
+            )),
+            Err(ManufacturingError::Invalid(_))
+        ));
+        let done = run(port(issue_body).issue_order_tracked(
+            "ord1",
+            2,
+            "issue materials",
+            None,
+            &[allocation],
+            true,
+            "key-issue-2004",
+        ))
+        .expect("tracked issue with lot");
+        assert_eq!(done.status, "in_progress");
+        let pass_body =
+            r#"{"data":{"id":"ord1","status":"completed","version":5,"journalId":null},"context":{}}"#;
+        assert!(matches!(
+            run(port(pass_body).pass_qc_order_tracked(
+                "ord1",
+                4,
+                "qc passed",
+                None,
+                &[],
+                "lot",
+                "key-passqc-2001",
+            )),
+            Err(ManufacturingError::Invalid(_))
+        ));
+        let plain = OutputAllocation {
+            quantity: "12.5".to_owned(),
+            lot_code: None,
+            serial_number: None,
+            expiry_date: None,
+        };
+        assert!(matches!(
+            run(port(pass_body).pass_qc_order_tracked(
+                "ord1",
+                4,
+                "qc passed",
+                None,
+                &[plain.clone()],
+                "lot",
+                "key-passqc-2002",
+            )),
+            Err(ManufacturingError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port(pass_body).pass_qc_order_tracked(
+                "ord1",
+                4,
+                "qc passed",
+                None,
+                &[plain.clone(), plain.clone()],
+                "none",
+                "key-passqc-2003",
+            )),
+            Err(ManufacturingError::Invalid(_))
+        ));
+        let lot = OutputAllocation {
+            lot_code: Some("FG-1".to_owned()),
+            ..plain.clone()
+        };
+        let done = run(port(pass_body).pass_qc_order_tracked(
+            "ord1",
+            4,
+            "qc passed",
+            None,
+            &[lot],
+            "lot",
+            "key-passqc-2004",
+        ))
+        .expect("lot pass qc");
+        assert_eq!(done.status, "completed");
+        let serial = OutputAllocation {
+            serial_number: Some("SN-9".to_owned()),
+            ..plain
+        };
+        let done = run(port(pass_body).pass_qc_order_tracked(
+            "ord1",
+            4,
+            "qc passed",
+            None,
+            &[serial],
+            "serial",
+            "key-passqc-2005",
+        ))
+        .expect("serial pass qc");
+        assert_eq!(done.status, "completed");
+    }
+
+    #[test]
+    fn complete_operation_minutes_are_bounded() {
+        let body =
+            r#"{"data":{"id":"ord1","status":"in_progress","version":2,"journalId":null},"context":{}}"#;
+        let operation = CompleteOperation {
+            operation_id: "op1".to_owned(),
+            labor_minutes: 1_000_001,
+            machine_minutes: 0,
+        };
+        assert!(matches!(
+            run(port(body).complete_order_operation(
+                "ord1",
+                1,
+                "step done",
+                None,
+                &operation,
+                "key-complete-2001",
+            )),
+            Err(ManufacturingError::Invalid(_))
+        ));
     }
 }
