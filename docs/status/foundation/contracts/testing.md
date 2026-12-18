@@ -50,7 +50,7 @@ The detailed examples in §5 cover Core and the first eight products in the [que
 | --- | --- | --- | --- |
 | CORE | Core, Shell, account, and Tiles + Inbox | P03, P04-LOGIN, P04-SHELL | Identity and Access, Organization |
 | POS | Cash point of sale and receipts | P05-POS, P02-TX | POS (no row yet in [words.md](../delivery/words.md); bind the owner per trace) |
-| PMS | Reservations, stays, and guest folios | P05-PMS, P02-TX | PMS (no row yet in words.md; bind the owner per trace) |
+| PMS | Reservations, stays, and guest accounts | P05-PMS, P02-TX | PMS (no row yet in words.md; bind the owner per trace) |
 | FIN | Accounts, tax, and periods | P05-FINANCE | Finance |
 | PPL | People, payroll, and benefits | P05-PEOPLE | People/HR and Identity and Access |
 | SAL | Sales and customers | P05-SALES, P05-CRM, P05-CUSTOMER | Sales (Customer has no row yet in words.md; bind per trace) |
@@ -80,11 +80,11 @@ Every example below follows the §2 mandatory fields in abbreviated form and doe
 | T-POS-02 | Denial | Refund requested without approval authority, or the same command ID reused with THB 1,400 / a different room | Server denies direct-access approval; opens an investigation case for ID reuse with a different payload; no additional posting |
 | T-POS-03 | Failure | PMS receipt missing or wait timed out; POS opened standalone without PMS | Retains awaiting-result state; poll with the same ID until confirmed; standalone POS disables room-posting and sells normally at the counter; re-reading the report does not re-charge |
 
-### 5.3 PMS — Reservation, stay, and guest folio (`T-PMS-*`)
+### 5.3 PMS — Reservation, stay, and guest account (`T-PMS-*`)
 
 | Case | Type | Permissions and steps (brief) | Expected result |
 | --- | --- | --- | --- |
-| T-PMS-01 | Positive | Authorized Front Desk opens a stay and receives an additional POS entry with the same ID after a retry | Folio increases once; stay status and balance match the receipt; resubmission with the same payload yields the same result |
+| T-PMS-01 | Positive | Authorized Front Desk opens a stay and receives an additional POS entry with the same ID after a retry | Guest account increases once; stay status and balance match the receipt; resubmission with the same payload yields the same result |
 | T-PMS-02 | Denial | Posts to a guest with no stay, a closed room, or across Company/Branch | PMS clearly denies: no stay permission in that scope; creates no entry and does not retry posting automatically |
 | T-PMS-03 | Failure | Partial result: PMS committed but POS has not confirmed; day-end close attempted while pending | Retains partial state; suspends dependent steps; records the reason in a single Inbox case; does not double-count revenue or close the day on behalf of the result |
 

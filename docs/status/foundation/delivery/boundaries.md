@@ -8,7 +8,7 @@
 |---|---|---|---|
 | POS | Cash sales, tables/drawers, bills, payment collection | POS bill + payment status + idempotency command id | Posting to Finance itself, or deciding PMS room availability |
 | Finance | Ledger, tax, periods, posting | journal + balances + posting status | Editing source stock/bills, or approving refunds |
-| PMS | Reservations, stays, guest accounts, room/service charges | folio + stay charges + stay status | Taking cash for POS, or posting accounts itself |
+| PMS | Reservations, stays, guest accounts, room/service charges | guest account + stay charges + stay status | Taking cash for POS, or posting accounts itself |
 | Cross-context | Inventory / Identity·Access | Owner stock / Holding·Company·Branch·permissions | Writing another owner's tables; calling tables directly |
 
 - Separate permissions from pricing rules: Identity·Access and the Holding/Branch policy setters decide grants and permitted price ceilings; PMS decides only stay charges within that ceiling. Never use stale data to decide permissions in place of the permission owner.
