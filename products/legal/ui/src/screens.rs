@@ -5,11 +5,23 @@ use dioxus::prelude::*;
 use erpx_client::new_intent_nonce;
 
 use crate::port::{
-    CONTRACT_FILTERS, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RELATIONS,
-    RecordPage, assign_key, assignable_state, checked_comment, checked_name, checked_owner,
-    checked_reason, checked_target, checked_text, comment_key, doc_key, filter_state, hold_key,
-    link_key, next_states, transition_key, valid_relation,
+    CONTRACT_FILTERS, CreateField, CreateValue, KINDS, LawApplicability, LawCheck, LawImpact,
+    LawRevision, LawSource, LegalCitation, LegalCreate, LegalDetail, LegalError,
+    LegalKnowledgeSource, LegalPort, LegalRecord, RecordActivity, RELATIONS, RecordPage,
+    ReleaseEvidence, ReleaseGate, ReleaseStatus, ReportAccess, ReportCost, ReportInvitation,
+    ReportJob, ReportRegister, ReportUpcoming, ReportWorkflowRow, RuntimeHealth,
+    THAILAND_PACK_VERSION, THAILAND_REVIEW_PACK, THAILAND_TEMPLATES, assign_key,
+    assignable_state, checked_comment, checked_create_item, checked_hold_id,
+    checked_access, checked_ack_note, checked_document, checked_email, checked_knowledge_query,
+    checked_name, checked_owner, checked_reason, checked_release_evidence,
+    checked_release_reason, checked_rule_id, checked_share_expiry, checked_source,
+    checked_target, checked_text, comment_key, create_fields, create_key, doc_key, filter_state,
+    hold_ack_key, hold_key, hold_release_key, hold_request_key, link_key, member_key,
+    next_states, release_review_key, release_revoke_key, release_submit_key, share_key,
+    share_revoke_key, thailand_commit_key, transition_key, valid_citation_date, valid_relation,
 };
+
+use serde_json::Value;
 
 const CSS: &str = include_str!("legal.css");
 const SIGN_IN_TEXT: &str =
@@ -45,6 +57,14 @@ pub fn error_line(error: &LegalError) -> String {
                 .to_owned()
         }
         LegalError::NotFound => "That record was not found.".to_owned(),
+        LegalError::Conflict(message) => {
+            let guidance = "This record changed since you loaded it. Refresh the record, review the current version, then try again.";
+            if message.is_empty() || message == "http 409" {
+                guidance.to_owned()
+            } else {
+                format!("{guidance} ({message})")
+            }
+        }
         LegalError::Unavailable(message) => message.clone(),
         LegalError::Invalid(message) => message.clone(),
     }
@@ -252,6 +272,376 @@ impl PartialEq for FormPort {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CreateRequest {
+    create: LegalCreate,
+    key: String,
+}
+
+#[component]
+fn CreateForm(port: FormPort, kind: &'static str, on_saved: Callback<String>) -> Element {
+    create_form(port.0, kind, on_saved)
+}
+
+fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<String>) -> Element {
+    let specs = create_fields(kind);
+    let name = kind_name(kind);
+    let mut open = use_signal(|| true);
+    let mut title = use_signal(String::new);
+    let mut description = use_signal(String::new);
+    let mut classification = use_signal(|| "confidential".to_owned());
+    let mut priority = use_signal(|| "normal".to_owned());
+    let mut due = use_signal(String::new);
+    let mut owner = use_signal(String::new);
+    let mut jurisdiction = use_signal(|| "Thailand".to_owned());
+    let mut country = use_signal(|| "TH".to_owned());
+    let mut language = use_signal(|| "th".to_owned());
+    let mut currency = use_signal(|| "THB".to_owned());
+    let mut timezone = use_signal(|| "Asia/Bangkok".to_owned());
+    let field_count = specs.len();
+    let mut values = use_signal(move || vec![String::new(); field_count]);
+    let mut validation = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<CreateRequest>);
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => p
+                    .create_exact(&request.create, &request.key)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let intent_now = intent.read().clone();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(request))
+            if done.id == request.key && done.version == 1 =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent_now.is_some() && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let locked = submitting || uncertain;
+    let open_now = open.read().clone();
+    let held = intent_now.clone();
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reset = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+    });
+    let view_id = receipt.as_ref().map(|done| done.id.clone());
+    let title_now = title.read().clone();
+    let description_now = description.read().clone();
+    let classification_now = classification.read().clone();
+    let priority_now = priority.read().clone();
+    let due_now = due.read().clone();
+    let owner_now = owner.read().clone();
+    let jurisdiction_now = jurisdiction.read().clone();
+    let country_now = country.read().clone();
+    let language_now = language.read().clone();
+    let currency_now = currency.read().clone();
+    let timezone_now = timezone.read().clone();
+    let values_now = values.read().clone();
+    let validation_now = validation.read().clone();
+    let specs_now = specs.clone();
+    let create_label = if submitting {
+        "Creating…".to_owned()
+    } else if uncertain {
+        "Try again".to_owned()
+    } else {
+        format!("Create {name}")
+    };
+    rsx! { div { class: "leg-transition", aria_label: "Create {name}",
+        h3 { class: "leg-h3", "New {name}" }
+        if receipt.is_none() && !open_now {
+            p { class: "leg-muted", "Creating a record records it for your Company. Your role must include Legal create permission, and the server checks it again when the record is created." }
+            button {
+                class: "leg-btn leg-btn-ghost",
+                type: "button",
+                onclick: move |_| open.set(true),
+                "New {name}…"
+            }
+        }
+        if receipt.is_none() && open_now {
+            if let Some(error) = &submit_error {
+                div { class: "leg-load-error",
+                    p { class: "leg-error", role: "alert", "{error_line(error)}" }
+                    div { class: "leg-form-actions",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| retry_submit.call(()),
+                            "Try again"
+                        }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reset.call(()),
+                            "Start over"
+                        }
+                    }
+                }
+            }
+            label { class: "leg-form-label",
+                "Title"
+                input {
+                    class: "leg-input",
+                    value: "{title_now}",
+                    disabled: locked,
+                    oninput: move |event| title.set(event.value()),
+                }
+            }
+            label { class: "leg-form-label",
+                "Owner user ID"
+                input {
+                    class: "leg-input",
+                    value: "{owner_now}",
+                    disabled: locked,
+                    oninput: move |event| owner.set(event.value()),
+                }
+            }
+            label { class: "leg-form-label",
+                "Description"
+                textarea {
+                    class: "leg-input",
+                    rows: 3,
+                    value: "{description_now}",
+                    disabled: locked,
+                    oninput: move |event| description.set(event.value()),
+                }
+            }
+            label { class: "leg-form-label",
+                "Classification"
+                select {
+                    class: "leg-input",
+                    value: "{classification_now}",
+                    disabled: locked,
+                    onchange: move |event| classification.set(event.value()),
+                    option { value: "internal", "Internal" }
+                    option { value: "confidential", "Confidential" }
+                    option { value: "restricted", "Restricted" }
+                }
+            }
+            label { class: "leg-form-label",
+                "Priority"
+                select {
+                    class: "leg-input",
+                    value: "{priority_now}",
+                    disabled: locked,
+                    onchange: move |event| priority.set(event.value()),
+                    option { value: "normal", "Normal" }
+                    option { value: "high", "High" }
+                    option { value: "urgent", "Urgent" }
+                }
+            }
+            label { class: "leg-form-label",
+                "Due date"
+                input {
+                    class: "leg-input",
+                    type: "date",
+                    value: "{due_now}",
+                    disabled: locked,
+                    oninput: move |event| due.set(event.value()),
+                }
+            }
+            label { class: "leg-form-label",
+                "Jurisdiction"
+                input {
+                    class: "leg-input",
+                    value: "{jurisdiction_now}",
+                    disabled: locked,
+                    oninput: move |event| jurisdiction.set(event.value()),
+                }
+            }
+            div { class: "leg-form-actions",
+                label { class: "leg-form-label",
+                    "Country"
+                    input {
+                        class: "leg-input",
+                        value: "{country_now}",
+                        disabled: locked,
+                        oninput: move |event| country.set(event.value()),
+                    }
+                }
+                label { class: "leg-form-label",
+                    "Language"
+                    input {
+                        class: "leg-input",
+                        value: "{language_now}",
+                        disabled: locked,
+                        oninput: move |event| language.set(event.value()),
+                    }
+                }
+                label { class: "leg-form-label",
+                    "Currency"
+                    input {
+                        class: "leg-input",
+                        value: "{currency_now}",
+                        disabled: locked,
+                        oninput: move |event| currency.set(event.value()),
+                    }
+                }
+                label { class: "leg-form-label",
+                    "Timezone"
+                    input {
+                        class: "leg-input",
+                        value: "{timezone_now}",
+                        disabled: locked,
+                        oninput: move |event| timezone.set(event.value()),
+                    }
+                }
+            }
+            for (index, spec) in specs_now.iter().enumerate() {
+                label { key: "{spec.key}", class: "leg-form-label",
+                    "{spec.label} "
+                    if spec.required { "*" }
+                    input {
+                        class: "leg-input",
+                        type: if spec.date { "date" } else { "text" },
+                        value: "{at(&values_now, index)}",
+                        disabled: locked,
+                        oninput: move |event| {
+                            let mut next = values.read().clone();
+                            set_at(&mut next, index, event.value());
+                            values.set(next);
+                        },
+                    }
+                }
+            }
+            p { class: "leg-muted", "Fields marked * are required. A requester can create only a request owned by themselves, without Legal advice; the server checks this again." }
+            if let Some(message) = &validation_now {
+                p { class: "leg-error", role: "alert", "{message}" }
+            }
+            div { class: "leg-form-actions",
+                button {
+                    class: "leg-btn",
+                    type: "button",
+                    disabled: submitting,
+                    onclick: move |_| {
+                        if uncertain && held.is_some() {
+                            validation.set(None);
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        let raw_values = values.read().clone();
+                        let mut data = Vec::new();
+                        let mut bad_number = false;
+                        for (index, spec) in specs_now.iter().enumerate() {
+                            let text = at(&raw_values, index);
+                            if text.trim().is_empty() {
+                                continue;
+                            }
+                            if spec.number {
+                                match text.trim().parse::<i64>() {
+                                    Ok(number) => data.push(CreateField {
+                                        key: spec.key.to_owned(),
+                                        value: CreateValue::Number(number),
+                                    }),
+                                    Err(_) => bad_number = true,
+                                }
+                            } else {
+                                data.push(CreateField {
+                                    key: spec.key.to_owned(),
+                                    value: CreateValue::Text(text),
+                                });
+                            }
+                        }
+                        if bad_number {
+                            validation.set(Some(
+                                "Use a whole number of at least 0 for amount fields."
+                                    .to_owned(),
+                            ));
+                            return;
+                        }
+                        let due_text = due.read().clone();
+                        let create = LegalCreate {
+                            kind: kind.to_owned(),
+                            title: title.read().clone(),
+                            description: description.read().clone(),
+                            classification: classification.read().clone(),
+                            country: country.read().clone(),
+                            jurisdiction: jurisdiction.read().clone(),
+                            language: language.read().clone(),
+                            currency: currency.read().clone(),
+                            timezone: timezone.read().clone(),
+                            priority: priority.read().clone(),
+                            due_date: if due_text.trim().is_empty() {
+                                None
+                            } else {
+                                Some(due_text)
+                            },
+                            owner_id: owner.read().clone(),
+                            data,
+                        };
+                        match checked_create_item(&create) {
+                            None => validation.set(Some(
+                                "Complete the required fields with valid values, then try again."
+                                    .to_owned(),
+                            )),
+                            Some(item) => match new_intent_nonce()
+                                .and_then(|nonce| create_key(&item, &nonce))
+                            {
+                                Some(key) => {
+                                    validation.set(None);
+                                    intent.set(Some(CreateRequest { create, key }));
+                                    let mut s = submit;
+                                    s.restart();
+                                }
+                                None => validation.set(Some(
+                                    "Secure request key is unavailable. Reload the page, then try again."
+                                        .to_owned(),
+                                )),
+                            },
+                        }
+                    },
+                    "{create_label}"
+                }
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| {
+                        open.set(false);
+                        reset.call(());
+                    },
+                    "Cancel"
+                }
+            }
+        }
+        if let Some(done) = &receipt {
+            div { class: "leg-done", role: "status",
+                p { class: "leg-empty-title", "{name} created" }
+                p { class: "leg-muted", "{name} {done.id} (version {done.version})." }
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| {
+                        if let Some(id) = &view_id {
+                            on_saved.call(id.clone());
+                        }
+                    },
+                    "View {name}"
+                }
+            }
+        }
+    } }
 }
 
 #[component]
@@ -527,10 +917,15 @@ fn transition_form(
                                         )),
                                         Some(facts) => {
                                             let held_same = uncertain && matches!(&held_intent, Some(held) if held.state == picked && held.reason == clean);
-                                            if held_same {
+                                            let held_fresh = matches!(&held_intent, Some(held) if held.expected_version == facts.version && held.expected_state == facts.state && facts.can_edit);
+                                            if held_same && held_fresh {
                                                 validation.set(None);
                                                 let mut s = submit;
                                                 s.restart();
+                                            } else if held_same {
+                                                validation.set(Some(
+                                                    "Check this record before trying again.".to_owned(),
+                                                ));
                                             } else {
                                                 match new_intent_nonce().and_then(|nonce| {
                                                     transition_key(
@@ -876,10 +1271,15 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
                                             )),
                                             Some(facts) => {
                                                 let held_same = uncertain && matches!(&held_intent, Some(held) if held.owner == clean_owner && held.reason == clean_reason);
-                                                if held_same {
+                                                let held_fresh = matches!(&held_intent, Some(held) if held.expected_version == facts.version && held.expected_state == facts.state && facts.can_edit);
+                                                if held_same && held_fresh {
                                                     validation.set(None);
                                                     let mut s = submit;
                                                     s.restart();
+                                                } else if held_same {
+                                                    validation.set(Some(
+                                                        "Check this record before trying again.".to_owned(),
+                                                    ));
                                                 } else {
                                                     match new_intent_nonce().and_then(|nonce| {
                                                         assign_key(
@@ -1194,10 +1594,15 @@ fn comment_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callbac
                                         )),
                                         Some(facts) => {
                                             let held_same = uncertain && matches!(&held_intent, Some(held) if held.body == clean);
-                                            if held_same {
+                                            let held_fresh = matches!(&held_intent, Some(held) if held.expected_version == facts.version && held.expected_state == facts.state && facts.can_edit);
+                                            if held_same && held_fresh {
                                                 validation.set(None);
                                                 let mut s = submit;
                                                 s.restart();
+                                            } else if held_same {
+                                                validation.set(Some(
+                                                    "Check this record before trying again.".to_owned(),
+                                                ));
                                             } else {
                                                 match new_intent_nonce().and_then(|nonce| {
                                                     comment_key(
@@ -1537,10 +1942,15 @@ fn link_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<(
                                         )),
                                         Some(facts) => {
                                             let held_same = uncertain && matches!(&held_intent, Some(held) if held.target == clean && held.relation == picked_relation);
-                                            if held_same {
+                                            let held_fresh = matches!(&held_intent, Some(held) if held.expected_version == facts.version && held.expected_state == facts.state && facts.can_edit);
+                                            if held_same && held_fresh {
                                                 validation.set(None);
                                                 let mut s = submit;
                                                 s.restart();
+                                            } else if held_same {
+                                                validation.set(Some(
+                                                    "Check this record before trying again.".to_owned(),
+                                                ));
                                             } else {
                                                 match new_intent_nonce().and_then(|nonce| {
                                                     link_key(
@@ -1879,10 +2289,15 @@ fn doc_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()
                                         )),
                                         Some(facts) => {
                                             let held_same = uncertain && matches!(&held_intent, Some(held) if held.name == clean_name && held.body == clean_text);
-                                            if held_same {
+                                            let held_fresh = matches!(&held_intent, Some(held) if held.expected_version == facts.version && held.expected_state == facts.state && facts.can_edit && facts.state == "draft");
+                                            if held_same && held_fresh {
                                                 validation.set(None);
                                                 let mut s = submit;
                                                 s.restart();
+                                            } else if held_same {
+                                                validation.set(Some(
+                                                    "Check this record before trying again.".to_owned(),
+                                                ));
                                             } else {
                                                 match new_intent_nonce().and_then(|nonce| {
                                                     doc_key(
@@ -2197,10 +2612,15 @@ fn hold_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<(
                                         )),
                                         Some(facts) => {
                                             let held_same = uncertain && matches!(&held_intent, Some(held) if held.reason == clean);
-                                            if held_same {
+                                            let held_fresh = matches!(&held_intent, Some(held) if held.expected_version == facts.version && held.expected_state == facts.state && facts.can_hold);
+                                            if held_same && held_fresh {
                                                 validation.set(None);
                                                 let mut s = submit;
                                                 s.restart();
+                                            } else if held_same {
+                                                validation.set(Some(
+                                                    "Check this record before trying again.".to_owned(),
+                                                ));
                                             } else {
                                                 match new_intent_nonce().and_then(|nonce| {
                                                     hold_key(
@@ -2266,6 +2686,1819 @@ fn hold_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HoldActionRequest {
+    kind: String,
+    id: String,
+    hold_id: String,
+    release: bool,
+    reason: String,
+    expected_version: i64,
+    expected_state: String,
+    key: String,
+}
+
+#[component]
+fn HoldReleaseForm(port: FormPort, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    hold_release_form(port.0, detail, on_saved)
+}
+
+fn hold_release_form(
+    port: Arc<dyn LegalPort>,
+    detail: LegalDetail,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut open = use_signal(|| false);
+    let mut hold_id = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<HoldActionRequest>);
+    let mut want_activity = use_signal(|| None::<(String, String)>);
+    let activity_port = port.clone();
+    let activity = use_resource(move || {
+        let p = activity_port.clone();
+        async move {
+            match want_activity.read().clone() {
+                Some((kind, id)) => p.activity_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => {
+                    let done = if request.release {
+                        p.hold_release_exact(
+                            &request.kind,
+                            &request.id,
+                            &request.hold_id,
+                            &request.reason,
+                            request.expected_version,
+                            &request.expected_state,
+                            &request.key,
+                        )
+                        .await
+                    } else {
+                        p.hold_request_exact(
+                            &request.kind,
+                            &request.id,
+                            &request.hold_id,
+                            &request.reason,
+                            request.expected_version,
+                            &request.expected_state,
+                            &request.key,
+                        )
+                        .await
+                    };
+                    done.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let record = detail.record.clone();
+    let got_activity = activity.read();
+    let (activity_now, activity_error, activity_waiting) = match view((*got_activity).as_ref()) {
+        View::Ready(Some(act)) => (Some(act.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let got_submit = submit.read();
+    let intent_now = intent.read().clone();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(request))
+            if request.kind == record.kind
+                && request.id == record.id
+                && done.id == record.id
+                && done.state == request.expected_state
+                && done.hold_id == request.hold_id
+                && request.expected_version.checked_add(1) == Some(done.version) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(request))
+            if request.kind == record.kind && request.id == record.id =>
+        {
+            (None, Some(error.clone()))
+        }
+        _ => (None, None),
+    };
+    let submitting = intent_now
+        .as_ref()
+        .is_some_and(|request| request.id == record.id)
+        && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let open_now = open.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let hold_now = hold_id.read().clone();
+    let activity_current = match &activity_now {
+        Some(act) if act.id == record.id && act.state == record.state => Some(act.clone()),
+        _ => None,
+    };
+    let actionable: Vec<(String, bool)> = activity_current
+        .as_ref()
+        .map(|act| {
+            act.holds
+                .iter()
+                .filter_map(|hold| {
+                    if hold.state == "active" && act.can_hold {
+                        Some((hold.id.clone(), false))
+                    } else if hold.state == "release_requested" && act.can_release_hold {
+                        Some((hold.id.clone(), true))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let holdable = !actionable.is_empty();
+    let awaiting = activity_current.as_ref().is_some_and(|act| {
+        act.holds.iter().any(|hold| hold.state == "release_requested")
+    });
+    let active = activity_current
+        .as_ref()
+        .is_some_and(|act| act.holds.iter().any(|hold| hold.state == "active"));
+    let chosen = if actionable.iter().any(|(seen, _)| seen == &hold_now) {
+        hold_now.clone()
+    } else {
+        actionable.first().map(|(seen, _)| seen.clone()).unwrap_or_default()
+    };
+    let chosen_release = actionable
+        .iter()
+        .find(|(seen, _)| seen == &chosen)
+        .map(|(_, release)| *release)
+        .unwrap_or(false);
+    let receipt = receipt.map(|done| (done, intent_now.as_ref().map(|r| r.release).unwrap_or(false)));
+    let retry_activity = Callback::new(move |_: ()| {
+        let mut a = activity;
+        a.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let check_kind = record.kind.clone();
+    let check_id = record.id.clone();
+    let check_record = Callback::new(move |_: ()| {
+        want_activity.set(Some((check_kind.clone(), check_id.clone())));
+        let mut a = activity;
+        a.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        reason.set(String::new());
+        hold_id.set(String::new());
+        want_activity.set(None);
+        open.set(false);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let open_kind = record.kind.clone();
+    let open_id = record.id.clone();
+    let submit_kind = record.kind.clone();
+    let submit_id = record.id.clone();
+    let held_intent = intent_now.clone();
+    let held_activity = activity_current.clone();
+    let held_actionable = actionable.clone();
+    let locked = submitting || uncertain;
+    let submit_label = if submitting {
+        if chosen_release { "Releasing…" } else { "Requesting…" }
+    } else if chosen_release {
+        "Release hold"
+    } else {
+        "Request release"
+    };
+    rsx! {
+        div { class: "leg-transition", aria_label: "Release a preservation hold",
+            h3 { class: "leg-h3", "Hold release" }
+            if receipt.is_none() && !open_now {
+                p { class: "leg-muted", "Releasing a hold lets work continue on this record. Requesting release is checked against your Legal hold permission, and releasing is checked against the hold-release permission and independent review. The server checks both again when the change is saved." }
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| {
+                        want_activity.set(Some((open_kind.clone(), open_id.clone())));
+                        open.set(true);
+                        let mut a = activity;
+                        a.restart();
+                    },
+                    "Request hold release…"
+                }
+            }
+            if receipt.is_none() && open_now {
+                if let Some(error) = &activity_error {
+                    {fail_block(error, retry_activity)}
+                }
+                if activity_error.is_none() && activity_waiting {
+                    p { class: "leg-muted", "Loading…" }
+                }
+                if activity_error.is_none() && !activity_waiting && activity_now.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
+                }
+                if activity_error.is_none() && activity_now.is_some() && activity_current.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "Check the current state of this record before changing its holds." }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| check_record.call(()),
+                                "Check this record"
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload record"
+                            }
+                        }
+                    }
+                }
+                if activity_current.is_some() && !holdable {
+                    if awaiting {
+                        p { class: "leg-muted", role: "status", "This hold is awaiting release. An independent reviewer with the hold-release permission must release it." }
+                    }
+                    if !awaiting && active {
+                        p { class: "leg-muted", role: "status", "Your role cannot request release of this hold." }
+                    }
+                    if !awaiting && !active {
+                        p { class: "leg-muted", role: "status", "No hold on this record can be released right now." }
+                    }
+                }
+                if holdable {
+                    if let Some(error) = &submit_error {
+                        div { class: "leg-load-error",
+                            p { class: "leg-error", role: "alert", "{error_line(error)}" }
+                            div { class: "leg-form-actions",
+                                if retryable(error) {
+                                    button {
+                                        class: "leg-btn leg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| retry_submit.call(()),
+                                        "Try again"
+                                    }
+                                }
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload.call(()),
+                                    "Refresh record"
+                                }
+                            }
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Legal hold"
+                        select {
+                            class: "leg-input",
+                            value: "{chosen}",
+                            disabled: locked,
+                            onchange: move |event| hold_id.set(event.value()),
+                            for (seen, release) in actionable.clone() {
+                                option { key: "{seen}", value: "{seen}",
+                                    if release { "Release · {seen}" }
+                                    if !release { "Request release · {seen}" }
+                                }
+                            }
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Release reason"
+                        textarea {
+                            class: "leg-input",
+                            rows: 3,
+                            value: "{reason_now}",
+                            disabled: locked,
+                            oninput: move |event| reason.set(event.value()),
+                        }
+                    }
+                    if chosen_release {
+                        p { class: "leg-muted", "An independent reviewer other than the hold creator and release requester must release this hold. A reason of at least 3 characters is recorded." }
+                    }
+                    if !chosen_release {
+                        p { class: "leg-muted", "Requesting release records why this hold should be lifted. A reason of at least 3 characters is recorded." }
+                    }
+                    if let Some(message) = &validation_now {
+                        p { class: "leg-error", role: "alert", "{message}" }
+                    }
+                    div { class: "leg-form-actions",
+                        button {
+                            class: "leg-btn",
+                            type: "button",
+                            disabled: locked,
+                            onclick: move |_| {
+                                let text = reason.read().clone();
+                                let picked = hold_id.read().clone();
+                                match checked_reason(&text) {
+                                    None => validation.set(Some(
+                                        "Record a reason of at least 3 characters (at most 4000)."
+                                            .to_owned(),
+                                    )),
+                                    Some(clean) => match &held_activity {
+                                        None => validation.set(Some(
+                                            "Check this record before trying again.".to_owned(),
+                                        )),
+                                        Some(act) => {
+                                            let entry = held_actionable
+                                                .iter()
+                                                .find(|(seen, _)| seen == &picked)
+                                                .or_else(|| held_actionable.first());
+                                            match entry {
+                                                None => validation.set(Some(
+                                                    "Choose a current Legal hold.".to_owned(),
+                                                )),
+                                                Some((entry_id, release)) => {
+                                                    let release = *release;
+                                                    let entry_id = entry_id.clone();
+                                                    if checked_hold_id(&entry_id).is_none() {
+                                                        validation.set(Some(
+                                                            "Choose a current Legal hold."
+                                                                .to_owned(),
+                                                        ));
+                                                    } else if uncertain
+                                                        && matches!(&held_intent, Some(held) if held.hold_id != entry_id || held.release != release || held.reason != clean)
+                                                    {
+                                                        validation.set(Some(
+                                                            "Try again with the same hold and reason, or refresh the record."
+                                                                .to_owned(),
+                                                        ));
+                                                    } else if uncertain
+                                                        && matches!(&held_intent, Some(held) if held.hold_id == entry_id && held.release == release && held.reason == clean)
+                                                        && !(matches!(&held_intent, Some(held) if held.expected_version == act.version && held.expected_state == act.state)
+                                                            && act.holds.iter().any(|hold| hold.id == entry_id && hold.state == if release { "release_requested" } else { "active" })
+                                                            && if release { act.can_release_hold } else { act.can_hold })
+                                                    {
+                                                        validation.set(Some(
+                                                            "Check this record before trying again.".to_owned(),
+                                                        ));
+                                                    } else if uncertain
+                                                        && matches!(&held_intent, Some(held) if held.hold_id == entry_id && held.release == release && held.reason == clean)
+                                                    {
+                                                        validation.set(None);
+                                                        let mut s = submit;
+                                                        s.restart();
+                                                    } else {
+                                                        let key = if release {
+                                                            new_intent_nonce().and_then(|nonce| {
+                                                                hold_release_key(
+                                                                    &submit_id,
+                                                                    act.version,
+                                                                    &entry_id,
+                                                                    &clean,
+                                                                    &nonce,
+                                                                )
+                                                            })
+                                                        } else {
+                                                            new_intent_nonce().and_then(|nonce| {
+                                                                hold_request_key(
+                                                                    &submit_id,
+                                                                    act.version,
+                                                                    &entry_id,
+                                                                    &clean,
+                                                                    &nonce,
+                                                                )
+                                                            })
+                                                        };
+                                                        match key {
+                                                            Some(key) => {
+                                                                validation.set(None);
+                                                                intent.set(Some(HoldActionRequest {
+                                                                    kind: submit_kind.clone(),
+                                                                    id: submit_id.clone(),
+                                                                    hold_id: entry_id,
+                                                                    release,
+                                                                    reason: clean,
+                                                                    expected_version: act.version,
+                                                                    expected_state: act.state.clone(),
+                                                                    key,
+                                                                }));
+                                                                let mut s = submit;
+                                                                s.restart();
+                                                            }
+                                                            None => validation.set(Some(
+                                                                "Secure request key is unavailable. Reload the page, then try again."
+                                                                    .to_owned(),
+                                                            )),
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                }
+                            },
+                            "{submit_label}"
+                        }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                open.set(false);
+                                intent.set(None);
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                            },
+                            "Cancel"
+                        }
+                    }
+                }
+            }
+            if let Some((done, was_release)) = &receipt {
+                div { class: "leg-done", role: "status",
+                    if *was_release {
+                        p { class: "leg-empty-title", "Hold released" }
+                    }
+                    if !*was_release {
+                        p { class: "leg-empty-title", "Hold release requested" }
+                    }
+                    p { class: "leg-muted", "Hold {done.hold_id} on {kind_name(&record.kind)} {done.id} (version {done.version}). Reload to review the updated record." }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload.call(()),
+                        "Reload record"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MemberRequest {
+    kind: String,
+    id: String,
+    user_id: String,
+    access: String,
+    expected_version: i64,
+    expected_state: String,
+    key: String,
+}
+
+#[component]
+fn MemberForm(port: FormPort, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    member_form(port.0, detail, on_saved)
+}
+
+fn member_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    let mut open = use_signal(|| false);
+    let mut person = use_signal(String::new);
+    let mut access = use_signal(|| "read".to_owned());
+    let mut validation = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<MemberRequest>);
+    let mut want_activity = use_signal(|| None::<(String, String)>);
+    let activity_port = port.clone();
+    let activity = use_resource(move || {
+        let p = activity_port.clone();
+        async move {
+            match want_activity.read().clone() {
+                Some((kind, id)) => p.activity_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => p
+                    .member_exact(
+                        &request.kind,
+                        &request.id,
+                        &request.user_id,
+                        &request.access,
+                        request.expected_version,
+                        &request.expected_state,
+                        &request.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let record = detail.record.clone();
+    let got_activity = activity.read();
+    let (activity_now, activity_error, activity_waiting) = match view((*got_activity).as_ref()) {
+        View::Ready(Some(act)) => (Some(act.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let got_submit = submit.read();
+    let intent_now = intent.read().clone();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(request))
+            if request.kind == record.kind
+                && request.id == record.id
+                && done.id == record.id
+                && done.state == request.expected_state
+                && done.user_id == request.user_id
+                && done.access == request.access
+                && request.expected_version.checked_add(1) == Some(done.version) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(request))
+            if request.kind == record.kind && request.id == record.id =>
+        {
+            (None, Some(error.clone()))
+        }
+        _ => (None, None),
+    };
+    let submitting = intent_now
+        .as_ref()
+        .is_some_and(|request| request.id == record.id)
+        && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let open_now = open.read().clone();
+    let person_now = person.read().clone();
+    let access_now = access.read().clone();
+    let validation_now = validation.read().clone();
+    let activity_current = match &activity_now {
+        Some(act) if act.id == record.id && act.state == record.state => Some(act.clone()),
+        _ => None,
+    };
+    let shareable = activity_current.as_ref().is_some_and(|act| act.can_share);
+    let retry_activity = Callback::new(move |_: ()| {
+        let mut a = activity;
+        a.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let check_kind = record.kind.clone();
+    let check_id = record.id.clone();
+    let check_record = Callback::new(move |_: ()| {
+        want_activity.set(Some((check_kind.clone(), check_id.clone())));
+        let mut a = activity;
+        a.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        person.set(String::new());
+        access.set("read".to_owned());
+        want_activity.set(None);
+        open.set(false);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let open_kind = record.kind.clone();
+    let open_id = record.id.clone();
+    let submit_kind = record.kind.clone();
+    let submit_id = record.id.clone();
+    let held_intent = intent_now.clone();
+    let held_activity = activity_current.clone();
+    let locked = submitting || uncertain;
+    let submit_label = if submitting {
+        "Saving…"
+    } else {
+        "Save access"
+    };
+    rsx! {
+        div { class: "leg-transition", aria_label: "Change access to this record",
+            h3 { class: "leg-h3", "Record access" }
+            if receipt.is_none() && !open_now {
+                p { class: "leg-muted", "People with access can see this record in your Company. Changing access is checked against your Legal share permission, and the server checks it again when the change is saved." }
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| {
+                        want_activity.set(Some((open_kind.clone(), open_id.clone())));
+                        open.set(true);
+                        let mut a = activity;
+                        a.restart();
+                    },
+                    "Change access…"
+                }
+            }
+            if receipt.is_none() && open_now {
+                if let Some(error) = &activity_error {
+                    {fail_block(error, retry_activity)}
+                }
+                if activity_error.is_none() && activity_waiting {
+                    p { class: "leg-muted", "Loading…" }
+                }
+                if activity_error.is_none() && !activity_waiting && activity_now.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
+                }
+                if activity_error.is_none() && activity_now.is_some() && activity_current.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "Check the current state of this record before changing its access." }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| check_record.call(()),
+                                "Check this record"
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload record"
+                            }
+                        }
+                    }
+                }
+                if activity_current.is_some() && !shareable {
+                    p { class: "leg-muted", role: "status", "Your role cannot change who can access this record." }
+                }
+                if shareable {
+                    if let Some(error) = &submit_error {
+                        div { class: "leg-load-error",
+                            p { class: "leg-error", role: "alert", "{error_line(error)}" }
+                            div { class: "leg-form-actions",
+                                if retryable(error) {
+                                    button {
+                                        class: "leg-btn leg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| retry_submit.call(()),
+                                        "Try again"
+                                    }
+                                }
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload.call(()),
+                                    "Refresh record"
+                                }
+                            }
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Person user ID"
+                        input {
+                            class: "leg-input",
+                            value: "{person_now}",
+                            disabled: locked,
+                            oninput: move |event| person.set(event.value()),
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Access"
+                        select {
+                            class: "leg-input",
+                            value: "{access_now}",
+                            disabled: locked,
+                            onchange: move |event| access.set(event.value()),
+                            option { value: "read", "Read" }
+                            option { value: "edit", "Edit" }
+                            option { value: "remove", "Remove" }
+                        }
+                    }
+                    p { class: "leg-muted", "Removing the record owner or creator is refused. Reassign ownership first." }
+                    if let Some(message) = &validation_now {
+                        p { class: "leg-error", role: "alert", "{message}" }
+                    }
+                    div { class: "leg-form-actions",
+                        button {
+                            class: "leg-btn",
+                            type: "button",
+                            disabled: locked,
+                            onclick: move |_| {
+                                let picked_person = person.read().clone();
+                                let picked_access = access.read().clone();
+                                match checked_owner(&picked_person) {
+                                    None => validation.set(Some(
+                                        "Choose an active person with access to this record."
+                                            .to_owned(),
+                                    )),
+                                    Some(clean_person) => match checked_access(&picked_access) {
+                                        None => validation.set(Some(
+                                            "Choose read, edit or remove.".to_owned(),
+                                        )),
+                                        Some(clean_access) => match &held_activity {
+                                            None => validation.set(Some(
+                                                "Check this record before trying again.".to_owned(),
+                                            )),
+                                            Some(act) => {
+                                                if uncertain
+                                                    && matches!(&held_intent, Some(held) if held.user_id != clean_person || held.access != clean_access)
+                                                {
+                                                    validation.set(Some(
+                                                        "Try again with the same person and access, or refresh the record."
+                                                            .to_owned(),
+                                                    ));
+                                                } else if uncertain
+                                                    && matches!(&held_intent, Some(held) if held.user_id == clean_person && held.access == clean_access)
+                                                    && !(matches!(&held_intent, Some(held) if held.expected_version == act.version && held.expected_state == act.state) && act.can_share)
+                                                {
+                                                    validation.set(Some(
+                                                        "Check this record before trying again.".to_owned(),
+                                                    ));
+                                                } else if uncertain
+                                                    && matches!(&held_intent, Some(held) if held.user_id == clean_person && held.access == clean_access)
+                                                {
+                                                    validation.set(None);
+                                                    let mut s = submit;
+                                                    s.restart();
+                                                } else {
+                                                    let key = new_intent_nonce().and_then(|nonce| {
+                                                        member_key(
+                                                            &submit_id,
+                                                            act.version,
+                                                            &clean_person,
+                                                            &clean_access,
+                                                            &nonce,
+                                                        )
+                                                    });
+                                                    match key {
+                                                        Some(key) => {
+                                                            validation.set(None);
+                                                            intent.set(Some(MemberRequest {
+                                                                kind: submit_kind.clone(),
+                                                                id: submit_id.clone(),
+                                                                user_id: clean_person,
+                                                                access: clean_access,
+                                                                expected_version: act.version,
+                                                                expected_state: act.state.clone(),
+                                                                key,
+                                                            }));
+                                                            let mut s = submit;
+                                                            s.restart();
+                                                        }
+                                                        None => validation.set(Some(
+                                                            "Secure request key is unavailable. Reload the page, then try again."
+                                                                .to_owned(),
+                                                        )),
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    },
+                                }
+                            },
+                            "{submit_label}"
+                        }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                open.set(false);
+                                intent.set(None);
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                            },
+                            "Cancel"
+                        }
+                    }
+                }
+            }
+            if let Some(done) = &receipt {
+                div { class: "leg-done", role: "status",
+                    p { class: "leg-empty-title", "Access updated" }
+                    p { class: "leg-muted", "{done.user_id}: {done.access} on {kind_name(&record.kind)} {done.id} (version {done.version}). Reload to review the updated record." }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload.call(()),
+                        "Reload record"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ShareAction {
+    Share {
+        document_id: String,
+        email: String,
+        expires_at: i64,
+    },
+    Revoke {
+        share_id: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShareRequest {
+    kind: String,
+    id: String,
+    action: ShareAction,
+    expected_version: i64,
+    expected_state: String,
+    key: String,
+}
+
+#[component]
+fn ShareForm(port: FormPort, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    share_form(port.0, detail, on_saved)
+}
+
+fn share_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    let mut open = use_signal(|| false);
+    let mut document_id = use_signal(String::new);
+    let mut email = use_signal(String::new);
+    let mut expiry = use_signal(String::new);
+    let mut revoke_pick = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<ShareRequest>);
+    let mut want_activity = use_signal(|| None::<(String, String)>);
+    let activity_port = port.clone();
+    let activity = use_resource(move || {
+        let p = activity_port.clone();
+        async move {
+            match want_activity.read().clone() {
+                Some((kind, id)) => p.activity_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => {
+                    let done = match &request.action {
+                        ShareAction::Share {
+                            document_id,
+                            email,
+                            expires_at,
+                        } => {
+                            p.share_exact(
+                                &request.kind,
+                                &request.id,
+                                document_id,
+                                email,
+                                *expires_at,
+                                request.expected_version,
+                                &request.expected_state,
+                                &request.key,
+                            )
+                            .await
+                        }
+                        ShareAction::Revoke { share_id } => {
+                            p.share_revoke_exact(
+                                &request.kind,
+                                &request.id,
+                                share_id,
+                                request.expected_version,
+                                &request.expected_state,
+                                &request.key,
+                            )
+                            .await
+                        }
+                    };
+                    done.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let record = detail.record.clone();
+    let got_activity = activity.read();
+    let (activity_now, activity_error, activity_waiting) = match view((*got_activity).as_ref()) {
+        View::Ready(Some(act)) => (Some(act.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let got_submit = submit.read();
+    let intent_now = intent.read().clone();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(request))
+            if request.kind == record.kind
+                && request.id == record.id
+                && done.id == record.id
+                && done.state == request.expected_state
+                && request.expected_version.checked_add(1) == Some(done.version) =>
+        {
+            (Some((done.clone(), request.action.clone())), None)
+        }
+        (Some(Err(error)), Some(request))
+            if request.kind == record.kind && request.id == record.id =>
+        {
+            (None, Some(error.clone()))
+        }
+        _ => (None, None),
+    };
+    let submitting = intent_now
+        .as_ref()
+        .is_some_and(|request| request.id == record.id)
+        && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let open_now = open.read().clone();
+    let document_now = document_id.read().clone();
+    let email_now = email.read().clone();
+    let expiry_now = expiry.read().clone();
+    let validation_now = validation.read().clone();
+    let activity_current = match &activity_now {
+        Some(act) if act.id == record.id && act.state == record.state => Some(act.clone()),
+        _ => None,
+    };
+    let shareable = activity_current.as_ref().is_some_and(|act| act.can_share);
+    let documents: Vec<(String, String)> = activity_current
+        .as_ref()
+        .map(|act| {
+            act.documents
+                .iter()
+                .map(|document| {
+                    (
+                        document.id.clone(),
+                        format!("{} v{}", document.name, document.version),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_documents = !documents.is_empty();
+    let chosen_document = if documents.iter().any(|(seen, _)| seen == &document_now) {
+        document_now.clone()
+    } else {
+        documents.first().map(|(seen, _)| seen.clone()).unwrap_or_default()
+    };
+    let active_shares: Vec<(String, String, String)> = activity_current
+        .as_ref()
+        .map(|act| {
+            act.shares
+                .iter()
+                .filter(|share| share.revoked_at.is_none())
+                .map(|share| {
+                    (
+                        share.id.clone(),
+                        share.email.clone(),
+                        share.document_id.clone(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let retry_activity = Callback::new(move |_: ()| {
+        let mut a = activity;
+        a.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let check_kind = record.kind.clone();
+    let check_id = record.id.clone();
+    let check_record = Callback::new(move |_: ()| {
+        want_activity.set(Some((check_kind.clone(), check_id.clone())));
+        let mut a = activity;
+        a.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        document_id.set(String::new());
+        email.set(String::new());
+        expiry.set(String::new());
+        revoke_pick.set(String::new());
+        want_activity.set(None);
+        open.set(false);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let open_kind = record.kind.clone();
+    let open_id = record.id.clone();
+    let submit_kind = record.kind.clone();
+    let submit_id = record.id.clone();
+    let held_intent = intent_now.clone();
+    let held_activity = activity_current.clone();
+    let held_documents = documents.clone();
+    let revoke_now = revoke_pick.read().clone();
+    let chosen_revoke = if active_shares.iter().any(|(seen, _, _)| seen == &revoke_now) {
+        revoke_now.clone()
+    } else {
+        active_shares
+            .first()
+            .map(|(seen, _, _)| seen.clone())
+            .unwrap_or_default()
+    };
+    let revoke_activity = held_activity.clone();
+    let revoke_intent = held_intent.clone();
+    let revoke_kind = submit_kind.clone();
+    let revoke_id = submit_id.clone();
+    let locked = submitting || uncertain;
+    let submit_label = if submitting { "Sharing…" } else { "Share externally" };
+    rsx! {
+        div { class: "leg-transition", aria_label: "Share this record externally",
+            h3 { class: "leg-h3", "External sharing" }
+            if receipt.is_none() && !open_now {
+                p { class: "leg-muted", "Share one document version with a verified external email for a bounded time. Sharing is checked against your Legal share permission, and the server checks it again when the share is saved." }
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| {
+                        want_activity.set(Some((open_kind.clone(), open_id.clone())));
+                        open.set(true);
+                        let mut a = activity;
+                        a.restart();
+                    },
+                    "Share externally…"
+                }
+            }
+            if receipt.is_none() && open_now {
+                if let Some(error) = &activity_error {
+                    {fail_block(error, retry_activity)}
+                }
+                if activity_error.is_none() && activity_waiting {
+                    p { class: "leg-muted", "Loading…" }
+                }
+                if activity_error.is_none() && !activity_waiting && activity_now.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
+                }
+                if activity_error.is_none() && activity_now.is_some() && activity_current.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "Check the current state of this record before sharing it externally." }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| check_record.call(()),
+                                "Check this record"
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload record"
+                            }
+                        }
+                    }
+                }
+                if activity_current.is_some() && !shareable {
+                    p { class: "leg-muted", role: "status", "Your role cannot share this record externally." }
+                }
+                if shareable && activity_current.is_some() && !has_documents {
+                    p { class: "leg-muted", role: "status", "Add a document version before sharing this record externally." }
+                }
+                if shareable {
+                    if let Some(error) = &submit_error {
+                        div { class: "leg-load-error",
+                            p { class: "leg-error", role: "alert", "{error_line(error)}" }
+                            div { class: "leg-form-actions",
+                                if retryable(error) {
+                                    button {
+                                        class: "leg-btn leg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| retry_submit.call(()),
+                                        "Try again"
+                                    }
+                                }
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload.call(()),
+                                    "Refresh record"
+                                }
+                            }
+                        }
+                    }
+                    if has_documents {
+                        label { class: "leg-form-label",
+                            "Document version"
+                            select {
+                                class: "leg-input",
+                                value: "{chosen_document}",
+                                disabled: locked,
+                                onchange: move |event| document_id.set(event.value()),
+                                for (seen, label) in documents.clone() {
+                                    option { key: "{seen}", value: "{seen}", "{label}" }
+                                }
+                            }
+                        }
+                        label { class: "leg-form-label",
+                            "Verified email"
+                            input {
+                                class: "leg-input",
+                                type: "email",
+                                value: "{email_now}",
+                                disabled: locked,
+                                oninput: move |event| email.set(event.value()),
+                            }
+                        }
+                        label { class: "leg-form-label",
+                            "Access expires on"
+                            input {
+                                class: "leg-input",
+                                type: "date",
+                                value: "{expiry_now}",
+                                disabled: locked,
+                                oninput: move |event| expiry.set(event.value()),
+                            }
+                        }
+                        p { class: "leg-muted", "Choose a future expiry date. External access ends at the start of that day." }
+                        if let Some(message) = &validation_now {
+                            p { class: "leg-error", role: "alert", "{message}" }
+                        }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn",
+                                type: "button",
+                                disabled: locked,
+                                onclick: move |_| {
+                                    let raw_document = document_id.read().clone();
+                                    let picked_document =
+                                        if held_documents.iter().any(|(seen, _)| seen == &raw_document) {
+                                            raw_document
+                                        } else {
+                                            held_documents
+                                                .first()
+                                                .map(|(seen, _)| seen.clone())
+                                                .unwrap_or_default()
+                                        };
+                                    let picked_email = email.read().clone();
+                                    let picked_expiry = expiry.read().clone();
+                                    match checked_document(&picked_document) {
+                                        None => validation.set(Some(
+                                            "Select a document from this record.".to_owned(),
+                                        )),
+                                        Some(clean_document) => match checked_email(&picked_email) {
+                                            None => validation.set(Some(
+                                                "Enter the verified account email.".to_owned(),
+                                            )),
+                                            Some(clean_email) => match checked_share_expiry(&picked_expiry) {
+                                                None => validation.set(Some(
+                                                    "Choose a future expiry date in YYYY-MM-DD form."
+                                                        .to_owned(),
+                                                )),
+                                                Some(clean_expiry) => match &held_activity {
+                                                    None => validation.set(Some(
+                                                        "Check this record before trying again."
+                                                            .to_owned(),
+                                                    )),
+                                                    Some(act) => {
+                                                        let action = ShareAction::Share {
+                                                            document_id: clean_document,
+                                                            email: clean_email,
+                                                            expires_at: clean_expiry,
+                                                        };
+                                                        if uncertain
+                                                            && matches!(&held_intent, Some(held) if held.action != action)
+                                                        {
+                                                            validation.set(Some(
+                                                                "Try again with the same share, or refresh the record."
+                                                                    .to_owned(),
+                                                            ));
+                                                        } else if uncertain
+                                                            && matches!(&held_intent, Some(held) if held.action == action)
+                                                            && !(matches!(&held_intent, Some(held) if held.expected_version == act.version && held.expected_state == act.state)
+                                                                && act.can_share
+                                                                && matches!(&action, ShareAction::Share { document_id, .. } if act.documents.iter().any(|seen| &seen.id == document_id)))
+                                                        {
+                                                            validation.set(Some(
+                                                                "Check this record before trying again.".to_owned(),
+                                                            ));
+                                                        } else if uncertain
+                                                            && matches!(&held_intent, Some(held) if held.action == action)
+                                                        {
+                                                            validation.set(None);
+                                                            let mut s = submit;
+                                                            s.restart();
+                                                        } else {
+                                                            let key = new_intent_nonce().and_then(|nonce| {
+                                                                match &action {
+                                                                    ShareAction::Share {
+                                                                        document_id,
+                                                                        email,
+                                                                        expires_at,
+                                                                    } => share_key(
+                                                                        &submit_id,
+                                                                        act.version,
+                                                                        document_id,
+                                                                        email,
+                                                                        *expires_at,
+                                                                        &nonce,
+                                                                    ),
+                                                                    ShareAction::Revoke { .. } => None,
+                                                                }
+                                                            });
+                                                            match key {
+                                                                Some(key) => {
+                                                                    validation.set(None);
+                                                                    intent.set(Some(ShareRequest {
+                                                                        kind: submit_kind.clone(),
+                                                                        id: submit_id.clone(),
+                                                                        action,
+                                                                        expected_version: act.version,
+                                                                        expected_state: act.state.clone(),
+                                                                        key,
+                                                                    }));
+                                                                    let mut s = submit;
+                                                                    s.restart();
+                                                                }
+                                                                None => validation.set(Some(
+                                                                    "Secure request key is unavailable. Reload the page, then try again."
+                                                                        .to_owned(),
+                                                                )),
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                            },
+                                        },
+                                    }
+                                },
+                                "{submit_label}"
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    open.set(false);
+                                    intent.set(None);
+                                    validation.set(None);
+                                    let mut s = submit;
+                                    s.restart();
+                                },
+                                "Cancel"
+                            }
+                        }
+                    }
+                    if !active_shares.is_empty() {
+                        div { class: "leg-rows",
+                            for (share_id, share_email, share_document) in active_shares.clone() {
+                                div { class: "leg-row", key: "{share_id}",
+                                    span {
+                                        span { class: "leg-row-title", "{share_email}" }
+                                        span { class: "leg-row-sub", "{share_document}" }
+                                    }
+                                    span { class: "leg-row-amount", "Active" }
+                                }
+                            }
+                        }
+                        label { class: "leg-form-label",
+                            "External share to revoke"
+                            select {
+                                class: "leg-input",
+                                value: "{chosen_revoke}",
+                                disabled: locked,
+                                onchange: move |event| revoke_pick.set(event.value()),
+                                for (seen, seen_email, _) in active_shares.clone() {
+                                    option { key: "{seen}", value: "{seen}", "{seen_email}" }
+                                }
+                            }
+                        }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                disabled: locked,
+                                onclick: move |_| {
+                                    match &revoke_activity {
+                                        None => validation.set(Some(
+                                            "Check this record before trying again."
+                                                .to_owned(),
+                                        )),
+                                        Some(act) => {
+                                            let picked = revoke_pick.read().clone();
+                                            let entry = act
+                                                .shares
+                                                .iter()
+                                                .filter(|share| share.revoked_at.is_none())
+                                                .find(|share| share.id == picked)
+                                                .or_else(|| {
+                                                    act.shares
+                                                        .iter()
+                                                        .find(|share| share.revoked_at.is_none())
+                                                });
+                                            match entry {
+                                                None => validation.set(Some(
+                                                    "Choose a current external share.".to_owned(),
+                                                )),
+                                                Some(share) => {
+                                                    let share_id = share.id.clone();
+                                                    let action = ShareAction::Revoke {
+                                                        share_id: share_id.clone(),
+                                                    };
+                                                    if uncertain
+                                                        && matches!(&revoke_intent, Some(held) if held.action != action)
+                                                    {
+                                                        validation.set(Some(
+                                                            "Try again with the same share, or refresh the record."
+                                                                .to_owned(),
+                                                        ));
+                                                    } else if uncertain
+                                                        && matches!(&revoke_intent, Some(held) if held.action == action)
+                                                        && !(matches!(&revoke_intent, Some(held) if held.expected_version == act.version && held.expected_state == act.state)
+                                                            && act.can_share
+                                                            && act.shares.iter().any(|seen| seen.id == share_id && seen.revoked_at.is_none()))
+                                                    {
+                                                        validation.set(Some(
+                                                            "Check this record before trying again.".to_owned(),
+                                                        ));
+                                                    } else if uncertain
+                                                        && matches!(&revoke_intent, Some(held) if held.action == action)
+                                                    {
+                                                        validation.set(None);
+                                                        let mut s = submit;
+                                                        s.restart();
+                                                    } else {
+                                                        let key = new_intent_nonce().and_then(|nonce| {
+                                                            share_revoke_key(
+                                                                &revoke_id,
+                                                                act.version,
+                                                                &share_id,
+                                                                &nonce,
+                                                            )
+                                                        });
+                                                        match key {
+                                                            Some(key) => {
+                                                                validation.set(None);
+                                                                intent.set(Some(ShareRequest {
+                                                                    kind: revoke_kind.clone(),
+                                                                    id: revoke_id.clone(),
+                                                                    action,
+                                                                    expected_version: act.version,
+                                                                    expected_state: act.state.clone(),
+                                                                    key,
+                                                                }));
+                                                                let mut s = submit;
+                                                                s.restart();
+                                                            }
+                                                            None => validation.set(Some(
+                                                                "Secure request key is unavailable. Reload the page, then try again."
+                                                                    .to_owned(),
+                                                            )),
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                "Revoke selected share"
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((done, action)) = &receipt {
+                div { class: "leg-done", role: "status",
+                    match action {
+                        ShareAction::Share { email, .. } => rsx! {
+                            p { class: "leg-empty-title", "Document shared externally" }
+                            p { class: "leg-muted", "Shared with {email} on {kind_name(&record.kind)} {done.id} (version {done.version}). Reload to review the updated record." }
+                        },
+                        ShareAction::Revoke { share_id } => rsx! {
+                            p { class: "leg-empty-title", "External access revoked" }
+                            p { class: "leg-muted", "Share {share_id} on {kind_name(&record.kind)} {done.id} (version {done.version}) is revoked. Reload to review the updated record." }
+                        },
+                    }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload.call(()),
+                        "Reload record"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HoldAckRequest {
+    kind: String,
+    id: String,
+    hold_id: String,
+    note: String,
+    expected_version: i64,
+    expected_state: String,
+    key: String,
+}
+
+#[component]
+fn HoldAckForm(port: FormPort, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    hold_ack_form(port.0, detail, on_saved)
+}
+
+fn hold_ack_form(
+    port: Arc<dyn LegalPort>,
+    detail: LegalDetail,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut open = use_signal(|| false);
+    let mut hold_id = use_signal(String::new);
+    let mut note = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<HoldAckRequest>);
+    let mut want_activity = use_signal(|| None::<(String, String)>);
+    let activity_port = port.clone();
+    let activity = use_resource(move || {
+        let p = activity_port.clone();
+        async move {
+            match want_activity.read().clone() {
+                Some((kind, id)) => p.activity_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => p
+                    .hold_ack_exact(
+                        &request.kind,
+                        &request.id,
+                        &request.hold_id,
+                        &request.note,
+                        request.expected_version,
+                        &request.expected_state,
+                        &request.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let record = detail.record.clone();
+    let got_activity = activity.read();
+    let (activity_now, activity_error, activity_waiting) = match view((*got_activity).as_ref()) {
+        View::Ready(Some(act)) => (Some(act.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let got_submit = submit.read();
+    let intent_now = intent.read().clone();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(request))
+            if request.kind == record.kind
+                && request.id == record.id
+                && done.id == record.id
+                && done.state == request.expected_state
+                && done.hold_id == request.hold_id
+                && request.expected_version.checked_add(1) == Some(done.version) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(request))
+            if request.kind == record.kind && request.id == record.id =>
+        {
+            (None, Some(error.clone()))
+        }
+        _ => (None, None),
+    };
+    let submitting = intent_now
+        .as_ref()
+        .is_some_and(|request| request.id == record.id)
+        && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let open_now = open.read().clone();
+    let hold_now = hold_id.read().clone();
+    let note_now = note.read().clone();
+    let validation_now = validation.read().clone();
+    let activity_current = match &activity_now {
+        Some(act) if act.id == record.id && act.state == record.state => Some(act.clone()),
+        _ => None,
+    };
+    let actionable: Vec<String> = activity_current
+        .as_ref()
+        .map(|act| {
+            act.holds
+                .iter()
+                .filter(|hold| hold.state == "active" && hold.acknowledged_at.is_none())
+                .map(|hold| hold.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let ackable = !actionable.is_empty();
+    let acknowledged = activity_current.as_ref().is_some_and(|act| {
+        act.holds.iter().any(|hold| {
+            hold.state == "active" && hold.acknowledged_at.is_some()
+        })
+    });
+    let has_hold = activity_current
+        .as_ref()
+        .is_some_and(|act| !act.holds.is_empty());
+    let chosen = if actionable.iter().any(|seen| seen == &hold_now) {
+        hold_now.clone()
+    } else {
+        actionable.first().cloned().unwrap_or_default()
+    };
+    let retry_activity = Callback::new(move |_: ()| {
+        let mut a = activity;
+        a.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let check_kind = record.kind.clone();
+    let check_id = record.id.clone();
+    let check_record = Callback::new(move |_: ()| {
+        want_activity.set(Some((check_kind.clone(), check_id.clone())));
+        let mut a = activity;
+        a.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        hold_id.set(String::new());
+        note.set(String::new());
+        want_activity.set(None);
+        open.set(false);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let open_kind = record.kind.clone();
+    let open_id = record.id.clone();
+    let submit_kind = record.kind.clone();
+    let submit_id = record.id.clone();
+    let held_intent = intent_now.clone();
+    let held_activity = activity_current.clone();
+    let held_actionable = actionable.clone();
+    let locked = submitting || uncertain;
+    let submit_label = if submitting {
+        "Acknowledging…"
+    } else {
+        "Acknowledge hold"
+    };
+    rsx! {
+        div { class: "leg-transition", aria_label: "Acknowledge a preservation hold",
+            h3 { class: "leg-h3", "Hold acknowledgement" }
+            if receipt.is_none() && !open_now {
+                p { class: "leg-muted", "Acknowledge that you received a preservation hold on this record. A note of at least 10 characters is recorded, and your permission is checked again when the acknowledgement is saved." }
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| {
+                        want_activity.set(Some((open_kind.clone(), open_id.clone())));
+                        open.set(true);
+                        let mut a = activity;
+                        a.restart();
+                    },
+                    "Acknowledge hold…"
+                }
+            }
+            if receipt.is_none() && open_now {
+                if let Some(error) = &activity_error {
+                    {fail_block(error, retry_activity)}
+                }
+                if activity_error.is_none() && activity_waiting {
+                    p { class: "leg-muted", "Loading…" }
+                }
+                if activity_error.is_none() && !activity_waiting && activity_now.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
+                }
+                if activity_error.is_none() && activity_now.is_some() && activity_current.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "Check the current state of this record before acknowledging its holds." }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| check_record.call(()),
+                                "Check this record"
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload record"
+                            }
+                        }
+                    }
+                }
+                if activity_current.is_some() && !ackable {
+                    if acknowledged && has_hold {
+                        p { class: "leg-muted", role: "status", "Every active hold on this record has been acknowledged." }
+                    }
+                    if !acknowledged {
+                        p { class: "leg-muted", role: "status", "No active Legal hold on this record is waiting for acknowledgement." }
+                    }
+                }
+                if ackable {
+                    if let Some(error) = &submit_error {
+                        div { class: "leg-load-error",
+                            p { class: "leg-error", role: "alert", "{error_line(error)}" }
+                            div { class: "leg-form-actions",
+                                if retryable(error) {
+                                    button {
+                                        class: "leg-btn leg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| retry_submit.call(()),
+                                        "Try again"
+                                    }
+                                }
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload.call(()),
+                                    "Refresh record"
+                                }
+                            }
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Legal hold"
+                        select {
+                            class: "leg-input",
+                            value: "{chosen}",
+                            disabled: locked,
+                            onchange: move |event| hold_id.set(event.value()),
+                            for seen in actionable.clone() {
+                                option { key: "{seen}", value: "{seen}", "{seen}" }
+                            }
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Acknowledgement note"
+                        textarea {
+                            class: "leg-input",
+                            rows: 3,
+                            value: "{note_now}",
+                            disabled: locked,
+                            oninput: move |event| note.set(event.value()),
+                        }
+                    }
+                    if let Some(message) = &validation_now {
+                        p { class: "leg-error", role: "alert", "{message}" }
+                    }
+                    div { class: "leg-form-actions",
+                        button {
+                            class: "leg-btn",
+                            type: "button",
+                            disabled: locked,
+                            onclick: move |_| {
+                                let text = note.read().clone();
+                                let picked = hold_id.read().clone();
+                                match checked_ack_note(&text) {
+                                    None => validation.set(Some(
+                                        "Record a preservation acknowledgement between 10 and 4000 characters."
+                                            .to_owned(),
+                                    )),
+                                    Some(clean) => match &held_activity {
+                                        None => validation.set(Some(
+                                            "Check this record before trying again.".to_owned(),
+                                        )),
+                                        Some(act) => {
+                                            let entry = held_actionable
+                                                .iter()
+                                                .find(|seen| *seen == &picked)
+                                                .or_else(|| held_actionable.first());
+                                            match entry {
+                                                None => validation.set(Some(
+                                                    "Choose a current Legal hold.".to_owned(),
+                                                )),
+                                                Some(entry_id) => {
+                                                    let entry_id = entry_id.clone();
+                                                    if checked_hold_id(&entry_id).is_none() {
+                                                        validation.set(Some(
+                                                            "Choose a current Legal hold."
+                                                                .to_owned(),
+                                                        ));
+                                                    } else if uncertain
+                                                        && matches!(&held_intent, Some(held) if held.hold_id != entry_id || held.note != clean)
+                                                    {
+                                                        validation.set(Some(
+                                                            "Try again with the same hold and note, or refresh the record."
+                                                                .to_owned(),
+                                                        ));
+                                                    } else if uncertain
+                                                        && matches!(&held_intent, Some(held) if held.hold_id == entry_id && held.note == clean)
+                                                        && !(matches!(&held_intent, Some(held) if held.expected_version == act.version && held.expected_state == act.state)
+                                                            && act.holds.iter().any(|hold| hold.id == entry_id && hold.state == "active" && hold.acknowledged_at.is_none()))
+                                                    {
+                                                        validation.set(Some(
+                                                            "Check this record before trying again.".to_owned(),
+                                                        ));
+                                                    } else if uncertain
+                                                        && matches!(&held_intent, Some(held) if held.hold_id == entry_id && held.note == clean)
+                                                    {
+                                                        validation.set(None);
+                                                        let mut s = submit;
+                                                        s.restart();
+                                                    } else {
+                                                        let key = new_intent_nonce().and_then(|nonce| {
+                                                            hold_ack_key(
+                                                                &submit_id,
+                                                                act.version,
+                                                                &entry_id,
+                                                                &clean,
+                                                                &nonce,
+                                                            )
+                                                        });
+                                                        match key {
+                                                            Some(key) => {
+                                                                validation.set(None);
+                                                                intent.set(Some(HoldAckRequest {
+                                                                    kind: submit_kind.clone(),
+                                                                    id: submit_id.clone(),
+                                                                    hold_id: entry_id,
+                                                                    note: clean,
+                                                                    expected_version: act.version,
+                                                                    expected_state: act.state.clone(),
+                                                                    key,
+                                                                }));
+                                                                let mut s = submit;
+                                                                s.restart();
+                                                            }
+                                                            None => validation.set(Some(
+                                                                "Secure request key is unavailable. Reload the page, then try again."
+                                                                    .to_owned(),
+                                                            )),
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                }
+                            },
+                            "{submit_label}"
+                        }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                open.set(false);
+                                intent.set(None);
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                            },
+                            "Cancel"
+                        }
+                    }
+                }
+            }
+            if let Some(done) = &receipt {
+                div { class: "leg-done", role: "status",
+                    p { class: "leg-empty-title", "Hold acknowledged" }
+                    p { class: "leg-muted", "Hold {done.hold_id} on {kind_name(&record.kind)} {done.id} (version {done.version}) is acknowledged. Reload to review the updated record." }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload.call(()),
+                        "Reload record"
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn detail_block(detail: &LegalDetail) -> Element {
     let record = &detail.record;
     rsx! {
@@ -2281,6 +4514,118 @@ fn detail_block(detail: &LegalDetail) -> Element {
             div { class: "leg-field", dt { "Events" } dd { "{detail.event_count}" } }
             div { class: "leg-field", dt { "Comments" } dd { "{detail.comment_count}" } }
             div { class: "leg-field", dt { "Description" } dd { "{record.description}" } }
+        }
+    }
+}
+
+fn activity_block(activity: &RecordActivity) -> Element {
+    let empty = activity.documents.is_empty()
+        && activity.comments.is_empty()
+        && activity.links.is_empty()
+        && activity.holds.is_empty()
+        && activity.members.is_empty()
+        && activity.shares.is_empty()
+        && activity.events.is_empty();
+    rsx! {
+        div { class: "leg-transition", aria_label: "Record activity",
+            h3 { class: "leg-h3", "Record activity" }
+            if empty {
+                p { class: "leg-muted", "No documents, comments, links, holds or events are recorded yet." }
+            }
+            if !activity.documents.is_empty() {
+                div { class: "leg-rows",
+                    for document in &activity.documents {
+                        div { class: "leg-row", key: "{document.id}",
+                            span {
+                                span { class: "leg-row-title", "{document.name}" }
+                                span { class: "leg-row-sub", "{join_bits(&[&document.created_by, &document.checksum])}" }
+                            }
+                            span { class: "leg-row-amount", "v{document.version}" }
+                        }
+                        if document.locked {
+                            p { class: "leg-muted", "Locked version {document.version} · {document.name}" }
+                        }
+                    }
+                }
+            }
+            if !activity.comments.is_empty() {
+                div { class: "leg-rows",
+                    for comment in &activity.comments {
+                        div { class: "leg-row", key: "{comment.id}",
+                            span {
+                                span { class: "leg-row-title", "{comment.body}" }
+                                span { class: "leg-row-sub", "{join_bits(&[&comment.created_by, &comment.visibility])}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if !activity.links.is_empty() {
+                div { class: "leg-rows",
+                    for link in &activity.links {
+                        div { class: "leg-row", key: "{link.target_id}",
+                            span {
+                                span { class: "leg-row-title", "{link.title}" }
+                                span { class: "leg-row-sub", "{join_bits(&[&link.relation, &link.target_id])}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if !activity.holds.is_empty() {
+                div { class: "leg-rows",
+                    for hold in &activity.holds {
+                        div { class: "leg-row", key: "{hold.id}",
+                            span {
+                                span { class: "leg-row-title", "{hold.reason}" }
+                                span { class: "leg-row-sub", "{hold.state}" }
+                            }
+                            span { class: "leg-row-amount", "{hold.id}" }
+                        }
+                    }
+                }
+            }
+            if !activity.members.is_empty() {
+                div { class: "leg-rows",
+                    for member in &activity.members {
+                        div { class: "leg-row", key: "{member.user_id}",
+                            span {
+                                span { class: "leg-row-title", "{member.user_id}" }
+                            }
+                            span { class: "leg-row-amount", "{member.access}" }
+                        }
+                    }
+                }
+            }
+            if !activity.shares.is_empty() {
+                div { class: "leg-rows",
+                    for share in &activity.shares {
+                        div { class: "leg-row", key: "{share.id}",
+                            span {
+                                span { class: "leg-row-title", "{share.email}" }
+                                span { class: "leg-row-sub", "{share.document_id}" }
+                            }
+                            span { class: "leg-row-amount",
+                                if share.revoked_at.is_some() { "Revoked" }
+                                if share.revoked_at.is_none() { "Active" }
+                            }
+                        }
+                    }
+                }
+            }
+            if !activity.events.is_empty() {
+                div { class: "leg-rows",
+                    for event in &activity.events {
+                        div { class: "leg-row", key: "{event.id}",
+                            span {
+                                span { class: "leg-row-title", "{event.action}" }
+                                span { class: "leg-row-sub", "{join_bits(&[&event.actor_id, &event.note])}" }
+                            }
+                            span { class: "leg-row-amount", "v{event.version}" }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2341,6 +4686,30 @@ pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                 }
             }
             div { class: "leg-tools", role: "group", aria_label: "Legal records by kind",
+                button {
+                    class: "leg-toggle",
+                    aria_pressed: if board_now == "mine" { "true" } else { "false" },
+                    onclick: move |_| board.set("mine".to_owned()),
+                    "My work"
+                }
+                button {
+                    class: "leg-toggle",
+                    aria_pressed: if board_now == "citations" { "true" } else { "false" },
+                    onclick: move |_| board.set("citations".to_owned()),
+                    "Citations"
+                }
+                button {
+                    class: "leg-toggle",
+                    aria_pressed: if board_now == "laws" { "true" } else { "false" },
+                    onclick: move |_| board.set("laws".to_owned()),
+                    "Laws"
+                }
+                button {
+                    class: "leg-toggle",
+                    aria_pressed: if board_now == "reports" { "true" } else { "false" },
+                    onclick: move |_| board.set("reports".to_owned()),
+                    "Reports"
+                }
                 for kind in KINDS {
                     button {
                         key: "{kind}",
@@ -2362,6 +4731,50 @@ pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                         }
                     }
                     { record_list(port.clone(), holding_slug.clone(), kind) }
+                },
+                None if board_now == "mine" => rsx! {
+                    div { class: "leg-tools",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| board.set(String::new()),
+                            "Back to Legal home"
+                        }
+                    }
+                    { MineList(port.clone(), holding_slug.clone()) }
+                },
+                None if board_now == "citations" => rsx! {
+                    div { class: "leg-tools",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| board.set(String::new()),
+                            "Back to Legal home"
+                        }
+                    }
+                    { CitationList(port.clone(), holding_slug.clone()) }
+                },
+                None if board_now == "laws" => rsx! {
+                    div { class: "leg-tools",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| board.set(String::new()),
+                            "Back to Legal home"
+                        }
+                    }
+                    { LawsList(port.clone(), holding_slug.clone()) }
+                },
+                None if board_now == "reports" => rsx! {
+                    div { class: "leg-tools",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| board.set(String::new()),
+                            "Back to Legal home"
+                        }
+                    }
+                    { ReportsList(port.clone(), holding_slug.clone()) }
                 },
                 None => rsx! {
                     { DeadlineList(port.clone(), holding_slug.clone()) }
@@ -2396,7 +4809,19 @@ fn record_detail(
         let want = want.clone();
         async move { p.get_kind(kind, &want).await }
     });
+    let activity_port = port.clone();
+    let activity_want = id.clone();
+    let activity = use_resource(move || {
+        let p = activity_port.clone();
+        let want = activity_want.clone();
+        async move { p.activity_kind(kind, &want).await }
+    });
     let got = record.read();
+    let got_activity = activity.read();
+    let activity_now = match (*got_activity).as_ref() {
+        Some(Ok(Some(act))) if act.id == id => Some(act.clone()),
+        _ => None,
+    };
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -2404,6 +4829,8 @@ fn record_detail(
     let refresh_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut a = activity;
+        a.restart();
     });
     rsx! {
         div { class: "leg-root",
@@ -2415,6 +4842,9 @@ fn record_detail(
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
                         {detail_block(detail)}
+                        if let Some(act) = &activity_now {
+                            {activity_block(act)}
+                        }
                         TransitionForm {
                             port: FormPort(port.clone()),
                             detail: detail.clone(),
@@ -2444,6 +4874,28 @@ fn record_detail(
                             port: FormPort(port.clone()),
                             detail: detail.clone(),
                             on_saved: refresh_record,
+                        }
+                        if activity_now.is_some() {
+                            HoldReleaseForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_record,
+                            }
+                            MemberForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_record,
+                            }
+                            ShareForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_record,
+                            }
+                            HoldAckForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_record,
+                            }
                         }
                     },
                     View::Ready(None) => not_found(&missing),
@@ -2490,6 +4942,7 @@ fn record_list(
             }
         }
     });
+    let mut show_create = use_signal(|| false);
     let mut due_only = use_signal(|| false);
     let mut soonest = use_signal(|| false);
     let due_now = due_only.read().clone();
@@ -2533,6 +4986,15 @@ fn record_list(
         let mut r = record;
         r.restart();
     });
+    let show_create_now = show_create.read().clone();
+    let created_record = Callback::new(move |id: String| {
+        show_create.set(false);
+        picked.set(Some(id));
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
     let ready = !waiting && list_error.is_none();
     rsx! {
         div { class: "leg-root",
@@ -2540,6 +5002,18 @@ fn record_list(
             {head(title, &holding_slug)}
             section { class: "leg-card", aria_label: "Legal {title}",
                 h2 { class: "leg-h2", "{title}" }
+                div { class: "leg-tools", role: "group", aria_label: "Create a {name}",
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        aria_pressed: if show_create_now { "true" } else { "false" },
+                        onclick: move |_| {
+                            let now = show_create.read().clone();
+                            show_create.set(!now);
+                        },
+                        "New {name}…"
+                    }
+                }
                 if is_contract && !waiting {
                     div { class: "leg-tools", role: "group", aria_label: "Contract renewal and expiry filters",
                         for (value, label) in CONTRACT_FILTERS {
@@ -2645,6 +5119,15 @@ fn record_list(
                             },
                             "Next"
                         }
+                    }
+                }
+            }
+            if show_create_now {
+                section { class: "leg-card", aria_label: "Create {name}",
+                    CreateForm {
+                        port: FormPort(port.clone()),
+                        kind,
+                        on_saved: created_record,
                     }
                 }
             }
@@ -2988,6 +5471,1954 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
+pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut board = use_signal(|| "request".to_owned());
+    let mut page_no = use_signal(|| 1i64);
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let page = page_no.read().clone();
+            match board_kind(&board.read().clone()) {
+                Some(kind) => p.list_mine(kind, page).await,
+                None => Err(LegalError::Invalid(
+                    "choose a current Legal record type".to_owned(),
+                )),
+            }
+        }
+    });
+    let mut picked = use_signal(|| None::<(String, String)>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some((kind, id)) => p.get_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let board_now = board.read().clone();
+    let got = list.read();
+    let (rows, list_error, total, shown, more) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            page.items.clone(),
+            None,
+            page.total,
+            page.page,
+            page.has_more,
+        ),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), 0, page_no.read().clone(), false),
+        View::Wait => (Vec::new(), None, 0, page_no.read().clone(), false),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh_all = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    });
+    let ready = !waiting && list_error.is_none();
+    let (detail_name, detail_id, detail_missing) = match &want {
+        Some((kind, id)) => (
+            kind_name(kind).to_owned(),
+            id.clone(),
+            format!("{} not found", kind_name(kind)),
+        ),
+        None => (String::new(), String::new(), String::new()),
+    };
+    rsx! {
+        div { class: "leg-root",
+            style { "{CSS}" }
+            {head("My legal work", &holding_slug)}
+            section { class: "leg-card", aria_label: "My legal work",
+                h2 { class: "leg-h2", "My legal work" }
+                p { class: "leg-muted", "Legal records assigned to you, by kind. Choose a kind, then page through your work." }
+                div { class: "leg-tools", role: "group", aria_label: "My legal work by kind",
+                    for kind in KINDS {
+                        button {
+                            key: "{kind}",
+                            class: "leg-toggle",
+                            aria_pressed: if board_now == kind { "true" } else { "false" },
+                            onclick: move |_| {
+                                board.set(kind.to_owned());
+                                page_no.set(1);
+                                picked.set(None);
+                            },
+                            "{kind_title(kind)}"
+                        }
+                    }
+                }
+                if waiting {
+                    p { class: "leg-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if ready && rows.is_empty() {
+                    div { class: "leg-empty",
+                        p { class: "leg-empty-title", "No legal work assigned to you yet" }
+                        p { class: "leg-muted", "Legal records assigned to you will appear here." }
+                    }
+                }
+                div { class: "leg-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.kind}-{row.id}",
+                            class: if picked_is(&want, &row.kind, &row.id) { "leg-row leg-row-active" } else { "leg-row" },
+                            aria_pressed: if picked_is(&want, &row.kind, &row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some((row.kind.clone(), row.id.clone()))),
+                            span {
+                                span { class: "leg-row-title", "{row.title}" }
+                                span { class: "leg-row-sub", "{kind_name(&row.kind)} · {row.state} · {row.priority}" }
+                            }
+                            span { class: "leg-row-amount", "{row.due_date}" }
+                        }
+                    }
+                }
+                if ready {
+                    div { class: "leg-pager",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            disabled: shown <= 1,
+                            onclick: move |_| {
+                                let now = page_no.read().clone();
+                                page_no.set((now - 1).max(1));
+                                picked.set(None);
+                            },
+                            "Previous"
+                        }
+                        span { class: "leg-muted", "Page {shown} · {total} total" }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            disabled: !more,
+                            onclick: move |_| {
+                                let now = page_no.read().clone();
+                                page_no.set(now + 1);
+                                picked.set(None);
+                            },
+                            "Next"
+                        }
+                    }
+                }
+            }
+            if want.is_some() {
+                section { class: "leg-card", aria_label: "{detail_name} record",
+                    h2 { class: "leg-h2", "{detail_name} {detail_id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(detail)) => rsx! {
+                            {detail_block(detail)}
+                            TransitionForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_all,
+                            }
+                            AssignForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_all,
+                            }
+                            CommentForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_all,
+                            }
+                            LinkForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_all,
+                            }
+                            DocForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_all,
+                            }
+                            HoldForm {
+                                port: FormPort(port.clone()),
+                                detail: detail.clone(),
+                                on_saved: refresh_all,
+                            }
+                        },
+                        View::Ready(None) => not_found(&detail_missing),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn citation_block(citation: &LegalCitation) -> Element {
+    let kind_label = if citation.kind == "law" { "Law" } else { "Document" };
+    let document_label = if citation.name.is_empty() {
+        citation.document_id.clone()
+    } else {
+        citation.name.clone()
+    };
+    rsx! {
+        dl { class: "leg-fields",
+            div { class: "leg-field", dt { "Title" } dd { "{citation.title}" } }
+            div { class: "leg-field", dt { "Source record" } dd { "{citation.item_id}" } }
+            div { class: "leg-field", dt { "Source kind" } dd { "{kind_label}" } }
+            div { class: "leg-field", dt { "Document" } dd { "{document_label}" } }
+            div { class: "leg-field", dt { "Immutable version" } dd { "{citation.version}" } }
+            if let Some(page) = citation.page {
+                div { class: "leg-field", dt { "Page" } dd { "{page}" } }
+            }
+            if !citation.section.is_empty() {
+                div { class: "leg-field", dt { "Section" } dd { "{citation.section}" } }
+            }
+            if !citation.revision_label.is_empty() {
+                div { class: "leg-field", dt { "Law revision" } dd { "{citation.revision_label}" } }
+                div { class: "leg-field", dt { "Published" } dd { "{citation.published_on}" } }
+                div { class: "leg-field", dt { "Effective" } dd { "{citation.effective_from}" } }
+                if let Some(until) = &citation.effective_until {
+                    div { class: "leg-field", dt { "Effective until" } dd { "{until}" } }
+                }
+                div { class: "leg-field", dt { "Applicable as of" } dd { "{citation.as_of}" } }
+            }
+        }
+        blockquote { "{citation.text}" }
+        p { class: "leg-muted", "{citation.notice}" }
+        if !citation.original_url.is_empty() {
+            p {
+                a { href: "{citation.original_url}", "Official publication" }
+            }
+        }
+        details {
+            summary { "Source integrity" }
+            p { class: "leg-muted", "SHA-256 {citation.checksum}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CitationRecord(port: Arc<dyn LegalPort>, holding_slug: String, source_id: String) -> Element {
+    let first = port.clone();
+    let want = source_id.clone();
+    let citation = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_citation(&want, "").await }
+    });
+    let got = citation.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = citation;
+        r.restart();
+    });
+    rsx! {
+        div { class: "leg-root",
+            style { "{CSS}" }
+            {head("Citation", &holding_slug)}
+            section { class: "leg-card", aria_label: "Legal citation",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(citation)) => rsx! { {citation_block(citation)} },
+                    View::Ready(None) => not_found("Citation not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CitationList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut source = use_signal(String::new);
+    let mut as_of = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let mut picked = use_signal(|| None::<(String, String)>);
+    let first = port.clone();
+    let citation = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match picked.read().clone() {
+                Some((source_id, as_of)) => p.get_citation(&source_id, &as_of).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = citation.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = citation;
+        r.restart();
+    });
+    let want = picked.read().clone();
+    let source_now = source.read().clone();
+    let as_of_now = as_of.read().clone();
+    let validation_now = validation.read().clone();
+    rsx! {
+        div { class: "leg-root",
+            style { "{CSS}" }
+            {head("Citations", &holding_slug)}
+            section { class: "leg-card", aria_label: "Legal citations",
+                h2 { class: "leg-h2", "Citations" }
+                p { class: "leg-muted", "Open a reviewed passage or a law source by its citation source ID. Law sources may fix the date they apply as of." }
+                label { class: "leg-form-label",
+                    "Citation source"
+                    input {
+                        class: "leg-input",
+                        type: "text",
+                        value: "{source_now}",
+                        oninput: move |event| source.set(event.value()),
+                    }
+                }
+                label { class: "leg-form-label",
+                    "Applicable as of (law sources)"
+                    input {
+                        class: "leg-input",
+                        type: "text",
+                        value: "{as_of_now}",
+                        placeholder: "YYYY-MM-DD",
+                        oninput: move |event| as_of.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "leg-error", role: "alert", "{message}" }
+                }
+                div { class: "leg-form-actions",
+                    button {
+                        class: "leg-btn",
+                        type: "button",
+                        onclick: move |_| {
+                            match checked_source(&source.read().clone()) {
+                                None => validation.set(Some(
+                                    "Choose a current Legal citation source.".to_owned(),
+                                )),
+                                Some(clean_source) => {
+                                    let clean_as_of = as_of.read().clone();
+                                    let clean_as_of = clean_as_of.trim().to_owned();
+                                    if !clean_as_of.is_empty() && !valid_citation_date(&clean_as_of) {
+                                        validation.set(Some(
+                                            "Use a Gregorian date in YYYY-MM-DD form.".to_owned(),
+                                        ));
+                                    } else {
+                                        validation.set(None);
+                                        picked.set(Some((clean_source, clean_as_of)));
+                                        let mut r = citation;
+                                        r.restart();
+                                    }
+                                }
+                            }
+                        },
+                        "Open citation"
+                    }
+                }
+                if want.is_some() {
+                    match view((*got).as_ref()) {
+                        View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry),
+                        View::Ready(Some(citation)) => rsx! { {citation_block(citation)} },
+                        View::Ready(None) => not_found("Citation not found"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn knowledge_block(source: &LegalKnowledgeSource) -> Element {
+    let kind_label = if source.kind == "law" { "Law" } else { "Reviewed document" };
+    let document_label = if source.name.is_empty() {
+        if source.revision_label.is_empty() {
+            "Official source".to_owned()
+        } else {
+            source.revision_label.clone()
+        }
+    } else {
+        source.name.clone()
+    };
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Title" } dd { "{source.title}" } }
+                div { class: "leg-field", dt { "Source kind" } dd { "{kind_label}" } }
+                div { class: "leg-field", dt { "Document" } dd { "{document_label}" } }
+                div { class: "leg-field", dt { "Immutable version" } dd { "v{source.version}" } }
+                if let Some(page) = source.page {
+                    div { class: "leg-field", dt { "Page" } dd { "{page}" } }
+                }
+                if !source.section.is_empty() {
+                    div { class: "leg-field", dt { "Section" } dd { "{source.section}" } }
+                }
+                if !source.effective_from.is_empty() {
+                    div { class: "leg-field", dt { "Effective" } dd { "{source.effective_from}" } }
+                }
+                div { class: "leg-field", dt { "Citation source" } dd { "{source.source_id}" } }
+            }
+            blockquote { "{source.excerpt}" }
+            p { class: "leg-muted", "{source.document_id} · SHA-256 {source.checksum}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn KnowledgeList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut query = use_signal(String::new);
+    let mut as_of = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let mut submitted = use_signal(|| None::<(String, String)>);
+    let first = port.clone();
+    let found = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match submitted.read().clone() {
+                Some((want_query, want_as_of)) => {
+                    p.search_knowledge(&want_query, &want_as_of).await.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got = found.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = found;
+        r.restart();
+    });
+    let want = submitted.read().clone();
+    let query_now = query.read().clone();
+    let as_of_now = as_of.read().clone();
+    let validation_now = validation.read().clone();
+    rsx! {
+        div { class: "leg-root",
+            style { "{CSS}" }
+            {head("Knowledge", &holding_slug)}
+            section { class: "leg-card", aria_label: "Legal knowledge",
+                h2 { class: "leg-h2", "Knowledge" }
+                p { class: "leg-muted", "Search reviewed documents and official laws by clause, document, or topic. Review each cited immutable version before relying on its text." }
+                label { class: "leg-form-label",
+                    "Search term"
+                    input {
+                        class: "leg-input",
+                        type: "text",
+                        value: "{query_now}",
+                        placeholder: "Search clauses, documents or a legal topic…",
+                        oninput: move |event| query.set(event.value()),
+                    }
+                }
+                label { class: "leg-form-label",
+                    "Applicable as of (Gregorian)"
+                    input {
+                        class: "leg-input",
+                        type: "text",
+                        value: "{as_of_now}",
+                        placeholder: "YYYY-MM-DD",
+                        oninput: move |event| as_of.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "leg-error", role: "alert", "{message}" }
+                }
+                div { class: "leg-form-actions",
+                    button {
+                        class: "leg-btn",
+                        type: "button",
+                        onclick: move |_| {
+                            match checked_knowledge_query(&query.read().clone()) {
+                                None => validation.set(Some(
+                                    "Search for Legal knowledge with 2 to 200 characters.".to_owned(),
+                                )),
+                                Some(clean_query) => {
+                                    let clean_as_of =
+                                        as_of.read().clone().trim().to_owned();
+                                    if !clean_as_of.is_empty()
+                                        && !valid_citation_date(&clean_as_of)
+                                    {
+                                        validation.set(Some(
+                                            "Use a Gregorian date in YYYY-MM-DD form.".to_owned(),
+                                        ));
+                                    } else {
+                                        validation.set(None);
+                                        submitted.set(Some((clean_query, clean_as_of)));
+                                        let mut r = found;
+                                        r.restart();
+                                    }
+                                }
+                            }
+                        },
+                        "Search documents and laws"
+                    }
+                }
+                if want.is_some() {
+                    match view((*got).as_ref()) {
+                        View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry),
+                        View::Ready(Some(result)) => rsx! {
+                            p { class: "leg-muted", "{result.notice}" }
+                            if result.sources.is_empty() && result.authored_items.is_empty() {
+                                div { class: "leg-empty",
+                                    p { class: "leg-empty-title", "No matching sources" }
+                                    p { class: "leg-muted", "No accessible reviewed source matched your search." }
+                                }
+                            }
+                            div { class: "leg-rows",
+                                for source in result.sources.clone() {
+                                    {knowledge_block(&source)}
+                                }
+                            }
+                            if !result.authored_items.is_empty() {
+                                h3 { class: "leg-h2", "Authored items" }
+                                div { class: "leg-rows",
+                                    for source in result.authored_items.clone() {
+                                        {knowledge_block(&source)}
+                                    }
+                                }
+                            }
+                        },
+                        View::Ready(None) => rsx! {},
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn law_source_block(source: &LawSource) -> Element {
+    let rule_label = if source.record_title.is_empty() {
+        source.rule_id.clone()
+    } else {
+        source.record_title.clone()
+    };
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Title" } dd { "{source.title}" } }
+                div { class: "leg-field", dt { "Jurisdiction rule" } dd { "{rule_label}" } }
+                div { class: "leg-field", dt { "State" } dd { "{source.state}" } }
+                div { class: "leg-field", dt { "Immutable version" } dd { "v{source.version}" } }
+            }
+            a { href: "{source.source_url}", target: "_blank", rel: "noreferrer", "Official source" }
+        }
+    }
+}
+
+fn law_revision_block(revision: &LawRevision) -> Element {
+    let label = if revision.revision_label.is_empty() {
+        revision.id.clone()
+    } else {
+        revision.revision_label.clone()
+    };
+    let rule_label = if revision.record_title.is_empty() {
+        revision.rule_id.clone()
+    } else {
+        revision.record_title.clone()
+    };
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Revision" } dd { "{label}" } }
+                div { class: "leg-field", dt { "Jurisdiction rule" } dd { "{rule_label}" } }
+                div { class: "leg-field", dt { "State" } dd { "{revision.state}" } }
+                div { class: "leg-field", dt { "Published" } dd { "{revision.published_on}" } }
+                div { class: "leg-field", dt { "Effective from" } dd { "{revision.effective_from}" } }
+                if let Some(until) = &revision.effective_until {
+                    div { class: "leg-field", dt { "Effective until" } dd { "{until}" } }
+                }
+                div { class: "leg-field", dt { "Immutable version" } dd { "v{revision.version}" } }
+            }
+            p { class: "leg-muted", "{revision.source_id} · {revision.document_id}" }
+        }
+    }
+}
+
+fn law_applicability_block(entry: &LawApplicability) -> Element {
+    let applies_label = if entry.applies { "Applies" } else { "Does not apply" };
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Applicability" } dd { "{applies_label}" } }
+                div { class: "leg-field", dt { "Basis" } dd { "{entry.basis}" } }
+                div { class: "leg-field", dt { "State" } dd { "{entry.state}" } }
+                div { class: "leg-field", dt { "Immutable version" } dd { "v{entry.version}" } }
+            }
+            p { class: "leg-muted", "{entry.revision_id}" }
+        }
+    }
+}
+
+fn law_check_block(check: &LawCheck) -> Element {
+    let rule_label = if check.record_title.is_empty() {
+        check.rule_id.clone()
+    } else {
+        check.record_title.clone()
+    };
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Jurisdiction rule" } dd { "{rule_label}" } }
+                div { class: "leg-field", dt { "State" } dd { "{check.state}" } }
+                div { class: "leg-field", dt { "Check date" } dd { "{check.check_date}" } }
+                div { class: "leg-field", dt { "Attempts" } dd { "{check.attempts}" } }
+            }
+            if let Some(message) = &check.error {
+                p { class: "leg-error", role: "alert", "{message}" }
+            }
+            p { class: "leg-muted", "{check.source_id}" }
+        }
+    }
+}
+
+fn law_impact_block(impact: &LawImpact) -> Element {
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Title" } dd { "{impact.title}" } }
+                div { class: "leg-field", dt { "State" } dd { "{impact.state}" } }
+                if !impact.due_date.is_empty() {
+                    div { class: "leg-field", dt { "Due" } dd { "{impact.due_date}" } }
+                }
+                div { class: "leg-field", dt { "Immutable version" } dd { "v{impact.version}" } }
+            }
+            p { class: "leg-muted", "{impact.item_id}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LawsList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut rule_input = use_signal(String::new);
+    let mut rule_want = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let first = port.clone();
+    let corpus = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let rule = rule_want.read().clone();
+            p.list_laws(&rule).await
+        }
+    });
+    let got = corpus.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = corpus;
+        r.restart();
+    });
+    let rule_now = rule_input.read().clone();
+    let validation_now = validation.read().clone();
+    rsx! {
+        div { class: "leg-root",
+            style { "{CSS}" }
+            {head("Laws", &holding_slug)}
+            section { class: "leg-card", aria_label: "Legal laws",
+                h2 { class: "leg-h2", "Laws" }
+                p { class: "leg-muted", "Official law sources, revisions and applicability for your jurisdiction rules, with the source checks that need review." }
+                label { class: "leg-form-label",
+                    "Jurisdiction rule ID (blank for all accessible law sources)"
+                    input {
+                        class: "leg-input",
+                        type: "text",
+                        value: "{rule_now}",
+                        placeholder: "All accessible law sources",
+                        oninput: move |event| rule_input.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "leg-error", role: "alert", "{message}" }
+                }
+                div { class: "leg-form-actions",
+                    button {
+                        class: "leg-btn",
+                        type: "button",
+                        onclick: move |_| {
+                            let raw = rule_input.read().clone();
+                            if raw.trim().is_empty() {
+                                validation.set(None);
+                                rule_want.set(String::new());
+                                let mut r = corpus;
+                                r.restart();
+                            } else {
+                                match checked_rule_id(&raw) {
+                                    None => validation.set(Some(
+                                        "Choose a current Legal law rule.".to_owned(),
+                                    )),
+                                    Some(clean_rule) => {
+                                        validation.set(None);
+                                        rule_want.set(clean_rule);
+                                        let mut r = corpus;
+                                        r.restart();
+                                    }
+                                }
+                            }
+                        },
+                        "Show laws"
+                    }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            rule_input.set(String::new());
+                            validation.set(None);
+                            rule_want.set(String::new());
+                            let mut r = corpus;
+                            r.restart();
+                        },
+                        "All accessible law sources"
+                    }
+                }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(result) => rsx! {
+                        p { class: "leg-muted", "{result.notice}" }
+                        if result.text_review_count > 0 || result.chunk_count > 0 {
+                            p { class: "leg-muted", "{result.text_review_count} text reviews · {result.chunk_count} source chunks pending review" }
+                        }
+                        if result.sources.is_empty()
+                            && result.revisions.is_empty()
+                            && result.applicability.is_empty()
+                            && result.checks.is_empty()
+                            && result.impacts.is_empty()
+                        {
+                            div { class: "leg-empty",
+                                p { class: "leg-empty-title", "No official law sources yet" }
+                                p { class: "leg-muted", "Create a jurisdiction rule in the register, attach its official original, then register a source here." }
+                            }
+                        }
+                        if !result.sources.is_empty() {
+                            h3 { class: "leg-h2", "Official sources" }
+                            div { class: "leg-rows",
+                                for source in result.sources.clone() {
+                                    {law_source_block(&source)}
+                                }
+                            }
+                        }
+                        if !result.revisions.is_empty() {
+                            h3 { class: "leg-h2", "Revisions" }
+                            div { class: "leg-rows",
+                                for revision in result.revisions.clone() {
+                                    {law_revision_block(&revision)}
+                                }
+                            }
+                        }
+                        if !result.applicability.is_empty() {
+                            h3 { class: "leg-h2", "Applicability" }
+                            div { class: "leg-rows",
+                                for entry in result.applicability.clone() {
+                                    {law_applicability_block(&entry)}
+                                }
+                            }
+                        }
+                        if !result.checks.is_empty() {
+                            h3 { class: "leg-h2", "Source checks" }
+                            div { class: "leg-rows",
+                                for check in result.checks.clone() {
+                                    {law_check_block(&check)}
+                                }
+                            }
+                        }
+                        if !result.impacts.is_empty() {
+                            h3 { class: "leg-h2", "Records needing review" }
+                            div { class: "leg-rows",
+                                for impact in result.impacts.clone() {
+                                    {law_impact_block(&impact)}
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn thailand_topic_card(topic: (&str, &str, &str, &str)) -> Element {
+    let (title, source, applicability, procedure) = topic;
+    let label = title.strip_prefix("ไทย · ").unwrap_or(title);
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Topic" } dd { "{label}" } }
+                div { class: "leg-field", dt { "Applicability" } dd { "{applicability}" } }
+            }
+            p { class: "leg-muted", "{procedure}" }
+            a { href: "{source}", target: "_blank", rel: "noreferrer", "Official source" }
+        }
+    }
+}
+
+fn thailand_template_card(template: (&str, &str, &str)) -> Element {
+    let (title, variables, _body) = template;
+    let variables_label = variables.replace('\n', ", ");
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Template" } dd { "{title}" } }
+                div { class: "leg-field", dt { "Variables" } dd { "{variables_label}" } }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ThailandCommitIntent {
+    owner: String,
+    rows: Value,
+    digest: String,
+    key: String,
+}
+
+#[allow(non_snake_case)]
+pub fn ThailandList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut owner_input = use_signal(String::new);
+    let mut preview_want = use_signal(|| None::<String>);
+    let mut commit_intent = use_signal(|| None::<ThailandCommitIntent>);
+    let mut validation = use_signal(|| None::<String>);
+    let preview_port = port.clone();
+    let preview = use_resource(move || {
+        let p = preview_port.clone();
+        async move {
+            match preview_want.read().clone() {
+                Some(owner) => p.preview_thailand(&owner).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let commit_port = port.clone();
+    let commit = use_resource(move || {
+        let p = commit_port.clone();
+        async move {
+            match commit_intent.read().clone() {
+                Some(intent) => {
+                    p.commit_thailand_exact(&intent.owner, &intent.rows, &intent.digest, &intent.key)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_preview = preview.read();
+    let got_commit = commit.read();
+    let retry_preview = Callback::new(move |_: ()| {
+        let mut r = preview;
+        r.restart();
+    });
+    let retry_commit = Callback::new(move |_: ()| {
+        let mut r = commit;
+        r.restart();
+    });
+    let owner_now = owner_input.read().clone();
+    let validation_now = validation.read().clone();
+    let want_now = preview_want.read().clone();
+    let intent_now = commit_intent.read().clone();
+    let preview_ready = match (*got_preview).as_ref() {
+        Some(Ok(Some(result))) if want_now.is_some() => Some(result.clone()),
+        _ => None,
+    };
+    let (done, commit_error) = match ((*got_commit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(intent))
+            if done.digest == intent.digest && !done.ids.is_empty() =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let committing = intent_now.is_some()
+        && done.is_none()
+        && commit_error.is_none()
+        && (*got_commit).is_none();
+    let uncertain_commit = intent_now.is_some()
+        && commit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let commit_owner = want_now.clone();
+    let commit_digest = preview_ready
+        .as_ref()
+        .map(|result| result.digest.clone());
+    let commit_rows = preview_ready.as_ref().map(|result| result.rows.clone());
+    let ready_count = preview_ready
+        .as_ref()
+        .and_then(|result| result.rows.as_array())
+        .map(Vec::len)
+        .unwrap_or(0);
+    rsx! {
+        div { class: "leg-root",
+            style { "{CSS}" }
+            {head("Thailand", &holding_slug)}
+            section { class: "leg-card", aria_label: "Thailand legal resources",
+                h2 { class: "leg-h2", "Thailand legal resources" }
+                p { class: "leg-muted", "{THAILAND_REVIEW_PACK.len()} review topics · {THAILAND_TEMPLATES.len()} contract templates · {THAILAND_PACK_VERSION}" }
+                p { class: "leg-muted", "Imports create drafts only. The reviewer must supply the effective date, applicability and acceptance evidence before any rule or template is activated." }
+                h3 { class: "leg-h2", "Review topics" }
+                div { class: "leg-rows",
+                    for topic in THAILAND_REVIEW_PACK {
+                        {thailand_topic_card(topic)}
+                    }
+                }
+                h3 { class: "leg-h2", "Contract templates" }
+                div { class: "leg-rows",
+                    for template in THAILAND_TEMPLATES {
+                        {thailand_template_card(template)}
+                    }
+                }
+                label { class: "leg-form-label",
+                    "Reviewer responsible for these Thailand drafts"
+                    input {
+                        class: "leg-input",
+                        type: "text",
+                        value: "{owner_now}",
+                        placeholder: "Reviewer user ID",
+                        oninput: move |event| {
+                            owner_input.set(event.value());
+                            preview_want.set(None);
+                            commit_intent.set(None);
+                        },
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "leg-error", role: "alert", "{message}" }
+                }
+                div { class: "leg-form-actions",
+                    button {
+                        class: "leg-btn",
+                        type: "button",
+                        onclick: move |_| {
+                            match checked_owner(&owner_input.read().clone()) {
+                                None => validation.set(Some(
+                                    "Choose the reviewer who will verify these Thailand drafts."
+                                        .to_owned(),
+                                )),
+                                Some(owner) => {
+                                    validation.set(None);
+                                    commit_intent.set(None);
+                                    preview_want.set(Some(owner));
+                                    let mut r = preview;
+                                    r.restart();
+                                }
+                            }
+                        },
+                        "Preview Thailand drafts"
+                    }
+                }
+                if want_now.is_some() {
+                    match view((*got_preview).as_ref()) {
+                        View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_preview),
+                        View::Ready(Some(result)) => rsx! {
+                            p { class: "leg-muted", "{ready_count} drafts ready · {result.errors.len()} errors · {result.count} rows checked" }
+                            for error in result.errors.clone() {
+                                p { class: "leg-error", role: "alert", "Row {error.row}: {error.message}" }
+                            }
+                        },
+                        View::Ready(None) => rsx! {},
+                    }
+                }
+                if let Some(result) = &preview_ready {
+                    if result.errors.is_empty() && done.is_none() {
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn",
+                                type: "button",
+                                disabled: committing,
+                                onclick: move |_| {
+                                    if let (Some(owner), Some(digest), Some(rows)) =
+                                        (commit_owner.clone(), commit_digest.clone(), commit_rows.clone())
+                                    {
+                                        if uncertain_commit {
+                                            let held = commit_intent.read().clone();
+                                            let held_same = matches!(&held, Some(seen) if seen.owner == owner && seen.digest == digest && seen.rows == rows);
+                                            if held_same {
+                                                validation.set(None);
+                                                let mut r = commit;
+                                                r.restart();
+                                                return;
+                                            }
+                                            if held.is_some() {
+                                                validation.set(Some(
+                                                    "Try again with the same preview, or preview the Thailand drafts again.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                        }
+                                        match new_intent_nonce().and_then(|nonce| {
+                                            thailand_commit_key(&owner, &digest, &nonce)
+                                        }) {
+                                            Some(key) => {
+                                                validation.set(None);
+                                                commit_intent.set(Some(ThailandCommitIntent {
+                                                    owner,
+                                                    rows,
+                                                    digest,
+                                                    key,
+                                                }));
+                                                let mut r = commit;
+                                                r.restart();
+                                            }
+                                            None => validation.set(Some(
+                                                "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
+                                            )),
+                                        }
+                                    }
+                                },
+                                "Import reviewed Thailand drafts"
+                            }
+                        }
+                    }
+                }
+                if committing {
+                    p { class: "leg-muted", "Importing…" }
+                }
+                if let Some(error) = &commit_error {
+                    {fail_block(error, retry_commit)}
+                }
+                if let Some(done) = &done {
+                    p { class: "leg-muted", "Imported {done.ids.len()} Thailand drafts: {done.ids.join(\", \")}" }
+                }
+            }
+        }
+    }
+}
+
+fn report_register_block(row: &ReportRegister) -> Element {
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Register" } dd { "{row.kind}" } }
+                div { class: "leg-field", dt { "Status" } dd { "{row.state}" } }
+                div { class: "leg-field", dt { "Items" } dd { "{row.count}" } }
+                div { class: "leg-field", dt { "Overdue" } dd { "{row.overdue}" } }
+                div { class: "leg-field", dt { "SLA breached" } dd { "{row.sla_breached}" } }
+            }
+        }
+    }
+}
+
+fn report_upcoming_block(row: &ReportUpcoming) -> Element {
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Title" } dd { "{row.title}" } }
+                div { class: "leg-field", dt { "Register" } dd { "{row.kind}" } }
+                div { class: "leg-field", dt { "Due date" } dd { "{row.due_date}" } }
+                div { class: "leg-field", dt { "Owner" } dd { "{row.owner_id}" } }
+                div { class: "leg-field", dt { "Status" } dd { "{row.state}" } }
+            }
+            p { class: "leg-muted", "{row.id}" }
+        }
+    }
+}
+
+fn report_workflow_row(row: &ReportWorkflowRow) -> Element {
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Status" } dd { "{row.state}" } }
+                div { class: "leg-field", dt { "Items" } dd { "{row.count}" } }
+                div { class: "leg-field", dt { "Overdue" } dd { "{row.overdue}" } }
+            }
+        }
+    }
+}
+
+fn report_cost_block(row: &ReportCost) -> Element {
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Currency" } dd { "{row.currency}" } }
+                div { class: "leg-field", dt { "Budget (minor units)" } dd { "{row.budget_minor}" } }
+                div { class: "leg-field", dt { "Recorded fees (minor units)" } dd { "{row.fees_minor}" } }
+            }
+        }
+    }
+}
+
+fn report_access_block(row: &ReportAccess) -> Element {
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Title" } dd { "{row.title}" } }
+                div { class: "leg-field", dt { "Classification" } dd { "{row.classification}" } }
+                div { class: "leg-field", dt { "Members" } dd { "{row.members}" } }
+                div { class: "leg-field", dt { "Live external shares" } dd { "{row.external_shares}" } }
+            }
+            p { class: "leg-muted", "{row.id}" }
+        }
+    }
+}
+
+fn report_job_block(row: &ReportJob) -> Element {
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Kind" } dd { "{row.kind}" } }
+                div { class: "leg-field", dt { "Status" } dd { "{row.state}" } }
+                div { class: "leg-field", dt { "Attempts" } dd { "{row.attempts}" } }
+                div { class: "leg-field", dt { "Queued at" } dd { "{row.created_at}" } }
+            }
+            if let Some(message) = &row.error {
+                p { class: "leg-error", role: "alert", "{message}" }
+            }
+            p { class: "leg-muted", "{row.id} · {row.item_id}" }
+        }
+    }
+}
+
+fn report_invitation_block(row: &ReportInvitation) -> Element {
+    rsx! {
+        article {
+            dl { class: "leg-fields",
+                div { class: "leg-field", dt { "Status" } dd { "{row.state}" } }
+                div { class: "leg-field", dt { "Attempts" } dd { "{row.attempts}" } }
+                div { class: "leg-field", dt { "Queued at" } dd { "{row.created_at}" } }
+            }
+            if let Some(message) = &row.error {
+                p { class: "leg-error", role: "alert", "{message}" }
+            }
+            p { class: "leg-muted", "{row.id} · {row.item_id}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ReportsList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let reports = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_reports().await }
+    });
+    let got = reports.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = reports;
+        r.restart();
+    });
+    rsx! {
+        div { class: "leg-root",
+            style { "{CSS}" }
+            {head("Reports", &holding_slug)}
+            section { class: "leg-card", aria_label: "Legal reports",
+                h2 { class: "leg-h2", "Reports" }
+                p { class: "leg-muted", "Register status, upcoming deadlines, workflow status, counsel costs, access and processing activity. Results follow your current record permissions." }
+                div { class: "leg-form-actions",
+                    button {
+                        class: "leg-btn",
+                        type: "button",
+                        onclick: move |_| {
+                            let mut r = reports;
+                            r.restart();
+                        },
+                        "Refresh reports"
+                    }
+                }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(result) => rsx! {
+                        p { class: "leg-muted", "As of {result.as_of}. Results follow your current record permissions." }
+                        if result.registers.is_empty()
+                            && result.upcoming.is_empty()
+                            && result.workflows.iter().all(|group| group.rows.is_empty())
+                            && result.costs.is_empty()
+                            && result.access.is_empty()
+                            && result.jobs.is_empty()
+                            && result.invitations.is_empty()
+                        {
+                            div { class: "leg-empty",
+                                p { class: "leg-empty-title", "No matching records" }
+                                p { class: "leg-muted", "Nothing in your permitted Legal records matches these reports yet." }
+                            }
+                        }
+                        if !result.registers.is_empty() {
+                            h3 { class: "leg-h2", "Register status and SLA" }
+                            div { class: "leg-rows",
+                                for row in result.registers.clone() {
+                                    {report_register_block(&row)}
+                                }
+                            }
+                        }
+                        if !result.upcoming.is_empty() {
+                            h3 { class: "leg-h2", "Due within 90 days" }
+                            div { class: "leg-rows",
+                                for row in result.upcoming.clone() {
+                                    {report_upcoming_block(&row)}
+                                }
+                            }
+                        }
+                        if result.workflows.iter().any(|group| !group.rows.is_empty()) {
+                            h3 { class: "leg-h2", "Workflow status" }
+                            for group in result.workflows.clone() {
+                                if !group.rows.is_empty() {
+                                    h4 { class: "leg-h2", "{group.category.replace('_', \" \")}" }
+                                    div { class: "leg-rows",
+                                        for row in group.rows.clone() {
+                                            {report_workflow_row(&row)}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !result.costs.is_empty() {
+                            h3 { class: "leg-h2", "Outside counsel budget and fees" }
+                            div { class: "leg-rows",
+                                for row in result.costs.clone() {
+                                    {report_cost_block(&row)}
+                                }
+                            }
+                        }
+                        if !result.access.is_empty() {
+                            h3 { class: "leg-h2", "Access review" }
+                            div { class: "leg-rows",
+                                for row in result.access.clone() {
+                                    {report_access_block(&row)}
+                                }
+                            }
+                        }
+                        if !result.jobs.is_empty() {
+                            h3 { class: "leg-h2", "Document processing" }
+                            div { class: "leg-rows",
+                                for row in result.jobs.clone() {
+                                    {report_job_block(&row)}
+                                }
+                            }
+                        }
+                        if !result.invitations.is_empty() {
+                            h3 { class: "leg-h2", "External invitations" }
+                            div { class: "leg-rows",
+                                for row in result.invitations.clone() {
+                                    {report_invitation_block(&row)}
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SubmitIntent {
+    scope_version: String,
+    software_version: String,
+    configuration_revision: i64,
+    setup_version: i64,
+    reason: String,
+    evidence: Vec<ReleaseEvidence>,
+    key: String,
+}
+
+#[derive(Clone)]
+struct ReviewIntent {
+    id: String,
+    criterion_id: String,
+    state: String,
+    reason: String,
+    expected_version: i64,
+    key: String,
+}
+
+#[derive(Clone)]
+struct RevokeIntent {
+    id: String,
+    reason: String,
+    expected_version: i64,
+    key: String,
+}
+
+fn set_at(values: &mut Vec<String>, at: usize, value: String) {
+    if values.len() <= at {
+        values.resize(at + 1, String::new());
+    }
+    values[at] = value;
+}
+
+fn at(values: &[String], index: usize) -> String {
+    values.get(index).cloned().unwrap_or_default()
+}
+
+fn choice(values: &[String], index: usize) -> String {
+    if at(values, index) == "passed" {
+        "passed".to_owned()
+    } else {
+        "pending".to_owned()
+    }
+}
+
+fn release_gate_block(gate: &ReleaseGate) -> Element {
+    let mut bits = vec![gate.owner.clone(), gate.state.clone()];
+    if let Some(reviewer) = &gate.reviewer_id {
+        bits.push(format!("reviewed by {reviewer}"));
+    }
+    rsx! {
+        div { class: "leg-row",
+            span {
+                span { class: "leg-row-title", "{gate.label}" }
+                span { class: "leg-row-sub", "{bits.join(\" · \")}" }
+            }
+            span { class: "leg-row-amount", "{gate.permission}" }
+        }
+        if let Some(reason) = &gate.reason {
+            p { class: "leg-muted", "Review reason: {reason}" }
+        }
+    }
+}
+
+fn runtime_block(health: &RuntimeHealth) -> Element {
+    let ready_line = if health.company_ready {
+        "Company operations eligible"
+    } else {
+        "Company operations are gated"
+    };
+    rsx! {
+        h3 { class: "leg-h2", "Legal worker" }
+        p { class: "leg-muted", "{ready_line}" }
+        p { class: "leg-muted", "{health.notice}" }
+        if health.tasks.is_empty() {
+            p { class: "leg-muted", "No worker heartbeat recorded yet." }
+        }
+        div { class: "leg-rows",
+            for task in health.tasks.clone() {
+                div { class: "leg-row", key: "{task.task}",
+                    span {
+                        span { class: "leg-row-title", "{task.task.replace('_', \" \")}" }
+                        if task.stale {
+                            span { class: "leg-row-sub", "Heartbeat overdue · {task.failure_count} failures" }
+                        }
+                        if !task.stale {
+                            span { class: "leg-row-sub", "Recent heartbeat · {task.failure_count} failures" }
+                        }
+                    }
+                    if let Some(error) = &task.last_error {
+                        span { class: "leg-row-amount", "{error}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ReleasesList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let status_port = port.clone();
+    let status = use_resource(move || {
+        let p = status_port.clone();
+        async move { p.release_status().await }
+    });
+    let runtime_port = port.clone();
+    let runtime = use_resource(move || {
+        let p = runtime_port.clone();
+        async move { p.runtime_health().await }
+    });
+    let mut summaries = use_signal(Vec::<String>::new);
+    let mut references = use_signal(Vec::<String>::new);
+    let mut digests = use_signal(Vec::<String>::new);
+    let mut submit_reason = use_signal(String::new);
+    let mut submit_validation = use_signal(|| None::<String>);
+    let mut submit_intent = use_signal(|| None::<SubmitIntent>);
+    let mut review_reasons = use_signal(Vec::<String>::new);
+    let mut review_states = use_signal(Vec::<String>::new);
+    let mut review_validation = use_signal(|| None::<String>);
+    let mut review_intent = use_signal(|| None::<ReviewIntent>);
+    let mut revoke_reason = use_signal(String::new);
+    let mut revoke_validation = use_signal(|| None::<String>);
+    let mut revoke_intent = use_signal(|| None::<RevokeIntent>);
+    let submit_port = port.clone();
+    let submitted = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match submit_intent.read().clone() {
+                Some(intent) => {
+                    p.submit_release_exact(
+                        &intent.scope_version,
+                        &intent.software_version,
+                        intent.configuration_revision,
+                        intent.setup_version,
+                        &intent.reason,
+                        &intent.evidence,
+                        &intent.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let review_port = port.clone();
+    let reviewed = use_resource(move || {
+        let p = review_port.clone();
+        async move {
+            match review_intent.read().clone() {
+                Some(intent) => {
+                    p.review_release_exact(
+                        &intent.id,
+                        &intent.criterion_id,
+                        &intent.state,
+                        &intent.reason,
+                        intent.expected_version,
+                        &intent.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let revoke_port = port.clone();
+    let revoked = use_resource(move || {
+        let p = revoke_port.clone();
+        async move {
+            match revoke_intent.read().clone() {
+                Some(intent) => {
+                    p.revoke_release_exact(
+                        &intent.id,
+                        &intent.reason,
+                        intent.expected_version,
+                        &intent.key,
+                    )
+                    .await
+                    .map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_status = status.read();
+    let got_runtime = runtime.read();
+    let status_now: Option<ReleaseStatus> = match (*got_status).as_ref() {
+        Some(Ok(result)) => Some(result.clone()),
+        _ => None,
+    };
+    let retry_status = Callback::new(move |_: ()| {
+        let mut r = status;
+        r.restart();
+    });
+    let retry_runtime = Callback::new(move |_: ()| {
+        let mut r = runtime;
+        r.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut r = submitted;
+        r.restart();
+    });
+    let retry_review = Callback::new(move |_: ()| {
+        let mut r = reviewed;
+        r.restart();
+    });
+    let retry_revoke = Callback::new(move |_: ()| {
+        let mut r = revoked;
+        r.restart();
+    });
+    let got_submitted = submitted.read();
+    let submit_intent_now = submit_intent.read().clone();
+    let (submit_done, submit_error) = match ((*got_submitted).as_ref(), submit_intent_now.as_ref())
+    {
+        (Some(Ok(Some(done))), Some(intent))
+            if done.version == 1
+                && done.state == "pending"
+                && !done.id.is_empty()
+                && intent.evidence.len() == 7 =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = submit_intent_now.is_some()
+        && submit_done.is_none()
+        && submit_error.is_none()
+        && (*got_submitted).is_none();
+    let got_reviewed = reviewed.read();
+    let review_intent_now = review_intent.read().clone();
+    let (review_done, review_error) = match ((*got_reviewed).as_ref(), review_intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(intent))
+            if done.id == intent.id
+                && done.criterion_id == intent.criterion_id
+                && done.state == intent.state
+                && intent.expected_version.checked_add(1) == Some(done.version) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let reviewing = review_intent_now.is_some()
+        && review_done.is_none()
+        && review_error.is_none()
+        && (*got_reviewed).is_none();
+    let got_revoked = revoked.read();
+    let revoke_intent_now = revoke_intent.read().clone();
+    let (revoke_done, revoke_error) = match ((*got_revoked).as_ref(), revoke_intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(intent))
+            if done.id == intent.id
+                && done.state == "pending"
+                && intent.expected_version.checked_add(1) == Some(done.version) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let revoking = revoke_intent_now.is_some()
+        && revoke_done.is_none()
+        && revoke_error.is_none()
+        && (*got_revoked).is_none();
+    let uncertain_submit = submit_intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let uncertain_review = review_intent_now.is_some()
+        && review_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let uncertain_revoke = revoke_intent_now.is_some()
+        && revoke_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let release_now = status_now.as_ref().and_then(|ready| ready.release.clone());
+    let review_open = release_now
+        .as_ref()
+        .is_some_and(|release| release.revoked_at.is_none());
+    let release_id_now = release_now.as_ref().map(|release| release.id.clone());
+    let release_version_now = release_now.as_ref().map(|release| release.version);
+    let submit_eligible = status_now.as_ref().is_some_and(|ready| {
+        ready.inputs.software_version != "unbuilt" && ready.inputs.setup_accepted
+    });
+    let submit_inputs_now = status_now.as_ref().map(|ready| {
+        (
+            ready.inputs.scope_version.clone(),
+            ready.inputs.software_version.clone(),
+            ready.inputs.configuration_revision,
+            ready.inputs.setup_version,
+        )
+    });
+    let gates_now: Vec<ReleaseGate> = status_now
+        .as_ref()
+        .map(|ready| ready.gates.clone())
+        .unwrap_or_default();
+    let summaries_now = summaries.read().clone();
+    let references_now = references.read().clone();
+    let digests_now = digests.read().clone();
+    let submit_reason_now = submit_reason.read().clone();
+    let submit_validation_now = submit_validation.read().clone();
+    let review_reasons_now = review_reasons.read().clone();
+    let review_states_now = review_states.read().clone();
+    let review_validation_now = review_validation.read().clone();
+    let revoke_reason_now = revoke_reason.read().clone();
+    let revoke_validation_now = revoke_validation.read().clone();
+    rsx! {
+        div { class: "leg-root",
+            style { "{CSS}" }
+            {head("Releases", &holding_slug)}
+            section { class: "leg-card", aria_label: "Legal releases",
+                h2 { class: "leg-h2", "Company release acceptance" }
+                p { class: "leg-muted", "Legal opens separately for each Company after independent acceptance of the current build, configuration and evidence. A different person with each gate permission records every acceptance decision." }
+                div { class: "leg-form-actions",
+                    button {
+                        class: "leg-btn",
+                        type: "button",
+                        onclick: move |_| {
+                            let mut r = status;
+                            r.restart();
+                            let mut h = runtime;
+                            h.restart();
+                        },
+                        "Refresh release status"
+                    }
+                }
+                match view((*got_status).as_ref()) {
+                    View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_status),
+                    View::Ready(result) => rsx! {
+                        if result.state == "passed" {
+                            p { class: "leg-muted", "Company release accepted · {result.inputs.scope_version}" }
+                        }
+                        if result.state != "passed" {
+                            p { class: "leg-muted", "Company release pending · {result.inputs.scope_version}" }
+                        }
+                        div { class: "leg-rows",
+                            div { class: "leg-row",
+                                span { class: "leg-row-title", "Build" }
+                                span { class: "leg-row-amount", "{result.inputs.software_version}" }
+                            }
+                            div { class: "leg-row",
+                                span { class: "leg-row-title", "Configuration revision" }
+                                span { class: "leg-row-amount", "{result.inputs.configuration_revision}" }
+                            }
+                            div { class: "leg-row",
+                                span { class: "leg-row-title", "Company setup" }
+                                if result.inputs.setup_accepted {
+                                    span { class: "leg-row-amount", "Independently accepted" }
+                                }
+                                if !result.inputs.setup_accepted {
+                                    span { class: "leg-row-amount", "Acceptance pending" }
+                                }
+                            }
+                        }
+                        if !result.blockers.is_empty() {
+                            div { class: "leg-rows",
+                                for blocker in result.blockers.clone() {
+                                    p { class: "leg-muted", "{blocker}" }
+                                }
+                            }
+                        }
+                        if let Some(release) = &result.release {
+                            p { class: "leg-muted", "Submitted by {release.requested_by} · version {release.version} · {release.software_version}" }
+                            if release.revoked_at.is_some() {
+                                p { class: "leg-muted", "This release acceptance was revoked." }
+                            }
+                        }
+                        h3 { class: "leg-h2", "Acceptance gates" }
+                        div { class: "leg-rows",
+                            for gate in result.gates.clone() {
+                                {release_gate_block(&gate)}
+                            }
+                        }
+                        if review_open {
+                            if let Some(message) = &review_validation_now {
+                                p { class: "leg-error", role: "alert", "{message}" }
+                            }
+                            for (index, gate) in result.gates.clone().into_iter().enumerate() {
+                                { let release_id = release_id_now.clone(); let gate_id = gate.id.clone(); rsx! {
+                                label { class: "leg-form-label", key: "review-{gate.id}",
+                                    "Acceptance decision — {gate.label}"
+                                    select {
+                                        class: "leg-input",
+                                        value: "{choice(&review_states_now, index)}",
+                                        disabled: reviewing,
+                                        onchange: move |event| {
+                                            let mut values = review_states.read().clone();
+                                            set_at(&mut values, index, event.value());
+                                            review_states.set(values);
+                                        },
+                                        option { value: "pending", "Pending or needs corrections" }
+                                        option { value: "passed", "Accept reviewed evidence" }
+                                    }
+                                }
+                                label { class: "leg-form-label",
+                                    "Independent review reason"
+                                    textarea {
+                                        class: "leg-input",
+                                        value: "{at(&review_reasons_now, index)}",
+                                        disabled: reviewing,
+                                        oninput: move |event| {
+                                            let mut values = review_reasons.read().clone();
+                                            set_at(&mut values, index, event.value());
+                                            review_reasons.set(values);
+                                        },
+                                    }
+                                }
+                                div { class: "leg-form-actions",
+                                    button {
+                                        class: "leg-btn",
+                                        type: "button",
+                                        disabled: reviewing,
+                                        onclick: move |_| {
+                                            let raw = at(&review_reasons.read().clone(), index);
+                                            match checked_release_reason(&raw) {
+                                                None => review_validation.set(Some(
+                                                    "Record an independent review reason between 3 and 2000 characters.".to_owned(),
+                                                )),
+                                                Some(reason) => {
+                                                    let state = choice(&review_states.read().clone(), index);
+                                                    if uncertain_review {
+                                                        let held = review_intent.read().clone();
+                                                        let held_same = matches!(&held, Some(seen) if Some(&seen.id) == release_id.as_ref() && Some(seen.expected_version) == release_version_now && seen.criterion_id == gate_id && seen.state == state && seen.reason == reason);
+                                                        if held_same {
+                                                            review_validation.set(None);
+                                                            let mut r = reviewed;
+                                                            r.restart();
+                                                            return;
+                                                        }
+                                                        if held.is_some() {
+                                                            review_validation.set(Some(
+                                                                "Try again with the same details, or refresh release status.".to_owned(),
+                                                            ));
+                                                            return;
+                                                        }
+                                                    }
+                                                    let key = match (&release_id, release_version_now) {
+                                                        (Some(id), Some(version)) => new_intent_nonce().and_then(|nonce| {
+                                                            release_review_key(id, version, &gate_id, &state, &reason, &nonce)
+                                                        }),
+                                                        _ => None,
+                                                    };
+                                                    match (release_id.clone(), release_version_now, key) {
+                                                        (Some(id), Some(version), Some(key)) => {
+                                                            review_validation.set(None);
+                                                            review_intent.set(Some(ReviewIntent {
+                                                                id,
+                                                                criterion_id: gate_id.clone(),
+                                                                state,
+                                                                reason,
+                                                                expected_version: version,
+                                                                key,
+                                                            }));
+                                                            let mut r = reviewed;
+                                                            r.restart();
+                                                        }
+                                                        _ => review_validation.set(Some(
+                                                            "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
+                                                        )),
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        "Record acceptance decision"
+                                    }
+                                }
+                                } }
+                            }
+                            if reviewing {
+                                p { class: "leg-muted", "Recording acceptance decision…" }
+                            }
+                            if let Some(error) = &review_error {
+                                {fail_block(error, retry_review)}
+                            }
+                            if let Some(done) = &review_done {
+                                p { class: "leg-done", "Recorded {done.state} for {done.criterion_id} — release version {done.version}. Refresh release status before recording the next gate." }
+                            }
+                        }
+                        if submit_eligible {
+                            h3 { class: "leg-h2", "Submit evidence for a new Company release" }
+                            p { class: "leg-muted", "A Company administrator submits retained evidence; a different person with each review permission accepts it. Owner rehearsal does not certify legal content." }
+                            for (index, gate) in result.gates.clone().into_iter().enumerate() {
+                                div { class: "leg-transition", key: "evidence-{gate.id}",
+                                    p { class: "leg-muted", "{gate.owner} — {gate.label}" }
+                                    label { class: "leg-form-label",
+                                        "Evidence summary"
+                                        textarea {
+                                            class: "leg-input",
+                                            value: "{at(&summaries_now, index)}",
+                                            disabled: submitting,
+                                            oninput: move |event| {
+                                                let mut values = summaries.read().clone();
+                                                set_at(&mut values, index, event.value());
+                                                summaries.set(values);
+                                            },
+                                        }
+                                    }
+                                    label { class: "leg-form-label",
+                                        "Retained evidence reference"
+                                        input {
+                                            class: "leg-input",
+                                            type: "text",
+                                            value: "{at(&references_now, index)}",
+                                            disabled: submitting,
+                                            oninput: move |event| {
+                                                let mut values = references.read().clone();
+                                                set_at(&mut values, index, event.value());
+                                                references.set(values);
+                                            },
+                                        }
+                                    }
+                                    label { class: "leg-form-label",
+                                        "Evidence SHA-256"
+                                        input {
+                                            class: "leg-input",
+                                            type: "text",
+                                            value: "{at(&digests_now, index)}",
+                                            disabled: submitting,
+                                            oninput: move |event| {
+                                                let mut values = digests.read().clone();
+                                                set_at(&mut values, index, event.value());
+                                                digests.set(values);
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                            label { class: "leg-form-label",
+                                "Release submission reason"
+                                textarea {
+                                    class: "leg-input",
+                                    value: "{submit_reason_now}",
+                                    disabled: submitting,
+                                    oninput: move |event| submit_reason.set(event.value()),
+                                }
+                            }
+                            if let Some(message) = &submit_validation_now {
+                                p { class: "leg-error", role: "alert", "{message}" }
+                            }
+                            div { class: "leg-form-actions",
+                                button {
+                                    class: "leg-btn",
+                                    type: "button",
+                                    disabled: submitting,
+                                    onclick: move |_| {
+                                        let entries: Vec<ReleaseEvidence> = gates_now
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(at_index, gate)| ReleaseEvidence {
+                                                criterion_id: gate.id.clone(),
+                                                summary: at(&summaries.read().clone(), at_index),
+                                                reference: at(&references.read().clone(), at_index),
+                                                sha256: at(&digests.read().clone(), at_index),
+                                            })
+                                            .collect();
+                                        let checked = checked_release_reason(&submit_reason.read().clone())
+                                            .and_then(|reason| {
+                                                checked_release_evidence(&entries).map(|evidence| (reason, evidence))
+                                            });
+                                        match (checked, submit_inputs_now.clone()) {
+                                            (Some((reason, evidence)), Some((scope_version, software_version, configuration_revision, setup_version))) => {
+                                                if uncertain_submit {
+                                                    let held = submit_intent.read().clone();
+                                                    let held_same = matches!(&held, Some(seen) if seen.scope_version == scope_version && seen.software_version == software_version && seen.configuration_revision == configuration_revision && seen.setup_version == setup_version && seen.reason == reason && seen.evidence == evidence);
+                                                    if held_same {
+                                                        submit_validation.set(None);
+                                                        let mut r = submitted;
+                                                        r.restart();
+                                                        return;
+                                                    }
+                                                    if held.is_some() {
+                                                        submit_validation.set(Some(
+                                                            "Try again with the same details, or refresh release status.".to_owned(),
+                                                        ));
+                                                        return;
+                                                    }
+                                                }
+                                                let key = new_intent_nonce().and_then(|nonce| {
+                                                    release_submit_key(
+                                                        &scope_version,
+                                                        &software_version,
+                                                        configuration_revision,
+                                                        setup_version,
+                                                        &reason,
+                                                        &evidence,
+                                                        &nonce,
+                                                    )
+                                                });
+                                                match key {
+                                                    Some(key) => {
+                                                        submit_validation.set(None);
+                                                        submit_intent.set(Some(SubmitIntent {
+                                                            scope_version,
+                                                            software_version,
+                                                            configuration_revision,
+                                                            setup_version,
+                                                            reason,
+                                                            evidence,
+                                                            key,
+                                                        }));
+                                                        let mut r = submitted;
+                                                        r.restart();
+                                                    }
+                                                    None => submit_validation.set(Some(
+                                                        "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
+                                                    )),
+                                                }
+                                            }
+                                            _ => submit_validation.set(Some(
+                                                "Supply evidence for every acceptance criterion and a submission reason between 3 and 2000 characters.".to_owned(),
+                                            )),
+                                        }
+                                    },
+                                    if submitting { "Submitting…" } else { "Submit Company release for independent review" }
+                                }
+                            }
+                            if let Some(error) = &submit_error {
+                                {fail_block(error, retry_submit)}
+                            }
+                            if let Some(done) = &submit_done {
+                                p { class: "leg-done", "Submitted release {done.id} for independent review — version {done.version}. Refresh release status to see its gates." }
+                            }
+                        }
+                        if !submit_eligible {
+                            p { class: "leg-muted", "Release submission opens once the build is an isolated production release and Company setup is accepted." }
+                        }
+                        if review_open {
+                            h3 { class: "leg-h2", "Close the release gate" }
+                            label { class: "leg-form-label",
+                                "Reason to close the release gate"
+                                textarea {
+                                    class: "leg-input",
+                                    value: "{revoke_reason_now}",
+                                    disabled: revoking,
+                                    oninput: move |event| revoke_reason.set(event.value()),
+                                }
+                            }
+                            if let Some(message) = &revoke_validation_now {
+                                p { class: "leg-error", role: "alert", "{message}" }
+                            }
+                            div { class: "leg-form-actions",
+                                button {
+                                    class: "leg-btn",
+                                    type: "button",
+                                    disabled: revoking,
+                                    onclick: move |_| {
+                                        match checked_release_reason(&revoke_reason.read().clone()) {
+                                            None => revoke_validation.set(Some(
+                                                "Record a reason between 3 and 2000 characters.".to_owned(),
+                                            )),
+                                            Some(reason) => {
+                                                let release_id = release_id_now.clone();
+                                                if uncertain_revoke {
+                                                    let held = revoke_intent.read().clone();
+                                                    let held_same = matches!(&held, Some(seen) if Some(&seen.id) == release_id.as_ref() && Some(seen.expected_version) == release_version_now && seen.reason == reason);
+                                                    if held_same {
+                                                        revoke_validation.set(None);
+                                                        let mut r = revoked;
+                                                        r.restart();
+                                                        return;
+                                                    }
+                                                    if held.is_some() {
+                                                        revoke_validation.set(Some(
+                                                            "Try again with the same details, or refresh release status.".to_owned(),
+                                                        ));
+                                                        return;
+                                                    }
+                                                }
+                                                let key = match (&release_id, release_version_now) {
+                                                    (Some(id), Some(version)) => new_intent_nonce().and_then(|nonce| {
+                                                        release_revoke_key(id, version, &reason, &nonce)
+                                                    }),
+                                                    _ => None,
+                                                };
+                                                match (release_id, release_version_now, key) {
+                                                    (Some(id), Some(version), Some(key)) => {
+                                                        revoke_validation.set(None);
+                                                        revoke_intent.set(Some(RevokeIntent {
+                                                            id,
+                                                            reason,
+                                                            expected_version: version,
+                                                            key,
+                                                        }));
+                                                        let mut r = revoked;
+                                                        r.restart();
+                                                    }
+                                                    _ => revoke_validation.set(Some(
+                                                        "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
+                                                    )),
+                                                }
+                                            }
+                                        }
+                                    },
+                                    if revoking { "Revoking…" } else { "Revoke Company release acceptance" }
+                                }
+                            }
+                            if let Some(error) = &revoke_error {
+                                {fail_block(error, retry_revoke)}
+                            }
+                            if let Some(done) = &revoke_done {
+                                p { class: "leg-done", "Release acceptance revoked — version {done.version}. Refresh release status to confirm the gate is closed." }
+                            }
+                        }
+                    },
+                }
+                match view((*got_runtime).as_ref()) {
+                    View::Wait => rsx! { p { class: "leg-muted", "Loading worker health…" } },
+                    View::Fail(error) => fail_block(error, retry_runtime),
+                    View::Ready(result) => runtime_block(result),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn RequestList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     record_list(port, holding_slug, "request")
 }
@@ -3030,4 +7461,29 @@ pub fn KindRecord(
     id: String,
 ) -> Element {
     record_detail(port, holding_slug, kind, id)
+}
+
+#[allow(non_snake_case)]
+pub fn KindCreate(port: Arc<dyn LegalPort>, holding_slug: String, kind: &'static str) -> Element {
+    let name = kind_name(kind);
+    let title = kind_title(kind);
+    let mut created = use_signal(|| None::<String>);
+    let created_now = created.read().clone();
+    let on_created = Callback::new(move |id: String| created.set(Some(id)));
+    rsx! {
+        div { class: "leg-root",
+            style { "{CSS}" }
+            {head(title, &holding_slug)}
+            section { class: "leg-card", aria_label: "Create {name}",
+                CreateForm {
+                    port: FormPort(port.clone()),
+                    kind,
+                    on_saved: on_created,
+                }
+                if let Some(id) = &created_now {
+                    p { class: "leg-muted", role: "status", "{name} {id} created. Open it from the {title} list." }
+                }
+            }
+        }
+    }
 }

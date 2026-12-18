@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
@@ -6,10 +6,14 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::wire::valid_command_key;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_product_ui::port::{
-    Fut, HttpLegalPort, KINDS, LegalDetail, LegalError, LegalPort, LegalRecord, RELATIONS,
-    RecordFacts, RecordPage, assign_key, checked_name, checked_owner, checked_reason,
-    checked_target, checked_text, comment_key, doc_key, hold_key, link_key, transition_key,
-    valid_relation,
+    Fut, HttpLegalPort, KINDS, LEGAL_RELEASE_SCOPE, LegalDetail, LegalError, LegalPort,
+    LegalRecord, RELATIONS, RecordFacts, RecordPage, ReleaseEvidence, THAILAND_PACK_VERSION,
+    THAILAND_REVIEW_PACK, THAILAND_TEMPLATES,
+    assign_key, checked_digest, checked_knowledge_query, checked_name, checked_owner,
+    checked_reason, checked_rule_id, checked_source, checked_target, checked_text, comment_key,
+    doc_key, hold_key, link_key, release_review_key, release_revoke_key, release_submit_key,
+    thailand_commit_key, thailand_preview_key, thailand_rows,
+    transition_key, valid_citation_date, valid_relation,
 };
 use erpx_legal_product_ui::screens::{board_kind, error_line, kind_title, record_rows, retryable};
 
@@ -1316,7 +1320,7 @@ fn text_bounds_use_unicode_scalars_not_bytes() {
 #[test]
 fn state_bounds_use_unicode_scalars_not_bytes() {
     let state40 = "ก".repeat(40);
-    let body = format!(r#"{{"data":{{"id":"r1","version":3,"state":"{state40}"}}}}"#);
+    let body = format!(r#"{{"data":{{"id":"r1","version":3,"state":"{state40}","ownerId":"u2"}}}}"#);
     let rec = CmdRec::new(200, &body);
     let port = HttpLegalPort::new(
         "http://127.0.0.1:4100",
@@ -1508,7 +1512,7 @@ fn held_link_key() -> String {
 
 #[test]
 fn http_link_exact_request_and_receipt() {
-    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#);
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"draft","targetId":"m1","relation":"evidence"}}"#);
     let port = http_cmd(rec.clone());
     let key = held_link_key();
     let done = run(port.link_exact("request", "r1", " m1 ", "evidence", 2, "draft", &key))
@@ -1687,7 +1691,7 @@ impl Transport for Dual {
 fn http_link_kind_facts_then_post_round_trip() {
     let dual = Dual::new(
         &det("request", "r1", "draft"),
-        r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#,
+        r#"{"data":{"id":"r1","version":3,"state":"draft","targetId":"m1","relation":"related"}}"#,
     );
     let port = HttpLegalPort::new(
         "http://127.0.0.1:4100",
@@ -2453,7 +2457,7 @@ fn mock_default_transition_fails_closed() {
 
 #[test]
 fn http_assign_exact_request_and_receipt() {
-    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#);
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1","version":3,"state":"draft","ownerId":"u2"}}"#);
     let port = http_cmd(rec.clone());
     let key = held_assign_key();
     let done = run(port.assign_exact("request", "r1", " u2 ", "ready for review", 2, "draft", &key))
@@ -2478,7 +2482,7 @@ fn http_assign_exact_request_and_receipt() {
 fn http_assign_kind_facts_then_post_round_trip() {
     let (dual, port) = dual_port(
         &det("request", "r1", "draft"),
-        r#"{"data":{"id":"r1","version":3,"state":"draft"}}"#,
+        r#"{"data":{"id":"r1","version":3,"state":"draft","ownerId":"u2"}}"#,
     );
     let done = run(port.assign_kind("request", "r1", "u2", "ready for review")).expect("assign");
     assert_eq!(done.id, "r1");
@@ -3112,4 +3116,2811 @@ fn http_hold_exact_result_unknown_and_unexpected_lock() {
         LegalError::Unavailable("unexpected Legal hold response".to_owned())
     );
     assert!(retryable(&err));
+}
+
+#[test]
+fn http_mine_list_request_shape() {
+    let rec = Rec::new(200, &listb("request", "r1", "active", 61, 2));
+    let port = http(rec.clone());
+    let page = run(port.list_mine("request", 2)).expect("mine page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].kind, "request");
+    assert_eq!(page.items[0].id, "r1");
+    assert_eq!(page.total, 61);
+    assert!(page.has_more);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        api("/records?kind=request&page=2&mine=true")
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg1"));
+}
+
+#[test]
+fn http_mine_list_every_kind_request_shape() {
+    for kind in KINDS {
+        let rec = Rec::new(200, &listb(kind, "x1", "active", 61, 2));
+        let port = http(rec.clone());
+        let page = run(port.list_mine(kind, 2)).expect("mine kind page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].kind, kind);
+        assert_eq!(page.total, 61);
+        assert!(page.has_more);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            api(&format!("/records?kind={kind}&page=2&mine=true"))
+        );
+        let port = http(Rec::new(200, &listb(other(kind), "x1", "active", 1, 1)));
+        let err = run(port.list_mine(kind, 1)).expect_err("wrong-kind row must fail");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed record row in Legal response".to_owned())
+        );
+    }
+}
+
+#[test]
+fn http_mine_list_validation_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let err = run(port.list_mine("bogus", 1)).expect_err("bad kind must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("unsupported legal kind: bogus".to_owned())
+    );
+    let err = run(port.list_mine("matter", 0)).expect_err("page zero must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("page must be at least 1".to_owned())
+    );
+    let err = run(port.list_mine("matter", 100_001)).expect_err("page past max must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose a current Legal page".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::new(200, "{}");
+    let port = HttpLegalPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.list_mine("request", 1)).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_mine_list_denied_and_malformed() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_mine("request", 1)).expect_err("mine must be unauthorized");
+    assert_eq!(err, LegalError::Unauthorized);
+    assert!(retryable(&err));
+    assert!(error_line(&err).contains("Sign-in required"));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.list_mine("contract", 1)).expect_err("mine must be forbidden");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    assert!(error_line(&err).contains("does not include Legal"));
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_mine("matter", 1)).expect_err("mine transport must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"total":0,"page":1},"context":{}}"#,
+    ));
+    let err = run(port.list_mine("request", 1)).expect_err("missing records must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("missing records in Legal response".to_owned())
+    );
+}
+
+#[test]
+fn mock_default_mine_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.list_mine("request", 1)).expect_err("default mine must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("my legal work is unavailable".to_owned())
+    );
+}
+
+const CITATION_DOC: &str = r#"{"kind":"document","title":"Review NDA","name":"nda.txt","item_id":"r1","document_id":"d1","version":3,"checksum":"abc123","page":null,"page_mapping":false,"section":"","text":"Reviewed passage text","notice":"Verify the passage."}"#;
+
+const CITATION_LAW: &str = r#"{"id":"chunk9","sourceId":"law:chunk9","kind":"law","item_id":"rule1","title":"Labour Act","document_id":"d9","version":2,"checksum":"def456","text":"Statutory quotation","excerpt":"Statutory quotation","page":4,"page_mapping":true,"section":"Section 4","revision_id":"rev1","revision_label":"2024 revision","source_url":"https://example.test/law.pdf","published_on":"2024-01-01","effective_from":"2024-02-01","effective_until":null,"asOf":"2024-02-29","href":"/legal?record=rule1","originalUrl":"https://example.test/law.pdf#page=4","notice":"Independent review required."}"#;
+
+#[test]
+fn http_citation_document_request_and_receipt() {
+    let rec = Rec::new(200, CITATION_DOC);
+    let port = http(rec.clone());
+    let citation = run(port.get_citation("document:chunk1", ""))
+        .expect("document citation")
+        .expect("citation found");
+    assert_eq!(citation.kind, "document");
+    assert_eq!(citation.title, "Review NDA");
+    assert_eq!(citation.name, "nda.txt");
+    assert_eq!(citation.item_id, "r1");
+    assert_eq!(citation.document_id, "d1");
+    assert_eq!(citation.version, 3);
+    assert_eq!(citation.checksum, "abc123");
+    assert_eq!(citation.page, None);
+    assert!(!citation.page_mapping);
+    assert_eq!(citation.section, "");
+    assert_eq!(citation.text, "Reviewed passage text");
+    assert_eq!(citation.notice, "Verify the passage.");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        api("/citations?sourceId=document%3Achunk1")
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg1"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+}
+
+#[test]
+fn http_citation_law_request_and_receipt() {
+    let rec = Rec::new(200, CITATION_LAW);
+    let port = http(rec.clone());
+    let citation = run(port.get_citation("law:chunk9", "2024-02-29"))
+        .expect("law citation")
+        .expect("citation found");
+    assert_eq!(citation.kind, "law");
+    assert_eq!(citation.title, "Labour Act");
+    assert_eq!(citation.item_id, "rule1");
+    assert_eq!(citation.document_id, "d9");
+    assert_eq!(citation.version, 2);
+    assert_eq!(citation.page, Some(4));
+    assert!(citation.page_mapping);
+    assert_eq!(citation.section, "Section 4");
+    assert_eq!(citation.revision_label, "2024 revision");
+    assert_eq!(citation.published_on, "2024-01-01");
+    assert_eq!(citation.effective_from, "2024-02-01");
+    assert_eq!(citation.effective_until, None);
+    assert_eq!(citation.as_of, "2024-02-29");
+    assert_eq!(
+        citation.original_url,
+        "https://example.test/law.pdf#page=4"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        api("/citations?sourceId=law%3Achunk9&asOf=2024-02-29")
+    );
+}
+
+#[test]
+fn http_citation_validation_stays_local() {
+    let rec = Rec::new(200, CITATION_DOC);
+    let port = http(rec.clone());
+    for source in ["", "   ", "bad\u{0007}source"] {
+        let err = run(port.get_citation(source, "")).expect_err("bad source must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose a current Legal citation source".to_owned())
+        );
+    }
+    let long = "x".repeat(201);
+    let err = run(port.get_citation(&long, "")).expect_err("long source must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose a current Legal citation source".to_owned())
+    );
+    for as_of in ["2023-02-29", "2024-02-30", "2024-13-01", "2024-2-29", "2024/02/29"] {
+        let err = run(port.get_citation("law:chunk9", as_of))
+            .expect_err("bad as-of must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("use a Gregorian date in YYYY-MM-DD form".to_owned())
+        );
+    }
+    assert!(rec.calls().is_empty());
+    assert_eq!(checked_source("  law:chunk9  "), Some("law:chunk9".to_owned()));
+    assert_eq!(checked_source(""), None);
+    assert!(valid_citation_date("2024-02-29"));
+    assert!(!valid_citation_date("2023-02-29"));
+    assert!(!valid_citation_date("1900-02-29"));
+    assert!(valid_citation_date("2000-02-29"));
+    let rec = Rec::new(200, CITATION_DOC);
+    let port = HttpLegalPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.get_citation("document:chunk1", "")).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_citation_denied_and_malformed() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.get_citation("document:chunk1", "")).expect_err("citation must be unauthorized");
+    assert_eq!(err, LegalError::Unauthorized);
+    assert!(retryable(&err));
+    assert!(error_line(&err).contains("Sign-in required"));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.get_citation("law:chunk9", "2024-02-29")).expect_err("citation must be forbidden");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    assert!(error_line(&err).contains("does not include Legal"));
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.get_citation("document:chunk1", "")).expect_err("citation transport must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("connection refused".to_owned())
+    );
+    for code in ["LEGAL_CITATION_UNAVAILABLE", "LEGAL_NOT_FOUND"] {
+        let body = format!(r#"{{"error":{{"code":"{code}","message":"gone"}}}}"#);
+        let port = http(Rec::new(404, &body));
+        let found = run(port.get_citation("document:chunk1", "")).expect("citation absence");
+        assert_eq!(found, None);
+    }
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.get_citation("document:chunk1", "")).expect_err("generic 404 must fail");
+    assert_eq!(err, LegalError::NotFound);
+    let port = http(Rec::new(
+        410,
+        r#"{"error":{"code":"LEGAL_DOCUMENT_DISPOSED","message":"Document content was destroyed."}}"#,
+    ));
+    let err = run(port.get_citation("document:chunk1", "")).expect_err("disposed must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("Document content was destroyed.".to_owned())
+    );
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"LEGAL_CITATION_VALIDATION","message":"Use a Gregorian date in YYYY-MM-DD form."}}"#,
+    ));
+    let err = run(port.get_citation("law:chunk9", "")).expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Use a Gregorian date in YYYY-MM-DD form.".to_owned())
+    );
+    let malformed = "malformed citation in Legal response".to_owned();
+    let port = http(Rec::new(200, "not json"));
+    assert!(matches!(
+        run(port.get_citation("document:chunk1", "")).expect_err("bad json must fail"),
+        LegalError::Unavailable(_)
+    ));
+    let port = http(Rec::new(
+        200,
+        r#"{"kind":"document","title":"Review NDA","item_id":"r1","document_id":"d1","version":3,"page":null,"page_mapping":false,"section":"","text":"t","notice":"n"}"#,
+    ));
+    let err = run(port.get_citation("document:chunk1", "")).expect_err("missing checksum must fail");
+    assert_eq!(err, LegalError::Unavailable(malformed.clone()));
+    let port = http(Rec::new(200, CITATION_DOC));
+    let err = run(port.get_citation("law:chunk9", "2024-02-29"))
+        .expect_err("kind mismatch must fail");
+    assert_eq!(err, LegalError::Unavailable(malformed.clone()));
+    let wrong_source = CITATION_LAW.replace("law:chunk9", "law:other");
+    let port = http(Rec::new(200, &wrong_source));
+    let err = run(port.get_citation("law:chunk9", "2024-02-29"))
+        .expect_err("source mismatch must fail");
+    assert_eq!(err, LegalError::Unavailable(malformed.clone()));
+    let wrong_as_of = CITATION_LAW.replace("2024-02-29", "2024-01-31");
+    let port = http(Rec::new(200, &wrong_as_of));
+    let err = run(port.get_citation("law:chunk9", "2024-02-29"))
+        .expect_err("as-of mismatch must fail");
+    assert_eq!(err, LegalError::Unavailable(malformed.clone()));
+    let port = http(Rec::new(200, CITATION_DOC));
+    let err = run(port.get_citation("d999", "")).expect_err("document mismatch must fail");
+    assert_eq!(err, LegalError::Unavailable(malformed.clone()));
+    let zero_version = CITATION_DOC.replace("\"version\":3", "\"version\":0");
+    let port = http(Rec::new(200, &zero_version));
+    let err = run(port.get_citation("document:chunk1", "")).expect_err("zero version must fail");
+    assert_eq!(err, LegalError::Unavailable(malformed));
+}
+
+#[test]
+fn http_citation_replay_is_read_only() {
+    let rec = Rec::new(200, CITATION_DOC);
+    let port = http(rec.clone());
+    let first = run(port.get_citation("document:chunk1", "")).expect("first citation");
+    let second = run(port.get_citation("document:chunk1", "")).expect("second citation");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+}
+
+#[test]
+fn mock_default_citation_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.get_citation("document:chunk1", "")).expect_err("default citation must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("legal citations are unavailable".to_owned())
+    );
+}
+
+const KNOWLEDGE_DOC: &str = r#"{"id":"chunk1","sourceId":"document:chunk1","kind":"document","item_id":"r1","title":"Review NDA","document_id":"d1","name":"nda.txt","version":3,"checksum":"abc123","text":"Reviewed passage text","excerpt":"Reviewed passage excerpt","page":null,"page_mapping":false,"section":"","text_review_id":"t1","rank":0.5}"#;
+
+const KNOWLEDGE_LAW: &str = r#"{"id":"chunk9","sourceId":"law:chunk9","kind":"law","item_id":"rule1","title":"Labour Act","document_id":"d9","version":2,"checksum":"def456","text":"Statutory quotation","excerpt":"Statutory quotation","page":4,"page_mapping":true,"section":"Section 4","revision_id":"rev1","revision_label":"2024 revision","source_url":"https://example.test/law.pdf","published_on":"2024-01-01","effective_from":"2024-02-01","effective_until":null,"rank":0.9}"#;
+
+const KNOWLEDGE_AUTHORED: &str = r#"{"id":"d7","sourceId":"d7","kind":"document","item_id":"r7","title":"Authored note","document_id":"d7","name":"note.txt","version":1,"checksum":"aaa111","text":"Authored body","excerpt":"Authored excerpt","page":null,"section":""}"#;
+
+fn knowledge_body() -> String {
+    format!(
+        r#"{{"query":"nda","asOf":"2024-02-29","sources":[{KNOWLEDGE_DOC},{KNOWLEDGE_LAW}],"conflicts":0,"notice":"Review each cited immutable version.","authoredItems":[{KNOWLEDGE_AUTHORED}]}}"#
+    )
+}
+
+#[test]
+fn http_knowledge_request_and_receipt() {
+    let rec = Rec::new(200, &knowledge_body());
+    let port = http(rec.clone());
+    let result = run(port.search_knowledge("nda", "2024-02-29")).expect("knowledge result");
+    assert_eq!(result.query, "nda");
+    assert_eq!(result.as_of, "2024-02-29");
+    assert_eq!(result.notice, "Review each cited immutable version.");
+    assert_eq!(result.conflicts, 0);
+    assert_eq!(result.sources.len(), 2);
+    let doc = &result.sources[0];
+    assert_eq!(doc.id, "chunk1");
+    assert_eq!(doc.source_id, "document:chunk1");
+    assert_eq!(doc.kind, "document");
+    assert_eq!(doc.item_id, "r1");
+    assert_eq!(doc.title, "Review NDA");
+    assert_eq!(doc.document_id, "d1");
+    assert_eq!(doc.name, "nda.txt");
+    assert_eq!(doc.version, 3);
+    assert_eq!(doc.checksum, "abc123");
+    assert_eq!(doc.excerpt, "Reviewed passage excerpt");
+    assert_eq!(doc.page, None);
+    assert_eq!(doc.section, "");
+    let law = &result.sources[1];
+    assert_eq!(law.id, "chunk9");
+    assert_eq!(law.source_id, "law:chunk9");
+    assert_eq!(law.kind, "law");
+    assert_eq!(law.item_id, "rule1");
+    assert_eq!(law.title, "Labour Act");
+    assert_eq!(law.document_id, "d9");
+    assert_eq!(law.name, "");
+    assert_eq!(law.revision_label, "2024 revision");
+    assert_eq!(law.version, 2);
+    assert_eq!(law.page, Some(4));
+    assert_eq!(law.section, "Section 4");
+    assert_eq!(law.effective_from, "2024-02-01");
+    assert_eq!(result.authored_items.len(), 1);
+    assert_eq!(result.authored_items[0].source_id, "d7");
+    assert_eq!(result.authored_items[0].title, "Authored note");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        api("/knowledge?q=nda&asOf=2024-02-29")
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg1"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+}
+
+#[test]
+fn http_knowledge_without_as_of_omits_param() {
+    let rec = Rec::new(200, &knowledge_body());
+    let port = http(rec.clone());
+    let result = run(port.search_knowledge("  nda  ", "")).expect("knowledge result");
+    assert_eq!(result.query, "nda");
+    assert_eq!(result.as_of, "2024-02-29");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, api("/knowledge?q=nda"));
+}
+
+#[test]
+fn http_knowledge_validation_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let bad_query = "search for Legal knowledge with 2 to 200 characters".to_owned();
+    for query in ["", "   ", "a", "é", "bad\u{0007}query"] {
+        let err = run(port.search_knowledge(query, ""))
+            .expect_err("bad knowledge query must fail");
+        assert_eq!(err, LegalError::Invalid(bad_query.clone()));
+    }
+    let long = "x".repeat(201);
+    let err = run(port.search_knowledge(&long, "")).expect_err("long knowledge query must fail");
+    assert_eq!(err, LegalError::Invalid(bad_query));
+    for as_of in ["2023-02-29", "2024-02-30", "2024-13-01", "2024-2-29", "2024/02/29"] {
+        let err = run(port.search_knowledge("nda", as_of))
+            .expect_err("bad knowledge as-of must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("use a Gregorian date in YYYY-MM-DD form".to_owned())
+        );
+    }
+    assert!(rec.calls().is_empty());
+    assert_eq!(checked_knowledge_query("  nda  "), Some("nda".to_owned()));
+    assert_eq!(checked_knowledge_query("éé"), Some("éé".to_owned()));
+    assert_eq!(checked_knowledge_query("a"), None);
+    let rec = Rec::new(200, "{}");
+    let port = HttpLegalPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.search_knowledge("nda", "")).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_knowledge_denied_and_malformed() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.search_knowledge("nda", "")).expect_err("knowledge must be unauthorized");
+    assert_eq!(err, LegalError::Unauthorized);
+    assert!(retryable(&err));
+    assert!(error_line(&err).contains("Sign-in required"));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.search_knowledge("nda", "2024-02-29")).expect_err("knowledge must be forbidden");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    assert!(error_line(&err).contains("does not include Legal"));
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.search_knowledge("nda", "")).expect_err("knowledge transport must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.search_knowledge("nda", "")).expect_err("generic 404 must fail");
+    assert_eq!(err, LegalError::NotFound);
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"LEGAL_REQUEST_INVALID","message":"Use a search term between 2 and 200 characters."}}"#,
+    ));
+    let err = run(port.search_knowledge("nda", "")).expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Use a search term between 2 and 200 characters.".to_owned())
+    );
+    let malformed = "malformed knowledge in Legal response".to_owned();
+    let port = http(Rec::new(200, "not json"));
+    assert!(matches!(
+        run(port.search_knowledge("nda", "")).expect_err("bad json must fail"),
+        LegalError::Unavailable(_)
+    ));
+    for body in [
+        r#"{"query":"nda","asOf":"2024-02-29","conflicts":0,"notice":"n","authoredItems":[]}"#
+            .to_owned(),
+        r#"{"query":"nda","asOf":"2024-02-29","sources":[],"conflicts":0,"authoredItems":[]}"#
+            .to_owned(),
+        r#"{"query":"nda","asOf":"2024-02-29","sources":[],"conflicts":-1,"notice":"n","authoredItems":[]}"#
+            .to_owned(),
+        r#"{"query":"nda","asOf":"2024-02-29","sources":[],"conflicts":0,"notice":"n"}"#.to_owned(),
+        knowledge_body().replace(r#""query":"nda""#, r#""query":"other""#),
+        knowledge_body().replace(r#""checksum":"abc123","#, r#""#),
+        knowledge_body().replace("law:chunk9", "law:other"),
+        knowledge_body().replace("document:chunk1", "document:other"),
+        knowledge_body().replace(r#""kind":"law""#, r#""kind":"bogus""#),
+        knowledge_body().replace(r#""version":3"#, r#""version":0"#),
+    ] {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.search_knowledge("nda", "2024-02-29"))
+            .expect_err("malformed knowledge must fail");
+        assert_eq!(err, LegalError::Unavailable(malformed.clone()));
+    }
+    let port = http(Rec::new(200, &knowledge_body()));
+    let err = run(port.search_knowledge("nda", "2024-01-31"))
+        .expect_err("as-of mismatch must fail");
+    assert_eq!(err, LegalError::Unavailable(malformed));
+}
+
+#[test]
+fn http_knowledge_replay_is_read_only() {
+    let rec = Rec::new(200, &knowledge_body());
+    let port = http(rec.clone());
+    let first = run(port.search_knowledge("nda", "2024-02-29")).expect("first knowledge");
+    let second = run(port.search_knowledge("nda", "2024-02-29")).expect("second knowledge");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+}
+
+#[test]
+fn mock_default_knowledge_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.search_knowledge("nda", "")).expect_err("default knowledge must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("legal knowledge is unavailable".to_owned())
+    );
+}
+
+const LAWS_NOTICE: &str = "Official-source changes and extracted text remain pending until independently reviewed. Existing deadlines require an explicit owner decision.";
+
+const LAWS_SOURCE: &str = r#"{"id":"src1","company_id":"co1","rule_id":"rule1","title":"Labour Act official text","source_url":"https://example.test/labour-act.pdf","state":"active","version":2,"created_by":"u1","created_at":1700000000000,"record_title":"Labour protection rule"}"#;
+
+const LAWS_REVISION: &str = r#"{"id":"rev1","company_id":"co1","rule_id":"rule1","source_id":"src1","document_id":"d9","document_checksum":"def456","revision_label":"2024 revision","published_on":"2024-01-01","effective_from":"2024-02-01","effective_until":null,"extraction_method":"manual","inspection_id":null,"state":"pending","version":3,"created_by":"u1","created_at":1700000000000,"reviewed_by":null,"reviewed_at":null,"review_reason":null,"record_title":"Labour protection rule"}"#;
+
+const LAWS_APPLICABILITY: &str = r#"{"id":"app1","company_id":"co1","rule_id":"rule1","revision_id":"rev1","applies":true,"basis":"All branches in Thailand","state":"pending","version":1,"created_by":"u1","created_at":1700000000000,"reviewed_by":null,"reviewed_at":null,"record_title":"Labour protection rule"}"#;
+
+const LAWS_TEXT_REVIEW: &str = r#"{"id":"tr1","company_id":"co1","item_id":"rule1","document_id":"d9","document_checksum":"def456","extraction_method":"manual","inspection_id":null,"state":"pending","version":1,"created_by":"u1","created_at":1700000000000,"reviewed_by":null,"reviewed_at":null,"review_reason":null,"record_title":"Labour protection rule"}"#;
+
+const LAWS_CHECK: &str = r#"{"id":"chk1","source_id":"src1","company_id":"co1","rule_id":"rule1","check_date":"2024-03-01","state":"pending_review","attempts":2,"lease_token":null,"lease_until":null,"checked_at":1709251200000,"checksum":"abc999","object_key":null,"error":null,"candidate_revision_id":"rev1","created_at":1709251200000,"record_title":"Labour protection rule"}"#;
+
+const LAWS_CHUNK: &str = r#"{"id":"chunk9","company_id":"co1","item_id":"rule1","document_id":"d9","document_checksum":"def456","revision_id":"rev1","text_review_id":null,"page":4,"page_mapping":true,"section":"Section 4","text":"Statutory quotation","text_checksum":"xyz","record_title":"Labour protection rule"}"#;
+
+const LAWS_IMPACT: &str = r#"{"check_id":"chk1","item_id":"r9","title":"Review Labour Act impact","state":"active","due_date":"2026-04-01","version":5}"#;
+
+fn laws_body() -> String {
+    format!(
+        r#"{{"sources":[{LAWS_SOURCE}],"revisions":[{LAWS_REVISION}],"applicability":[{LAWS_APPLICABILITY}],"textReviews":[{LAWS_TEXT_REVIEW}],"checks":[{LAWS_CHECK}],"chunks":[{LAWS_CHUNK}],"impacts":[{LAWS_IMPACT}],"notice":"{LAWS_NOTICE}"}}"#
+    )
+}
+
+#[test]
+fn http_laws_request_and_receipt() {
+    let rec = Rec::new(200, &laws_body());
+    let port = http(rec.clone());
+    let corpus = run(port.list_laws("")).expect("laws corpus");
+    assert_eq!(corpus.notice, LAWS_NOTICE);
+    assert_eq!(corpus.sources.len(), 1);
+    let source = &corpus.sources[0];
+    assert_eq!(source.id, "src1");
+    assert_eq!(source.rule_id, "rule1");
+    assert_eq!(source.title, "Labour Act official text");
+    assert_eq!(source.source_url, "https://example.test/labour-act.pdf");
+    assert_eq!(source.state, "active");
+    assert_eq!(source.version, 2);
+    assert_eq!(source.record_title, "Labour protection rule");
+    assert_eq!(corpus.revisions.len(), 1);
+    let revision = &corpus.revisions[0];
+    assert_eq!(revision.id, "rev1");
+    assert_eq!(revision.rule_id, "rule1");
+    assert_eq!(revision.source_id, "src1");
+    assert_eq!(revision.document_id, "d9");
+    assert_eq!(revision.revision_label, "2024 revision");
+    assert_eq!(revision.published_on, "2024-01-01");
+    assert_eq!(revision.effective_from, "2024-02-01");
+    assert_eq!(revision.effective_until, None);
+    assert_eq!(revision.state, "pending");
+    assert_eq!(revision.version, 3);
+    assert_eq!(corpus.applicability.len(), 1);
+    let entry = &corpus.applicability[0];
+    assert_eq!(entry.id, "app1");
+    assert_eq!(entry.rule_id, "rule1");
+    assert_eq!(entry.revision_id, "rev1");
+    assert!(entry.applies);
+    assert_eq!(entry.basis, "All branches in Thailand");
+    assert_eq!(entry.state, "pending");
+    assert_eq!(entry.version, 1);
+    assert_eq!(corpus.checks.len(), 1);
+    let check = &corpus.checks[0];
+    assert_eq!(check.id, "chk1");
+    assert_eq!(check.source_id, "src1");
+    assert_eq!(check.rule_id, "rule1");
+    assert_eq!(check.check_date, "2024-03-01");
+    assert_eq!(check.state, "pending_review");
+    assert_eq!(check.attempts, 2);
+    assert_eq!(check.error, None);
+    assert_eq!(check.record_title, "Labour protection rule");
+    assert_eq!(corpus.impacts.len(), 1);
+    let impact = &corpus.impacts[0];
+    assert_eq!(impact.check_id, "chk1");
+    assert_eq!(impact.item_id, "r9");
+    assert_eq!(impact.title, "Review Labour Act impact");
+    assert_eq!(impact.state, "active");
+    assert_eq!(impact.due_date, "2026-04-01");
+    assert_eq!(impact.version, 5);
+    assert_eq!(corpus.text_review_count, 1);
+    assert_eq!(corpus.chunk_count, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/laws"));
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg1"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+}
+
+#[test]
+fn http_laws_filtered_by_rule_request_shape() {
+    let rec = Rec::new(200, &laws_body());
+    let port = http(rec.clone());
+    let corpus = run(port.list_laws("  rule1  ")).expect("filtered laws corpus");
+    assert_eq!(corpus.sources.len(), 1);
+    assert_eq!(corpus.sources[0].rule_id, "rule1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/laws?ruleId=rule1"));
+}
+
+#[test]
+fn http_laws_validation_stays_local() {
+    let rec = Rec::new(200, &laws_body());
+    let port = http(rec.clone());
+    let bad_rule = "choose a current Legal law rule".to_owned();
+    for rule_id in ["bad\u{0007}rule", "rule\u{0000}1"] {
+        let err = run(port.list_laws(rule_id)).expect_err("bad law rule must fail");
+        assert_eq!(err, LegalError::Invalid(bad_rule.clone()));
+    }
+    let long = "x".repeat(201);
+    let err = run(port.list_laws(&long)).expect_err("long law rule must fail");
+    assert_eq!(err, LegalError::Invalid(bad_rule));
+    assert!(rec.calls().is_empty());
+    assert_eq!(checked_rule_id("  rule1  "), Some("rule1".to_owned()));
+    assert_eq!(checked_rule_id(""), None);
+    assert_eq!(checked_rule_id("   "), None);
+    let rec = Rec::new(200, &laws_body());
+    let port = HttpLegalPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.list_laws("rule1")).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_laws_denied_and_malformed() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_laws("")).expect_err("laws must be unauthorized");
+    assert_eq!(err, LegalError::Unauthorized);
+    assert!(retryable(&err));
+    assert!(error_line(&err).contains("Sign-in required"));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.list_laws("rule1")).expect_err("laws must be forbidden");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    assert!(error_line(&err).contains("does not include Legal"));
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_laws("")).expect_err("laws transport must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.list_laws("")).expect_err("generic 404 must fail");
+    assert_eq!(err, LegalError::NotFound);
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"LEGAL_REQUEST_INVALID","message":"Choose a current Legal resource."}}"#,
+    ));
+    let err = run(port.list_laws("rule1")).expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Choose a current Legal resource.".to_owned())
+    );
+    let malformed = "malformed laws in Legal response".to_owned();
+    let port = http(Rec::new(200, "not json"));
+    assert!(matches!(
+        run(port.list_laws("")).expect_err("bad json must fail"),
+        LegalError::Unavailable(_)
+    ));
+    for body in [
+        laws_body().replace(r#""state":"active""#, r#""state":"bogus""#),
+        laws_body().replace(r#""version":2"#, r#""version":0"#),
+        laws_body().replace(r#""published_on":"2024-01-01""#, r#""published_on":"2024-13-01""#),
+        laws_body().replace(r#""effective_until":null"#, r#""effective_until":"2024-02-01""#),
+        laws_body().replace(r#""applies":true,"#, r#""#),
+        laws_body().replace(r#""attempts":2"#, r#""attempts":-1"#),
+        laws_body().replace(r#""check_date":"2024-03-01""#, r#""check_date":"2024-02-30""#),
+        laws_body().replace(r#""page":4"#, r#""page":0"#),
+        laws_body().replace(r#""due_date":"2026-04-01""#, r#""due_date":"2026-04-31""#),
+        laws_body().replace(r#","impacts":"#, r#","xmpacts":"#),
+        laws_body().replace(
+            &format!(r#""notice":"{LAWS_NOTICE}""#),
+            r#""xnotice":"n""#,
+        ),
+        r#"{"sources":[],"revisions":[],"applicability":[],"textReviews":[],"checks":[],"chunks":[],"notice":"n"}"#
+            .to_owned(),
+    ] {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.list_laws("")).expect_err("malformed laws must fail");
+        assert_eq!(err, LegalError::Unavailable(malformed.clone()));
+    }
+    let port = http(Rec::new(200, &laws_body()));
+    let err = run(port.list_laws("rule9")).expect_err("rule filter mismatch must fail");
+    assert_eq!(err, LegalError::Unavailable(malformed));
+}
+
+#[test]
+fn http_laws_replay_is_read_only() {
+    let rec = Rec::new(200, &laws_body());
+    let port = http(rec.clone());
+    let first = run(port.list_laws("rule1")).expect("first laws");
+    let second = run(port.list_laws("rule1")).expect("second laws");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+}
+
+#[test]
+fn mock_default_laws_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.list_laws("")).expect_err("default laws must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("legal laws are unavailable".to_owned())
+    );
+}
+
+const THAILAND_DIGEST: &str =
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn thailand_rows_json(count: usize) -> String {
+    (0..count)
+        .map(|index| {
+            format!(
+                r#"{{"kind":"rule","title":"Review topic {}","ownerId":"u1","data":{{"source":"https://example.test/law{}"}}}}"#,
+                index + 1,
+                index + 1
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn thailand_preview_body(digest: &str, valid: usize, error_count: usize) -> String {
+    let errors = (0..error_count)
+        .map(|index| {
+            format!(
+                r#"{{"row":{},"message":"Official source is required."}}"#,
+                index + 1
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"data":{{"rows":[{}],"errors":[{}],"digest":"{}","count":{}}}}}"#,
+        thailand_rows_json(valid),
+        errors,
+        digest,
+        valid + error_count
+    )
+}
+
+fn thailand_commit_body(count: usize) -> String {
+    let items = (0..count)
+        .map(|index| format!(r#"{{"id":"th{}","version":1}}"#, index + 1))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"data":{{"digest":"{}","items":[{}]}}}}"#,
+        THAILAND_DIGEST, items
+    )
+}
+
+fn held_thailand_commit_key() -> String {
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    thailand_commit_key("u1", THAILAND_DIGEST, &nonce).expect("command key")
+}
+
+fn thailand_two_rows() -> serde_json::Value {
+    serde_json::json!([
+        {"kind": "rule", "title": "Stamp duty review", "ownerId": "u1", "data": {"source": "https://example.test/stamp"}},
+        {"kind": "template", "title": "Service draft", "ownerId": "u1", "data": {"templateType": "template", "variables": "company", "body": "For {{company}}"}},
+    ])
+}
+
+#[derive(Clone)]
+struct Pair {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+    replies: Arc<Mutex<VecDeque<(u16, String)>>>,
+}
+
+impl Pair {
+    fn new(replies: &[(u16, &str)]) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(
+                replies
+                    .iter()
+                    .map(|(status, body)| (*status, (*body).to_owned()))
+                    .collect(),
+            )),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Pair {
+    fn get(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+    ) -> Result<TransportResponse, String> {
+        Err("thailand imports do not read".to_owned())
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "POST".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        match self.replies.lock().expect("replies lock").pop_front() {
+            Some((status, body)) => Ok(TransportResponse { status, body }),
+            None => Err("no reply queued".to_owned()),
+        }
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("thailand imports do not patch".to_owned())
+    }
+}
+
+fn pair_port(replies: &[(u16, &str)]) -> (Pair, HttpLegalPort<Pair>) {
+    let pair = Pair::new(replies);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        pair.clone(),
+    )
+    .with_context(ctx());
+    (pair, port)
+}
+
+#[test]
+fn thailand_pack_rows_match_the_server_import_schema() {
+    assert_eq!(THAILAND_REVIEW_PACK.len(), 6);
+    assert!(
+        THAILAND_REVIEW_PACK
+            .iter()
+            .all(|topic| topic.1.starts_with("https://"))
+    );
+    assert_eq!(THAILAND_TEMPLATES.len(), 4);
+    let rows = thailand_rows("  reviewer1  ").expect("pack rows");
+    let items = rows.as_array().expect("rows array");
+    assert_eq!(items.len(), 10);
+    let first = &items[0];
+    assert_eq!(first.get("kind").and_then(|value| value.as_str()), Some("rule"));
+    assert_eq!(first.get("ownerId").and_then(|value| value.as_str()), Some("reviewer1"));
+    let description = first
+        .get("description")
+        .and_then(|value| value.as_str())
+        .expect("description");
+    assert!(description.contains(THAILAND_PACK_VERSION));
+    let data = first.get("data").expect("rule data");
+    assert!(
+        data.get("source")
+            .and_then(|value| value.as_str())
+            .is_some_and(|source| source.starts_with("https://"))
+    );
+    assert_eq!(data.get("effectiveDate").and_then(|value| value.as_str()), Some(""));
+    assert_eq!(data.get("reviewNote").and_then(|value| value.as_str()), Some(""));
+    let last = &items[9];
+    assert_eq!(last.get("kind").and_then(|value| value.as_str()), Some("template"));
+    let template_data = last.get("data").expect("template data");
+    assert_eq!(
+        template_data
+            .get("templateType")
+            .and_then(|value| value.as_str()),
+        Some("template")
+    );
+    assert!(
+        template_data
+            .get("body")
+            .and_then(|value| value.as_str())
+            .is_some_and(|body| body.contains("{{"))
+    );
+    assert_eq!(thailand_rows(""), None);
+}
+
+#[test]
+fn thailand_digest_and_key_bounds() {
+    assert_eq!(
+        checked_digest(THAILAND_DIGEST),
+        Some(THAILAND_DIGEST.to_owned())
+    );
+    assert_eq!(checked_digest("abc"), None);
+    assert_eq!(checked_digest(&"a".repeat(63)), None);
+    assert_eq!(checked_digest(&"g".repeat(64)), None);
+    assert_eq!(thailand_preview_key("u1", "short"), None);
+    assert_eq!(thailand_commit_key("u1", THAILAND_DIGEST, "short"), None);
+    let nonce = "a".repeat(32);
+    let preview_key = thailand_preview_key("u1", &nonce).expect("preview key");
+    let commit_key =
+        thailand_commit_key("u1", THAILAND_DIGEST, &nonce).expect("commit key");
+    assert!(valid_command_key(&preview_key));
+    assert!(valid_command_key(&commit_key));
+    assert_ne!(preview_key, commit_key);
+}
+
+#[test]
+fn http_thailand_preview_request_and_receipt() {
+    let rec = CmdRec::new(200, &thailand_preview_body(THAILAND_DIGEST, 10, 0));
+    let port = http_cmd(rec.clone());
+    let preview = run(port.preview_thailand("  reviewer1  ")).expect("thailand preview");
+    assert_eq!(preview.digest, THAILAND_DIGEST);
+    assert_eq!(preview.count, 10);
+    assert!(preview.errors.is_empty());
+    assert_eq!(
+        preview.rows.as_array().map(Vec::len),
+        Some(10)
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, api(""));
+    let key = header(&calls[0].2, "idempotency-key").expect("preview key header");
+    assert!(valid_command_key(key));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert!(calls[0].3.contains("\"action\":\"import.preview\""));
+    assert!(calls[0].3.contains("\"ownerId\":\"reviewer1\""));
+    assert_eq!(calls[0].3.matches("\"kind\":\"rule\"").count(), 6);
+    assert_eq!(calls[0].3.matches("\"kind\":\"template\"").count(), 4);
+    assert!(calls[0].3.contains("TH-2026-09-19.1"));
+}
+
+#[test]
+fn http_thailand_preview_validation_stays_local() {
+    let rec = CmdRec::new(200, &thailand_preview_body(THAILAND_DIGEST, 10, 0));
+    let port = http_cmd(rec.clone());
+    let message = "choose the reviewer who will verify these Thailand drafts".to_owned();
+    for owner in ["", "   ", "bad\u{0007}owner", "owner\u{0000}1"] {
+        let err = run(port.preview_thailand(owner)).expect_err("bad owner must fail");
+        assert_eq!(err, LegalError::Invalid(message.clone()));
+    }
+    let long = "x".repeat(201);
+    let err = run(port.preview_thailand(&long)).expect_err("long owner must fail");
+    assert_eq!(err, LegalError::Invalid(message));
+    assert!(rec.calls().is_empty());
+    let rec = CmdRec::new(200, &thailand_preview_body(THAILAND_DIGEST, 10, 0));
+    let port = HttpLegalPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.preview_thailand("u1")).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_thailand_preview_denied_and_malformed() {
+    let port = http_cmd(CmdRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.preview_thailand("u1")).expect_err("preview must be unauthorized");
+    assert_eq!(err, LegalError::Unauthorized);
+    assert!(retryable(&err));
+    assert!(error_line(&err).contains("Sign-in required"));
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.preview_thailand("u1")).expect_err("preview must be forbidden");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.preview_thailand("u1")).expect_err("preview needs legal.create");
+    assert_eq!(
+        err,
+        LegalError::Invalid(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
+    let port = http_cmd(CmdRec::down("connection refused"));
+    let err = run(port.preview_thailand("u1")).expect_err("preview transport must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("connection refused".to_owned())
+    );
+    let port = http_cmd(CmdRec::new(
+        422,
+        r#"{"error":{"code":"LEGAL_INVALID","message":"Choose an owner."}}"#,
+    ));
+    let err = run(port.preview_thailand("u1")).expect_err("preview validation must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Choose an owner.".to_owned())
+    );
+    let malformed = "malformed thailand preview in Legal response".to_owned();
+    let port = http_cmd(CmdRec::new(200, "not json"));
+    assert!(matches!(
+        run(port.preview_thailand("u1")).expect_err("bad json must fail"),
+        LegalError::Unavailable(_)
+    ));
+    let port = http_cmd(CmdRec::new(200, r#"{"rows":[]}"#));
+    assert!(matches!(
+        run(port.preview_thailand("u1")).expect_err("missing envelope must fail"),
+        LegalError::Unavailable(_)
+    ));
+    for body in [
+        thailand_preview_body("abc", 10, 0),
+        thailand_preview_body(THAILAND_DIGEST, 9, 0),
+        thailand_preview_body(THAILAND_DIGEST, 10, 0)
+            .replace(r#""count":10"#, r#""count":9"#),
+        thailand_preview_body(THAILAND_DIGEST, 9, 1)
+            .replace(r#""row":1"#, r#""row":0"#),
+        thailand_preview_body(THAILAND_DIGEST, 9, 1)
+            .replace("Official source is required.", ""),
+        thailand_preview_body(THAILAND_DIGEST, 10, 0).replace(r#""errors":[]"#, r#""errors":{}"#),
+    ] {
+        let port = http_cmd(CmdRec::new(200, &body));
+        let err = run(port.preview_thailand("u1")).expect_err("malformed preview must fail");
+        assert_eq!(err, LegalError::Unavailable(malformed.clone()));
+    }
+    let preview = run(http_cmd(CmdRec::new(
+        200,
+        &thailand_preview_body(THAILAND_DIGEST, 9, 1),
+    ))
+    .preview_thailand("u1"))
+    .expect("preview with one row error");
+    assert_eq!(preview.errors.len(), 1);
+    assert_eq!(preview.errors[0].row, 1);
+    assert_eq!(preview.errors[0].message, "Official source is required.");
+    assert_eq!(preview.rows.as_array().map(Vec::len), Some(9));
+}
+
+#[test]
+fn http_thailand_commit_exact_request_and_receipt() {
+    let rec = CmdRec::new(200, &thailand_commit_body(2));
+    let port = http_cmd(rec.clone());
+    let key = held_thailand_commit_key();
+    let rows = thailand_two_rows();
+    let done = run(port.commit_thailand_exact(
+        " u1 ",
+        &rows,
+        THAILAND_DIGEST,
+        &key,
+    ))
+    .expect("thailand commit");
+    assert_eq!(done.ids, vec!["th1".to_owned(), "th2".to_owned()]);
+    assert_eq!(done.digest, THAILAND_DIGEST);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, api(""));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert!(calls[0].3.contains("\"action\":\"import.commit\""));
+    assert!(calls[0].3.contains("\"digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""));
+    assert!(calls[0].3.contains("\"title\":\"Stamp duty review\""));
+    assert!(calls[0].3.contains("\"title\":\"Service draft\""));
+}
+
+#[test]
+fn http_thailand_commit_exact_validation_stays_local() {
+    let rec = CmdRec::new(200, &thailand_commit_body(2));
+    let port = http_cmd(rec.clone());
+    let key = held_thailand_commit_key();
+    let rows = thailand_two_rows();
+    let owner_message =
+        "choose the reviewer who will verify these Thailand drafts".to_owned();
+    let err = run(port.commit_thailand_exact("", &rows, THAILAND_DIGEST, &key))
+        .expect_err("bad owner must fail");
+    assert_eq!(err, LegalError::Invalid(owner_message));
+    let digest_message =
+        "preview the Thailand drafts before importing them".to_owned();
+    let short_digest = "a".repeat(63);
+    let nonhex_digest = "g".repeat(64);
+    for digest in ["abc", short_digest.as_str(), nonhex_digest.as_str()] {
+        let err = run(port.commit_thailand_exact("u1", &rows, digest, &key))
+            .expect_err("bad digest must fail");
+        assert_eq!(err, LegalError::Invalid(digest_message.clone()));
+    }
+    let import_message = "import between 1 and 100 Thailand drafts".to_owned();
+    let empty = serde_json::json!([]);
+    let err = run(port.commit_thailand_exact("u1", &empty, THAILAND_DIGEST, &key))
+        .expect_err("empty rows must fail");
+    assert_eq!(err, LegalError::Invalid(import_message.clone()));
+    let not_array = serde_json::json!({"kind": "rule"});
+    let err = run(port.commit_thailand_exact("u1", &not_array, THAILAND_DIGEST, &key))
+        .expect_err("non-array rows must fail");
+    assert_eq!(err, LegalError::Invalid(import_message.clone()));
+    let many: Vec<_> = (0..101)
+        .map(|index| serde_json::json!({"kind": "rule", "title": format!("Row {index}")}))
+        .collect();
+    let many = serde_json::Value::Array(many);
+    let err = run(port.commit_thailand_exact("u1", &many, THAILAND_DIGEST, &key))
+        .expect_err("too many rows must fail");
+    assert_eq!(err, LegalError::Invalid(import_message));
+    let err = run(port.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, "short"))
+        .expect_err("bad key must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable(
+            "secure request key is unavailable; reload the page, then try again".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_thailand_commit_exact_unexpected_receipt_is_unavailable() {
+    let key = held_thailand_commit_key();
+    let rows = thailand_two_rows();
+    let unexpected = "unexpected thailand import response".to_owned();
+    for body in [
+        r#"{"data":{}}"#.to_owned(),
+        thailand_commit_body(1),
+        thailand_commit_body(3),
+        r#"{"data":{"items":[{"id":"th1","version":2},{"id":"th2","version":1}]}}"#.to_owned(),
+        r#"{"data":{"items":[{"id":"","version":1},{"id":"th2","version":1}]}}"#.to_owned(),
+        r#"{"data":{"items":[{"version":1},{"id":"th2","version":1}]}}"#.to_owned(),
+    ] {
+        let port = http_cmd(CmdRec::new(200, &body));
+        let err = run(port.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, &key))
+            .expect_err("unexpected commit receipt must fail");
+        assert_eq!(err, LegalError::Unavailable(unexpected.clone()));
+    }
+    let port = http_cmd(CmdRec::new(200, "not json"));
+    assert!(matches!(
+        run(port.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, &key))
+            .expect_err("bad json must fail"),
+        LegalError::Unavailable(_)
+    ));
+}
+
+#[test]
+fn http_thailand_commit_exact_forbidden_and_server_validation() {
+    let key = held_thailand_commit_key();
+    let rows = thailand_two_rows();
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, &key))
+        .expect_err("forbidden commit must fail");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    assert!(error_line(&err).contains("does not include Legal"));
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, &key))
+        .expect_err("commit needs legal.create");
+    assert_eq!(
+        err,
+        LegalError::Invalid(
+            "Your selected role does not grant this permission.".to_owned()
+        )
+    );
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        422,
+        r#"{"error":{"code":"LEGAL_INVALID","message":"Import changed or contains invalid rows. Preview it again."}}"#,
+    ));
+    let err = run(port.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, &key))
+        .expect_err("stale digest must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid(
+            "Import changed or contains invalid rows. Preview it again.".to_owned()
+        )
+    );
+    let port = http_cmd(CmdRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, &key))
+        .expect_err("unauthorized commit must fail");
+    assert_eq!(err, LegalError::Unauthorized);
+    assert!(retryable(&err));
+    let port = http_cmd(CmdRec::down("connection refused"));
+    let err = run(port.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, &key))
+        .expect_err("commit transport must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_thailand_commit_exact_replay_same_key_same_receipt() {
+    let rec = CmdRec::new(200, &thailand_commit_body(2));
+    let port = http_cmd(rec.clone());
+    let key = held_thailand_commit_key();
+    let rows = thailand_two_rows();
+    let first = run(port.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, &key))
+        .expect("first commit");
+    let second = run(port.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, &key))
+        .expect("replayed commit");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].3, calls[1].3);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+}
+
+#[test]
+fn http_thailand_preview_replay_is_read_only() {
+    let rec = CmdRec::new(200, &thailand_preview_body(THAILAND_DIGEST, 10, 0));
+    let port = http_cmd(rec.clone());
+    let first = run(port.preview_thailand("u1")).expect("first preview");
+    let second = run(port.preview_thailand("u1")).expect("second preview");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.0 == "POST" && call.1 == api("")));
+    assert_eq!(calls[0].3, calls[1].3);
+}
+
+#[test]
+fn http_thailand_commit_kind_preview_then_post_round_trip() {
+    let preview_body = thailand_preview_body(THAILAND_DIGEST, 10, 0);
+    let commit_body = thailand_commit_body(10);
+    let (pair, port) = pair_port(&[(200, &preview_body), (200, &commit_body)]);
+    let done = run(port.commit_thailand("u1", THAILAND_DIGEST)).expect("thailand commit");
+    assert_eq!(done.digest, THAILAND_DIGEST);
+    assert_eq!(done.ids.len(), 10);
+    assert_eq!(done.ids[0], "th1");
+    assert_eq!(done.ids[9], "th10");
+    let calls = pair.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, api(""));
+    assert!(calls[0].3.contains("\"action\":\"import.preview\""));
+    assert_eq!(calls[1].0, "POST");
+    assert_eq!(calls[1].1, api(""));
+    assert!(calls[1].3.contains("\"action\":\"import.commit\""));
+    assert!(calls[1].3.contains("\"digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""));
+    assert!(calls[1].3.contains("\"title\":\"Review topic 1\""));
+    for call in &calls {
+        let key = header(&call.2, "idempotency-key").expect("key header");
+        assert!(valid_command_key(key));
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co1"));
+    }
+    assert_ne!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+}
+
+#[test]
+fn http_thailand_commit_kind_changed_or_error_preview_stays_local() {
+    let other_digest = "b".repeat(64);
+    let preview_body = thailand_preview_body(&other_digest, 10, 0);
+    let (pair, port) = pair_port(&[(200, &preview_body)]);
+    let err = run(port.commit_thailand("u1", THAILAND_DIGEST))
+        .expect_err("changed digest must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid(
+            "thailand drafts changed since the preview; preview them again".to_owned()
+        )
+    );
+    assert_eq!(pair.calls().len(), 1);
+    let preview_body = thailand_preview_body(THAILAND_DIGEST, 9, 1);
+    let (pair, port) = pair_port(&[(200, &preview_body)]);
+    let err = run(port.commit_thailand("u1", THAILAND_DIGEST))
+        .expect_err("error preview must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid(
+            "thailand import preview has errors; fix them, then preview again".to_owned()
+        )
+    );
+    assert_eq!(pair.calls().len(), 1);
+    let (pair, port) = pair_port(&[]);
+    let err = run(port.commit_thailand("u1", "abc")).expect_err("bad digest must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid(
+            "preview the Thailand drafts before importing them".to_owned()
+        )
+    );
+    let err = run(port.commit_thailand("", THAILAND_DIGEST))
+        .expect_err("bad owner must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid(
+            "choose the reviewer who will verify these Thailand drafts".to_owned()
+        )
+    );
+    assert!(pair.calls().is_empty());
+}
+
+#[test]
+fn mock_default_thailand_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.preview_thailand("u1")).expect_err("default preview must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("thailand import previews are unavailable".to_owned())
+    );
+    let err = run(mock.commit_thailand("u1", THAILAND_DIGEST))
+        .expect_err("default commit must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("thailand imports are unavailable".to_owned())
+    );
+    let rows = thailand_two_rows();
+    let err = run(mock.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, "key"))
+        .expect_err("default exact commit must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("thailand imports are unavailable".to_owned())
+    );
+}
+
+fn reports_body() -> String {
+    r#"{"asOf":1770000000000,"registers":[{"kind":"contract","state":"active","count":31,"overdue":2,"sla_breached":1}],"upcoming":[{"id":"c1","title":"MSA Acme renewal","kind":"contract","due_date":"2026-03-31","owner_id":"u1","state":"active"}],"workflows":[{"category":"case_event","rows":[{"state":"open","count":4,"overdue":1}]},{"category":"intake","rows":[]}],"costs":[{"currency":"THB","budget_minor":150000.0,"fees_minor":42000}],"access":[{"id":"c1","title":"MSA Acme renewal","classification":"confidential","members":3,"external_shares":1}],"jobs":[{"id":"job1","item_id":"c1","kind":"extract","state":"failed","error":"Scanner unavailable","attempts":2,"created_at":1770000000000}],"invitations":[{"id":"inv1","item_id":"c1","state":"queued","error":null,"attempts":0,"created_at":"2026-02-01T00:00:00Z"}]}"#.to_owned()
+}
+
+#[test]
+fn http_reports_request_and_receipt() {
+    let rec = Rec::new(200, &reports_body());
+    let port = http(rec.clone());
+    let reports = run(port.list_reports()).expect("legal reports");
+    assert_eq!(reports.as_of, 1_770_000_000_000);
+    assert_eq!(reports.registers.len(), 1);
+    let register = &reports.registers[0];
+    assert_eq!(register.kind, "contract");
+    assert_eq!(register.state, "active");
+    assert_eq!(register.count, 31);
+    assert_eq!(register.overdue, 2);
+    assert_eq!(register.sla_breached, 1);
+    assert_eq!(reports.upcoming.len(), 1);
+    let upcoming = &reports.upcoming[0];
+    assert_eq!(upcoming.id, "c1");
+    assert_eq!(upcoming.title, "MSA Acme renewal");
+    assert_eq!(upcoming.kind, "contract");
+    assert_eq!(upcoming.due_date, "2026-03-31");
+    assert_eq!(upcoming.owner_id, "u1");
+    assert_eq!(upcoming.state, "active");
+    assert_eq!(reports.workflows.len(), 2);
+    assert_eq!(reports.workflows[0].category, "case_event");
+    assert_eq!(reports.workflows[0].rows.len(), 1);
+    assert_eq!(reports.workflows[0].rows[0].state, "open");
+    assert_eq!(reports.workflows[0].rows[0].count, 4);
+    assert_eq!(reports.workflows[0].rows[0].overdue, 1);
+    assert_eq!(reports.workflows[1].category, "intake");
+    assert!(reports.workflows[1].rows.is_empty());
+    assert_eq!(reports.costs.len(), 1);
+    assert_eq!(reports.costs[0].currency, "THB");
+    assert_eq!(reports.costs[0].budget_minor, 150_000);
+    assert_eq!(reports.costs[0].fees_minor, 42_000);
+    assert_eq!(reports.access.len(), 1);
+    let access = &reports.access[0];
+    assert_eq!(access.id, "c1");
+    assert_eq!(access.title, "MSA Acme renewal");
+    assert_eq!(access.classification, "confidential");
+    assert_eq!(access.members, 3);
+    assert_eq!(access.external_shares, 1);
+    assert_eq!(reports.jobs.len(), 1);
+    let job = &reports.jobs[0];
+    assert_eq!(job.id, "job1");
+    assert_eq!(job.item_id, "c1");
+    assert_eq!(job.kind, "extract");
+    assert_eq!(job.state, "failed");
+    assert_eq!(job.error, Some("Scanner unavailable".to_owned()));
+    assert_eq!(job.attempts, 2);
+    assert_eq!(job.created_at, "1770000000000");
+    assert_eq!(reports.invitations.len(), 1);
+    let invitation = &reports.invitations[0];
+    assert_eq!(invitation.id, "inv1");
+    assert_eq!(invitation.item_id, "c1");
+    assert_eq!(invitation.state, "queued");
+    assert_eq!(invitation.error, None);
+    assert_eq!(invitation.attempts, 0);
+    assert_eq!(invitation.created_at, "2026-02-01T00:00:00Z");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/reports"));
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg1"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+}
+
+#[test]
+fn http_reports_validation_stays_local() {
+    let rec = Rec::new(200, &reports_body());
+    let port = HttpLegalPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.list_reports()).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_reports_denied_and_malformed() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_reports()).expect_err("reports must be unauthorized");
+    assert_eq!(err, LegalError::Unauthorized);
+    assert!(retryable(&err));
+    assert!(error_line(&err).contains("Sign-in required"));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#,
+    ));
+    let err = run(port.list_reports()).expect_err("reports must be forbidden");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    assert!(error_line(&err).contains("does not include Legal"));
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_reports()).expect_err("reports transport must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+    ));
+    let err = run(port.list_reports()).expect_err("generic 404 must fail");
+    assert_eq!(err, LegalError::NotFound);
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"LEGAL_REQUEST_INVALID","message":"Choose a current Legal resource."}}"#,
+    ));
+    let err = run(port.list_reports()).expect_err("server validation must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Choose a current Legal resource.".to_owned())
+    );
+    let malformed = "malformed reports in Legal response".to_owned();
+    let port = http(Rec::new(200, "not json"));
+    assert!(matches!(
+        run(port.list_reports()).expect_err("bad json must fail"),
+        LegalError::Unavailable(_)
+    ));
+    for body in [
+        reports_body().replace(r#""count":31"#, r#""count":-1"#),
+        reports_body().replace(
+            r#""registers":[{"kind":"contract""#,
+            r#""registers":[{"kind":"bogus""#,
+        ),
+        reports_body().replace(r#""due_date":"2026-03-31""#, r#""due_date":"2026-02-30""#),
+        reports_body().replace(r#""category":"case_event""#, r#""category":"bogus_event""#),
+        reports_body().replace(r#""category":"intake""#, r#""category":"case_event""#),
+        reports_body().replace(r#""budget_minor":150000.0"#, r#""budget_minor":-5"#),
+        reports_body().replace(r#""fees_minor":42000"#, r#""fees_minor":42000.5"#),
+        reports_body().replace(r#""attempts":2"#, r#""attempts":-1"#),
+        reports_body().replace(r#""costs":"#, r#""xosts":"#),
+        reports_body().replace(r#""asOf":1770000000000"#, r#""asOf":-1"#),
+        reports_body().replace(r#""created_at":1770000000000"#, r#""created_at":"""#),
+        reports_body().replace(
+            r#""error":"Scanner unavailable""#,
+            r#""error":7"#,
+        ),
+    ] {
+        let port = http(Rec::new(200, &body));
+        let err = run(port.list_reports()).expect_err("malformed reports must fail");
+        assert_eq!(err, LegalError::Unavailable(malformed.clone()));
+    }
+}
+
+#[test]
+fn http_reports_replay_is_read_only() {
+    let rec = Rec::new(200, &reports_body());
+    let port = http(rec.clone());
+    let first = run(port.list_reports()).expect("first reports");
+    let second = run(port.list_reports()).expect("second reports");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+}
+
+#[test]
+fn mock_default_reports_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.list_reports()).expect_err("default reports must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("legal reports are unavailable".to_owned())
+    );
+}
+
+fn relapi(suffix: &str) -> String {
+    format!("http://127.0.0.1:4100/api/v1/holdings/acme/business-readiness/releases{suffix}")
+}
+
+const RELEASE_CRITERIA: [(&str, &str, &str, &str); 7] = [
+    (
+        "legal_workflows",
+        "Scoped Legal UAT journeys, independent review and executed copies",
+        "Legal owner / QA",
+        "legal.manage",
+    ),
+    (
+        "legal_content",
+        "Named legal specialist accepts rules, templates, applicability and Company policy",
+        "Thai legal specialist",
+        "legal.manage",
+    ),
+    (
+        "legal_access",
+        "Current assignments, confidential membership and cross-Company denial",
+        "IT / Legal reviewer",
+        "organization.manage",
+    ),
+    (
+        "legal_documents",
+        "Quarantine, scanner, OCR, provenance, private files and legal holds",
+        "IT / Legal reviewer",
+        "legal.manage",
+    ),
+    (
+        "legal_ai",
+        "Company provider policy, citation evaluation, insufficient evidence and provider failure",
+        "Legal specialist / AI owner",
+        "legal.manage",
+    ),
+    (
+        "legal_release",
+        "Lint, typecheck, migration upgrade and isolated production browser acceptance",
+        "Engineering / QA",
+        "organization.manage",
+    ),
+    (
+        "legal_operations",
+        "Jobs, email, off-machine restore (RPO 1h / RTO 4h), rollback and alerts",
+        "Operations / IT",
+        "organization.manage",
+    ),
+];
+
+fn release_gates_value(passed_first: bool) -> serde_json::Value {
+    serde_json::Value::Array(
+        RELEASE_CRITERIA
+            .iter()
+            .enumerate()
+            .map(|(index, (id, label, owner, permission))| {
+                let passed = passed_first && index == 0;
+                let reviewer_id: serde_json::Value =
+                    if passed { serde_json::json!("u2") } else { serde_json::Value::Null };
+                let reason: serde_json::Value = if passed {
+                    serde_json::json!("Evidence reviewed and accepted.")
+                } else {
+                    serde_json::Value::Null
+                };
+                let reviewed_at: serde_json::Value =
+                    if passed { serde_json::json!(123) } else { serde_json::Value::Null };
+                serde_json::json!({
+                    "id": id,
+                    "label": label,
+                    "owner": owner,
+                    "permission": permission,
+                    "state": if passed { "passed" } else { "pending" },
+                    "reviewerId": reviewer_id,
+                    "reason": reason,
+                    "reviewedAt": reviewed_at,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn release_status_value(with_release: bool) -> serde_json::Value {
+    let release = if with_release {
+        serde_json::json!({
+            "id": "rel-1",
+            "version": 2,
+            "requestedBy": "u1",
+            "reason": "Ready for independent review.",
+            "scopeVersion": LEGAL_RELEASE_SCOPE,
+            "softwareVersion": "release-abc",
+            "configurationRevision": 3,
+            "setupVersion": 2,
+            "evidenceSha256": "a".repeat(64),
+            "evidence": [],
+            "revokedAt": serde_json::Value::Null,
+            "createdAt": 100,
+        })
+    } else {
+        serde_json::Value::Null
+    };
+    serde_json::json!({
+        "state": "pending",
+        "inputs": {
+            "scopeVersion": LEGAL_RELEASE_SCOPE,
+            "softwareVersion": "release-abc",
+            "configurationRevision": 3,
+            "setupVersion": 2,
+            "setupAccepted": true,
+            "establishmentCount": 1,
+            "currencyCompatible": true,
+        },
+        "release": release,
+        "gates": release_gates_value(with_release),
+        "blockers": ["Scoped Legal UAT journeys: independent acceptance pending."],
+    })
+}
+
+fn release_status_body(with_release: bool) -> String {
+    format!(
+        "{{\"data\":{},\"context\":{{}}}}",
+        release_status_value(with_release)
+    )
+}
+
+fn runtime_health_body() -> String {
+    r#"{"data":{"companyReady":true,"notice":"Legal jobs are running.","tasks":[{"task":"document_processing","heartbeat_at":200,"last_success_at":190,"failure_count":0,"last_error":null,"stale":false},{"task":"legal_worker","heartbeat_at":0,"last_success_at":90,"failure_count":2,"last_error":"boom","stale":true}]},"context":{}}"#.to_owned()
+}
+
+fn release_evidence() -> Vec<ReleaseEvidence> {
+    RELEASE_CRITERIA
+        .iter()
+        .enumerate()
+        .map(|(index, (id, ..))| ReleaseEvidence {
+            criterion_id: (*id).to_owned(),
+            summary: "Evidence supplied for this criterion.".to_owned(),
+            reference: format!("evidence/{}.txt", index + 1),
+            sha256: format!("{:064x}", index + 1),
+        })
+        .collect()
+}
+
+fn held_release_submit_key() -> String {
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    release_submit_key(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &release_evidence(),
+        &nonce,
+    )
+    .expect("submit key")
+}
+
+fn held_release_review_key() -> String {
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    release_review_key(
+        "rel-1",
+        2,
+        "legal_workflows",
+        "passed",
+        "Evidence reviewed and accepted.",
+        &nonce,
+    )
+    .expect("review key")
+}
+
+fn held_release_revoke_key() -> String {
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    release_revoke_key("rel-1", 2, "Gate closed for correction.", &nonce).expect("revoke key")
+}
+
+#[test]
+fn release_key_bounds() {
+    let evidence = release_evidence();
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    let key = release_submit_key(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready",
+        &evidence,
+        &nonce,
+    )
+    .expect("submit key");
+    assert!(valid_command_key(&key));
+    assert_eq!(
+        release_submit_key(LEGAL_RELEASE_SCOPE, "release-abc", 3, 2, "Ready", &evidence, ""),
+        None
+    );
+    assert_eq!(
+        release_submit_key(LEGAL_RELEASE_SCOPE, "release-abc", 3, 2, "Ready", &evidence, "nope"),
+        None
+    );
+    assert_eq!(release_review_key("rel-1", 2, "legal_ai", "passed", "Ok", ""), None);
+    assert_eq!(release_revoke_key("rel-1", 2, "Because", "nope"), None);
+}
+
+#[test]
+fn http_release_status_request_and_receipt() {
+    let rec = Rec::new(200, &release_status_body(true));
+    let port = http(rec.clone());
+    let status = run(port.release_status()).expect("release status");
+    assert_eq!(status.state, "pending");
+    assert_eq!(status.inputs.scope_version, LEGAL_RELEASE_SCOPE);
+    assert_eq!(status.inputs.software_version, "release-abc");
+    assert_eq!(status.inputs.configuration_revision, 3);
+    assert_eq!(status.inputs.setup_version, 2);
+    assert!(status.inputs.setup_accepted);
+    assert!(status.inputs.currency_compatible);
+    let release = status.release.as_ref().expect("submitted release");
+    assert_eq!(release.id, "rel-1");
+    assert_eq!(release.version, 2);
+    assert_eq!(release.requested_by, "u1");
+    assert_eq!(release.revoked_at, None);
+    assert_eq!(status.gates.len(), 7);
+    assert_eq!(status.gates[0].id, "legal_workflows");
+    assert_eq!(status.gates[0].state, "passed");
+    assert_eq!(status.gates[0].reviewer_id.as_deref(), Some("u2"));
+    assert_eq!(status.gates[0].reviewed_at, Some(123));
+    assert_eq!(status.gates[1].state, "pending");
+    assert_eq!(status.gates[1].reviewer_id, None);
+    assert_eq!(status.blockers.len(), 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/release-acceptance"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_release_status_without_release_and_replay() {
+    let rec = Rec::new(200, &release_status_body(false));
+    let port = http(rec.clone());
+    let first = run(port.release_status()).expect("first status");
+    let second = run(port.release_status()).expect("second status");
+    assert_eq!(first, second);
+    assert!(first.release.is_none());
+    assert!(first.gates.iter().all(|gate| gate.state == "pending"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.0 == "GET"));
+}
+
+#[test]
+fn http_release_status_denied_and_malformed() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.release_status()).expect_err("forbidden status must fail");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    assert!(error_line(&err).contains("does not include Legal"));
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.release_status()).expect_err("unauthorized status must fail");
+    assert_eq!(err, LegalError::Unauthorized);
+    assert!(retryable(&err));
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.release_status()).expect_err("status transport must fail");
+    assert_eq!(err, LegalError::Unavailable("connection refused".to_owned()));
+    let malformed = "malformed release status in Legal response".to_owned();
+    let mut wrong_order = release_status_value(true);
+    wrong_order["gates"][0]["id"] = serde_json::json!("legal_operations");
+    let mut short_gates = release_status_value(true);
+    short_gates["gates"]
+        .as_array_mut()
+        .expect("gates array")
+        .pop();
+    let mut bad_state = release_status_value(true);
+    bad_state["state"] = serde_json::json!("green");
+    let mut bad_gate_state = release_status_value(true);
+    bad_gate_state["gates"][0]["state"] = serde_json::json!("failed");
+    let mut wrong_scope = release_status_value(true);
+    wrong_scope["inputs"]["scopeVersion"] = serde_json::json!("thai-hotel-v1-crm-analytics");
+    for value in [wrong_order, short_gates, bad_state, bad_gate_state, wrong_scope] {
+        let body = format!("{{\"data\":{value}}}");
+        let port = http(Rec::new(200, &body));
+        let err = run(port.release_status()).expect_err("malformed status must fail");
+        assert_eq!(err, LegalError::Unavailable(malformed.clone()));
+    }
+    let port = http(Rec::new(200, r#"{"data":{}}"#));
+    let err = run(port.release_status()).expect_err("empty status must fail");
+    assert_eq!(err, LegalError::Unavailable(malformed));
+}
+
+#[test]
+fn http_runtime_health_request_denied_and_malformed() {
+    let rec = Rec::new(200, &runtime_health_body());
+    let port = http(rec.clone());
+    let health = run(port.runtime_health()).expect("runtime health");
+    assert!(health.company_ready);
+    assert_eq!(health.notice, "Legal jobs are running.");
+    assert_eq!(health.tasks.len(), 2);
+    assert_eq!(health.tasks[0].task, "document_processing");
+    assert!(!health.tasks[0].stale);
+    assert_eq!(health.tasks[0].last_error, None);
+    assert!(health.tasks[1].stale);
+    assert_eq!(health.tasks[1].failure_count, 2);
+    assert_eq!(health.tasks[1].last_error.as_deref(), Some("boom"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/runtime-health"));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.runtime_health()).expect_err("forbidden health must fail");
+    assert_eq!(err, LegalError::Forbidden);
+    let port = http(Rec::new(200, r#"{"data":{"companyReady":true,"notice":"x"}}"#));
+    let err = run(port.runtime_health()).expect_err("malformed health must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed worker health in Legal response".to_owned())
+    );
+}
+
+#[test]
+fn mock_default_release_fails_closed() {
+    let mock = Mock::sample();
+    let err = run(mock.release_status()).expect_err("default status must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("legal release status is unavailable".to_owned())
+    );
+    let err = run(mock.runtime_health()).expect_err("default health must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("legal worker health is unavailable".to_owned())
+    );
+    let evidence = release_evidence();
+    let err = run(mock.submit_release("Ready for review.", &evidence))
+        .expect_err("default submit must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("release submissions are unavailable".to_owned())
+    );
+    let err = run(mock.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for review.",
+        &evidence,
+        "key",
+    ))
+    .expect_err("default exact submit must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("release submissions are unavailable".to_owned())
+    );
+    let err = run(mock.review_release("rel-1", "legal_ai", "passed", "Reviewed."))
+        .expect_err("default review must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("release reviews are unavailable".to_owned())
+    );
+    let err = run(mock.review_release_exact("rel-1", "legal_ai", "passed", "Reviewed.", 2, "key"))
+        .expect_err("default exact review must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("release reviews are unavailable".to_owned())
+    );
+    let err = run(mock.revoke_release("rel-1", "Gate closed."))
+        .expect_err("default revoke must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("release revocations are unavailable".to_owned())
+    );
+    let err = run(mock.revoke_release_exact("rel-1", "Gate closed.", 2, "key"))
+        .expect_err("default exact revoke must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("release revocations are unavailable".to_owned())
+    );
+}
+
+#[test]
+fn http_submit_release_exact_request_and_receipt() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"rel-9","version":1,"state":"pending"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let key = held_release_submit_key();
+    let evidence = release_evidence();
+    let done = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        " release-abc ",
+        3,
+        2,
+        " Ready for independent review. ",
+        &evidence,
+        &key,
+    ))
+    .expect("submit release");
+    assert_eq!(done.id, "rel-9");
+    assert_eq!(done.version, 1);
+    assert_eq!(done.state, "pending");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, relapi(""));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert!(calls[0].3.contains("\"scopeVersion\":\"legal-th-operations-v1\""));
+    assert!(calls[0].3.contains("\"softwareVersion\":\"release-abc\""));
+    assert!(calls[0].3.contains("\"expectedConfigurationRevision\":3"));
+    assert!(calls[0].3.contains("\"expectedSetupVersion\":2"));
+    assert!(calls[0].3.contains("\"reason\":\"Ready for independent review.\""));
+    assert!(calls[0].3.contains("\"criterionId\":\"legal_workflows\""));
+    assert!(calls[0].3.contains("\"criterionId\":\"legal_operations\""));
+    assert!(calls[0].3.contains("\"reference\":\"evidence/1.txt\""));
+    assert!(calls[0].3.contains(&format!("\"sha256\":\"{:064x}\"", 1)));
+}
+
+#[test]
+fn http_submit_release_exact_validation_stays_local() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"rel-9","version":1,"state":"pending"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let key = held_release_submit_key();
+    let evidence = release_evidence();
+    let reason_message = "record a reason between 3 and 2000 characters".to_owned();
+    let evidence_message = "supply evidence for every acceptance criterion".to_owned();
+    let err = run(port.submit_release_exact(
+        "thai-hotel-v1-crm-analytics",
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &evidence,
+        &key,
+    ))
+    .expect_err("bad scope must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose the legal release scope".to_owned())
+    );
+    for software in ["", "   "] {
+        let err = run(port.submit_release_exact(
+            LEGAL_RELEASE_SCOPE,
+            software,
+            3,
+            2,
+            "Ready for independent review.",
+            &evidence,
+            &key,
+        ))
+        .expect_err("bad software must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("review the current build before submitting".to_owned())
+        );
+    }
+    for (revision, setup) in [(-1, 2), (3, 0)] {
+        let err = run(port.submit_release_exact(
+            LEGAL_RELEASE_SCOPE,
+            "release-abc",
+            revision,
+            setup,
+            "Ready for independent review.",
+            &evidence,
+            &key,
+        ))
+        .expect_err("bad revisions must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("review the current Company setup before submitting".to_owned())
+        );
+    }
+    let err = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "ab",
+        &evidence,
+        &key,
+    ))
+    .expect_err("short reason must fail");
+    assert_eq!(err, LegalError::Invalid(reason_message.clone()));
+    let mut missing = evidence.clone();
+    missing.pop();
+    let err = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &missing,
+        &key,
+    ))
+    .expect_err("missing criterion must fail");
+    assert_eq!(err, LegalError::Invalid(evidence_message.clone()));
+    let mut duplicate = evidence.clone();
+    duplicate[1].criterion_id = duplicate[0].criterion_id.clone();
+    let err = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &duplicate,
+        &key,
+    ))
+    .expect_err("duplicate criterion must fail");
+    assert_eq!(err, LegalError::Invalid(evidence_message.clone()));
+    let mut unknown = evidence.clone();
+    unknown[0].criterion_id = "hotel".to_owned();
+    let err = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &unknown,
+        &key,
+    ))
+    .expect_err("unknown criterion must fail");
+    assert_eq!(err, LegalError::Invalid(evidence_message.clone()));
+    let mut empty_ref = evidence.clone();
+    empty_ref[0].reference = "  ".to_owned();
+    let err = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &empty_ref,
+        &key,
+    ))
+    .expect_err("empty reference must fail");
+    assert_eq!(err, LegalError::Invalid(evidence_message.clone()));
+    for bad_sha in ["A".repeat(64), "a".repeat(63), "g".repeat(64)] {
+        let mut bad = evidence.clone();
+        bad[0].sha256 = bad_sha;
+        let err = run(port.submit_release_exact(
+            LEGAL_RELEASE_SCOPE,
+            "release-abc",
+            3,
+            2,
+            "Ready for independent review.",
+            &bad,
+            &key,
+        ))
+        .expect_err("bad sha must fail");
+        assert_eq!(err, LegalError::Invalid(evidence_message.clone()));
+    }
+    let mut short_summary = evidence.clone();
+    short_summary[0].summary = "ab".to_owned();
+    let err = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &short_summary,
+        &key,
+    ))
+    .expect_err("short summary must fail");
+    assert_eq!(err, LegalError::Invalid(evidence_message));
+    let err = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &evidence,
+        "short",
+    ))
+    .expect_err("bad key must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable(
+            "secure request key is unavailable; reload the page, then try again".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_submit_release_exact_unexpected_forbidden_and_replay() {
+    let key = held_release_submit_key();
+    let evidence = release_evidence();
+    let unexpected = "unexpected release submission response".to_owned();
+    for body in [
+        r#"{"data":{}}"#.to_owned(),
+        r#"{"data":{"id":"rel-9","version":2,"state":"pending"}}"#.to_owned(),
+        r#"{"data":{"id":"rel-9","version":1,"state":"passed"}}"#.to_owned(),
+        r#"{"data":{"id":"","version":1,"state":"pending"}}"#.to_owned(),
+        r#"{"data":{"version":1,"state":"pending"}}"#.to_owned(),
+    ] {
+        let port = http_cmd(CmdRec::new(200, &body));
+        let err = run(port.submit_release_exact(
+            LEGAL_RELEASE_SCOPE,
+            "release-abc",
+            3,
+            2,
+            "Ready for independent review.",
+            &evidence,
+            &key,
+        ))
+        .expect_err("unexpected submit receipt must fail");
+        assert_eq!(err, LegalError::Unavailable(unexpected.clone()));
+    }
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &evidence,
+        &key,
+    ))
+    .expect_err("forbidden submit must fail");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    assert!(error_line(&err).contains("does not include Legal"));
+    let port = http_cmd(CmdRec::new(
+        422,
+        r#"{"error":{"code":"RELEASE_INPUTS_CHANGED","message":"Review the current build, Company setup and configuration before submitting."}}"#,
+    ));
+    let err = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &evidence,
+        &key,
+    ))
+    .expect_err("stale inputs must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid(
+            "Review the current build, Company setup and configuration before submitting."
+                .to_owned()
+        )
+    );
+    let port = http_cmd(CmdRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &evidence,
+        &key,
+    ))
+    .expect_err("unauthorized submit must fail");
+    assert_eq!(err, LegalError::Unauthorized);
+    assert!(retryable(&err));
+    let port = http_cmd(CmdRec::down("connection refused"));
+    let err = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &evidence,
+        &key,
+    ))
+    .expect_err("submit transport must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("connection refused".to_owned())
+    );
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"rel-9","version":1,"state":"pending"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let first = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &evidence,
+        &key,
+    ))
+    .expect("first submit");
+    let second = run(port.submit_release_exact(
+        LEGAL_RELEASE_SCOPE,
+        "release-abc",
+        3,
+        2,
+        "Ready for independent review.",
+        &evidence,
+        &key,
+    ))
+    .expect("replayed submit");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].3, calls[1].3);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+}
+
+#[test]
+fn http_submit_release_facts_then_post_round_trip() {
+    let dual = Dual::new(
+        &release_status_body(false),
+        r#"{"data":{"id":"rel-9","version":1,"state":"pending"}}"#,
+    );
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        dual.clone(),
+    )
+    .with_context(ctx());
+    let evidence = release_evidence();
+    let done = run(port.submit_release("Ready for independent review.", &evidence))
+        .expect("submit via status");
+    assert_eq!(done.id, "rel-9");
+    assert_eq!(done.version, 1);
+    let calls = dual.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/release-acceptance"));
+    assert_eq!(calls[1].0, "POST");
+    assert_eq!(calls[1].1, relapi(""));
+    assert!(valid_command_key(
+        header(&calls[1].2, "idempotency-key").expect("submit key header")
+    ));
+    assert!(calls[1].3.contains("\"expectedConfigurationRevision\":3"));
+    assert!(calls[1].3.contains("\"expectedSetupVersion\":2"));
+    assert!(calls[1].3.contains("\"softwareVersion\":\"release-abc\""));
+}
+
+#[test]
+fn http_submit_release_unbuilt_and_setup_refused_stay_local() {
+    let mut unbuilt = release_status_value(false);
+    unbuilt["inputs"]["softwareVersion"] = serde_json::json!("unbuilt");
+    let dual = Dual::new(
+        &format!("{{\"data\":{unbuilt}}}"),
+        r#"{"data":{"id":"rel-9","version":1,"state":"pending"}}"#,
+    );
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        dual.clone(),
+    )
+    .with_context(ctx());
+    let evidence = release_evidence();
+    let err = run(port.submit_release("Ready for independent review.", &evidence))
+        .expect_err("unbuilt submit must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid(
+            "Use an isolated production release build for release acceptance.".to_owned()
+        )
+    );
+    assert_eq!(dual.calls().len(), 1);
+    let mut no_setup = release_status_value(false);
+    no_setup["inputs"]["setupAccepted"] = serde_json::json!(false);
+    let dual = Dual::new(
+        &format!("{{\"data\":{no_setup}}}"),
+        r#"{"data":{"id":"rel-9","version":1,"state":"pending"}}"#,
+    );
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        dual.clone(),
+    )
+    .with_context(ctx());
+    let err = run(port.submit_release("Ready for independent review.", &evidence))
+        .expect_err("unaccepted setup submit must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("Company setup needs current independent acceptance.".to_owned())
+    );
+    assert_eq!(dual.calls().len(), 1);
+    let err = run(port.submit_release("ab", &evidence)).expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record a reason between 3 and 2000 characters".to_owned())
+    );
+    assert_eq!(dual.calls().len(), 1);
+}
+
+#[test]
+fn http_review_release_exact_request_and_receipt() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"rel-1","version":3,"criterionId":"legal_workflows","state":"passed"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let key = held_release_review_key();
+    let done = run(port.review_release_exact(
+        " rel-1 ",
+        "legal_workflows",
+        "passed",
+        " Evidence reviewed and accepted. ",
+        2,
+        &key,
+    ))
+    .expect("review release");
+    assert_eq!(done.id, "rel-1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.criterion_id, "legal_workflows");
+    assert_eq!(done.state, "passed");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, relapi("/rel-1/review"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert!(calls[0].3.contains("\"expectedVersion\":2"));
+    assert!(calls[0].3.contains("\"criterionId\":\"legal_workflows\""));
+    assert!(calls[0].3.contains("\"state\":\"passed\""));
+    assert!(calls[0].3.contains("\"reason\":\"Evidence reviewed and accepted.\""));
+}
+
+#[test]
+fn http_review_release_exact_validation_stays_local() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"rel-1","version":3,"criterionId":"legal_workflows","state":"passed"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let key = held_release_review_key();
+    for id in ["", "   ", "rel 1"] {
+        let err = run(port.review_release_exact(
+            id,
+            "legal_workflows",
+            "passed",
+            "Evidence reviewed and accepted.",
+            2,
+            &key,
+        ))
+        .expect_err("bad id must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose a current Legal release".to_owned())
+        );
+    }
+    let err = run(port.review_release_exact(
+        "rel-1",
+        "hotel",
+        "passed",
+        "Evidence reviewed and accepted.",
+        2,
+        &key,
+    ))
+    .expect_err("bad criterion must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose a current acceptance criterion".to_owned())
+    );
+    for state in ["failed", "", "PASSED"] {
+        let err = run(port.review_release_exact(
+            "rel-1",
+            "legal_workflows",
+            state,
+            "Evidence reviewed and accepted.",
+            2,
+            &key,
+        ))
+        .expect_err("bad state must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose an acceptance decision".to_owned())
+        );
+    }
+    let err = run(port.review_release_exact(
+        "rel-1",
+        "legal_workflows",
+        "passed",
+        "ab",
+        2,
+        &key,
+    ))
+    .expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record a review reason between 3 and 2000 characters".to_owned())
+    );
+    for version in [0, -1] {
+        let err = run(port.review_release_exact(
+            "rel-1",
+            "legal_workflows",
+            "passed",
+            "Evidence reviewed and accepted.",
+            version,
+            &key,
+        ))
+        .expect_err("bad version must fail");
+        assert_eq!(
+            err,
+            LegalError::Invalid("reload the release before reviewing it".to_owned())
+        );
+    }
+    let err = run(port.review_release_exact(
+        "rel-1",
+        "legal_workflows",
+        "passed",
+        "Evidence reviewed and accepted.",
+        2,
+        "short",
+    ))
+    .expect_err("bad key must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable(
+            "secure request key is unavailable; reload the page, then try again".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_review_release_exact_unexpected_forbidden_and_replay() {
+    let key = held_release_review_key();
+    let unexpected = "unexpected release review response".to_owned();
+    for body in [
+        r#"{"data":{}}"#.to_owned(),
+        r#"{"data":{"id":"rel-2","version":3,"criterionId":"legal_workflows","state":"passed"}}"#
+            .to_owned(),
+        r#"{"data":{"id":"rel-1","version":2,"criterionId":"legal_workflows","state":"passed"}}"#
+            .to_owned(),
+        r#"{"data":{"id":"rel-1","version":3,"criterionId":"legal_ai","state":"passed"}}"#
+            .to_owned(),
+        r#"{"data":{"id":"rel-1","version":3,"criterionId":"legal_workflows","state":"pending"}}"#
+            .to_owned(),
+    ] {
+        let port = http_cmd(CmdRec::new(200, &body));
+        let err = run(port.review_release_exact(
+            "rel-1",
+            "legal_workflows",
+            "passed",
+            "Evidence reviewed and accepted.",
+            2,
+            &key,
+        ))
+        .expect_err("unexpected review receipt must fail");
+        assert_eq!(err, LegalError::Unavailable(unexpected.clone()));
+    }
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"INDEPENDENT_REVIEW_REQUIRED","message":"A different person must review the submitted release evidence."}}"#,
+    ));
+    let err = run(port.review_release_exact(
+        "rel-1",
+        "legal_workflows",
+        "passed",
+        "Evidence reviewed and accepted.",
+        2,
+        &key,
+    ))
+    .expect_err("same-person review must fail");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    assert!(error_line(&err).contains("does not include Legal"));
+    let port = http_cmd(CmdRec::new(
+        409,
+        r#"{"error":{"code":"STALE_VERSION","message":"Reload the release before reviewing it."}}"#,
+    ));
+    let err = run(port.review_release_exact(
+        "rel-1",
+        "legal_workflows",
+        "passed",
+        "Evidence reviewed and accepted.",
+        2,
+        &key,
+    ))
+    .expect_err("stale review must fail");
+    assert_eq!(
+        err,
+        LegalError::Conflict("Reload the release before reviewing it.".to_owned())
+    );
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::down("connection refused"));
+    let err = run(port.review_release_exact(
+        "rel-1",
+        "legal_workflows",
+        "passed",
+        "Evidence reviewed and accepted.",
+        2,
+        &key,
+    ))
+    .expect_err("review transport must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("connection refused".to_owned())
+    );
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"rel-1","version":3,"criterionId":"legal_workflows","state":"passed"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let first = run(port.review_release_exact(
+        "rel-1",
+        "legal_workflows",
+        "passed",
+        "Evidence reviewed and accepted.",
+        2,
+        &key,
+    ))
+    .expect("first review");
+    let second = run(port.review_release_exact(
+        "rel-1",
+        "legal_workflows",
+        "passed",
+        "Evidence reviewed and accepted.",
+        2,
+        &key,
+    ))
+    .expect("replayed review");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].3, calls[1].3);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+}
+
+#[test]
+fn http_review_release_facts_then_post_round_trip() {
+    let dual = Dual::new(
+        &release_status_body(true),
+        r#"{"data":{"id":"rel-1","version":3,"criterionId":"legal_ai","state":"passed"}}"#,
+    );
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        dual.clone(),
+    )
+    .with_context(ctx());
+    let done = run(port.review_release(
+        "rel-1",
+        "legal_ai",
+        "passed",
+        "Evidence reviewed and accepted.",
+    ))
+    .expect("review via status");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.criterion_id, "legal_ai");
+    let calls = dual.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/release-acceptance"));
+    assert_eq!(calls[1].0, "POST");
+    assert_eq!(calls[1].1, relapi("/rel-1/review"));
+    assert!(calls[1].3.contains("\"expectedVersion\":2"));
+    let err = run(port.review_release("other", "legal_ai", "passed", "Evidence reviewed."))
+        .expect_err("stale release id must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("reload the release before reviewing it".to_owned())
+    );
+}
+
+#[test]
+fn http_revoke_release_exact_request_and_receipt() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"rel-1","version":3,"state":"pending"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let key = held_release_revoke_key();
+    let done = run(port.revoke_release_exact(
+        " rel-1 ",
+        " Gate closed for correction. ",
+        2,
+        &key,
+    ))
+    .expect("revoke release");
+    assert_eq!(done.id, "rel-1");
+    assert_eq!(done.version, 3);
+    assert_eq!(done.state, "pending");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, relapi("/rel-1/revoke"));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert!(calls[0].3.contains("\"expectedVersion\":2"));
+    assert!(calls[0].3.contains("\"reason\":\"Gate closed for correction.\""));
+}
+
+#[test]
+fn http_revoke_release_exact_validation_unexpected_forbidden_and_replay() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"rel-1","version":3,"state":"pending"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let key = held_release_revoke_key();
+    let err = run(port.revoke_release_exact("", "Gate closed for correction.", 2, &key))
+        .expect_err("bad id must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("choose a current Legal release".to_owned())
+    );
+    let err = run(port.revoke_release_exact("rel-1", "ab", 2, &key))
+        .expect_err("short reason must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("record a reason between 3 and 2000 characters".to_owned())
+    );
+    let err = run(port.revoke_release_exact("rel-1", "Gate closed for correction.", 0, &key))
+        .expect_err("bad version must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("reload the release before revoking it".to_owned())
+    );
+    let err = run(port.revoke_release_exact("rel-1", "Gate closed for correction.", 2, "short"))
+        .expect_err("bad key must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable(
+            "secure request key is unavailable; reload the page, then try again".to_owned()
+        )
+    );
+    assert!(rec.calls().is_empty());
+    let unexpected = "unexpected release revocation response".to_owned();
+    for body in [
+        r#"{"data":{}}"#.to_owned(),
+        r#"{"data":{"id":"rel-2","version":3,"state":"pending"}}"#.to_owned(),
+        r#"{"data":{"id":"rel-1","version":2,"state":"pending"}}"#.to_owned(),
+        r#"{"data":{"id":"rel-1","version":3,"state":"passed"}}"#.to_owned(),
+    ] {
+        let port = http_cmd(CmdRec::new(200, &body));
+        let err = run(port.revoke_release_exact("rel-1", "Gate closed for correction.", 2, &key))
+            .expect_err("unexpected revoke receipt must fail");
+        assert_eq!(err, LegalError::Unavailable(unexpected.clone()));
+    }
+    let port = http_cmd(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.revoke_release_exact("rel-1", "Gate closed for correction.", 2, &key))
+        .expect_err("forbidden revoke must fail");
+    assert_eq!(err, LegalError::Forbidden);
+    assert!(!retryable(&err));
+    let port = http_cmd(CmdRec::new(
+        409,
+        r#"{"error":{"code":"STALE_VERSION","message":"Reload the release before reviewing it."}}"#,
+    ));
+    let err = run(port.revoke_release_exact("rel-1", "Gate closed for correction.", 2, &key))
+        .expect_err("stale revoke must fail");
+    assert_eq!(
+        err,
+        LegalError::Conflict("Reload the release before reviewing it.".to_owned())
+    );
+    assert!(!retryable(&err));
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"rel-1","version":3,"state":"pending"}}"#,
+    );
+    let port = http_cmd(rec.clone());
+    let first = run(port.revoke_release_exact("rel-1", "Gate closed for correction.", 2, &key))
+        .expect("first revoke");
+    let second = run(port.revoke_release_exact("rel-1", "Gate closed for correction.", 2, &key))
+        .expect("replayed revoke");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].3, calls[1].3);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+}
+
+#[test]
+fn http_revoke_release_facts_then_post_round_trip() {
+    let dual = Dual::new(
+        &release_status_body(true),
+        r#"{"data":{"id":"rel-1","version":3,"state":"pending"}}"#,
+    );
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        dual.clone(),
+    )
+    .with_context(ctx());
+    let done = run(port.revoke_release("rel-1", "Gate closed for correction."))
+        .expect("revoke via status");
+    assert_eq!(done.version, 3);
+    let calls = dual.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(calls[0].1, api("/release-acceptance"));
+    assert_eq!(calls[1].0, "POST");
+    assert_eq!(calls[1].1, relapi("/rel-1/revoke"));
+    assert!(calls[1].3.contains("\"expectedVersion\":2"));
+    let mut revoked_status = release_status_value(true);
+    revoked_status["release"]["revokedAt"] = serde_json::json!(555);
+    let dual = Dual::new(
+        &format!("{{\"data\":{revoked_status}}}"),
+        r#"{"data":{"id":"rel-1","version":3,"state":"pending"}}"#,
+    );
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        dual.clone(),
+    )
+    .with_context(ctx());
+    let err = run(port.revoke_release("rel-1", "Gate closed for correction."))
+        .expect_err("revoked release must fail");
+    assert_eq!(
+        err,
+        LegalError::Invalid("reload the release before revoking it".to_owned())
+    );
+    assert_eq!(dual.calls().len(), 1);
 }

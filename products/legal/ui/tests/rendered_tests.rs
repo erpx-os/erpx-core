@@ -3,11 +3,15 @@ use std::sync::Arc;
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_legal_product_ui::port::{
-    Fut, LegalDetail, LegalError, LegalPort, LegalRecord, RecordPage,
+    Fut, KnowledgeResult, LawApplicability, LawCheck, LawCorpus, LawImpact, LawRevision,
+    LawSource, LegalCitation, LegalDetail, LegalError, LegalKnowledgeSource, LegalPort,
+    LegalRecord, LegalReports, RecordPage, ReportAccess, ReportCost, ReportInvitation,
+    ReportJob, ReportRegister, ReportUpcoming, ReportWorkflow, ReportWorkflowRow,
 };
 use erpx_legal_product_ui::screens::{
-    ContractList, ContractRecord, DeadlineList, KindList, KindRecord, LegalHome, MatterList,
-    MatterRecord, RequestList, RequestRecord,
+    CitationList, CitationRecord, ContractList, ContractRecord, DeadlineList, KindList,
+    KindRecord, KnowledgeList, LawsList, LegalHome, MatterList, MatterRecord, MineList,
+    ReportsList, RequestList, RequestRecord,
 };
 
 #[derive(Clone)]
@@ -33,6 +37,30 @@ fn home_root(props: RootProps) -> Element {
 
 fn deadline_root(props: RootProps) -> Element {
     DeadlineList(props.port.0, props.holding_slug)
+}
+
+fn mine_root(props: RootProps) -> Element {
+    MineList(props.port.0, props.holding_slug)
+}
+
+fn citation_record_root(props: RootProps) -> Element {
+    CitationRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn citation_list_root(props: RootProps) -> Element {
+    CitationList(props.port.0, props.holding_slug)
+}
+
+fn knowledge_list_root(props: RootProps) -> Element {
+    KnowledgeList(props.port.0, props.holding_slug)
+}
+
+fn laws_list_root(props: RootProps) -> Element {
+    LawsList(props.port.0, props.holding_slug)
+}
+
+fn reports_list_root(props: RootProps) -> Element {
+    ReportsList(props.port.0, props.holding_slug)
 }
 
 fn request_list_root(props: RootProps) -> Element {
@@ -188,9 +216,189 @@ fn rec(
     }
 }
 
+fn knowledge_source(
+    id: &str,
+    source_id: &str,
+    kind: &str,
+    title: &str,
+    name: &str,
+    revision_label: &str,
+    version: i64,
+    page: Option<i64>,
+    section: &str,
+    effective_from: &str,
+) -> LegalKnowledgeSource {
+    LegalKnowledgeSource {
+        id: id.to_owned(),
+        source_id: source_id.to_owned(),
+        kind: kind.to_owned(),
+        item_id: "r1".to_owned(),
+        title: title.to_owned(),
+        document_id: "d1".to_owned(),
+        name: name.to_owned(),
+        revision_label: revision_label.to_owned(),
+        version,
+        checksum: "abc123".to_owned(),
+        excerpt: "Reviewed passage excerpt".to_owned(),
+        page,
+        section: section.to_owned(),
+        effective_from: effective_from.to_owned(),
+    }
+}
+
+fn sample_laws() -> LawCorpus {
+    LawCorpus {
+        notice: "Official-source changes and extracted text remain pending until independently reviewed.".to_owned(),
+        sources: vec![LawSource {
+            id: "src1".to_owned(),
+            rule_id: "rule1".to_owned(),
+            title: "Labour Act official text".to_owned(),
+            source_url: "https://example.test/labour-act.pdf".to_owned(),
+            state: "active".to_owned(),
+            version: 2,
+            record_title: "Labour protection rule".to_owned(),
+        }],
+        revisions: vec![LawRevision {
+            id: "rev1".to_owned(),
+            rule_id: "rule1".to_owned(),
+            source_id: "src1".to_owned(),
+            document_id: "d9".to_owned(),
+            revision_label: "2024 revision".to_owned(),
+            published_on: "2024-01-01".to_owned(),
+            effective_from: "2024-02-01".to_owned(),
+            effective_until: None,
+            state: "pending".to_owned(),
+            version: 3,
+            record_title: "Labour protection rule".to_owned(),
+        }],
+        applicability: vec![LawApplicability {
+            id: "app1".to_owned(),
+            rule_id: "rule1".to_owned(),
+            revision_id: "rev1".to_owned(),
+            applies: true,
+            basis: "All branches in Thailand".to_owned(),
+            state: "pending".to_owned(),
+            version: 1,
+        }],
+        checks: vec![LawCheck {
+            id: "chk1".to_owned(),
+            source_id: "src1".to_owned(),
+            rule_id: "rule1".to_owned(),
+            check_date: "2024-03-01".to_owned(),
+            state: "pending_review".to_owned(),
+            attempts: 2,
+            error: None,
+            record_title: "Labour protection rule".to_owned(),
+        }],
+        impacts: vec![LawImpact {
+            check_id: "chk1".to_owned(),
+            item_id: "r9".to_owned(),
+            title: "Review Labour Act impact".to_owned(),
+            state: "active".to_owned(),
+            due_date: "2026-04-01".to_owned(),
+            version: 5,
+        }],
+        text_review_count: 1,
+        chunk_count: 1,
+    }
+}
+
+fn empty_laws() -> LawCorpus {
+    LawCorpus {
+        notice: "Official-source changes and extracted text remain pending until independently reviewed.".to_owned(),
+        sources: Vec::new(),
+        revisions: Vec::new(),
+        applicability: Vec::new(),
+        checks: Vec::new(),
+        impacts: Vec::new(),
+        text_review_count: 0,
+        chunk_count: 0,
+    }
+}
+
+fn sample_reports() -> LegalReports {
+    LegalReports {
+        as_of: 1_770_000_000_000,
+        registers: vec![ReportRegister {
+            kind: "contract".to_owned(),
+            state: "active".to_owned(),
+            count: 31,
+            overdue: 2,
+            sla_breached: 1,
+        }],
+        upcoming: vec![ReportUpcoming {
+            id: "c1".to_owned(),
+            title: "MSA Acme renewal".to_owned(),
+            kind: "contract".to_owned(),
+            due_date: "2026-03-31".to_owned(),
+            owner_id: "u1".to_owned(),
+            state: "active".to_owned(),
+        }],
+        workflows: vec![
+            ReportWorkflow {
+                category: "case_event".to_owned(),
+                rows: vec![ReportWorkflowRow {
+                    state: "open".to_owned(),
+                    count: 4,
+                    overdue: 1,
+                }],
+            },
+            ReportWorkflow {
+                category: "intake".to_owned(),
+                rows: Vec::new(),
+            },
+        ],
+        costs: vec![ReportCost {
+            currency: "THB".to_owned(),
+            budget_minor: 150_000,
+            fees_minor: 42_000,
+        }],
+        access: vec![ReportAccess {
+            id: "c1".to_owned(),
+            title: "MSA Acme renewal".to_owned(),
+            classification: "confidential".to_owned(),
+            members: 3,
+            external_shares: 1,
+        }],
+        jobs: vec![ReportJob {
+            id: "job1".to_owned(),
+            item_id: "c1".to_owned(),
+            kind: "extract".to_owned(),
+            state: "failed".to_owned(),
+            error: Some("Scanner unavailable".to_owned()),
+            attempts: 2,
+            created_at: "1770000000000".to_owned(),
+        }],
+        invitations: vec![ReportInvitation {
+            id: "inv1".to_owned(),
+            item_id: "c1".to_owned(),
+            state: "queued".to_owned(),
+            error: None,
+            attempts: 0,
+            created_at: "2026-02-01T00:00:00Z".to_owned(),
+        }],
+    }
+}
+
+fn empty_reports() -> LegalReports {
+    LegalReports {
+        as_of: 1_770_000_000_000,
+        registers: Vec::new(),
+        upcoming: Vec::new(),
+        workflows: Vec::new(),
+        costs: Vec::new(),
+        access: Vec::new(),
+        jobs: Vec::new(),
+        invitations: Vec::new(),
+    }
+}
+
 #[derive(Clone)]
 struct Fake {
     records: Vec<LegalRecord>,
+    sources: Vec<LegalKnowledgeSource>,
+    laws: LawCorpus,
+    reports: LegalReports,
     fail: Option<LegalError>,
 }
 
@@ -225,6 +433,34 @@ impl Fake {
                     "2026-03-01",
                 ),
             ],
+            sources: vec![
+                knowledge_source(
+                    "chunk1",
+                    "document:chunk1",
+                    "document",
+                    "Review NDA",
+                    "nda.txt",
+                    "",
+                    3,
+                    None,
+                    "",
+                    "",
+                ),
+                knowledge_source(
+                    "chunk9",
+                    "law:chunk9",
+                    "law",
+                    "Labour Act",
+                    "",
+                    "2024 revision",
+                    2,
+                    Some(4),
+                    "Section 4",
+                    "2024-02-01",
+                ),
+            ],
+            laws: sample_laws(),
+            reports: sample_reports(),
             fail: None,
         }
     }
@@ -232,6 +468,9 @@ impl Fake {
     fn empty() -> Self {
         Self {
             records: Vec::new(),
+            sources: Vec::new(),
+            laws: empty_laws(),
+            reports: empty_reports(),
             fail: None,
         }
     }
@@ -262,6 +501,148 @@ impl LegalPort for Fake {
                     page,
                     has_more: false,
                 }),
+            }
+        })
+    }
+
+    fn list_mine<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+        let items: Vec<LegalRecord> = self
+            .records
+            .iter()
+            .filter(|record| record.kind == kind && record.owner_id == "u1")
+            .cloned()
+            .collect();
+        let total = items.len() as i64;
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(RecordPage {
+                    items,
+                    total,
+                    page,
+                    has_more: false,
+                }),
+            }
+        })
+    }
+
+    fn get_citation<'a>(
+        &'a self,
+        source_id: &'a str,
+        as_of: &'a str,
+    ) -> Fut<'a, Option<LegalCitation>> {
+        let base = LegalCitation {
+            kind: "document".to_owned(),
+            title: "Review NDA".to_owned(),
+            name: "nda.txt".to_owned(),
+            item_id: "r1".to_owned(),
+            document_id: "d1".to_owned(),
+            version: 3,
+            checksum: "abc123".to_owned(),
+            page: None,
+            page_mapping: false,
+            section: String::new(),
+            text: "Reviewed passage text".to_owned(),
+            notice: "Verify the passage.".to_owned(),
+            revision_label: String::new(),
+            published_on: String::new(),
+            effective_from: String::new(),
+            effective_until: None,
+            source_url: String::new(),
+            original_url: String::new(),
+            as_of: String::new(),
+        };
+        let found = match source_id {
+            "document:chunk1" => Some(base),
+            "law:chunk9" => Some(LegalCitation {
+                kind: "law".to_owned(),
+                title: "Labour Act".to_owned(),
+                name: String::new(),
+                item_id: "rule1".to_owned(),
+                document_id: "d9".to_owned(),
+                version: 2,
+                checksum: "def456".to_owned(),
+                page: Some(4),
+                page_mapping: true,
+                section: "Section 4".to_owned(),
+                text: "Statutory quotation".to_owned(),
+                notice: "Independent review required.".to_owned(),
+                revision_label: "2024 revision".to_owned(),
+                published_on: "2024-01-01".to_owned(),
+                effective_from: "2024-02-01".to_owned(),
+                effective_until: None,
+                source_url: "https://example.test/law.pdf".to_owned(),
+                original_url: "https://example.test/law.pdf#page=4".to_owned(),
+                as_of: if as_of.is_empty() {
+                    "2024-02-29".to_owned()
+                } else {
+                    as_of.to_owned()
+                },
+            }),
+            _ => None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn search_knowledge<'a>(
+        &'a self,
+        query: &'a str,
+        as_of: &'a str,
+    ) -> Fut<'a, KnowledgeResult> {
+        let result = KnowledgeResult {
+            query: query.to_owned(),
+            as_of: if as_of.is_empty() {
+                "2024-02-29".to_owned()
+            } else {
+                as_of.to_owned()
+            },
+            notice: "Review each cited immutable version.".to_owned(),
+            conflicts: 0,
+            sources: self.sources.clone(),
+            authored_items: Vec::new(),
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(result),
+            }
+        })
+    }
+
+    fn list_reports<'a>(&'a self) -> Fut<'a, LegalReports> {
+        let reports = self.reports.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(reports),
+            }
+        })
+    }
+
+    fn list_laws<'a>(&'a self, rule_id: &'a str) -> Fut<'a, LawCorpus> {
+        let mut corpus = self.laws.clone();
+        if !rule_id.is_empty() {
+            corpus.sources.retain(|source| source.rule_id == rule_id);
+            corpus.revisions.retain(|revision| revision.rule_id == rule_id);
+            corpus
+                .applicability
+                .retain(|entry| entry.rule_id == rule_id);
+            corpus.checks.retain(|check| check.rule_id == rule_id);
+        }
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(corpus),
             }
         })
     }
@@ -505,4 +886,209 @@ fn legal_home_unauthorized_shows_sign_in_message() {
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "Review NDA");
     assert_lacks(&rendered, "MSA Acme");
+}
+
+#[test]
+fn mine_list_renders_rows() {
+    let rendered = render(mine_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "My legal work");
+    assert_has(&rendered, "Legal records assigned to you, by kind.");
+    assert_has(&rendered, "Review NDA");
+    assert_has(&rendered, "Undated request");
+    assert_has(&rendered, "Request · active · high");
+    assert_has(&rendered, "Request · draft · low");
+    assert_has_exact(&rendered, "2026-01-31");
+    assert_lacks(&rendered, "MSA Acme");
+    assert_lacks(&rendered, "Matter Alpha");
+    assert_lacks(&rendered, "No legal work assigned to you yet");
+}
+
+#[test]
+fn mine_list_empty_shows_empty_state() {
+    let rendered = render(mine_root, props(Fake::empty(), ""));
+    assert_has(&rendered, "No legal work assigned to you yet");
+    assert_lacks(&rendered, "Review NDA");
+}
+
+#[test]
+fn mine_list_unauthorized_shows_sign_in_message() {
+    let rendered = render(
+        mine_root,
+        props(Fake::failing(LegalError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Review NDA");
+}
+
+#[test]
+fn mine_list_forbidden_shows_access_denied_message() {
+    let rendered = render(
+        mine_root,
+        props(Fake::failing(LegalError::Forbidden), ""),
+    );
+    assert_has(&rendered, "does not include Legal");
+    assert_lacks(&rendered, "Review NDA");
+}
+
+#[test]
+fn citation_record_renders_document_citation() {
+    let rendered = render(
+        citation_record_root,
+        props(Fake::sample(), "document:chunk1"),
+    );
+    assert_has(&rendered, "Citation");
+    assert_has(&rendered, "Review NDA");
+    assert_has(&rendered, "nda.txt");
+    assert_has_exact(&rendered, "3");
+    assert_has(&rendered, "Reviewed passage text");
+    assert_has(&rendered, "Verify the passage.");
+    assert_has(&rendered, "SHA-256 abc123");
+    assert_lacks(&rendered, "Citation not found");
+    assert_lacks(&rendered, "Labour Act");
+}
+
+#[test]
+fn citation_record_renders_law_citation() {
+    let rendered = render(citation_record_root, props(Fake::sample(), "law:chunk9"));
+    assert_has(&rendered, "Labour Act");
+    assert_has(&rendered, "2024 revision");
+    assert_has(&rendered, "2024-02-29");
+    assert_has(&rendered, "Statutory quotation");
+    assert_has(&rendered, "Official publication");
+}
+
+#[test]
+fn citation_record_not_found_shows_empty_state() {
+    let rendered = render(citation_record_root, props(Fake::sample(), "document:gone"));
+    assert_has(&rendered, "Citation not found");
+    assert_lacks(&rendered, "Reviewed passage text");
+}
+
+#[test]
+fn citation_record_unauthorized_shows_sign_in_message() {
+    let rendered = render(
+        citation_record_root,
+        props(Fake::failing(LegalError::Unauthorized), "document:chunk1"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Reviewed passage text");
+}
+
+#[test]
+fn citation_record_forbidden_shows_access_denied_message() {
+    let rendered = render(
+        citation_record_root,
+        props(Fake::failing(LegalError::Forbidden), "document:chunk1"),
+    );
+    assert_has(&rendered, "does not include Legal");
+    assert_lacks(&rendered, "Reviewed passage text");
+}
+
+#[test]
+fn citation_list_renders_lookup_form() {
+    let rendered = render(citation_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Citations");
+    assert_has(&rendered, "Open a reviewed passage or a law source");
+    assert_has(&rendered, "Open citation");
+    assert_lacks(&rendered, "Reviewed passage text");
+}
+
+#[test]
+fn knowledge_list_renders_search_form() {
+    let rendered = render(knowledge_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Knowledge");
+    assert_has(&rendered, "Search term");
+    assert_has(&rendered, "Search documents and laws");
+    assert_lacks(&rendered, "Reviewed passage excerpt");
+}
+
+#[test]
+fn knowledge_list_empty_renders_search_form() {
+    let rendered = render(knowledge_list_root, props(Fake::empty(), ""));
+    assert_has(&rendered, "Knowledge");
+    assert_has(&rendered, "Search documents and laws");
+    assert_lacks(&rendered, "No matching sources");
+}
+
+#[test]
+fn laws_list_renders_corpus_rows() {
+    let rendered = render(laws_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Laws");
+    assert_has(&rendered, "Official sources");
+    assert_has(&rendered, "Labour Act official text");
+    assert_has(&rendered, "Labour protection rule");
+    assert_has(&rendered, "Official source");
+    assert_has(&rendered, "2024 revision");
+    assert_has(&rendered, "2024-02-01");
+    assert_has(&rendered, "All branches in Thailand");
+    assert_has(&rendered, "pending_review");
+    assert_has(&rendered, "2024-03-01");
+    assert_has(&rendered, "Records needing review");
+    assert_has(&rendered, "Review Labour Act impact");
+    assert_has(&rendered, "1 text reviews · 1 source chunks pending review");
+    assert_lacks(&rendered, "No official law sources yet");
+}
+
+#[test]
+fn laws_list_empty_shows_empty_state() {
+    let rendered = render(laws_list_root, props(Fake::empty(), ""));
+    assert_has(&rendered, "Laws");
+    assert_has(&rendered, "No official law sources yet");
+    assert_lacks(&rendered, "Labour Act official text");
+}
+
+#[test]
+fn laws_list_forbidden_shows_access_denied_message() {
+    let rendered = render(
+        laws_list_root,
+        props(Fake::failing(LegalError::Forbidden), ""),
+    );
+    assert_has(&rendered, "does not include Legal");
+    assert_lacks(&rendered, "Labour Act official text");
+}
+
+#[test]
+fn reports_list_renders_report_rows() {
+    let rendered = render(reports_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Reports");
+    assert_has(&rendered, "Refresh reports");
+    assert_has(&rendered, "As of 1770000000000");
+    assert_has(&rendered, "Register status and SLA");
+    assert_has(&rendered, "Due within 90 days");
+    assert_has(&rendered, "MSA Acme renewal");
+    assert_has(&rendered, "2026-03-31");
+    assert_has(&rendered, "Workflow status");
+    assert_has(&rendered, "case event");
+    assert_has(&rendered, "Outside counsel budget and fees");
+    assert_has(&rendered, "150000");
+    assert_has(&rendered, "42000");
+    assert_has(&rendered, "Access review");
+    assert_has(&rendered, "confidential");
+    assert_has(&rendered, "Document processing");
+    assert_has(&rendered, "Scanner unavailable");
+    assert_has(&rendered, "External invitations");
+    assert_has(&rendered, "2026-02-01T00:00:00Z");
+    assert_lacks(&rendered, "No matching records");
+    assert_lacks(&rendered, "intake");
+}
+
+#[test]
+fn reports_list_empty_shows_empty_state() {
+    let rendered = render(reports_list_root, props(Fake::empty(), ""));
+    assert_has(&rendered, "Reports");
+    assert_has(&rendered, "No matching records");
+    assert_lacks(&rendered, "MSA Acme renewal");
+    assert_lacks(&rendered, "Register status and SLA");
+}
+
+#[test]
+fn reports_list_forbidden_shows_access_denied_message() {
+    let rendered = render(
+        reports_list_root,
+        props(Fake::failing(LegalError::Forbidden), ""),
+    );
+    assert_has(&rendered, "does not include Legal");
+    assert_lacks(&rendered, "MSA Acme renewal");
 }
