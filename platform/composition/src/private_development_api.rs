@@ -3126,6 +3126,8 @@ struct LocalConfigurationDocument {
     lan_tls_key: Option<String>,
     #[serde(default)]
     lan_expires_at: Option<u64>,
+    #[serde(default)]
+    web_bundle_dir: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -3161,6 +3163,7 @@ pub struct LocalApiConfiguration {
     holding_read_database: Option<RuntimeDatabase>,
     lan: Option<LocalLanConfiguration>,
     installation: Option<LocalInstallationIdentity>,
+    web_bundle_dir: Option<std::path::PathBuf>,
 }
 impl fmt::Debug for LocalApiConfiguration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -3308,6 +3311,16 @@ impl LocalApiConfiguration {
         if lan.as_ref().is_some_and(|lan| lan.listen.port() == database_port) {
             return Err("EXACT_LOCAL_DATABASE_REQUIRED");
         }
+        let web_bundle_dir = match &doc.web_bundle_dir {
+            Some(raw) => {
+                let path = std::path::PathBuf::from(raw);
+                if !path.is_absolute() {
+                    return Err("LOCAL_WEB_BUNDLE_CONFIGURATION_INVALID");
+                }
+                Some(path)
+            }
+            None => None,
+        };
         Ok(Self {
             listen,
             data_home,
@@ -3318,6 +3331,7 @@ impl LocalApiConfiguration {
             holding_read_database,
             lan,
             installation: None,
+            web_bundle_dir,
         })
     }
     pub fn listen_address(&self) -> SocketAddr {
@@ -3373,6 +3387,116 @@ fn check_local_data_home(path: &Path) -> Result<(), &'static str> {
         }
     }
     Ok(())
+}
+
+fn check_local_web_bundle_dir(path: &Path) -> Result<(), &'static str> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "LOCAL_WEB_BUNDLE_UNAVAILABLE")?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err("LOCAL_WEB_BUNDLE_UNAVAILABLE");
+    }
+    Ok(())
+}
+
+const LOCAL_WEB_BUNDLE_PREFIXES: [&str; 2] = ["blitz", "dom"];
+
+fn local_web_bundle_router(root: std::path::PathBuf) -> Result<Router, &'static str> {
+    check_local_web_bundle_dir(&root)?;
+    let mut router = Router::new();
+    for prefix in LOCAL_WEB_BUNDLE_PREFIXES {
+        let dir = Arc::new(root.join(prefix));
+        let bundle = Router::new()
+            .route(
+                &format!("/{prefix}"),
+                axum::routing::get(local_web_bundle_index),
+            )
+            .route(
+                &format!("/{prefix}/{{*path}}"),
+                axum::routing::get(local_web_bundle_file),
+            )
+            .with_state(Arc::clone(&dir));
+        router = router.merge(bundle);
+    }
+    Ok(router)
+}
+
+async fn local_web_bundle_index(
+    axum::extract::State(dir): axum::extract::State<Arc<std::path::PathBuf>>,
+) -> Response {
+    local_web_bundle_serve(&dir, "").await
+}
+
+async fn local_web_bundle_file(
+    axum::extract::State(dir): axum::extract::State<Arc<std::path::PathBuf>>,
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> Response {
+    local_web_bundle_serve(&dir, &path).await
+}
+
+async fn local_web_bundle_serve(dir: &Path, raw_path: &str) -> Response {
+    let not_found = || (StatusCode::NOT_FOUND, "Not Found").into_response();
+    if raw_path.contains('\\') || raw_path.chars().any(char::is_control) {
+        return not_found();
+    }
+    let trimmed = raw_path.trim_matches('/');
+    let mut target = dir.to_path_buf();
+    if !trimmed.is_empty() {
+        for segment in trimmed.split('/') {
+            if segment.is_empty() || segment == "." || segment == ".." {
+                return not_found();
+            }
+            target.push(segment);
+        }
+    }
+    let root = match tokio::fs::canonicalize(dir).await {
+        Ok(root) => root,
+        Err(_) => return not_found(),
+    };
+    let resolved = match tokio::fs::canonicalize(&target).await {
+        Ok(resolved) if resolved.starts_with(&root) => resolved,
+        _ => return not_found(),
+    };
+    let file = if resolved.is_dir() {
+        match tokio::fs::canonicalize(resolved.join("index.html")).await {
+            Ok(index) if index.starts_with(&root) => index,
+            _ => return not_found(),
+        }
+    } else {
+        resolved
+    };
+    let bytes = match tokio::fs::read(&file).await {
+        Ok(bytes) => bytes,
+        Err(_) => return not_found(),
+    };
+    let mut response = bytes.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(local_web_bundle_content_type(&file)),
+    );
+    response
+}
+
+fn local_web_bundle_content_type(path: &Path) -> &'static str {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "wasm" => "application/wasm",
+        "json" | "map" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "txt" => "text/plain; charset=utf-8",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
 }
 
 const LOCAL_INSTALLATION_IDENTITY_FILE: &str = "installation-identity.json";
@@ -3535,6 +3659,10 @@ fn ensure_local_installation_identity(
 impl LocalApiConfiguration {
     pub fn data_home(&self) -> &Path {
         &self.data_home
+    }
+
+    pub fn web_bundle_dir(&self) -> Option<&Path> {
+        self.web_bundle_dir.as_deref()
     }
 
     pub fn installation_id(&self) -> Option<&str> {
@@ -4054,9 +4182,13 @@ pub async fn run_local_api_file(
 ) -> Result<(), &'static str> {
     let mut configuration = LocalApiConfiguration::from_file(path)?;
     check_local_data_home(&configuration.data_home)?;
+    if let Some(dir) = configuration.web_bundle_dir() {
+        check_local_web_bundle_dir(dir)?;
+    }
     configuration.ensure_installation_identity()?;
     apply_local_migrations(&configuration).await?;
     let lan = configuration.lan.clone();
+    let web_bundle_dir = configuration.web_bundle_dir().map(Path::to_path_buf);
     let configuration = configuration.into_development_configuration()?;
     let runtime = assemble_development_api(
         configuration,
@@ -4064,6 +4196,10 @@ pub async fn run_local_api_file(
         Arc::new(SystemAuthenticationSecrets),
     )
     .await?;
+    let mut router = runtime.router();
+    if let Some(dir) = &web_bundle_dir {
+        router = router.merge(local_web_bundle_router(dir.clone())?);
+    }
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         shutdown.await;
@@ -4081,7 +4217,7 @@ pub async fn run_local_api_file(
         runtime.listen_address()
     );
     let mut shutdown_rx_loopback = shutdown_rx.clone();
-    let loopback = axum::serve(listener, runtime.router())
+    let loopback = axum::serve(listener, router.clone())
         .with_graceful_shutdown(async move {
             let _ = shutdown_rx_loopback.wait_for(|value| *value).await;
         });
@@ -4100,7 +4236,7 @@ pub async fn run_local_api_file(
                 );
                 let mut shutdown_rx_lan = shutdown_rx.clone();
                 let expires_at = lan.expires_at;
-                let lan_router = runtime.router().layer(axum::middleware::from_fn(
+                let lan_router = router.layer(axum::middleware::from_fn(
                     move |mut request: axum::extract::Request, next: axum::middleware::Next| {
                         let expires_at = expires_at;
                         async move {
@@ -15928,6 +16064,63 @@ finance_payment_export_stub_targets.push(
                         supplier_batch_read_targets,
                     )
                     .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
+                );
+            }
+        }
+        {
+            let mut iam_console_read_targets: Vec<
+                erpx_identity_access_server::public::iam_console_http::IamConsoleHttpTarget,
+            > = Vec::new();
+            for (i, holding) in config.holdings.iter().enumerate() {
+                let Some(company) = config
+                    .finance_journal_reads
+                    .get(&holding.registration.holding_id)
+                    .and_then(|companies| companies.iter().next())
+                else {
+                    continue;
+                };
+                let inspector = Arc::new(
+                    erpx_identity_access_server::public::work_context::HoldingWorkContextInspector::new(
+                        pools[0].clone(),
+                        pools[i + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.policy).clone(),
+                        clock.clone(),
+                        config.holdings_registry.clone(),
+                    )
+                    .map_err(|_| "PRIVATE_API_IAM_CONSOLE_CONFIGURATION_INVALID")?,
+                );
+                iam_console_read_targets.push(
+                    erpx_identity_access_server::public::iam_console_http::IamConsoleHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            erpx_identity_access_server::public::iam_console_backend::PgIamConsoleBackend::new(
+                                holding.registration.holding_id.as_str().to_owned(),
+                                holding.registration.slug.clone(),
+                                company.as_str().to_owned(),
+                                pools[i + 1].clone(),
+                                pools[0].clone(),
+                                Arc::new(crate::iam_console_read::IamConsoleReadSession::new(
+                                    config.policy.clone(),
+                                    Arc::new(FinanceJournalReadScopeHeaders),
+                                    inspector,
+                                    holding.registration.holding_id.clone(),
+                                    company.clone(),
+                                    clock.clone(),
+                                )),
+                            ),
+                        ),
+                    },
+                );
+            }
+            if !iam_console_read_targets.is_empty() {
+                router = router.merge(
+                    erpx_identity_access_server::public::iam_console_http::iam_console_http_router(
+                        iam_console_read_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_IAM_CONSOLE_CONFIGURATION_INVALID")?,
                 );
             }
         }
@@ -32492,5 +32685,151 @@ mod assets_read_execute_mount_tests {
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(payload["error"]["code"], "ASSETS_READ_SCOPE_REQUIRED");
+    }
+}
+
+#[cfg(test)]
+mod local_web_bundle_tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    fn bundle_root() -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "erpx-web-bundle-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(root.join("blitz/assets")).unwrap();
+        fs::create_dir_all(root.join("dom")).unwrap();
+        fs::write(root.join("blitz/index.html"), "<html>blitz index</html>").unwrap();
+        fs::write(root.join("blitz/assets/app.js"), "console.log(1)").unwrap();
+        fs::write(root.join("dom/index.html"), "<html>dom index</html>").unwrap();
+        fs::write(root.join("secret.txt"), "secret").unwrap();
+        root
+    }
+
+    fn local_document() -> serde_json::Value {
+        serde_json::json!({
+            "version": 1,
+            "mode": "local",
+            "transport": "direct-loopback",
+            "listen": "127.0.0.1:3320",
+            "dataHome": "/Users/tester/Library/Application Support/ERPX Local",
+            "database": {"url": "postgres://erpx_local_main_app:synthetic@127.0.0.1:5432/erpx_local_main"},
+            "holdingDatabase": {"url": "postgres://erpx_local_holding_app:synthetic@127.0.0.1:5432/erpx_local_holding"}
+        })
+    }
+
+    #[test]
+    fn local_document_accepts_an_absolute_web_bundle_dir_only() {
+        let root = bundle_root();
+        let mut document = local_document();
+        document["webBundleDir"] = root.to_str().unwrap().into();
+        let parsed = LocalApiConfiguration::parse(&document.to_string()).unwrap();
+        assert_eq!(parsed.web_bundle_dir(), Some(root.as_path()));
+        for raw in ["relative/bundle", "", "~/bundle"] {
+            let mut document = local_document();
+            document["webBundleDir"] = raw.into();
+            assert_eq!(
+                LocalApiConfiguration::parse(&document.to_string()).err(),
+                Some("LOCAL_WEB_BUNDLE_CONFIGURATION_INVALID"),
+                "{raw}"
+            );
+        }
+        let parsed = LocalApiConfiguration::parse(&local_document().to_string()).unwrap();
+        assert_eq!(parsed.web_bundle_dir(), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_or_non_directory_web_bundle_dir_is_refused() {
+        let root = bundle_root();
+        assert_eq!(
+            check_local_web_bundle_dir(&root.join("absent")),
+            Err("LOCAL_WEB_BUNDLE_UNAVAILABLE")
+        );
+        assert_eq!(
+            check_local_web_bundle_dir(&root.join("secret.txt")),
+            Err("LOCAL_WEB_BUNDLE_UNAVAILABLE")
+        );
+        assert_eq!(check_local_web_bundle_dir(&root), Ok(()));
+        assert_eq!(
+            local_web_bundle_router(root.join("absent")).err(),
+            Some("LOCAL_WEB_BUNDLE_UNAVAILABLE")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    async fn get(router: &Router, uri: &str) -> (StatusCode, String, String) {
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, content_type, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn local_web_bundle_serves_blitz_and_dom_indexes_and_assets() {
+        let root = bundle_root();
+        let router = local_web_bundle_router(root.clone()).unwrap();
+        let (status, content_type, body) = get(&router, "/blitz").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"), "{content_type}");
+        assert!(body.contains("blitz index"), "{body}");
+        let (status, _, body) = get(&router, "/blitz/").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("blitz index"), "{body}");
+        let (status, content_type, body) = get(&router, "/blitz/assets/app.js").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/javascript"), "{content_type}");
+        assert!(body.contains("console.log"), "{body}");
+        let (status, _, body) = get(&router, "/dom").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("dom index"), "{body}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn local_web_bundle_rejects_traversal_missing_files_and_writes() {
+        let root = bundle_root();
+        let router = local_web_bundle_router(root.clone()).unwrap();
+        for uri in [
+            "/blitz/%2e%2e/secret.txt",
+            "/blitz/../secret.txt",
+            "/blitz/assets/%2e%2e/%2e%2e/secret.txt",
+            "/blitz/missing.js",
+            "/dom/%2e%2e%2fsecret.txt",
+        ] {
+            let (status, _, _) = get(&router, uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/blitz/index.html")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let _ = fs::remove_dir_all(&root);
     }
 }
