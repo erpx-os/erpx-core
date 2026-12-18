@@ -9,7 +9,8 @@ use erpx_client::new_intent_nonce;
 use crate::port::{
     BookingError, BookingPort, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry, DocumentRow,
     EditRoom, Guest, GuestDocument, HistoryRow, Hotel, HotelImage, HotelRecord, ManageRate,
-    ManagedBooking, ManagedRoom, PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine, Receipt,
+    ManagedBooking, ManagedRoom, Night, PaymentStatus, Purchases, Quote, QuoteGrant, QuoteLine,
+    Receipt,
     ReserveIn, RoomChoice, RoomContent, SearchInput, check_room, plus_days, uuid_key,
     validate_guest, validate_recover, validate_search,
 };
@@ -226,6 +227,22 @@ pub fn nights_total(room: &ManagedRoom) -> i64 {
     room.nights
         .iter()
         .fold(0i64, |sum, night| sum.saturating_add(night.total))
+}
+
+pub fn change_due_at_hotel(quoted: &ChangeQuote) -> i64 {
+    quoted
+        .items
+        .iter()
+        .fold(0i64, |sum, item| sum.saturating_add(item.due_at_hotel))
+}
+
+pub fn night_amounts(quantity: i64, night: &Night) -> (i64, i64, i64, i64) {
+    (
+        night.net.saturating_mul(quantity),
+        night.service.saturating_mul(quantity),
+        night.tax.saturating_mul(quantity),
+        night.total.saturating_mul(quantity),
+    )
 }
 
 pub fn policy_line(room: &ManagedRoom) -> &str {
@@ -812,13 +829,36 @@ fn hotel_view(record: &HotelRecord, slug: &str) -> Element {
 
 fn offer_row_view(quote: &Quote) -> Element {
     let row = offer_row(quote);
+    let inclusions = quote
+        .lines
+        .first()
+        .map(|line| line.inclusions.as_str())
+        .unwrap_or_default();
+    let policy = quote.policy_text.as_deref().unwrap_or_default();
     rsx! {
         div { class: "bk-row-static",
             div {
                 div { class: "bk-row-title", "{row.title}" }
                 div { class: "bk-row-sub", "{row.sub}" }
+                if !inclusions.is_empty() {
+                    div { class: "bk-row-sub", "{inclusions}" }
+                }
+                div { class: "bk-row-sub", "Pay now {money(quote.due_now, &quote.currency)} · Pay at hotel {money(quote.due_at_hotel, &quote.currency)}" }
+                if !policy.is_empty() {
+                    div { class: "bk-row-sub", "{policy}" }
+                }
             }
             div { class: "bk-row-amount", "{row.amount}" }
+        }
+    }
+}
+
+fn night_row_view(line: &QuoteLine, night: &Night, currency: &str) -> Element {
+    let (net, service, tax, total) = night_amounts(line.quantity, night);
+    rsx! {
+        div { class: "bk-row-static",
+            div { div { class: "bk-row-sub", "{night.date} · Net {money(net, currency)} · Service {money(service, currency)} · Tax {money(tax, currency)}" } }
+            div { class: "bk-row-amount", "{money(total, currency)}" }
         }
     }
 }
@@ -839,10 +879,7 @@ fn quote_view(quote: &Quote) -> Element {
                 }
                 div { class: "bk-rows",
                     for night in &line.nights {
-                        div { class: "bk-row-static",
-                            div { div { class: "bk-row-sub", "{night.date} · Net {money(night.net, &quote.currency)} · Service {money(night.service, &quote.currency)} · Tax {money(night.tax, &quote.currency)}" } }
-                            div { class: "bk-row-amount", "{money(night.total, &quote.currency)}" }
-                        }
+                        {night_row_view(line, night, &quote.currency)}
                     }
                 }
             }
@@ -858,7 +895,7 @@ fn quote_view(quote: &Quote) -> Element {
     }
 }
 
-fn receipt_view(receipt: &Receipt, slug: &str) -> Element {
+fn receipt_view(receipt: &Receipt, slug: &str, quote: Option<&Quote>) -> Element {
     let title = match receipt.state.as_str() {
         "payment_pending" => "Waiting for payment",
         "confirmed" => "Booking confirmed",
@@ -892,6 +929,9 @@ fn receipt_view(receipt: &Receipt, slug: &str) -> Element {
                 if !receipt.management_token.is_empty() {
                     a { class: "bk-btn bk-btn-ghost", href: "{manage_href(slug, &receipt.management_token)}", "Manage booking" }
                 }
+            }
+            if let Some(quoted) = quote {
+                {quote_view(quoted)}
             }
         }
     }
@@ -1751,11 +1791,17 @@ fn ManageDetail(
                             } else {
                                 p { class: "bk-muted", "Cancel room · {money(item.old_total, &booking.currency)}" }
                             }
+                            dl { class: "bk-fields",
+                                div { class: "bk-field", dt { "Fee" } dd { "{money(item.fee, &booking.currency)}" } }
+                                div { class: "bk-field", dt { "Additional payment" } dd { "{money(item.due_now, &booking.currency)}" } }
+                                div { class: "bk-field", dt { "Refund to request" } dd { "{money(item.refund, &booking.currency)}" } }
+                                div { class: "bk-field", dt { "Pay at hotel after this change" } dd { "{money(item.due_at_hotel, &booking.currency)}" } }
+                            }
                         }
                     }
                     dl { class: "bk-fields",
                         div { class: "bk-field", dt { "Cancellation fee" } dd { "{money(quoted.fee, &booking.currency)}" } }
-                        div { class: "bk-field", dt { "Pay at hotel after this change" } dd { "{money(quoted.items.iter().map(|item| item.due_at_hotel).sum::<i64>(), &booking.currency)}" } }
+                        div { class: "bk-field", dt { "Pay at hotel after this change" } dd { "{money(change_due_at_hotel(quoted), &booking.currency)}" } }
                         div { class: "bk-field", dt { "Additional payment" } dd { "{money(quoted.due_now, &booking.currency)}" } }
                         div { class: "bk-field", dt { "Refund to request" } dd { "{money(quoted.refund, &booking.currency)}" } }
                     }
@@ -2386,7 +2432,7 @@ fn SelForm(
         div {
             h3 { class: "bk-h3", "Your selection" }
             if let Some(receipt_now) = &receipt {
-                {receipt_view(receipt_now, &slug)}
+                {receipt_view(receipt_now, &slug, quoted.as_ref().map(|grant| &grant.quote))}
                 div { class: "bk-actions",
                     button {
                         class: "bk-btn bk-btn-ghost",
@@ -2891,7 +2937,7 @@ fn OfferForm(
                 }
             }
             if let Some(receipt_now) = &receipt {
-                {receipt_view(receipt_now, &slug)}
+                {receipt_view(receipt_now, &slug, quoted.as_ref().map(|grant| &grant.quote))}
                 div { class: "bk-actions",
                     button {
                         class: "bk-btn bk-btn-ghost",
@@ -4593,6 +4639,66 @@ mod tests {
         assert_eq!(error_line(&stale), "proposal stale");
         assert!(!retryable(&quoted));
         assert!(!retryable(&stale));
+    }
+
+    #[test]
+    fn night_amounts_scale_every_component_by_quantity() {
+        let night = Night {
+            date: "2026-11-01".to_owned(),
+            net: 250000,
+            service: 15000,
+            tax: 35000,
+            total: 300000,
+        };
+        assert_eq!(night_amounts(1, &night), (250000, 15000, 35000, 300000));
+        assert_eq!(night_amounts(2, &night), (500000, 30000, 70000, 600000));
+        assert_eq!(night_amounts(0, &night), (0, 0, 0, 0));
+        let huge = Night {
+            net: i64::MAX,
+            service: i64::MAX,
+            tax: i64::MAX,
+            total: i64::MAX,
+            ..night.clone()
+        };
+        assert_eq!(
+            night_amounts(3, &huge),
+            (i64::MAX, i64::MAX, i64::MAX, i64::MAX)
+        );
+    }
+
+    #[test]
+    fn change_due_at_hotel_sums_items_without_overflowing() {
+        use crate::port::ChangeItem;
+        let item = |due_at_hotel| ChangeItem {
+            stay_id: "stay-1".to_owned(),
+            old_total: 300000,
+            new_total: 300000,
+            fee: 0,
+            due_at_hotel,
+            due_now: 0,
+            refund: 0,
+            quote: None,
+        };
+        let quoted = |items: Vec<ChangeItem>| ChangeQuote {
+            token: "proposal-1".to_owned(),
+            kind: ChangeKind::Cancel,
+            reservation_id: "booking-1".to_owned(),
+            version: 2,
+            expires_at: 1793500000,
+            due_now: 0,
+            refund: 0,
+            fee: 0,
+            items,
+        };
+        assert_eq!(change_due_at_hotel(&quoted(vec![])), 0);
+        assert_eq!(
+            change_due_at_hotel(&quoted(vec![item(10000), item(25000)])),
+            35000
+        );
+        assert_eq!(
+            change_due_at_hotel(&quoted(vec![item(i64::MAX), item(1)])),
+            i64::MAX
+        );
     }
 
     #[test]
