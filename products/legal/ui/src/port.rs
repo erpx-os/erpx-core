@@ -528,6 +528,49 @@ pub struct CreateReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    pub id: String,
+    pub name: String,
+    pub days: i64,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetentionAssignment {
+    pub policy_id: String,
+    pub policy_version: i64,
+    pub eligible_at: i64,
+    pub assigned_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DestructionRequest {
+    pub id: String,
+    pub policy_id: String,
+    pub policy_version: i64,
+    pub requested_by: String,
+    pub approved_by: Option<String>,
+    pub state: String,
+    pub reason: String,
+    pub created_at: i64,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetentionState {
+    pub policies: Vec<RetentionPolicy>,
+    pub assignment: Option<RetentionAssignment>,
+    pub requests: Vec<DestructionRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetentionReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CreateValue {
     Text(String),
     Number(i64),
@@ -1140,6 +1183,98 @@ pub fn hold_ack_key(
     Some(command_key(
         "legal-hold-acknowledge",
         &[nonce, id, &version, hold_id, note],
+    ))
+}
+
+pub fn checked_retention_id(value: &str) -> Option<String> {
+    let value = js_trim(value);
+    if !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
+    {
+        Some(value.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn retention_assignable(state: &str) -> bool {
+    matches!(state, "archived" | "closed" | "completed" | "expired" | "terminated")
+}
+
+pub fn valid_decide_action(action: &str) -> bool {
+    matches!(action, "approve" | "cancel" | "retry")
+}
+
+pub fn destruction_actionable(action: &str, state: &str) -> bool {
+    match action {
+        "approve" => state == "requested",
+        "cancel" => matches!(state, "requested" | "approved" | "blocked" | "failed"),
+        "retry" => matches!(state, "blocked" | "failed" | "executing"),
+        _ => false,
+    }
+}
+
+pub fn retention_assign_key(
+    id: &str,
+    expected_version: i64,
+    policy_id: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let policy_id = js_trim(policy_id);
+    let reason = js_trim(reason);
+    Some(command_key(
+        "legal-retention-assign",
+        &[nonce, id, &version, policy_id, reason],
+    ))
+}
+
+pub fn retention_request_key(
+    id: &str,
+    expected_version: i64,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let reason = js_trim(reason);
+    Some(command_key(
+        "legal-retention-request",
+        &[nonce, id, &version, reason],
+    ))
+}
+
+pub fn retention_decide_key(
+    id: &str,
+    expected_version: i64,
+    request_id: &str,
+    action: &str,
+    confirmation: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) || !valid_decide_action(action) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let request_id = js_trim(request_id);
+    let confirmation = js_trim(confirmation);
+    let reason = js_trim(reason);
+    let scope = match action {
+        "approve" => "legal-retention-approve",
+        "cancel" => "legal-retention-cancel",
+        _ => "legal-retention-retry",
+    };
+    Some(command_key(
+        scope,
+        &[nonce, id, &version, request_id, action, confirmation, reason],
     ))
 }
 
@@ -2375,6 +2510,102 @@ pub trait LegalPort: Send + Sync {
     ) -> Fut<'a, HoldReceipt> {
         let _ = (expected_version, expected_state, key);
         self.hold_ack_kind(kind, id, hold_id, note)
+    }
+
+    fn retention_state<'a>(&'a self, id: &'a str) -> Fut<'a, RetentionState> {
+        let _ = id;
+        Box::pin(async move {
+            Err(LegalError::Invalid("retention state is unavailable".into()))
+        })
+    }
+
+    fn retention_assign_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        policy_id: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, RetentionReceipt> {
+        let _ = (kind, id, policy_id, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "retention assignments are unavailable".into(),
+            ))
+        })
+    }
+
+    fn retention_assign_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        policy_id: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RetentionReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.retention_assign_kind(kind, id, policy_id, reason)
+    }
+
+    fn retention_request_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, RetentionReceipt> {
+        let _ = (kind, id, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "destruction requests are unavailable".into(),
+            ))
+        })
+    }
+
+    fn retention_request_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RetentionReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.retention_request_kind(kind, id, reason)
+    }
+
+    fn retention_decide_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        request_id: &'a str,
+        action: &'a str,
+        confirmation: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, RetentionReceipt> {
+        let _ = (kind, id, request_id, action, confirmation, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "destruction decisions are unavailable".into(),
+            ))
+        })
+    }
+
+    fn retention_decide_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        request_id: &'a str,
+        action: &'a str,
+        confirmation: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RetentionReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.retention_decide_kind(kind, id, request_id, action, confirmation, reason)
     }
 
     fn revision_kind<'a>(
@@ -5084,6 +5315,427 @@ impl<T: Transport> HttpLegalPort<T> {
         )
     }
 
+    fn fetch_retention(&self, id: &str) -> Result<RetentionState, LegalError> {
+        detail_id(id)?;
+        let suffix = format!("/retention/{}", escape(id));
+        let reply = self.get(&suffix)?;
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| LegalError::Unavailable(error.to_string()))?;
+        retention_state_of(&root).ok_or_else(|| {
+            LegalError::Unavailable("malformed retention in Legal response".into())
+        })
+    }
+
+    fn retention_reason(
+        &self,
+        kind: &str,
+        id: &str,
+        reason: &str,
+    ) -> Result<String, LegalError> {
+        let _ = self;
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if id.is_empty() {
+            return Err(LegalError::Invalid("record id is required".into()));
+        }
+        checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("explain the decision in 3 to 4000 characters".into())
+        })
+    }
+
+    fn approved_policy(
+        &self,
+        id: &str,
+        policy_id: &str,
+    ) -> Result<RetentionPolicy, LegalError> {
+        let state = self.fetch_retention(id)?;
+        state
+            .policies
+            .iter()
+            .find(|policy| policy.id == policy_id && policy.state == "approved")
+            .cloned()
+            .ok_or_else(|| {
+                LegalError::Invalid("choose an approved Company retention policy".into())
+            })
+    }
+
+    fn pin_activity(
+        &self,
+        kind: &str,
+        id: &str,
+        expected_version: i64,
+        expected_state: &str,
+    ) -> Result<RecordActivity, LegalError> {
+        let activity = self.fetch_activity(kind, id)?.ok_or(LegalError::NotFound)?;
+        if activity.version != expected_version || activity.state != expected_state {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        Ok(activity)
+    }
+
+    fn fetch_retention_assign(
+        &self,
+        kind: &str,
+        id: &str,
+        policy_id: &str,
+        reason: &str,
+    ) -> Result<RetentionReceipt, LegalError> {
+        let reason = self.retention_reason(kind, id, reason)?;
+        let policy_id = checked_retention_id(policy_id).ok_or_else(|| {
+            LegalError::Invalid("choose an approved Company retention policy".into())
+        })?;
+        let activity = self.fetch_activity(kind, id)?.ok_or(LegalError::NotFound)?;
+        if !retention_assignable(&activity.state) {
+            return Err(LegalError::Invalid(
+                "close or archive the record before assigning retention".into(),
+            ));
+        }
+        self.approved_policy(id, &policy_id)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| retention_assign_key(id, activity.version, &policy_id, &reason, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_retention_assign(
+            id,
+            &policy_id,
+            &reason,
+            activity.version,
+            &activity.state,
+            &key,
+        )
+    }
+
+    fn fetch_retention_assign_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        policy_id: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<RetentionReceipt, LegalError> {
+        let reason = self.retention_reason(kind, id, reason)?;
+        let policy_id = checked_retention_id(policy_id).ok_or_else(|| {
+            LegalError::Invalid("choose an approved Company retention policy".into())
+        })?;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        let activity = self.pin_activity(kind, id, expected_version, expected_state)?;
+        if !retention_assignable(&activity.state) {
+            return Err(LegalError::Invalid(
+                "close or archive the record before assigning retention".into(),
+            ));
+        }
+        self.approved_policy(id, &policy_id)?;
+        self.post_retention_assign(
+            id,
+            &policy_id,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn fetch_retention_request(
+        &self,
+        kind: &str,
+        id: &str,
+        reason: &str,
+    ) -> Result<RetentionReceipt, LegalError> {
+        let reason = self.retention_reason(kind, id, reason)?;
+        let activity = self.fetch_activity(kind, id)?.ok_or(LegalError::NotFound)?;
+        self.request_gate(id, &activity)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| retention_request_key(id, activity.version, &reason, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_retention_request(
+            id,
+            &reason,
+            activity.version,
+            &activity.state,
+            &key,
+        )
+    }
+
+    fn fetch_retention_request_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<RetentionReceipt, LegalError> {
+        let reason = self.retention_reason(kind, id, reason)?;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        let activity = self.pin_activity(kind, id, expected_version, expected_state)?;
+        self.request_gate(id, &activity)?;
+        self.post_retention_request(id, &reason, expected_version, expected_state, key)
+    }
+
+    fn request_gate(&self, id: &str, activity: &RecordActivity) -> Result<(), LegalError> {
+        if !retention_assignable(&activity.state) {
+            return Err(LegalError::Invalid(
+                "close or archive the record before requesting destruction".into(),
+            ));
+        }
+        if self.fetch_retention(id)?.assignment.is_none() {
+            return Err(LegalError::Invalid(
+                "assign an approved retention policy before requesting destruction".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn decide_target(
+        &self,
+        id: &str,
+        request_id: &str,
+        action: &str,
+        confirmation: &str,
+    ) -> Result<(), LegalError> {
+        if !valid_decide_action(action) {
+            return Err(LegalError::Invalid(
+                "choose a current retention decision".into(),
+            ));
+        }
+        let request_id = checked_retention_id(request_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current destruction request".into())
+        })?;
+        if action == "approve" && js_trim(confirmation) != request_id {
+            return Err(LegalError::Invalid(
+                "confirm the exact destruction request ID".into(),
+            ));
+        }
+        let state = self.fetch_retention(id)?;
+        let request = state
+            .requests
+            .iter()
+            .find(|seen| seen.id == request_id)
+            .ok_or_else(|| {
+                LegalError::Invalid("choose a current destruction request".into())
+            })?;
+        if !destruction_actionable(action, &request.state) {
+            return Err(LegalError::Invalid(
+                "this destruction request is no longer actionable".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn fetch_retention_decide(
+        &self,
+        kind: &str,
+        id: &str,
+        request_id: &str,
+        action: &str,
+        confirmation: &str,
+        reason: &str,
+    ) -> Result<RetentionReceipt, LegalError> {
+        let reason = self.retention_reason(kind, id, reason)?;
+        let request_id = checked_retention_id(request_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current destruction request".into())
+        })?;
+        let activity = self.fetch_activity(kind, id)?.ok_or(LegalError::NotFound)?;
+        self.decide_target(id, &request_id, action, confirmation)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                retention_decide_key(
+                    id,
+                    activity.version,
+                    &request_id,
+                    action,
+                    confirmation,
+                    &reason,
+                    &nonce,
+                )
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_retention_decide(
+            id,
+            &request_id,
+            action,
+            confirmation,
+            &reason,
+            activity.version,
+            &activity.state,
+            &key,
+        )
+    }
+
+    fn fetch_retention_decide_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        request_id: &str,
+        action: &str,
+        confirmation: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<RetentionReceipt, LegalError> {
+        let reason = self.retention_reason(kind, id, reason)?;
+        let request_id = checked_retention_id(request_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current destruction request".into())
+        })?;
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        let _ = self.pin_activity(kind, id, expected_version, expected_state)?;
+        self.decide_target(id, &request_id, action, confirmation)?;
+        self.post_retention_decide(
+            id,
+            &request_id,
+            action,
+            confirmation,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_retention(&self, body: &str, key: &str) -> Result<TransportResponse, LegalError> {
+        self.post_to(&self.url("/retention/commands"), body, key)
+    }
+
+    fn retention_receipt(
+        &self,
+        reply: &TransportResponse,
+        id: &str,
+        expected_version: i64,
+    ) -> Result<RetentionReceipt, LegalError> {
+        let Some(next_version) = expected_version.checked_add(1) else {
+            return Err(LegalError::Unavailable(
+                "record version overflow in Legal response".into(),
+            ));
+        };
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        if seen_id != Some(id) || seen_version != Some(next_version) {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal retention response".into(),
+            ));
+        }
+        Ok(RetentionReceipt {
+            id: id.to_owned(),
+            version: next_version,
+        })
+    }
+
+    fn post_retention_assign(
+        &self,
+        id: &str,
+        policy_id: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<RetentionReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let payload = serde_json::json!({
+            "action": "retention.assign",
+            "id": id,
+            "expectedVersion": expected_version,
+            "policyId": policy_id,
+            "reason": reason,
+        })
+        .to_string();
+        let reply = self.post_retention(&payload, key)?;
+        self.retention_receipt(&reply, id, expected_version)
+    }
+
+    fn post_retention_request(
+        &self,
+        id: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<RetentionReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let payload = serde_json::json!({
+            "action": "retention.request",
+            "id": id,
+            "expectedVersion": expected_version,
+            "reason": reason,
+        })
+        .to_string();
+        let reply = self.post_retention(&payload, key)?;
+        self.retention_receipt(&reply, id, expected_version)
+    }
+
+    fn post_retention_decide(
+        &self,
+        id: &str,
+        request_id: &str,
+        action: &str,
+        confirmation: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<RetentionReceipt, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        let mut payload = serde_json::json!({
+            "action": format!("retention.{action}"),
+            "id": id,
+            "expectedVersion": expected_version,
+            "requestId": request_id,
+            "reason": reason,
+        });
+        if action == "approve" {
+            payload["confirmation"] = Value::String(js_trim(confirmation).to_owned());
+        }
+        let body = payload.to_string();
+        let reply = self.post_retention(&body, key)?;
+        self.retention_receipt(&reply, id, expected_version)
+    }
+
     fn revision_inputs(
         &self,
         kind: &str,
@@ -6251,6 +6903,91 @@ fn reports_of(root: &Value) -> Option<LegalReports> {
     })
 }
 
+fn retention_policy_of(row: &Value) -> Option<RetentionPolicy> {
+    if !row.is_object() {
+        return None;
+    }
+    let state = text_of(row, "state")?;
+    if !matches!(state.as_str(), "draft" | "approved" | "retired") {
+        return None;
+    }
+    let days = row.get("days")?.as_i64().filter(|days| *days >= 1)?;
+    Some(RetentionPolicy {
+        id: nonempty_text(row, "id")?,
+        name: nonempty_text(row, "name")?,
+        days,
+        state,
+        version: version_of(row)?,
+    })
+}
+
+fn retention_assignment_of(row: &Value) -> Option<RetentionAssignment> {
+    if !row.is_object() {
+        return None;
+    }
+    Some(RetentionAssignment {
+        policy_id: nonempty_text(row, "policy_id")?,
+        policy_version: row.get("policy_version")?.as_i64().filter(|v| *v > 0)?,
+        eligible_at: row.get("eligible_at")?.as_i64()?,
+        assigned_by: nonempty_text(row, "assigned_by")?,
+    })
+}
+
+fn destruction_of(row: &Value) -> Option<DestructionRequest> {
+    if !row.is_object() {
+        return None;
+    }
+    let state = text_of(row, "state")?;
+    if !matches!(
+        state.as_str(),
+        "requested" | "approved" | "executing" | "completed" | "blocked" | "cancelled" | "failed"
+    ) {
+        return None;
+    }
+    Some(DestructionRequest {
+        id: nonempty_text(row, "id")?,
+        policy_id: nonempty_text(row, "policy_id")?,
+        policy_version: row.get("policy_version")?.as_i64().filter(|v| *v > 0)?,
+        requested_by: nonempty_text(row, "requested_by")?,
+        approved_by: opt_text_of(row, "approved_by")?,
+        state,
+        reason: text_of(row, "reason")?,
+        created_at: row.get("created_at")?.as_i64()?,
+        error: opt_text_of(row, "error")?,
+    })
+}
+
+fn retention_state_of(root: &Value) -> Option<RetentionState> {
+    if !root.is_object() {
+        return None;
+    }
+    let policy_rows = root.get("policies")?.as_array()?;
+    if policy_rows.len() > 200 {
+        return None;
+    }
+    let mut policies = Vec::with_capacity(policy_rows.len());
+    for row in policy_rows {
+        policies.push(retention_policy_of(row)?);
+    }
+    let assignment = match root.get("assignment")? {
+        Value::Null => None,
+        value => Some(retention_assignment_of(value)?),
+    };
+    let request_rows = root.get("requests")?.as_array()?;
+    if request_rows.len() > 100 {
+        return None;
+    }
+    let mut requests = Vec::with_capacity(request_rows.len());
+    for row in request_rows {
+        requests.push(destruction_of(row)?);
+    }
+    Some(RetentionState {
+        policies,
+        assignment,
+        requests,
+    })
+}
+
 fn release_gate_of(row: &Value) -> Option<ReleaseGate> {
     let state = text_of(row, "state")?;
     if state != "pending" && state != "passed" {
@@ -6983,6 +7720,114 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
                 id,
                 hold_id,
                 note,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn retention_state<'a>(&'a self, id: &'a str) -> Fut<'a, RetentionState> {
+        Box::pin(async move { self.fetch_retention(id) })
+    }
+
+    fn retention_assign_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        policy_id: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, RetentionReceipt> {
+        Box::pin(async move { self.fetch_retention_assign(kind, id, policy_id, reason) })
+    }
+
+    fn retention_assign_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        policy_id: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RetentionReceipt> {
+        Box::pin(async move {
+            self.fetch_retention_assign_exact(
+                kind,
+                id,
+                policy_id,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn retention_request_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, RetentionReceipt> {
+        Box::pin(async move { self.fetch_retention_request(kind, id, reason) })
+    }
+
+    fn retention_request_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RetentionReceipt> {
+        Box::pin(async move {
+            self.fetch_retention_request_exact(
+                kind,
+                id,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn retention_decide_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        request_id: &'a str,
+        action: &'a str,
+        confirmation: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, RetentionReceipt> {
+        Box::pin(async move {
+            self.fetch_retention_decide(kind, id, request_id, action, confirmation, reason)
+        })
+    }
+
+    fn retention_decide_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        request_id: &'a str,
+        action: &'a str,
+        confirmation: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RetentionReceipt> {
+        Box::pin(async move {
+            self.fetch_retention_decide_exact(
+                kind,
+                id,
+                request_id,
+                action,
+                confirmation,
+                reason,
                 expected_version,
                 expected_state,
                 key,
@@ -8903,6 +9748,462 @@ mod tests {
         assert_eq!(
             err,
             LegalError::Invalid("template applications are unavailable".into())
+        );
+    }
+
+    #[derive(Clone)]
+    struct Trio {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        activity: Arc<String>,
+        retention: Arc<String>,
+        post_body: Arc<String>,
+        post_status: Arc<u16>,
+    }
+
+    impl Trio {
+        fn new(activity: &str, retention: &str, post_body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                activity: Arc::new(activity.to_owned()),
+                retention: Arc::new(retention.to_owned()),
+                post_body: Arc::new(post_body.to_owned()),
+                post_status: Arc::new(200),
+            }
+        }
+
+        fn denied() -> Self {
+            let mut trio = Self::new(RET_ACT, RET_BODY, "{}");
+            trio.post_status = Arc::new(403);
+            trio.post_body = Arc::new(
+                r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role cannot authorize Legal destruction."}}"#
+                    .to_owned(),
+            );
+            trio
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+
+        fn posts(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.calls()
+                .into_iter()
+                .filter(|call| call.0 == "POST")
+                .collect()
+        }
+    }
+
+    impl Transport for Trio {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            let body = if url.contains("/retention/") {
+                (*self.retention).clone()
+            } else {
+                (*self.activity).clone()
+            };
+            Ok(TransportResponse { status: 200, body })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            Ok(TransportResponse {
+                status: *self.post_status,
+                body: (*self.post_body).clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("retention does not patch".to_owned())
+        }
+    }
+
+    fn trio_port(trio: Trio) -> HttpLegalPort<Trio> {
+        HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], trio)
+    }
+
+    const RET_ACT: &str = r#"{"data":{"item":{"id":"m1","kind":"matter","title":"Closed matter","description":"d","classification":"confidential","jurisdiction":"Thailand","priority":"normal","due_date":"","owner_id":"u1","state":"closed","version":4},"documents":[],"events":[],"members":[],"holds":[],"links":[],"comments":[],"can_edit":true,"can_hold":true,"can_release_hold":true,"can_share":false},"context":{}}"#;
+
+    const RET_BODY: &str = r#"{"policies":[{"id":"pol1","company_id":"co1","name":"Seven years","days":2555,"basis":"law","state":"approved","created_by":"u1","approved_by":"u2","version":2,"created_at":1700000000},{"id":"pol2","company_id":"co1","name":"Draft policy","days":365,"basis":"law","state":"draft","created_by":"u1","approved_by":null,"version":1,"created_at":1700000000}],"assignment":null,"requests":[{"id":"des1","item_id":"m1","policy_id":"pol1","policy_version":2,"requested_by":"u1","approved_by":null,"state":"requested","reason":"Retention elapsed","manifest":{},"created_at":1700000100,"approved_at":null,"completed_at":null,"error":null,"version":1}]}"#;
+
+    const RET_ASSIGNED: &str = r#"{"policies":[{"id":"pol1","company_id":"co1","name":"Seven years","days":2555,"basis":"law","state":"approved","created_by":"u1","approved_by":"u2","version":2,"created_at":1700000000}],"assignment":{"item_id":"m1","policy_id":"pol1","policy_version":2,"eligible_at":1800000000000,"assigned_by":"u2","created_at":1700000200},"requests":[]}"#;
+
+    const RET_RECEIPT: &str = r#"{"data":{"id":"m1","version":5}}"#;
+
+    fn held_assign_key() -> String {
+        retention_assign_key(
+            "m1",
+            4,
+            "pol1",
+            "Close file under policy.",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("held assign key")
+    }
+
+    #[test]
+    fn retention_keys_gates_and_bounds() {
+        assert_eq!(checked_retention_id(" pol1 ").as_deref(), Some("pol1"));
+        assert!(checked_retention_id("").is_none());
+        assert!(checked_retention_id(&"x".repeat(201)).is_none());
+        assert!(checked_retention_id("p\u{0001}1").is_none());
+        for state in ["archived", "closed", "completed", "expired", "terminated"] {
+            assert!(retention_assignable(state), "{state}");
+        }
+        for state in ["draft", "active", "review", "approved"] {
+            assert!(!retention_assignable(state), "{state}");
+        }
+        assert!(destruction_actionable("approve", "requested"));
+        assert!(!destruction_actionable("approve", "approved"));
+        assert!(destruction_actionable("cancel", "requested"));
+        assert!(destruction_actionable("cancel", "approved"));
+        assert!(!destruction_actionable("cancel", "executing"));
+        assert!(!destruction_actionable("cancel", "completed"));
+        assert!(destruction_actionable("retry", "blocked"));
+        assert!(destruction_actionable("retry", "failed"));
+        assert!(!destruction_actionable("retry", "requested"));
+        assert!(!destruction_actionable("destroy", "requested"));
+        assert!(valid_decide_action("approve"));
+        assert!(!valid_decide_action("assign"));
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let assign = retention_assign_key("m1", 4, "pol1", "Close file under policy.", nonce)
+            .expect("assign key");
+        let request =
+            retention_request_key("m1", 4, "Retention elapsed.", nonce).expect("request key");
+        let approve = retention_decide_key(
+            "m1",
+            4,
+            "des1",
+            "approve",
+            "des1",
+            "Reviewed and approved.",
+            nonce,
+        )
+        .expect("approve key");
+        assert!(valid_command_key(&assign));
+        assert!(valid_command_key(&request));
+        assert!(valid_command_key(&approve));
+        assert_ne!(assign, request);
+        assert_ne!(request, approve);
+        assert_ne!(assign, approve);
+        assert!(retention_assign_key("m1", 4, "pol1", "Close file under policy.", "short").is_none());
+        assert!(retention_decide_key("m1", 4, "des1", "destroy", "", "Reviewed.", nonce).is_none());
+    }
+
+    #[test]
+    fn http_retention_state_parses_and_rejects_malformed() {
+        let trio = Trio::new(RET_ACT, RET_BODY, RET_RECEIPT);
+        let state = run(trio_port(trio.clone()).retention_state("m1")).expect("retention state");
+        assert_eq!(state.policies.len(), 2);
+        assert_eq!(state.policies[0].id, "pol1");
+        assert_eq!(state.policies[0].name, "Seven years");
+        assert_eq!(state.policies[0].days, 2555);
+        assert_eq!(state.policies[0].state, "approved");
+        assert_eq!(state.policies[0].version, 2);
+        assert!(state.assignment.is_none());
+        assert_eq!(state.requests.len(), 1);
+        assert_eq!(state.requests[0].id, "des1");
+        assert_eq!(state.requests[0].state, "requested");
+        assert_eq!(state.requests[0].requested_by, "u1");
+        assert_eq!(state.requests[0].approved_by, None);
+        let calls = trio.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/retention/m1"
+        );
+        let missing = RET_BODY.replace(r#""requests":"#, r#""gone":"#);
+        let trio = Trio::new(RET_ACT, &missing, RET_RECEIPT);
+        let err = run(trio_port(trio).retention_state("m1")).expect_err("missing requests");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed retention in Legal response".into())
+        );
+        let bad_state = RET_BODY.replace(r#""state":"approved""#, r#""state":"archived""#);
+        let trio = Trio::new(RET_ACT, &bad_state, RET_RECEIPT);
+        let err = run(trio_port(trio).retention_state("m1")).expect_err("bad policy state");
+        assert_eq!(
+            err,
+            LegalError::Unavailable("malformed retention in Legal response".into())
+        );
+    }
+
+    #[test]
+    fn http_retention_assign_exact_posts_and_reads_receipt() {
+        let trio = Trio::new(RET_ACT, RET_BODY, RET_RECEIPT);
+        let receipt = run(trio_port(trio.clone()).retention_assign_exact(
+            "matter",
+            "m1",
+            "pol1",
+            "Close file under policy.",
+            4,
+            "closed",
+            &held_assign_key(),
+        ))
+        .expect("assign receipt");
+        assert_eq!(receipt.id, "m1");
+        assert_eq!(receipt.version, 5);
+        let posts = trio.posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            posts[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/legal/retention/commands"
+        );
+        let sent: Value = serde_json::from_str(&posts[0].3).expect("sent body");
+        assert_eq!(sent["action"], "retention.assign");
+        assert_eq!(sent["id"], "m1");
+        assert_eq!(sent["expectedVersion"], 4);
+        assert_eq!(sent["policyId"], "pol1");
+        assert_eq!(sent["reason"], "Close file under policy.");
+        let key_header = posts[0]
+            .2
+            .iter()
+            .find(|(name, _)| name == "idempotency-key")
+            .map(|(_, value)| value.as_str());
+        assert_eq!(key_header, Some(held_assign_key().as_str()));
+    }
+
+    #[test]
+    fn http_retention_exact_validation_stays_local() {
+        let trio = Trio::new(RET_ACT, RET_BODY, RET_RECEIPT);
+        let err = run(trio_port(trio.clone()).retention_assign_exact(
+            "matter",
+            "m1",
+            "pol1",
+            "no",
+            4,
+            "closed",
+            &held_assign_key(),
+        ))
+        .expect_err("short reason");
+        assert_eq!(
+            err,
+            LegalError::Invalid("explain the decision in 3 to 4000 characters".into())
+        );
+        assert_eq!(trio.calls().len(), 0);
+        let err = run(trio_port(trio.clone()).retention_assign_exact(
+            "matter",
+            "m1",
+            "pol2",
+            "Close file under policy.",
+            4,
+            "closed",
+            &held_assign_key(),
+        ))
+        .expect_err("draft policy");
+        assert_eq!(
+            err,
+            LegalError::Invalid("choose an approved Company retention policy".into())
+        );
+        assert!(trio.posts().is_empty());
+        let active = RET_ACT.replace(r#""state":"closed""#, r#""state":"active""#);
+        let trio = Trio::new(&active, RET_BODY, RET_RECEIPT);
+        let err = run(trio_port(trio.clone()).retention_assign_exact(
+            "matter",
+            "m1",
+            "pol1",
+            "Close file under policy.",
+            4,
+            "active",
+            &held_assign_key(),
+        ))
+        .expect_err("active record");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "close or archive the record before assigning retention".into()
+            )
+        );
+        assert!(trio.posts().is_empty());
+        let trio = Trio::new(RET_ACT, RET_BODY, RET_RECEIPT);
+        let err = run(trio_port(trio.clone()).retention_decide_exact(
+            "matter",
+            "m1",
+            "des1",
+            "approve",
+            "other",
+            "Reviewed and approved.",
+            4,
+            "closed",
+            &held_assign_key(),
+        ))
+        .expect_err("wrong confirmation");
+        assert_eq!(
+            err,
+            LegalError::Invalid("confirm the exact destruction request ID".into())
+        );
+        assert!(trio.posts().is_empty());
+    }
+
+    #[test]
+    fn http_retention_request_and_decide_round_trips() {
+        let key = retention_request_key(
+            "m1",
+            4,
+            "Retention elapsed under policy.",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("request key");
+        let trio = Trio::new(RET_ACT, RET_ASSIGNED, RET_RECEIPT);
+        let receipt = run(trio_port(trio.clone()).retention_request_exact(
+            "matter",
+            "m1",
+            "Retention elapsed under policy.",
+            4,
+            "closed",
+            &key,
+        ))
+        .expect("request receipt");
+        assert_eq!(receipt.version, 5);
+        let posts = trio.posts();
+        assert_eq!(posts.len(), 1);
+        let sent: Value = serde_json::from_str(&posts[0].3).expect("sent body");
+        assert_eq!(sent["action"], "retention.request");
+        assert_eq!(sent["expectedVersion"], 4);
+        let unassigned = Trio::new(RET_ACT, RET_BODY, RET_RECEIPT);
+        let err = run(
+            trio_port(unassigned.clone())
+                .retention_request_exact("matter", "m1", "Retention elapsed.", 4, "closed", &key),
+        )
+        .expect_err("no assignment");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "assign an approved retention policy before requesting destruction".into()
+            )
+        );
+        assert!(unassigned.posts().is_empty());
+        let decide_key = retention_decide_key(
+            "m1",
+            4,
+            "des1",
+            "approve",
+            "des1",
+            "Reviewed and approved.",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("decide key");
+        let trio = Trio::new(RET_ACT, RET_BODY, RET_RECEIPT);
+        let receipt = run(trio_port(trio.clone()).retention_decide_exact(
+            "matter",
+            "m1",
+            "des1",
+            "approve",
+            "des1",
+            "Reviewed and approved.",
+            4,
+            "closed",
+            &decide_key,
+        ))
+        .expect("decide receipt");
+        assert_eq!(receipt.id, "m1");
+        assert_eq!(receipt.version, 5);
+        let posts = trio.posts();
+        assert_eq!(posts.len(), 1);
+        let sent: Value = serde_json::from_str(&posts[0].3).expect("sent body");
+        assert_eq!(sent["action"], "retention.approve");
+        assert_eq!(sent["requestId"], "des1");
+        assert_eq!(sent["confirmation"], "des1");
+        let denied = Trio::denied();
+        let err = run(trio_port(denied.clone()).retention_decide_exact(
+            "matter",
+            "m1",
+            "des1",
+            "approve",
+            "des1",
+            "Reviewed and approved.",
+            4,
+            "closed",
+            &decide_key,
+        ))
+        .expect_err("denied role");
+        assert_eq!(
+            err,
+            LegalError::Invalid(
+                "Your selected role cannot authorize Legal destruction.".into()
+            )
+        );
+        assert_eq!(denied.posts().len(), 1);
+    }
+
+    #[test]
+    fn mock_default_retention_fails_closed() {
+        struct Stub;
+        impl LegalPort for Stub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Unavailable("stub".into())) })
+            }
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = Stub;
+        let err = run(stub.retention_state("m1")).expect_err("default retention state");
+        assert_eq!(
+            err,
+            LegalError::Invalid("retention state is unavailable".into())
+        );
+        let err = run(stub.retention_assign_kind("matter", "m1", "pol1", "Close file."))
+            .expect_err("default assign");
+        assert_eq!(
+            err,
+            LegalError::Invalid("retention assignments are unavailable".into())
+        );
+        let err = run(stub.retention_request_kind("matter", "m1", "Retention elapsed."))
+            .expect_err("default request");
+        assert_eq!(
+            err,
+            LegalError::Invalid("destruction requests are unavailable".into())
+        );
+        let err = run(stub.retention_decide_kind(
+            "matter",
+            "m1",
+            "des1",
+            "approve",
+            "des1",
+            "Reviewed and approved.",
+        ))
+        .expect_err("default decide");
+        assert_eq!(
+            err,
+            LegalError::Invalid("destruction decisions are unavailable".into())
+        );
+        let err = run(stub.retention_assign_exact(
+            "matter",
+            "m1",
+            "pol1",
+            "Close file under policy.",
+            4,
+            "closed",
+            "held",
+        ))
+        .expect_err("default exact assign");
+        assert_eq!(
+            err,
+            LegalError::Invalid("retention assignments are unavailable".into())
         );
     }
 }

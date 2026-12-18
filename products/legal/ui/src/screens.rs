@@ -10,17 +10,20 @@ use crate::port::{
     LawRevision, LawSource, LegalCitation, LegalCreate, LegalDetail, LegalError,
     LegalKnowledgeSource, LegalPort, LegalRecord, RecordActivity, RELATIONS, RecordPage,
     ReleaseEvidence, ReleaseGate, ReleaseStatus, ReportAccess, ReportCost, ReportInvitation,
-    ReportJob, ReportRegister, ReportUpcoming, ReportWorkflowRow, RuntimeHealth,
+    ReportJob, ReportRegister, ReportUpcoming, ReportWorkflowRow, RetentionPolicy,
+    RetentionState, RuntimeHealth,
     THAILAND_PACK_VERSION, THAILAND_REVIEW_PACK, THAILAND_TEMPLATES, assign_key,
     assignable_state, checked_comment, checked_create_item, checked_hold_id,
     checked_access, checked_ack_note, checked_document, checked_email, checked_knowledge_query,
     checked_name, checked_owner, checked_reason, checked_release_evidence,
-    checked_revision_title,
+    checked_retention_id, checked_revision_title,
     checked_release_reason, checked_rule_id, checked_share_expiry, checked_source,
-    checked_target, checked_text, comment_key, create_fields, create_key, doc_key, filter_state,
+    checked_target, checked_text, comment_key, create_fields, create_key,
+    destruction_actionable, doc_key, filter_state,
     hold_ack_key, hold_key, hold_release_key, hold_request_key, link_key, member_key,
     checked_template_values, next_states, release_review_key, release_revoke_key,
-    release_submit_key, revision_key, revisionable_kind, share_key, template_apply_key,
+    release_submit_key, retention_assign_key, retention_assignable, retention_decide_key,
+    retention_request_key, revision_key, revisionable_kind, share_key, template_apply_key,
     share_revoke_key, thailand_commit_key, transition_key, valid_citation_date, valid_relation,
 };
 
@@ -5318,6 +5321,628 @@ fn hold_ack_form(
     }
 }
 
+pub fn approved_policies(state: &RetentionState) -> Vec<RetentionPolicy> {
+    state
+        .policies
+        .iter()
+        .filter(|policy| policy.state == "approved")
+        .cloned()
+        .collect()
+}
+
+pub fn decide_requests(state: &RetentionState) -> Vec<String> {
+    state
+        .requests
+        .iter()
+        .filter(|request| {
+            ["approve", "cancel", "retry"]
+                .iter()
+                .any(|action| destruction_actionable(action, &request.state))
+        })
+        .map(|request| request.id.clone())
+        .collect()
+}
+
+pub fn decide_actions(request_state: &str) -> Vec<&'static str> {
+    ["approve", "cancel", "retry"]
+        .iter()
+        .copied()
+        .filter(|action| destruction_actionable(action, request_state))
+        .collect()
+}
+
+fn retention_action_label(action: &str) -> &'static str {
+    match action {
+        "assign" => "Assign retention policy",
+        "request" => "Request destruction",
+        "approve" => "Approve destruction",
+        "cancel" => "Cancel destruction",
+        _ => "Retry destruction",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RetentionIntent {
+    action: String,
+    kind: String,
+    id: String,
+    policy_id: String,
+    request_id: String,
+    confirmation: String,
+    reason: String,
+    expected_version: i64,
+    expected_state: String,
+    key: String,
+}
+
+#[component]
+fn RetentionForm(port: FormPort, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    retention_form(port.0, detail, on_saved)
+}
+
+fn retention_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    let mut open = use_signal(|| false);
+    let mut action = use_signal(String::new);
+    let mut policy_id = use_signal(String::new);
+    let mut request_id = use_signal(String::new);
+    let mut confirmation = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut validation = use_signal(|| None::<String>);
+    let mut intent = use_signal(|| None::<RetentionIntent>);
+    let mut want_activity = use_signal(|| None::<(String, String)>);
+    let mut want_retention = use_signal(|| None::<String>);
+    let activity_port = port.clone();
+    let activity = use_resource(move || {
+        let p = activity_port.clone();
+        async move {
+            match want_activity.read().clone() {
+                Some((kind, id)) => p.activity_kind(&kind, &id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let retention_port = port.clone();
+    let retention = use_resource(move || {
+        let p = retention_port.clone();
+        async move {
+            match want_retention.read().clone() {
+                Some(id) => p.retention_state(&id).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let submit_port = port.clone();
+    let submit = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(request) => {
+                    let call = match request.action.as_str() {
+                        "assign" => p
+                            .retention_assign_exact(
+                                &request.kind,
+                                &request.id,
+                                &request.policy_id,
+                                &request.reason,
+                                request.expected_version,
+                                &request.expected_state,
+                                &request.key,
+                            )
+                            .await,
+                        "request" => p
+                            .retention_request_exact(
+                                &request.kind,
+                                &request.id,
+                                &request.reason,
+                                request.expected_version,
+                                &request.expected_state,
+                                &request.key,
+                            )
+                            .await,
+                        _ => p
+                            .retention_decide_exact(
+                                &request.kind,
+                                &request.id,
+                                &request.request_id,
+                                &request.action,
+                                &request.confirmation,
+                                &request.reason,
+                                request.expected_version,
+                                &request.expected_state,
+                                &request.key,
+                            )
+                            .await,
+                    };
+                    call.map(Some)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let record = detail.record.clone();
+    let got_activity = activity.read();
+    let (activity_now, activity_error, activity_waiting) = match view((*got_activity).as_ref()) {
+        View::Ready(Some(act)) => (Some(act.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let got_retention = retention.read();
+    let (retention_now, retention_error, retention_waiting) = match view((*got_retention).as_ref())
+    {
+        View::Ready(Some(state)) => (Some(state.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let got_submit = submit.read();
+    let intent_now = intent.read().clone();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
+        (Some(Ok(Some(done))), Some(request))
+            if request.kind == record.kind
+                && request.id == record.id
+                && done.id == record.id
+                && request.expected_version.checked_add(1) == Some(done.version) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Err(error)), Some(request))
+            if request.kind == record.kind && request.id == record.id =>
+        {
+            (None, Some(error.clone()))
+        }
+        _ => (None, None),
+    };
+    let submitting = intent_now
+        .as_ref()
+        .is_some_and(|request| request.id == record.id)
+        && (*got_submit).is_none();
+    let uncertain = intent_now.is_some()
+        && submit_error
+            .as_ref()
+            .is_some_and(|error| retryable(error));
+    let open_now = open.read().clone();
+    let action_now = action.read().clone();
+    let policy_now = policy_id.read().clone();
+    let request_now = request_id.read().clone();
+    let confirmation_now = confirmation.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let activity_current = match &activity_now {
+        Some(act) if act.id == record.id && act.state == record.state => Some(act.clone()),
+        _ => None,
+    };
+    let approved = retention_now
+        .as_ref()
+        .map(approved_policies)
+        .unwrap_or_default();
+    let has_assignment = retention_now
+        .as_ref()
+        .is_some_and(|state| state.assignment.is_some());
+    let assignable = activity_current
+        .as_ref()
+        .is_some_and(|act| retention_assignable(&act.state));
+    let actionable_requests = retention_now
+        .as_ref()
+        .map(decide_requests)
+        .unwrap_or_default();
+    let chosen_request = if actionable_requests.iter().any(|seen| seen == &request_now) {
+        request_now.clone()
+    } else {
+        actionable_requests.first().cloned().unwrap_or_default()
+    };
+    let chosen_request_state = retention_now
+        .as_ref()
+        .and_then(|state| {
+            state
+                .requests
+                .iter()
+                .find(|seen| seen.id == chosen_request)
+        })
+        .map(|seen| seen.state.clone())
+        .unwrap_or_default();
+    let mut actions: Vec<&'static str> = Vec::new();
+    if assignable && !approved.is_empty() {
+        actions.push("assign");
+    }
+    if assignable && has_assignment {
+        actions.push("request");
+    }
+    if !chosen_request.is_empty() {
+        actions.extend(decide_actions(&chosen_request_state));
+    }
+    let chosen_action = if actions.contains(&action_now.as_str()) {
+        action_now.clone()
+    } else {
+        actions.first().copied().unwrap_or_default().to_owned()
+    };
+    let chosen_policy = if approved.iter().any(|seen| seen.id == policy_now) {
+        policy_now.clone()
+    } else {
+        approved.first().map(|seen| seen.id.clone()).unwrap_or_default()
+    };
+    let retry_retention = Callback::new(move |_: ()| {
+        let mut next = retention;
+        next.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut next = submit;
+        next.restart();
+    });
+    let check_kind = record.kind.clone();
+    let check_id = record.id.clone();
+    let check_record = Callback::new(move |_: ()| {
+        want_activity.set(Some((check_kind.clone(), check_id.clone())));
+        want_retention.set(Some(check_id.clone()));
+        let mut a = activity;
+        a.restart();
+        let mut r = retention;
+        r.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        action.set(String::new());
+        policy_id.set(String::new());
+        request_id.set(String::new());
+        confirmation.set(String::new());
+        reason.set(String::new());
+        want_activity.set(None);
+        want_retention.set(None);
+        open.set(false);
+        let mut next = submit;
+        next.restart();
+        on_saved.call(());
+    });
+    let open_kind = record.kind.clone();
+    let open_id = record.id.clone();
+    let submit_kind = record.kind.clone();
+    let submit_id = record.id.clone();
+    let held_intent = intent_now.clone();
+    let held_activity = activity_current.clone();
+    let locked = submitting || uncertain;
+    let submit_label = if submitting {
+        "Saving…".to_owned()
+    } else {
+        retention_action_label(&chosen_action).to_owned()
+    };
+    let load_error = activity_error.clone().or_else(|| retention_error.clone());
+    let loading = activity_waiting || retention_waiting;
+    rsx! {
+        div { class: "leg-transition", aria_label: "Retention and destruction",
+            h3 { class: "leg-h3", "Retention & destruction" }
+            if receipt.is_none() && !open_now {
+                p { class: "leg-muted", "Assign an approved retention policy to this record, then request and independently approve its destruction when the period has elapsed. Your role must include Legal destruction permission, and the server checks it again when the change is saved." }
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| {
+                        want_activity.set(Some((open_kind.clone(), open_id.clone())));
+                        want_retention.set(Some(open_id.clone()));
+                        open.set(true);
+                        let mut a = activity;
+                        a.restart();
+                        let mut r = retention;
+                        r.restart();
+                    },
+                    "Manage retention…"
+                }
+            }
+            if receipt.is_none() && open_now {
+                if let Some(error) = &load_error {
+                    {fail_block(error, check_record)}
+                }
+                if load_error.is_none() && loading {
+                    p { class: "leg-muted", "Loading…" }
+                }
+                if load_error.is_none() && !loading && activity_now.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
+                }
+                if load_error.is_none() && activity_now.is_some() && activity_current.is_none() {
+                    div {
+                        p { class: "leg-muted", role: "status", "Check the current state of this record before managing its retention." }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| check_record.call(()),
+                                "Check this record"
+                            }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload record"
+                            }
+                        }
+                    }
+                }
+                if let Some(state) = &retention_now {
+                    div { class: "leg-rows",
+                        if let Some(assigned) = &state.assignment {
+                            div { class: "leg-row",
+                                span {
+                                    span { class: "leg-row-title", "Retention policy {assigned.policy_id}" }
+                                    span { class: "leg-row-sub", "Assigned by {assigned.assigned_by} · policy version {assigned.policy_version}" }
+                                }
+                                span { class: "leg-row-amount", "{assigned.eligible_at}" }
+                            }
+                        }
+                        if state.assignment.is_none() {
+                            p { class: "leg-muted", "No retention policy is assigned to this record yet." }
+                        }
+                        for request in &state.requests {
+                            div { class: "leg-row", key: "{request.id}",
+                                span {
+                                    span { class: "leg-row-title", "Destruction {request.id}" }
+                                    span { class: "leg-row-sub", "{join_bits(&[&request.requested_by, &request.reason])}" }
+                                }
+                                span { class: "leg-row-amount", "{request.state}" }
+                            }
+                            if let Some(message) = &request.error {
+                                p { class: "leg-muted", "{message}" }
+                            }
+                        }
+                    }
+                }
+                if activity_current.is_some() && retention_now.is_some() && actions.is_empty() {
+                    p { class: "leg-muted", role: "status", "No retention action is available for this record in its current state." }
+                }
+                if activity_current.is_some() && !actions.is_empty() {
+                    if let Some(error) = &submit_error {
+                        div { class: "leg-load-error",
+                            p { class: "leg-error", role: "alert", "{error_line(error)}" }
+                            div { class: "leg-form-actions",
+                                if retryable(error) {
+                                    button {
+                                        class: "leg-btn leg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| retry_submit.call(()),
+                                        "Try again"
+                                    }
+                                }
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| reload.call(()),
+                                    "Refresh record"
+                                }
+                            }
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Retention action"
+                        select {
+                            class: "leg-input",
+                            value: "{chosen_action}",
+                            disabled: locked,
+                            onchange: move |event| action.set(event.value()),
+                            for seen in actions.clone() {
+                                option { key: "{seen}", value: "{seen}", "{retention_action_label(seen)}" }
+                            }
+                        }
+                    }
+                    if chosen_action == "assign" {
+                        label { class: "leg-form-label",
+                            "Retention policy"
+                            select {
+                                class: "leg-input",
+                                value: "{chosen_policy}",
+                                disabled: locked,
+                                onchange: move |event| policy_id.set(event.value()),
+                                for policy in approved.clone() {
+                                    option { key: "{policy.id}", value: "{policy.id}", "{policy.name} · {policy.days} days" }
+                                }
+                            }
+                        }
+                    }
+                    if matches!(chosen_action.as_str(), "approve" | "cancel" | "retry") {
+                        label { class: "leg-form-label",
+                            "Destruction request"
+                            select {
+                                class: "leg-input",
+                                value: "{chosen_request}",
+                                disabled: locked,
+                                onchange: move |event| request_id.set(event.value()),
+                                for seen in actionable_requests.clone() {
+                                    option { key: "{seen}", value: "{seen}", "{seen}" }
+                                }
+                            }
+                        }
+                    }
+                    if chosen_action == "approve" {
+                        label { class: "leg-form-label",
+                            "Confirm destruction request ID"
+                            input {
+                                class: "leg-input",
+                                value: "{confirmation_now}",
+                                disabled: locked,
+                                oninput: move |event| confirmation.set(event.value()),
+                            }
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Reason"
+                        textarea {
+                            class: "leg-input",
+                            rows: 3,
+                            value: "{reason_now}",
+                            disabled: locked,
+                            oninput: move |event| reason.set(event.value()),
+                        }
+                    }
+                    if let Some(message) = &validation_now {
+                        p { class: "leg-error", role: "alert", "{message}" }
+                    }
+                    div { class: "leg-form-actions",
+                        button {
+                            class: "leg-btn",
+                            type: "button",
+                            disabled: locked,
+                            onclick: move |_| {
+                                let picked_action = action.read().clone();
+                                let picked_action = if actions.contains(&picked_action.as_str()) {
+                                    picked_action
+                                } else {
+                                    chosen_action.clone()
+                                };
+                                let picked_policy = policy_id.read().clone();
+                                let picked_policy = if approved.iter().any(|seen| seen.id == picked_policy) {
+                                    picked_policy
+                                } else {
+                                    chosen_policy.clone()
+                                };
+                                let picked_request = request_id.read().clone();
+                                let picked_request = if actionable_requests.iter().any(|seen| seen == &picked_request) {
+                                    picked_request
+                                } else {
+                                    chosen_request.clone()
+                                };
+                                let picked_confirmation = confirmation.read().clone();
+                                let text = reason.read().clone();
+                                match checked_reason(&text) {
+                                    None => validation.set(Some(
+                                        "Explain the decision in 3 to 4000 characters.".to_owned(),
+                                    )),
+                                    Some(clean) => match &held_activity {
+                                        None => validation.set(Some(
+                                            "Check this record before trying again.".to_owned(),
+                                        )),
+                                        Some(act) => {
+                                            let key_for = |nonce: &str| match picked_action.as_str() {
+                                                "assign" => retention_assign_key(
+                                                    &submit_id, act.version, &picked_policy, &clean, nonce,
+                                                ),
+                                                "request" => retention_request_key(
+                                                    &submit_id, act.version, &clean, nonce,
+                                                ),
+                                                _ => retention_decide_key(
+                                                    &submit_id,
+                                                    act.version,
+                                                    &picked_request,
+                                                    &picked_action,
+                                                    &picked_confirmation,
+                                                    &clean,
+                                                    nonce,
+                                                ),
+                                            };
+                                            let policy_ok = picked_action != "assign"
+                                                || (checked_retention_id(&picked_policy).is_some()
+                                                    && approved.iter().any(|seen| seen.id == picked_policy));
+                                            let request_ok = !matches!(picked_action.as_str(), "approve" | "cancel" | "retry")
+                                                || (checked_retention_id(&picked_request).is_some()
+                                                    && actionable_requests.iter().any(|seen| seen == &picked_request)
+                                                    && retention_now.as_ref().is_some_and(|state| state.requests.iter().any(|seen| seen.id == picked_request && destruction_actionable(&picked_action, &seen.state))));
+                                            let confirm_ok = picked_action != "approve"
+                                                || picked_confirmation.trim() == picked_request;
+                                            if !policy_ok {
+                                                validation.set(Some(
+                                                    "Choose an approved Company retention policy.".to_owned(),
+                                                ));
+                                            } else if !request_ok {
+                                                validation.set(Some(
+                                                    "Choose a current destruction request.".to_owned(),
+                                                ));
+                                            } else if !confirm_ok {
+                                                validation.set(Some(
+                                                    "Confirm the exact destruction request ID.".to_owned(),
+                                                ));
+                                            } else if uncertain
+                                                && matches!(&held_intent, Some(held) if held.action != picked_action || held.policy_id != picked_policy || held.request_id != picked_request || held.confirmation != picked_confirmation || held.reason != clean)
+                                            {
+                                                validation.set(Some(
+                                                    "Try again with the same choices, or refresh the record.".to_owned(),
+                                                ));
+                                            } else if uncertain
+                                                && !(matches!(&held_intent, Some(held) if held.expected_version == act.version && held.expected_state == act.state))
+                                            {
+                                                validation.set(Some(
+                                                    "Check this record before trying again.".to_owned(),
+                                                ));
+                                            } else if uncertain
+                                                && matches!(&held_intent, Some(held) if held.action == picked_action && held.policy_id == picked_policy && held.request_id == picked_request && held.confirmation == picked_confirmation && held.reason == clean)
+                                            {
+                                                validation.set(None);
+                                                let mut next = submit;
+                                                next.restart();
+                                            } else {
+                                                let key = new_intent_nonce().and_then(|nonce| key_for(&nonce));
+                                                match key {
+                                                    Some(key) => {
+                                                        validation.set(None);
+                                                        intent.set(Some(RetentionIntent {
+                                                            action: picked_action,
+                                                            kind: submit_kind.clone(),
+                                                            id: submit_id.clone(),
+                                                            policy_id: picked_policy,
+                                                            request_id: picked_request,
+                                                            confirmation: picked_confirmation,
+                                                            reason: clean,
+                                                            expected_version: act.version,
+                                                            expected_state: act.state.clone(),
+                                                            key,
+                                                        }));
+                                                        let mut next = submit;
+                                                        next.restart();
+                                                    }
+                                                    None => validation.set(Some(
+                                                        "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
+                                                    )),
+                                                }
+                                            }
+                                        }
+                                    },
+                                }
+                            },
+                            "{submit_label}"
+                        }
+                        if retention_error.is_some() {
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| retry_retention.call(()),
+                                "Retry retention"
+                            }
+                        }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                open.set(false);
+                                intent.set(None);
+                                validation.set(None);
+                                let mut next = submit;
+                                next.restart();
+                            },
+                            "Cancel"
+                        }
+                    }
+                }
+            }
+            if let Some(done) = &receipt {
+                div { class: "leg-done", role: "status",
+                    p { class: "leg-empty-title", "Retention saved" }
+                    p { class: "leg-muted", "{kind_name(&record.kind)} {done.id} (version {done.version}) now reflects the retention change. Reload to review the updated record." }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload.call(()),
+                        "Reload record"
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn detail_block(detail: &LegalDetail) -> Element {
     let record = &detail.record;
     rsx! {
@@ -5525,6 +6150,11 @@ fn record_actions(
             on_saved,
         }
         HoldAckForm {
+            port: FormPort(port.clone()),
+            detail: detail.clone(),
+            on_saved,
+        }
+        RetentionForm {
             port: FormPort(port.clone()),
             detail: detail.clone(),
             on_saved,
@@ -8309,8 +8939,8 @@ pub fn KindCreate(port: Arc<dyn LegalPort>, holding_slug: String, kind: &'static
 mod tests {
     use super::*;
     use crate::port::{
-        Fut, RecordComment, RecordDocument, RecordEvent, RecordHold, RecordLink, RecordMember,
-        RecordShare,
+        DestructionRequest, Fut, RecordComment, RecordDocument, RecordEvent, RecordHold,
+        RecordLink, RecordMember, RecordShare, RetentionPolicy, RetentionState,
     };
     use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 
@@ -8766,5 +9396,80 @@ mod tests {
         assert_has(&texts, "Record access");
         assert_has(&texts, "External sharing");
         assert_has(&texts, "Hold acknowledgement");
+    }
+
+    #[test]
+    fn record_detail_renders_retention_form() {
+        let texts = render(Fake {
+            activity: Err(LegalError::Unavailable("activity unavailable".to_owned())),
+        });
+        assert_has(&texts, "Retention & destruction");
+        assert_has(&texts, "Manage retention");
+    }
+
+    fn retention_policy(id: &str, state: &str) -> RetentionPolicy {
+        RetentionPolicy {
+            id: id.to_owned(),
+            name: format!("Policy {id}"),
+            days: 365,
+            state: state.to_owned(),
+            version: 1,
+        }
+    }
+
+    fn destruction_request(id: &str, state: &str) -> DestructionRequest {
+        DestructionRequest {
+            id: id.to_owned(),
+            policy_id: "pol1".to_owned(),
+            policy_version: 1,
+            requested_by: "u1".to_owned(),
+            approved_by: None,
+            state: state.to_owned(),
+            reason: "Retention elapsed".to_owned(),
+            created_at: 1,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn retention_choices_keep_only_actionable_rows() {
+        let state = RetentionState {
+            policies: vec![
+                retention_policy("pol1", "approved"),
+                retention_policy("pol2", "draft"),
+                retention_policy("pol3", "approved"),
+                retention_policy("pol4", "retired"),
+            ],
+            assignment: None,
+            requests: vec![
+                destruction_request("des1", "requested"),
+                destruction_request("des2", "completed"),
+                destruction_request("des3", "blocked"),
+                destruction_request("des4", "executing"),
+            ],
+        };
+        let approved: Vec<String> = approved_policies(&state)
+            .iter()
+            .map(|policy| policy.id.clone())
+            .collect();
+        assert_eq!(approved, vec!["pol1".to_owned(), "pol3".to_owned()]);
+        assert_eq!(
+            decide_requests(&state),
+            vec!["des1".to_owned(), "des3".to_owned(), "des4".to_owned()]
+        );
+        assert_eq!(decide_actions("requested"), vec!["approve", "cancel"]);
+        assert_eq!(decide_actions("approved"), vec!["cancel"]);
+        assert_eq!(decide_actions("blocked"), vec!["cancel", "retry"]);
+        assert_eq!(decide_actions("failed"), vec!["cancel", "retry"]);
+        assert_eq!(decide_actions("executing"), vec!["retry"]);
+        assert!(decide_actions("completed").is_empty());
+        assert!(decide_actions("cancelled").is_empty());
+        let empty = RetentionState {
+            policies: vec![],
+            assignment: None,
+            requests: vec![],
+        };
+        assert!(approved_policies(&empty).is_empty());
+        assert!(decide_requests(&empty).is_empty());
     }
 }
