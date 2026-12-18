@@ -4,17 +4,16 @@ use dioxus::prelude::*;
 
 use crate::port::{
     AssignTask, AttachmentLink, AttachmentLinkStatus, AttachmentSet, AttachmentSetPage,
-    BindAttachment,
-    CompleteAttachmentUpload, CostAllocation, CostAllocationPage, CostSource, CostSourcePage,
-    CreateAttachmentSet, CreateCost, CreateMilestone, CreateProjectTask, DecideCost,
-    DecideHandoff, DecideWorkLog, GraphActual, GraphPackage, GraphTask, HandoffPage, HandoffView,
-    LinkActual, MemberPage, Milestone, MilestonePage, PlacementPreview, PrepareHandoff,
-    PrepareWorker, Project, ProjectGraph, ProjectMember, ProjectPage, ProjectTask, ProjectTaskPage,
-    ProjectsError, ProjectsPort, ReserveAttachmentFile,
+    BindAttachment, CompleteAttachmentUpload, CostAllocation, CostAllocationPage, CostSource,
+    CostSourcePage, CreateAttachmentSet, CreateCost, CreateMilestone, CreateProjectTask,
+    DecideCost, DecideHandoff, DecideWorkLog, GraphActual, GraphPackage, GraphTask, HandoffPage,
+    HandoffView, LinkActual, MemberPage, Milestone, MilestonePage, MilestonePlacement,
+    PlacementPreview, PrepareHandoff, PrepareWorker, Project, ProjectGraph, ProjectMember,
+    ProjectPage, ProjectTask, ProjectTaskPage, ProjectsError, ProjectsPort, ReserveAttachmentFile,
     ReserveReceipt, ReviseMilestone, SaveProject, SaveWorkLog, TransitionMilestone, UnassignTask,
-    UploadStatus, Wbs, WorkLog, WorkLogPage, WorkerAccount, WorkerAccountsPage,
-    WorkerPeoplePage, WorkerPersonOption, WorkerPlacement, WorkerProfile, WorkerSelection,
-    WorkerStartupView, amount_minor_of, js_trim,
+    UploadStatus, Wbs, WorkLog, WorkLogPage, WorkerAccount, WorkerAccountsPage, WorkerPeoplePage,
+    WorkerPersonOption, WorkerPlacement, WorkerProfile, WorkerSelection, WorkerStartupView,
+    amount_minor_of, js_trim,
 };
 
 const CSS: &str = include_str!("projects.css");
@@ -81,9 +80,7 @@ pub fn error_line(error: &ProjectsError) -> String {
 pub fn retryable(error: &ProjectsError) -> bool {
     matches!(
         error,
-        ProjectsError::Unauthorized
-            | ProjectsError::Conflict(_)
-            | ProjectsError::Unavailable(_)
+        ProjectsError::Unauthorized | ProjectsError::Conflict(_) | ProjectsError::Unavailable(_)
     )
 }
 
@@ -267,11 +264,7 @@ pub fn work_log_row(log: &WorkLog) -> Row {
     Row {
         id: log.id.clone(),
         title: log.work_date.clone(),
-        sub: join_bits(&[
-            &log.state,
-            &log.user_id,
-            &format!("{} min", log.minutes),
-        ]),
+        sub: join_bits(&[&log.state, &log.user_id, &format!("{} min", log.minutes)]),
     }
 }
 
@@ -284,11 +277,7 @@ pub fn cost_row(alloc: &CostAllocation) -> Row {
         } else {
             amount
         },
-        sub: join_bits(&[
-            &alloc.state,
-            &alloc.journal_number,
-            &alloc.entry_date,
-        ]),
+        sub: join_bits(&[&alloc.state, &alloc.journal_number, &alloc.entry_date]),
     }
 }
 
@@ -368,7 +357,9 @@ pub fn save_work_log_draft(
     let minutes = minutes_of(minutes_text)?;
     let key_len = key.chars().count();
     if !(8..=180).contains(&key_len)
-        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err("Reload the time entries and try again.".to_owned());
     }
@@ -394,7 +385,9 @@ pub fn revise_work_log_draft(
     let minutes = minutes_of(minutes_text)?;
     let key_len = key.chars().count();
     if !(8..=180).contains(&key_len)
-        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err("Reload the time entries and try again.".to_owned());
     }
@@ -439,7 +432,9 @@ pub fn decide_draft(
     }
     let key_len = key.chars().count();
     if !(8..=180).contains(&key_len)
-        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err("Reload the time entries and try again.".to_owned());
     }
@@ -484,7 +479,9 @@ pub fn cost_decide_draft(
     }
     let key_len = key.chars().count();
     if !(8..=180).contains(&key_len)
-        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err("Reload the cost allocations and try again.".to_owned());
     }
@@ -520,9 +517,7 @@ pub fn cost_source_rows(page: &CostSourcePage) -> Vec<Row> {
 }
 
 pub fn find_cost_source<'a>(page: &'a CostSourcePage, id: &str) -> Option<&'a CostSource> {
-    page.items
-        .iter()
-        .find(|source| source.source_line_id == id)
+    page.items.iter().find(|source| source.source_line_id == id)
 }
 
 pub fn pick_cost_source(page: &CostSourcePage, id: &str) -> Pick {
@@ -580,7 +575,9 @@ pub fn create_cost_draft(
     }
     let key_len = key.chars().count();
     if !(8..=180).contains(&key_len)
-        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err("Reload the cost allocations and try again.".to_owned());
     }
@@ -610,7 +607,9 @@ pub fn revise_cost_draft(
     cost_amount_minor(amount_text)?;
     let key_len = key.chars().count();
     if !(8..=180).contains(&key_len)
-        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err("Reload the cost allocations and try again.".to_owned());
     }
@@ -694,7 +693,9 @@ pub fn decide_handoff_key(nonce: &str, handoff_version: i64) -> String {
 
 fn handoff_key_ok(key: &str) -> bool {
     (8..=180).contains(&key.chars().count())
-        && !key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        && !key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
 }
 
 pub fn prepare_handoff_draft(
@@ -821,9 +822,7 @@ pub fn create_project_task_draft(
     due_date: &str,
     key: &str,
 ) -> Result<CreateProjectTask, String> {
-    if project_id.is_empty()
-        || project_id.chars().any(char::is_control)
-        || project_id.contains('/')
+    if project_id.is_empty() || project_id.chars().any(char::is_control) || project_id.contains('/')
     {
         return Err("Reload the project and try again.".to_owned());
     }
@@ -843,14 +842,13 @@ pub fn create_project_task_draft(
     let due_at = if js_trim(due_date).is_empty() {
         None
     } else {
-        Some(
-            due_iso(js_trim(due_date))
-                .ok_or_else(|| "Enter a valid due date.".to_owned())?,
-        )
+        Some(due_iso(js_trim(due_date)).ok_or_else(|| "Enter a valid due date.".to_owned())?)
     };
     let key_len = key.chars().count();
     if !(8..=180).contains(&key_len)
-        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err("Reload the project tasks and try again.".to_owned());
     }
@@ -955,13 +953,19 @@ pub fn worker_readiness_text(readiness: &str) -> &'static str {
         "account-required" => {
             "The selected Company account is unavailable. Ask its authorized administrator to prepare it normally."
         }
-        "schema-required" => "Worker preparation is not ready. Contact your administrator to finish setup.",
+        "schema-required" => {
+            "Worker preparation is not ready. Contact your administrator to finish setup."
+        }
         "person-required" => "This account needs its reviewed employee profile.",
-        "link-required" => "Explicitly review and link the original employee profile before placement.",
+        "link-required" => {
+            "Explicitly review and link the original employee profile before placement."
+        }
         "placement-required" => {
             "Prepare and preview the employee placement with original HR authority."
         }
-        "placement-pending" => "The placement is scheduled. Refresh to check its actual effective state.",
+        "placement-pending" => {
+            "The placement is scheduled. Refresh to check its actual effective state."
+        }
         "ready" => "The worker is ready for Projects.",
         "ambiguous" => {
             "The owner must review ambiguous records. No duplicate profile or automatic replacement is created."
@@ -970,7 +974,9 @@ pub fn worker_readiness_text(readiness: &str) -> &'static str {
         "authority-required" => {
             "Ask a current Company HR and organization administrator to prepare the worker. An ordinary Project role cannot edit personnel records."
         }
-        "purchase-required" => "Current Projects and included worker-reference purchases are required.",
+        "purchase-required" => {
+            "Current Projects and included worker-reference purchases are required."
+        }
         _ => "Review the current worker status.",
     }
 }
@@ -1047,26 +1053,42 @@ pub fn create_worker_draft(
         return Err("Explicitly review the selected Company account first.".to_owned());
     };
     if !view.can_prepare {
-        return Err("This worker cannot be prepared yet. Reload the worker status and try again.".to_owned());
+        return Err(
+            "This worker cannot be prepared yet. Reload the worker status and try again."
+                .to_owned(),
+        );
     }
-    if !worker_actions(view).iter().any(|seen| *seen == "create-worker") {
-        return Err("This worker cannot be prepared yet. Reload the worker status and try again.".to_owned());
+    if !worker_actions(view)
+        .iter()
+        .any(|seen| *seen == "create-worker")
+    {
+        return Err(
+            "This worker cannot be prepared yet. Reload the worker status and try again."
+                .to_owned(),
+        );
     }
     if !(2..=200).contains(&worker_trim_len(&fields.legal_name))
         || !(2..=160).contains(&worker_trim_len(&fields.job_title))
         || fields.country_code.len() != 2
-        || !fields.country_code.bytes().all(|byte| byte.is_ascii_uppercase())
+        || !fields
+            .country_code
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase())
         || fields.branch_id.is_empty()
         || !view.branches.iter().any(|seen| seen.id == fields.branch_id)
         || due_iso(&fields.start_date).is_none()
     {
-        return Err("Complete the legal name, country, branch, job title and start date.".to_owned());
+        return Err(
+            "Complete the legal name, country, branch, job title and start date.".to_owned(),
+        );
     }
     if !matches!(
         fields.employment_type.as_str(),
         "salaried" | "daily" | "hourly" | "shift" | "contractor"
-    ) || !matches!(fields.currency.as_str(), "USD" | "EUR" | "GBP" | "THB" | "SGD" | "CAD")
-    {
+    ) || !matches!(
+        fields.currency.as_str(),
+        "USD" | "EUR" | "GBP" | "THB" | "SGD" | "CAD"
+    ) {
         return Err("Choose actual employment terms and currency.".to_owned());
     }
     if worker_trim_len(&fields.preferred_name) > 160
@@ -1080,8 +1102,7 @@ pub fn create_worker_draft(
             .is_some_and(|found| !view.levels.iter().any(|seen| seen.id == found))
         || worker_opt(&fields.position_id)
             .is_some_and(|found| !view.positions.iter().any(|seen| seen.id == found))
-        || worker_opt(&fields.reason)
-            .is_some_and(|found| !(3..=1000).contains(&found.len()))
+        || worker_opt(&fields.reason).is_some_and(|found| !(3..=1000).contains(&found.len()))
     {
         return Err("Review the optional worker details and try again.".to_owned());
     }
@@ -1134,7 +1155,9 @@ pub fn link_worker_draft(
         return Err("Select the original employee profile.".to_owned());
     };
     if !view.can_link {
-        return Err("This worker cannot be linked yet. Reload the worker status and try again.".to_owned());
+        return Err(
+            "This worker cannot be linked yet. Reload the worker status and try again.".to_owned(),
+        );
     }
     if !(3..=1000).contains(&worker_trim_len(reason)) {
         return Err("Enter a reason of 3 to 1000 characters.".to_owned());
@@ -1254,10 +1277,7 @@ pub fn attachment_set_rows(page: &AttachmentSetPage) -> Vec<Row> {
     page.items.iter().map(attachment_set_row).collect()
 }
 
-pub fn find_attachment_set<'a>(
-    page: &'a AttachmentSetPage,
-    id: &str,
-) -> Option<&'a AttachmentSet> {
+pub fn find_attachment_set<'a>(page: &'a AttachmentSetPage, id: &str) -> Option<&'a AttachmentSet> {
     page.items.iter().find(|set| set.id == id)
 }
 
@@ -1363,13 +1383,12 @@ pub fn bind_attachment_key(nonce: &str) -> String {
 
 fn attachment_key_ok(key: &str) -> bool {
     (8..=180).contains(&key.chars().count())
-        && !key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        && !key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
 }
 
-pub fn bind_attachment_draft(
-    set: &AttachmentSet,
-    key: &str,
-) -> Result<BindAttachment, String> {
+pub fn bind_attachment_draft(set: &AttachmentSet, key: &str) -> Result<BindAttachment, String> {
     if !set_bindable(set) || !attachment_key_ok(key) {
         return Err("Reload the attachment sets and try again.".to_owned());
     }
@@ -1604,9 +1623,7 @@ pub fn reserve_supersede_draft(
             .iter()
             .any(|link| link.id == superseded.id);
     if !replaceable {
-        return Err(
-            "Choose a bound file from this project and purpose to replace.".to_owned(),
-        );
+        return Err("Choose a bound file from this project and purpose to replace.".to_owned());
     }
     draft.supersedes_link_id = Some(superseded.id.clone());
     Ok(draft)
@@ -1672,7 +1689,11 @@ pub fn actual_options(logs: &WorkLogPage, allocs: &CostAllocationPage) -> Vec<Ac
     out
 }
 
-pub fn find_actual<'a>(options: &'a [ActualOption], kind: &str, id: &str) -> Option<&'a ActualOption> {
+pub fn find_actual<'a>(
+    options: &'a [ActualOption],
+    kind: &str,
+    id: &str,
+) -> Option<&'a ActualOption> {
     options
         .iter()
         .find(|option| option.kind == kind && option.id == id)
@@ -2001,7 +2022,9 @@ pub fn transition_draft(
     }
     let key_len = key.chars().count();
     if !(8..=180).contains(&key_len)
-        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err("Reload the milestone and try again.".to_owned());
     }
@@ -2056,7 +2079,10 @@ pub fn due_iso(date: &str) -> Option<String> {
 
 pub fn owner_options(owner_id: Option<&str>, members: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for found in owner_id.into_iter().chain(members.iter().map(String::as_str)) {
+    for found in owner_id
+        .into_iter()
+        .chain(members.iter().map(String::as_str))
+    {
         if !found.is_empty() && !out.iter().any(|seen| seen == found) {
             out.push(found.to_owned());
         }
@@ -2098,7 +2124,9 @@ pub fn create_draft(
     }
     let key_len = key.chars().count();
     if !(8..=180).contains(&key_len)
-        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err("Reload the milestones and try again.".to_owned());
     }
@@ -2203,7 +2231,9 @@ pub fn revise_draft(
     }
     let key_len = key.chars().count();
     if !(8..=180).contains(&key_len)
-        || key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err("Reload the milestone and try again.".to_owned());
     }
@@ -2220,6 +2250,126 @@ pub fn revise_draft(
     })
 }
 
+pub fn parent_options(milestones: &[Milestone], exclude: Option<&str>) -> Vec<Row> {
+    milestones
+        .iter()
+        .filter(|milestone| {
+            milestone.id != exclude.unwrap_or_default()
+                && matches!(milestone.state.as_str(), "planned" | "in_progress")
+        })
+        .map(|milestone| Row {
+            id: milestone.id.clone(),
+            title: milestone.title.clone(),
+            sub: milestone.state.clone(),
+        })
+        .collect()
+}
+
+pub fn dependency_options(milestones: &[Milestone], exclude: Option<&str>) -> Vec<Row> {
+    milestones
+        .iter()
+        .filter(|milestone| {
+            milestone.id != exclude.unwrap_or_default() && milestone.state != "cancelled"
+        })
+        .map(|milestone| Row {
+            id: milestone.id.clone(),
+            title: milestone.title.clone(),
+            sub: milestone.state.clone(),
+        })
+        .collect()
+}
+
+fn ordinal_of(text: &str) -> Result<i64, String> {
+    let ordinal: i64 = js_trim(text)
+        .parse()
+        .map_err(|_| "Enter an order between 0 and 1000000.".to_owned())?;
+    if !(0..=1_000_000).contains(&ordinal) {
+        return Err("Enter an order between 0 and 1000000.".to_owned());
+    }
+    Ok(ordinal)
+}
+
+fn placement_of(
+    parent: Option<&str>,
+    ordinal: Option<i64>,
+    depends_on: Option<&[String]>,
+    self_id: Option<&str>,
+) -> Result<MilestonePlacement, String> {
+    let placement = MilestonePlacement {
+        parent_milestone_id: parent.map(str::to_owned),
+        parent_supplied: true,
+        ordinal_position: ordinal,
+        depends_on_milestone_ids: depends_on.map(<[String]>::to_vec),
+    };
+    crate::port::validate_milestone_placement(&placement, self_id)
+        .map_err(|error| error_line(&error))?;
+    Ok(placement)
+}
+
+pub fn create_wbs_draft(
+    project_id: &str,
+    title: &str,
+    description: &str,
+    due_date: &str,
+    owner_user_id: &str,
+    parent_milestone_id: Option<&str>,
+    ordinal_text: &str,
+    depends_on: &[String],
+    reason: &str,
+    key: &str,
+) -> Result<(CreateMilestone, MilestonePlacement), String> {
+    let draft = create_draft(
+        project_id,
+        title,
+        description,
+        due_date,
+        owner_user_id,
+        reason,
+        key,
+    )?;
+    let ordinal = ordinal_of(ordinal_text)?;
+    let placement = placement_of(parent_milestone_id, Some(ordinal), Some(depends_on), None)?;
+    Ok((draft, placement))
+}
+
+pub fn revise_wbs_draft(
+    project_id: &str,
+    milestone: &Milestone,
+    title: &str,
+    description: &str,
+    due_date: &str,
+    owner_user_id: &str,
+    parent_milestone_id: Option<Option<&str>>,
+    ordinal_text: &str,
+    depends_on: Option<&[String]>,
+    reason: &str,
+    key: &str,
+) -> Result<(ReviseMilestone, MilestonePlacement), String> {
+    let draft = revise_draft(
+        project_id,
+        milestone,
+        title,
+        description,
+        due_date,
+        owner_user_id,
+        reason,
+        key,
+    )?;
+    let ordinal = if js_trim(ordinal_text).is_empty() {
+        None
+    } else {
+        Some(ordinal_of(ordinal_text)?)
+    };
+    let placement = match parent_milestone_id {
+        Some(parent) => placement_of(parent, ordinal, depends_on, Some(&milestone.id))?,
+        None => {
+            let mut placement = placement_of(None, ordinal, depends_on, Some(&milestone.id))?;
+            placement.parent_supplied = false;
+            placement
+        }
+    };
+    Ok((draft, placement))
+}
 
 #[cfg(target_arch = "wasm32")]
 fn focus_id(id: &str) {
@@ -2543,7 +2693,10 @@ pub fn graph_actual_row(actual: &GraphActual) -> Row {
     let detail = match actual.source_kind.as_str() {
         "cost_allocation" => join_bits(&[
             &actual.currency.clone().unwrap_or_default(),
-            &actual.amount_minor.map(|found| found.to_string()).unwrap_or_default(),
+            &actual
+                .amount_minor
+                .map(|found| found.to_string())
+                .unwrap_or_default(),
         ]),
         _ => actual
             .minutes
@@ -3157,7 +3310,6 @@ fn MilestoneTransition(
     }
 }
 
-
 #[component]
 fn MilestoneCreatePanel(
     port: EditorPort,
@@ -3166,6 +3318,7 @@ fn MilestoneCreatePanel(
     owner_id: Option<String>,
     members: Vec<String>,
     members_ready: bool,
+    milestones: Vec<Milestone>,
     on_saved: Callback<()>,
 ) -> Element {
     MilestoneCreate(
@@ -3175,6 +3328,7 @@ fn MilestoneCreatePanel(
         owner_id,
         members,
         members_ready,
+        milestones,
         on_saved,
     )
 }
@@ -3187,23 +3341,32 @@ fn MilestoneCreate(
     owner_id: Option<String>,
     members: Vec<String>,
     members_ready: bool,
+    milestones: Vec<Milestone>,
     on_saved: Callback<()>,
 ) -> Element {
     let options = owner_options(owner_id.as_deref(), &members);
+    let parents = parent_options(&milestones, None);
+    let prerequisites = dependency_options(&milestones, None);
     let seed_owner = options.first().cloned().unwrap_or_default();
     let mut title = use_signal(String::new);
     let mut description = use_signal(String::new);
     let mut due_date = use_signal(String::new);
     let mut owner = use_signal(|| seed_owner.clone());
+    let mut parent_pick = use_signal(|| None::<String>);
+    let mut ordinal_text = use_signal(|| "0".to_owned());
+    let mut deps_pick = use_signal(Vec::<String>::new);
     let mut reason = use_signal(String::new);
-    let mut intent = use_signal(|| None::<CreateMilestone>);
+    let mut intent = use_signal(|| None::<(CreateMilestone, MilestonePlacement)>);
     let mut validation = use_signal(|| None::<String>);
     let submit_port = port.clone();
     let submit = use_resource(move || {
         let p = submit_port.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.create_milestone(&draft).await.map(Some),
+                Some(draft) => p
+                    .create_milestone_placed(&draft.0, &draft.1)
+                    .await
+                    .map(Some),
                 None => Ok(None),
             }
         }
@@ -3220,6 +3383,9 @@ fn MilestoneCreate(
     let description_now = description.read().clone();
     let due_now = due_date.read().clone();
     let owner_now = owner.read().clone();
+    let parent_now = parent_pick.read().clone();
+    let ordinal_now = ordinal_text.read().clone();
+    let deps_now = deps_pick.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
     let frozen = project_state.as_deref().is_some_and(project_frozen);
@@ -3313,6 +3479,59 @@ fn MilestoneCreate(
                         }
                     }
                 }
+                span { class: "proj-label", "Parent work package" }
+                div { class: "proj-tabs", role: "group", aria_label: "Parent work packages",
+                    button {
+                        key: "top-level",
+                        class: if parent_now.is_none() { "proj-tab proj-tab-active" } else { "proj-tab" },
+                        aria_pressed: if parent_now.is_none() { "true" } else { "false" },
+                        disabled: fields_blocked,
+                        onclick: move |_| parent_pick.set(None),
+                        "Top-level package"
+                    }
+                    for row in parents.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if parent_now.as_ref() == Some(&row.id) { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if parent_now.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| parent_pick.set(Some(row.id.clone())),
+                            "{row.title}"
+                        }
+                    }
+                }
+                label { class: "proj-label", r#for: "mile-new-ordinal-{project_id}", "Order within its parent" }
+                input {
+                    id: "mile-new-ordinal-{project_id}",
+                    class: "proj-input",
+                    value: "{ordinal_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| ordinal_text.set(event.value()),
+                }
+                span { class: "proj-label", "Prerequisite milestones" }
+                if prerequisites.is_empty() {
+                    p { class: "proj-muted", "No other milestone can be a prerequisite yet." }
+                }
+                div { class: "proj-tabs", role: "group", aria_label: "Prerequisite milestones",
+                    for row in prerequisites.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if deps_now.iter().any(|seen| seen == &row.id) { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if deps_now.iter().any(|seen| seen == &row.id) { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| {
+                                let mut picked = deps_pick.read().clone();
+                                if let Some(at) = picked.iter().position(|seen| seen == &row.id) {
+                                    picked.remove(at);
+                                } else {
+                                    picked.push(row.id.clone());
+                                }
+                                deps_pick.set(picked);
+                            },
+                            "{row.title} · {row.sub}"
+                        }
+                    }
+                }
                 label { class: "proj-label", r#for: "mile-new-reason-{project_id}", "Reason" }
                 textarea {
                     id: "mile-new-reason-{project_id}",
@@ -3338,12 +3557,15 @@ fn MilestoneCreate(
                         match transition_nonce() {
                             Some(nonce) => {
                                 let key = create_key(&nonce);
-                                match create_draft(
+                                match create_wbs_draft(
                                     &draft_project,
                                     &title.read().clone(),
                                     &description.read().clone(),
                                     &due_date.read().clone(),
                                     &owner.read().clone(),
+                                    parent_pick.read().clone().as_deref(),
+                                    &ordinal_text.read().clone(),
+                                    &deps_pick.read().clone(),
                                     &reason.read().clone(),
                                     &key,
                                 ) {
@@ -3379,6 +3601,7 @@ fn MilestoneRevisePanel(
     members: Vec<String>,
     members_ready: bool,
     milestone: Milestone,
+    milestones: Vec<Milestone>,
     on_saved: Callback<()>,
 ) -> Element {
     MilestoneRevise(
@@ -3389,6 +3612,7 @@ fn MilestoneRevisePanel(
         members,
         members_ready,
         milestone,
+        milestones,
         on_saved,
     )
 }
@@ -3402,9 +3626,12 @@ fn MilestoneRevise(
     members: Vec<String>,
     members_ready: bool,
     milestone: Milestone,
+    milestones: Vec<Milestone>,
     on_saved: Callback<()>,
 ) -> Element {
     let options = revise_options(owner_id.as_deref(), &members, &milestone.owner_user_id);
+    let parents = parent_options(&milestones, Some(&milestone.id));
+    let prerequisites = dependency_options(&milestones, Some(&milestone.id));
     let editable = matches!(milestone.state.as_str(), "planned" | "in_progress");
     let seed_title = milestone.title.clone();
     let seed_description = milestone.description.clone();
@@ -3418,15 +3645,22 @@ fn MilestoneRevise(
     let mut description = use_signal(|| seed_description.clone());
     let mut due_date = use_signal(|| seed_due.clone());
     let mut owner = use_signal(|| seed_owner.clone());
+    let mut parent_pick = use_signal(|| None::<Option<String>>);
+    let mut ordinal_text = use_signal(String::new);
+    let mut deps_pick = use_signal(Vec::<String>::new);
+    let mut deps_touched = use_signal(|| false);
     let mut reason = use_signal(String::new);
-    let mut intent = use_signal(|| None::<ReviseMilestone>);
+    let mut intent = use_signal(|| None::<(ReviseMilestone, MilestonePlacement)>);
     let mut validation = use_signal(|| None::<String>);
     let submit_port = port.clone();
     let submit = use_resource(move || {
         let p = submit_port.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.revise_milestone(&draft).await.map(Some),
+                Some(draft) => p
+                    .revise_milestone_placed(&draft.0, &draft.1)
+                    .await
+                    .map(Some),
                 None => Ok(None),
             }
         }
@@ -3443,6 +3677,9 @@ fn MilestoneRevise(
     let description_now = description.read().clone();
     let due_now = due_date.read().clone();
     let owner_now = owner.read().clone();
+    let parent_now = parent_pick.read().clone();
+    let ordinal_now = ordinal_text.read().clone();
+    let deps_now = deps_pick.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
     let frozen = project_state.as_deref().is_some_and(project_frozen);
@@ -3549,6 +3786,70 @@ fn MilestoneRevise(
                             }
                         }
                     }
+                    span { class: "proj-label", "Parent work package" }
+                    div { class: "proj-tabs", role: "group", aria_label: "Parent work packages",
+                        button {
+                            key: "keep-parent",
+                            class: if parent_now.is_none() { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if parent_now.is_none() { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| parent_pick.set(None),
+                            "Keep current parent"
+                        }
+                        button {
+                            key: "top-level",
+                            class: if parent_now == Some(None) { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if parent_now == Some(None) { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| parent_pick.set(Some(None)),
+                            "Top-level package"
+                        }
+                        for row in parents.clone() {
+                            button {
+                                key: "{row.id}",
+                                class: if parent_now == Some(Some(row.id.clone())) { "proj-tab proj-tab-active" } else { "proj-tab" },
+                                aria_pressed: if parent_now == Some(Some(row.id.clone())) { "true" } else { "false" },
+                                disabled: fields_blocked,
+                                onclick: move |_| parent_pick.set(Some(Some(row.id.clone()))),
+                                "{row.title}"
+                            }
+                        }
+                    }
+                    label { class: "proj-label", r#for: "mile-revise-ordinal-{milestone_id}", "Order within its parent" }
+                    input {
+                        id: "mile-revise-ordinal-{milestone_id}",
+                        class: "proj-input",
+                        placeholder: "Keep current order",
+                        value: "{ordinal_now}",
+                        disabled: fields_blocked,
+                        oninput: move |event| ordinal_text.set(event.value()),
+                    }
+                    span { class: "proj-label", "Prerequisite milestones" }
+                    p { class: "proj-muted", "Leave prerequisites untouched to keep the current set. Toggle any milestone to replace the set with your selection." }
+                    if prerequisites.is_empty() {
+                        p { class: "proj-muted", "No other milestone can be a prerequisite yet." }
+                    }
+                    div { class: "proj-tabs", role: "group", aria_label: "Prerequisite milestones",
+                        for row in prerequisites.clone() {
+                            button {
+                                key: "{row.id}",
+                                class: if deps_now.iter().any(|seen| seen == &row.id) { "proj-tab proj-tab-active" } else { "proj-tab" },
+                                aria_pressed: if deps_now.iter().any(|seen| seen == &row.id) { "true" } else { "false" },
+                                disabled: fields_blocked,
+                                onclick: move |_| {
+                                    let mut picked = deps_pick.read().clone();
+                                    if let Some(at) = picked.iter().position(|seen| seen == &row.id) {
+                                        picked.remove(at);
+                                    } else {
+                                        picked.push(row.id.clone());
+                                    }
+                                    deps_pick.set(picked);
+                                    deps_touched.set(true);
+                                },
+                                "{row.title} · {row.sub}"
+                            }
+                        }
+                    }
                     label { class: "proj-label", r#for: "mile-revise-reason-{milestone_id}", "Reason" }
                     textarea {
                         id: "mile-revise-reason-{milestone_id}",
@@ -3574,13 +3875,22 @@ fn MilestoneRevise(
                             match transition_nonce() {
                                 Some(nonce) => {
                                     let key = revise_key(&nonce, milestone_version);
-                                    match revise_draft(
+                                    let parent_arg = parent_pick.read().clone();
+                                    let deps_arg = if deps_touched.read().clone() {
+                                        Some(deps_pick.read().clone())
+                                    } else {
+                                        None
+                                    };
+                                    match revise_wbs_draft(
                                         &draft_project,
                                         &draft_milestone,
                                         &title.read().clone(),
                                         &description.read().clone(),
                                         &due_date.read().clone(),
                                         &owner.read().clone(),
+                                        parent_arg.as_ref().map(|parent| parent.as_deref()),
+                                        &ordinal_text.read().clone(),
+                                        deps_arg.as_deref(),
                                         &reason.read().clone(),
                                         &key,
                                     ) {
@@ -5851,11 +6161,7 @@ fn upload_status_detail(status: &UploadStatus) -> Element {
 }
 
 #[component]
-fn AttachmentSetCreatePanel(
-    port: EditorPort,
-    project: Project,
-    on_saved: Callback<()>,
-) -> Element {
+fn AttachmentSetCreatePanel(port: EditorPort, project: Project, on_saved: Callback<()>) -> Element {
     AttachmentSetCreate(port.0, project, on_saved)
 }
 
@@ -6033,50 +6339,44 @@ fn AttachmentStage(
                     let name = data.name();
                     let size = data.size();
                     match upload_media_type(&name, data.content_type().as_deref()) {
-                        Some(media_type)
-                            if (1..=(10 * 1024 * 1024u64)).contains(&size) =>
-                        {
+                        Some(media_type) if (1..=(10 * 1024 * 1024u64)).contains(&size) => {
                             match data.read_bytes().await {
                                 Ok(bytes) => Ok(Some(UploadFile {
                                     name,
                                     media_type,
                                     bytes: Arc::new(bytes.to_vec()),
                                 })),
-                                Err(_) => Err(
-                                    "The selected file could not be read.".to_owned()
-                                ),
+                                Err(_) => Err("The selected file could not be read.".to_owned()),
                             }
                         }
-                        _ => Err(
-                            "Select a PDF, image, or document between 1 byte and 10 MB."
-                                .to_owned(),
-                        ),
+                        _ => {
+                            Err("Select a PDF, image, or document between 1 byte and 10 MB."
+                                .to_owned())
+                        }
                     }
                 }
                 None => Ok(None),
             }
         }
     });
-    use_effect(move || {
-        match &*picked_read.read() {
-            Some(Ok(Some(file))) => {
-                if upload_file.read().as_ref() != Some(file) {
-                    let mut current = upload_file;
-                    current.set(Some(file.clone()));
-                }
-                if pick_failed.read().is_some() {
-                    let mut failed = pick_failed;
-                    failed.set(None);
-                }
+    use_effect(move || match &*picked_read.read() {
+        Some(Ok(Some(file))) => {
+            if upload_file.read().as_ref() != Some(file) {
+                let mut current = upload_file;
+                current.set(Some(file.clone()));
             }
-            Some(Err(message)) => {
-                if pick_failed.read().as_deref() != Some(message.as_str()) {
-                    let mut failed = pick_failed;
-                    failed.set(Some(message.clone()));
-                }
+            if pick_failed.read().is_some() {
+                let mut failed = pick_failed;
+                failed.set(None);
             }
-            _ => {}
         }
+        Some(Err(message)) => {
+            if pick_failed.read().as_deref() != Some(message.as_str()) {
+                let mut failed = pick_failed;
+                failed.set(Some(message.clone()));
+            }
+        }
+        _ => {}
     });
     let reserve_port = port.clone();
     let reserve = use_resource(move || {
@@ -6109,17 +6409,19 @@ fn AttachmentStage(
         }
     });
     let got_reserve = reserve.read();
-    let (reservation, reserve_error) = match ((*got_reserve).as_ref(), reserve_intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
-    };
+    let (reservation, reserve_error) =
+        match ((*got_reserve).as_ref(), reserve_intent.read().clone()) {
+            (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+            (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        };
     let got_complete = complete.read();
-    let (completed, complete_error) = match ((*got_complete).as_ref(), complete_intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
-    };
+    let (completed, complete_error) =
+        match ((*got_complete).as_ref(), complete_intent.read().clone()) {
+            (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+            (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        };
     let got_status = status.read();
     let (status_now, status_error) = match ((*got_status).as_ref(), status_want.read().clone()) {
         (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
@@ -6416,11 +6718,7 @@ fn WorkerOptions(
 }
 
 #[component]
-fn WorkerCreatePanel(
-    port: EditorPort,
-    view: WorkerStartupView,
-    on_saved: Callback<()>,
-) -> Element {
+fn WorkerCreatePanel(port: EditorPort, view: WorkerStartupView, on_saved: Callback<()>) -> Element {
     WorkerCreate(port.0, view, on_saved)
 }
 
@@ -6495,10 +6793,11 @@ fn WorkerCreate(
             .iter()
             .map(|seen| (seen.id.clone(), seen.title.clone())),
     );
-    let employment_options: Vec<(String, String)> = ["salaried", "daily", "hourly", "shift", "contractor"]
-        .iter()
-        .map(|seen| (seen.to_string(), seen.to_string()))
-        .collect();
+    let employment_options: Vec<(String, String)> =
+        ["salaried", "daily", "hourly", "shift", "contractor"]
+            .iter()
+            .map(|seen| (seen.to_string(), seen.to_string()))
+            .collect();
     let currency_options: Vec<(String, String)> = ["USD", "EUR", "GBP", "THB", "SGD", "CAD"]
         .iter()
         .map(|seen| (seen.to_string(), seen.to_string()))
@@ -6694,11 +6993,7 @@ fn WorkerCreate(
 }
 
 #[component]
-fn WorkerLinkPanel(
-    port: EditorPort,
-    view: WorkerStartupView,
-    on_saved: Callback<()>,
-) -> Element {
+fn WorkerLinkPanel(port: EditorPort, view: WorkerStartupView, on_saved: Callback<()>) -> Element {
     WorkerLink(port.0, view, on_saved)
 }
 
@@ -6824,11 +7119,7 @@ fn WorkerLink(
 }
 
 #[component]
-fn WorkerCancelPanel(
-    port: EditorPort,
-    view: WorkerStartupView,
-    on_saved: Callback<()>,
-) -> Element {
+fn WorkerCancelPanel(port: EditorPort, view: WorkerStartupView, on_saved: Callback<()>) -> Element {
     WorkerCancel(port.0, view, on_saved)
 }
 
@@ -6845,16 +7136,15 @@ fn WorkerCancel(
         let p = submit_port.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => {
-                    p.cancel_worker_placement(
+                Some(draft) => p
+                    .cancel_worker_placement(
                         &draft.person_id,
                         &draft.case_id,
                         draft.expected_version,
                         &draft.key,
                     )
                     .await
-                    .map(Some)
-                }
+                    .map(Some),
                 None => Ok(None),
             }
         }
@@ -6983,9 +7273,7 @@ fn WorkerPlacementStep(
         let person = preview_person.clone();
         async move {
             match preview_intent.read().clone() {
-                Some(draft) => {
-                    p.preview_worker_placement(&person, &draft).await.map(Some)
-                }
+                Some(draft) => p.preview_worker_placement(&person, &draft).await.map(Some),
                 None => Ok(None),
             }
         }
@@ -6997,19 +7285,18 @@ fn WorkerPlacementStep(
         let person = submit_person.clone();
         async move {
             match submit_intent.read().clone() {
-                Some(draft) => {
-                    p.submit_worker_placement(&person, &draft).await.map(Some)
-                }
+                Some(draft) => p.submit_worker_placement(&person, &draft).await.map(Some),
                 None => Ok(None),
             }
         }
     });
     let got_preview = preview.read();
-    let (preview_done, preview_error) = match ((*got_preview).as_ref(), preview_intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
-    };
+    let (preview_done, preview_error) =
+        match ((*got_preview).as_ref(), preview_intent.read().clone()) {
+            (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+            (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        };
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), submit_intent.read().clone()) {
         (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
@@ -7529,10 +7816,11 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
     let mut picked_member = use_signal(|| None::<String>);
     let got_projects = projects.read();
     let projects_waiting = (*got_projects).is_none();
-    let (proj_value, proj_caption) =
-        tile(view((*got_projects).as_ref()), false, |page: &ProjectPage| {
-            (page.items.len(), "Visible projects".to_owned())
-        });
+    let (proj_value, proj_caption) = tile(
+        view((*got_projects).as_ref()),
+        false,
+        |page: &ProjectPage| (page.items.len(), "Visible projects".to_owned()),
+    );
     let got_record = record.read();
     let owner_id = match (*got_record).as_ref() {
         Some(Ok(Some(project))) => Some(project.owner.clone()),
@@ -7543,15 +7831,17 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         _ => None,
     };
     let got_milestones = milestones.read();
-    let (mile_value, mile_caption) =
-        tile(view((*got_milestones).as_ref()), projects_waiting, |page: &MilestonePage| {
-            (page.items.len(), "Milestones in first project".to_owned())
-        });
+    let (mile_value, mile_caption) = tile(
+        view((*got_milestones).as_ref()),
+        projects_waiting,
+        |page: &MilestonePage| (page.items.len(), "Milestones in first project".to_owned()),
+    );
     let got_members = members.read();
-    let (member_value, member_caption) =
-        tile(view((*got_members).as_ref()), projects_waiting, |page: &MemberPage| {
-            (page.items.len(), "Members in first project".to_owned())
-        });
+    let (member_value, member_caption) = tile(
+        view((*got_members).as_ref()),
+        projects_waiting,
+        |page: &MemberPage| (page.items.len(), "Members in first project".to_owned()),
+    );
     let want_milestone = picked_milestone.read().clone();
     let want_member = picked_member.read().clone();
     let retry_milestones = Callback::new(move |_: ()| {
@@ -7700,6 +7990,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                                                 members: roster_ids.clone(),
                                                 members_ready: roster_ready,
                                                 milestone: milestone.clone(),
+                                                milestones: page.items.clone(),
                                                 on_saved: reload_home_milestones,
                                             }
                                         }
@@ -7722,6 +8013,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                         owner_id: owner_id.clone(),
                         members: roster_ids.clone(),
                         members_ready: roster_ready,
+                        milestones: (*got_milestones).as_ref().and_then(|found| found.as_ref().ok()).map(|found| found.items.clone()).unwrap_or_default(),
                         on_saved: reload_home_milestones,
                     }
                 }
@@ -7793,9 +8085,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
             match want {
                 Some(id) => {
                     let Some(link) = project_link(&slug, &id) else {
-                        return Err(ProjectsError::Invalid(
-                            "project id is required".to_owned(),
-                        ));
+                        return Err(ProjectsError::Invalid("project id is required".to_owned()));
                     };
                     match open_project(&*p, &link).await {
                         Opened::Show(project) => Ok(Some(project)),
@@ -8118,6 +8408,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                                     members: roster_ids.clone(),
                                                     members_ready: roster_ready,
                                                     milestone: milestone.clone(),
+                                                    milestones: page.items.clone(),
                                                     on_saved: reload_milestones,
                                                 }
                                             }
@@ -8133,6 +8424,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                     owner_id: owner_id.clone(),
                                     members: roster_ids.clone(),
                                     members_ready: roster_ready,
+                                    milestones: page.items.clone(),
                                     on_saved: reload_milestones,
                                 }
                             },
@@ -8230,11 +8522,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
 }
 
 #[allow(non_snake_case)]
-pub fn ProjectRecord(
-    port: Arc<dyn ProjectsPort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
+pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record_slug = holding_slug.clone();
@@ -8471,6 +8759,7 @@ pub fn MilestoneList(
                     owner_id: owner_id.clone(),
                     members: roster_ids.clone(),
                     members_ready: roster_ready,
+                    milestones: page.as_ref().map(|found| found.items.clone()).unwrap_or_default(),
                     on_saved: reload_list,
                 }
             }
@@ -8496,6 +8785,7 @@ pub fn MilestoneList(
                                     members: roster_ids.clone(),
                                     members_ready: roster_ready,
                                     milestone: milestone.clone(),
+                                    milestones: page.as_ref().map(|found| found.items.clone()).unwrap_or_default(),
                                     on_saved: reload_list,
                                 }
                             }
@@ -8609,11 +8899,7 @@ pub fn ProjectMembers(
 }
 
 #[allow(non_snake_case)]
-pub fn WbsRecord(
-    port: Arc<dyn ProjectsPort>,
-    holding_slug: String,
-    project_id: String,
-) -> Element {
+pub fn WbsRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: String) -> Element {
     let first = port.clone();
     let want = project_id.clone();
     let record = use_resource(move || {
@@ -8947,7 +9233,6 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     }
 }
 
-
 #[allow(non_snake_case)]
 pub fn ProjectTasks(
     port: Arc<dyn ProjectsPort>,
@@ -9278,13 +9563,8 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         let mut r = costs;
         r.restart();
     });
-    let (sources, sources_ready) = match (
-        (*got_logs).as_ref(),
-        (*got_costs).as_ref(),
-    ) {
-        (Some(Ok(log_page)), Some(Ok(cost_page))) => {
-            (actual_options(log_page, cost_page), true)
-        }
+    let (sources, sources_ready) = match ((*got_logs).as_ref(), (*got_costs).as_ref()) {
+        (Some(Ok(log_page)), Some(Ok(cost_page))) => (actual_options(log_page, cost_page), true),
         _ => (Vec::new(), false),
     };
     let sources_key = format!(
@@ -9620,10 +9900,7 @@ pub fn ProjectWorkers(
         Some(Ok(view)) => Some(view.clone()),
         _ => None,
     };
-    let actions = view_ready
-        .as_ref()
-        .map(worker_actions)
-        .unwrap_or_default();
+    let actions = view_ready.as_ref().map(worker_actions).unwrap_or_default();
     let retry_view = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -9831,13 +10108,19 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].title, "user-1");
         assert_eq!(rows[0].sub, "Member");
-        assert_eq!(pick_member(&page, "user-2"), Pick::Show("user-2".to_owned()));
+        assert_eq!(
+            pick_member(&page, "user-2"),
+            Pick::Show("user-2".to_owned())
+        );
         assert_eq!(pick_member(&page, "gone"), Pick::Missing("gone".to_owned()));
         assert!(find_member(&page, "user-1").is_some());
         assert!(find_member(&page, "gone").is_none());
         let empty = MemberPage { items: Vec::new() };
         assert!(member_rows(&empty).is_empty());
-        assert_eq!(pick_member(&empty, "user-1"), Pick::Missing("user-1".to_owned()));
+        assert_eq!(
+            pick_member(&empty, "user-1"),
+            Pick::Missing("user-1".to_owned())
+        );
     }
 
     #[test]
@@ -9886,8 +10169,8 @@ mod tests {
 
     #[test]
     fn create_project_draft_builds_create_or_rejects_locally() {
-        let draft = create_project_draft("  New site ", " Brief ", "user-1, user-2")
-            .expect("draft");
+        let draft =
+            create_project_draft("  New site ", " Brief ", "user-1, user-2").expect("draft");
         assert_eq!(draft.id, None);
         assert_eq!(draft.expected_version, 1);
         assert_eq!(draft.member_user_ids, vec!["user-1", "user-2"]);
@@ -9902,8 +10185,7 @@ mod tests {
             "Enter a title of 2 to 200 characters."
         );
         assert_eq!(
-            create_project_draft("New site", &"x".repeat(10_001), "")
-                .expect_err("long brief"),
+            create_project_draft("New site", &"x".repeat(10_001), "").expect_err("long brief"),
             "Review the project brief."
         );
     }
@@ -9911,15 +10193,13 @@ mod tests {
     #[test]
     fn tile_stays_loading_while_derived_source_pending() {
         let empty = MilestonePage { items: Vec::new() };
-        let pending =
-            tile(View::Ready(&empty), true, |page: &MilestonePage| {
-                (page.items.len(), "Milestones in first project".to_owned())
-            });
+        let pending = tile(View::Ready(&empty), true, |page: &MilestonePage| {
+            (page.items.len(), "Milestones in first project".to_owned())
+        });
         assert_eq!(pending, ("…".to_owned(), "Loading".to_owned()));
-        let ready =
-            tile(View::Ready(&empty), false, |page: &MilestonePage| {
-                (page.items.len(), "Milestones in first project".to_owned())
-            });
+        let ready = tile(View::Ready(&empty), false, |page: &MilestonePage| {
+            (page.items.len(), "Milestones in first project".to_owned())
+        });
         assert_eq!(
             ready,
             ("0".to_owned(), "Milestones in first project".to_owned())
@@ -10016,7 +10296,10 @@ mod tests {
 
     #[test]
     fn milestone_actions_follow_state() {
-        assert_eq!(milestone_actions("planned"), vec!["start", "complete", "cancel"]);
+        assert_eq!(
+            milestone_actions("planned"),
+            vec!["start", "complete", "cancel"]
+        );
         assert_eq!(milestone_actions("in_progress"), vec!["complete", "cancel"]);
         assert_eq!(milestone_actions("completed"), vec!["reopen"]);
         assert!(milestone_actions("cancelled").is_empty());
@@ -10047,7 +10330,10 @@ mod tests {
 
     #[test]
     fn handoff_actions_split_preparer_and_recipient_sides() {
-        assert_eq!(handoff_actions(&hoff("pending", true)), vec!["cancel-handoff"]);
+        assert_eq!(
+            handoff_actions(&hoff("pending", true)),
+            vec!["cancel-handoff"]
+        );
         assert_eq!(
             handoff_actions(&hoff("pending", false)),
             vec!["accept-handoff", "reject-handoff"]
@@ -10169,11 +10455,17 @@ mod tests {
         withdrawn.link_state = "withdrawn".to_owned();
         withdrawn.withdrawn_at = Some(5);
         assert!(!link_status_openable(&withdrawn));
-        assert_eq!(link_open_hint(&withdrawn), "This file is no longer available.");
+        assert_eq!(
+            link_open_hint(&withdrawn),
+            "This file is no longer available."
+        );
         let mut expired = lstat();
         expired.link_state = "expired".to_owned();
         assert!(!link_status_openable(&expired));
-        assert_eq!(link_open_hint(&expired), "This file is no longer available.");
+        assert_eq!(
+            link_open_hint(&expired),
+            "This file is no longer available."
+        );
         let mut quarantined = lstat();
         quarantined.source_state = Some("quarantined".to_owned());
         assert!(!link_status_openable(&quarantined));
@@ -10199,11 +10491,15 @@ mod tests {
     fn attachment_content_href_escapes_and_rejects_bad_variant() {
         assert_eq!(
             attachment_content_href("acme", "project-1", "link-1", "original").as_deref(),
-            Some("/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content?variant=original")
+            Some(
+                "/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content?variant=original"
+            )
         );
         assert_eq!(
             attachment_content_href("acme", "project-1", "link-1", "preview").as_deref(),
-            Some("/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content?variant=preview")
+            Some(
+                "/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content?variant=preview"
+            )
         );
         assert_eq!(
             attachment_content_href("a/b c", "project-1", "x/y", "preview"),
@@ -10213,10 +10509,18 @@ mod tests {
             attachment_content_href("acme", "project-1", "link-1", "other"),
             None
         );
-        assert_eq!(attachment_content_href("", "project-1", "link-1", "original"), None);
-        assert_eq!(attachment_content_href("acme", "", "link-1", "original"), None);
-        assert!(attachment_content_href("a b", "project-1", "link-1", "preview")
-            .is_some_and(|href| href.contains("a%20b")));
+        assert_eq!(
+            attachment_content_href("", "project-1", "link-1", "original"),
+            None
+        );
+        assert_eq!(
+            attachment_content_href("acme", "", "link-1", "original"),
+            None
+        );
+        assert!(
+            attachment_content_href("a b", "project-1", "link-1", "preview")
+                .is_some_and(|href| href.contains("a%20b"))
+        );
     }
 
     fn supersede_page() -> (AttachmentSet, AttachmentSet) {
@@ -10316,8 +10620,15 @@ mod tests {
             reject
         );
         assert_eq!(
-            reserve_supersede_draft(&draft, &file, "", &old, &alink("link-missing", "bound"), &key)
-                .expect_err("link outside set"),
+            reserve_supersede_draft(
+                &draft,
+                &file,
+                "",
+                &old,
+                &alink("link-missing", "bound"),
+                &key
+            )
+            .expect_err("link outside set"),
             reject
         );
         assert_eq!(
@@ -10343,14 +10654,26 @@ mod tests {
         let key = transition_key("0123456789abcdef0123456789abcdef", 2);
         assert_eq!(key, "mile-trans-0123456789abcdef0123456789abcdef-v2");
         assert!((8..=180).contains(&key.len()));
-        let draft = transition_draft("project-1", &mile("planned", 2), "start", " Kick off ", &key)
-            .expect("draft");
+        let draft = transition_draft(
+            "project-1",
+            &mile("planned", 2),
+            "start",
+            " Kick off ",
+            &key,
+        )
+        .expect("draft");
         assert_eq!(draft.milestone_id, "milestone-1");
         assert_eq!(draft.expected_version, 2);
         assert_eq!(draft.key, key);
         assert_eq!(
-            transition_draft("project-1", &mile("completed", 2), "start", "Kick off", &key)
-                .expect_err("start from completed"),
+            transition_draft(
+                "project-1",
+                &mile("completed", 2),
+                "start",
+                "Kick off",
+                &key
+            )
+            .expect_err("start from completed"),
             "Choose an action available for this milestone state."
         );
         assert_eq!(
@@ -10372,7 +10695,10 @@ mod tests {
 
     #[test]
     fn due_iso_builds_midnight_z_or_rejects() {
-        assert_eq!(due_iso("2028-02-29"), Some("2028-02-29T00:00:00Z".to_owned()));
+        assert_eq!(
+            due_iso("2028-02-29"),
+            Some("2028-02-29T00:00:00Z".to_owned())
+        );
         assert_eq!(due_iso("2026-02-29"), None);
         assert_eq!(due_iso("2026-04-31"), None);
         assert_eq!(due_iso("2026-13-01"), None);
@@ -10389,7 +10715,10 @@ mod tests {
             "mile-new-0123456789abcdef0123456789abcdef"
         );
         assert_eq!(
-            owner_options(Some("user-1"), &["user-2".to_owned(), "user-1".to_owned(), "".to_owned()]),
+            owner_options(
+                Some("user-1"),
+                &["user-2".to_owned(), "user-1".to_owned(), "".to_owned()]
+            ),
             vec!["user-1".to_owned(), "user-2".to_owned()]
         );
         assert!(owner_options(None, &[]).is_empty());
@@ -10412,28 +10741,68 @@ mod tests {
         assert_eq!(draft.owner_user_id, "user-2");
         assert_eq!(draft.key, key);
         assert_eq!(
-            create_draft("project-1", " x ", "", "2026-03-01", "user-2", "Scope confirmed", &key)
-                .expect_err("short title"),
+            create_draft(
+                "project-1",
+                " x ",
+                "",
+                "2026-03-01",
+                "user-2",
+                "Scope confirmed",
+                &key
+            )
+            .expect_err("short title"),
             "Enter a title of 2 to 200 characters."
         );
         assert_eq!(
-            create_draft("project-1", "Pour slab", "", "2026-02-30", "user-2", "Scope confirmed", &key)
-                .expect_err("bad date"),
+            create_draft(
+                "project-1",
+                "Pour slab",
+                "",
+                "2026-02-30",
+                "user-2",
+                "Scope confirmed",
+                &key
+            )
+            .expect_err("bad date"),
             "Enter a valid due date."
         );
         assert_eq!(
-            create_draft("project-1", "Pour slab", "", "2026-03-01", "", "Scope confirmed", &key)
-                .expect_err("missing owner"),
+            create_draft(
+                "project-1",
+                "Pour slab",
+                "",
+                "2026-03-01",
+                "",
+                "Scope confirmed",
+                &key
+            )
+            .expect_err("missing owner"),
             "Choose a milestone owner from the project members."
         );
         assert_eq!(
-            create_draft("project-1", "Pour slab", "", "2026-03-01", "user-2", " x ", &key)
-                .expect_err("short reason"),
+            create_draft(
+                "project-1",
+                "Pour slab",
+                "",
+                "2026-03-01",
+                "user-2",
+                " x ",
+                &key
+            )
+            .expect_err("short reason"),
             "Enter a reason of 3 to 2000 characters."
         );
         assert_eq!(
-            create_draft("", "Pour slab", "", "2026-03-01", "user-2", "Scope confirmed", &key)
-                .expect_err("missing project"),
+            create_draft(
+                "",
+                "Pour slab",
+                "",
+                "2026-03-01",
+                "user-2",
+                "Scope confirmed",
+                &key
+            )
+            .expect_err("missing project"),
             "Reload the project and try again."
         );
     }
@@ -10450,10 +10819,17 @@ mod tests {
                 &["user-2".to_owned(), "user-1".to_owned()],
                 "user-3",
             ),
-            vec!["user-3".to_owned(), "user-1".to_owned(), "user-2".to_owned()]
+            vec![
+                "user-3".to_owned(),
+                "user-1".to_owned(),
+                "user-2".to_owned()
+            ]
         );
         assert_eq!(revise_options(None, &[], ""), Vec::<String>::new());
-        assert_eq!(due_iso_at(1_772_343_000_500), Some("2026-03-01T05:30:00.500Z".to_owned()));
+        assert_eq!(
+            due_iso_at(1_772_343_000_500),
+            Some("2026-03-01T05:30:00.500Z".to_owned())
+        );
         assert_eq!(due_iso_at(0), None);
         assert_eq!(
             revise_due_at(1_772_343_000_500, "2026-03-01", "2026-03-01"),
@@ -10571,6 +10947,159 @@ mod tests {
         );
     }
 
+    #[test]
+    fn placement_options_follow_server_parent_and_dependency_gates() {
+        let rows = vec![
+            mile("planned", 1),
+            mile("completed", 1),
+            mile("cancelled", 1),
+        ];
+        let mut rows = rows;
+        rows[0].id = "milestone-1".to_owned();
+        rows[1].id = "milestone-2".to_owned();
+        rows[2].id = "milestone-3".to_owned();
+        let parents = parent_options(&rows, Some("milestone-1"));
+        assert!(parents.is_empty());
+        let deps = dependency_options(&rows, Some("milestone-1"));
+        assert_eq!(
+            deps.iter()
+                .map(|row| row.id.clone())
+                .collect::<Vec<String>>(),
+            vec!["milestone-2".to_owned()]
+        );
+        let all_parents = parent_options(&rows, None);
+        assert_eq!(all_parents.len(), 1);
+        assert_eq!(all_parents[0].id, "milestone-1");
+    }
+
+    #[test]
+    fn wbs_drafts_build_placement_or_reject_locally() {
+        let key = create_key("0123456789abcdef0123456789abcdef");
+        let (draft, placement) = create_wbs_draft(
+            "project-1",
+            "Pour slab",
+            "",
+            "2026-03-01",
+            "user-2",
+            Some("milestone-0"),
+            "3",
+            &["milestone-9".to_owned()],
+            "Scope confirmed",
+            &key,
+        )
+        .expect("wbs create draft");
+        assert_eq!(draft.title, "Pour slab");
+        assert_eq!(
+            placement.parent_milestone_id.as_deref(),
+            Some("milestone-0")
+        );
+        assert!(placement.parent_supplied);
+        assert_eq!(placement.ordinal_position, Some(3));
+        assert_eq!(
+            placement.depends_on_milestone_ids,
+            Some(vec!["milestone-9".to_owned()])
+        );
+        assert_eq!(
+            create_wbs_draft(
+                "project-1",
+                "Pour slab",
+                "",
+                "2026-03-01",
+                "user-2",
+                None,
+                "1000001",
+                &[],
+                "Scope confirmed",
+                &key,
+            ),
+            Err("Enter an order between 0 and 1000000.".to_owned())
+        );
+        assert_eq!(
+            create_wbs_draft(
+                "project-1",
+                "Pour slab",
+                "",
+                "2026-03-01",
+                "user-2",
+                None,
+                "0",
+                &["milestone-9".to_owned(), "milestone-9".to_owned()],
+                "Scope confirmed",
+                &key,
+            ),
+            Err("Prerequisite milestones must be unique current project milestones.".to_owned())
+        );
+        let mut current = mile("planned", 2);
+        current.id = "milestone-1".to_owned();
+        let (_, keep) = revise_wbs_draft(
+            "project-1",
+            &current,
+            "Pour slab",
+            "",
+            "2026-03-01",
+            "user-2",
+            None,
+            "",
+            None,
+            "Scope confirmed",
+            &key,
+        )
+        .expect("keep revise draft");
+        assert!(!keep.parent_supplied);
+        assert_eq!(keep.ordinal_position, None);
+        assert_eq!(keep.depends_on_milestone_ids, None);
+        let (_, moved) = revise_wbs_draft(
+            "project-1",
+            &current,
+            "Pour slab",
+            "",
+            "2026-03-01",
+            "user-2",
+            Some(None),
+            "5",
+            Some(&[]),
+            "Scope confirmed",
+            &key,
+        )
+        .expect("top-level revise draft");
+        assert!(moved.parent_supplied);
+        assert_eq!(moved.parent_milestone_id, None);
+        assert_eq!(moved.ordinal_position, Some(5));
+        assert_eq!(moved.depends_on_milestone_ids, Some(Vec::new()));
+        assert_eq!(
+            revise_wbs_draft(
+                "project-1",
+                &current,
+                "Pour slab",
+                "",
+                "2026-03-01",
+                "user-2",
+                Some(Some("milestone-1")),
+                "",
+                None,
+                "Scope confirmed",
+                &key,
+            ),
+            Err("Choose a different parent package in this project.".to_owned())
+        );
+        assert_eq!(
+            revise_wbs_draft(
+                "project-1",
+                &current,
+                "Pour slab",
+                "",
+                "2026-03-01",
+                "user-2",
+                None,
+                "",
+                Some(&["milestone-1".to_owned()]),
+                "Scope confirmed",
+                &key,
+            ),
+            Err("A milestone cannot depend on itself.".to_owned())
+        );
+    }
+
     fn log(state: &str, version: i64, is_actor: bool, can_review: bool) -> WorkLog {
         WorkLog {
             id: "log-1".to_owned(),
@@ -10619,7 +11148,10 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "2026-01-14");
         assert_eq!(rows[0].sub, "submitted · user-2 · 480 min");
-        assert_eq!(pick_work_log(&logs, "log-1"), Pick::Show("log-1".to_owned()));
+        assert_eq!(
+            pick_work_log(&logs, "log-1"),
+            Pick::Show("log-1".to_owned())
+        );
         assert_eq!(
             pick_work_log(&logs, "gone"),
             Pick::Missing("gone".to_owned())
@@ -10631,8 +11163,14 @@ mod tests {
         let rows = cost_rows(&costs);
         assert_eq!(rows[0].title, "150.00 · THB");
         assert_eq!(rows[0].sub, "draft · JV-7 · 2026-01-10");
-        assert_eq!(pick_cost(&costs, "alloc-1"), Pick::Show("alloc-1".to_owned()));
-        assert_eq!(cost_rows(&CostAllocationPage { items: Vec::new() }).len(), 0);
+        assert_eq!(
+            pick_cost(&costs, "alloc-1"),
+            Pick::Show("alloc-1".to_owned())
+        );
+        assert_eq!(
+            cost_rows(&CostAllocationPage { items: Vec::new() }).len(),
+            0
+        );
         let mut bare = alloc("");
         bare.currency = String::new();
         assert_eq!(cost_row(&bare).title, "JV-7");
@@ -10709,8 +11247,8 @@ mod tests {
     fn decide_draft_builds_or_rejects_locally() {
         let key = decide_key("0123456789abcdef0123456789abcdef", 1);
         let submitted = log("submitted", 1, false, true);
-        let draft = decide_draft("project-1", &submitted, "approve", "Checked diary", &key)
-            .expect("draft");
+        let draft =
+            decide_draft("project-1", &submitted, "approve", "Checked diary", &key).expect("draft");
         assert_eq!(draft.log_id, "log-1");
         assert_eq!(draft.expected_version, 1);
         assert_eq!(
@@ -10719,7 +11257,8 @@ mod tests {
             "Choose an action available for this time entry."
         );
         assert_eq!(
-            decide_draft("project-1", &submitted, "reject", " no ", &key).expect_err("short reason"),
+            decide_draft("project-1", &submitted, "reject", " no ", &key)
+                .expect_err("short reason"),
             "Enter a reason of 3 to 2000 characters."
         );
         let own_entry = log("submitted", 1, true, false);
@@ -10732,10 +11271,7 @@ mod tests {
 
     #[test]
     fn cost_review_gate_follows_creator_flag_and_state() {
-        assert_eq!(
-            cost_actions(&alloc("150.00")),
-            vec!["approve", "reject"]
-        );
+        assert_eq!(cost_actions(&alloc("150.00")), vec!["approve", "reject"]);
         let own = CostAllocation {
             can_review: false,
             is_creator: true,
@@ -10916,8 +11452,7 @@ mod tests {
         assert_eq!(draft.expected_id, Some("alloc-1".to_owned()));
         assert_eq!(draft.expected_version, Some(2));
         assert_eq!(
-            revise_cost_draft("project-1", &alloc("150.00"), "1", &key)
-                .expect_err("draft state"),
+            revise_cost_draft("project-1", &alloc("150.00"), "1", &key).expect_err("draft state"),
             "Reload the cost allocation and try again."
         );
         let mut other = own.clone();
@@ -11030,8 +11565,14 @@ mod tests {
             }],
         };
         assert_eq!(worker_account_rows(&accounts)[0].sub, "ada@example.com");
-        assert_eq!(pick_worker_account(&accounts, "account-1"), Pick::Show("account-1".to_owned()));
-        assert_eq!(pick_worker_account(&accounts, "gone"), Pick::Missing("gone".to_owned()));
+        assert_eq!(
+            pick_worker_account(&accounts, "account-1"),
+            Pick::Show("account-1".to_owned())
+        );
+        assert_eq!(
+            pick_worker_account(&accounts, "gone"),
+            Pick::Missing("gone".to_owned())
+        );
         let people = WorkerPeoplePage {
             company_id: "company-1".to_owned(),
             items: vec![WorkerPersonOption {
@@ -11043,13 +11584,24 @@ mod tests {
             }],
         };
         assert!(worker_person_rows(&people)[0].sub.contains("engagement-1"));
-        assert_eq!(pick_worker_person(&people, "person-1"), Pick::Show("person-1".to_owned()));
+        assert_eq!(
+            pick_worker_person(&people, "person-1"),
+            Pick::Show("person-1".to_owned())
+        );
         let view = worker_view();
         assert_eq!(
             worker_actions(&view),
-            vec!["create-worker", "link-worker", "preview-placement", "cancel-placement"]
+            vec![
+                "create-worker",
+                "link-worker",
+                "preview-placement",
+                "cancel-placement"
+            ]
         );
-        assert_eq!(worker_action_label("create-worker"), "Prepare employee profile");
+        assert_eq!(
+            worker_action_label("create-worker"),
+            "Prepare employee profile"
+        );
         let mut denied = worker_view();
         denied.available = false;
         denied.can_prepare = false;
@@ -11059,7 +11611,10 @@ mod tests {
         denied.can_cancel_placement = false;
         assert!(worker_actions(&denied).is_empty());
         assert!(worker_readiness_text("ready").contains("ready for Projects"));
-        assert_eq!(worker_readiness_text("mystery"), "Review the current worker status.");
+        assert_eq!(
+            worker_readiness_text("mystery"),
+            "Review the current worker status."
+        );
     }
 
     #[test]
@@ -11120,8 +11675,28 @@ mod tests {
         .expect("placement");
         assert_eq!(draft.token, None);
         assert_eq!(draft.expected_version, 0);
-        assert!(placement_draft(&worker_view(), "position-9", "", 1, "", "Start the placement.").is_err());
-        assert!(placement_draft(&worker_view(), "position-1", "", 0, "", "Start the placement.").is_err());
+        assert!(
+            placement_draft(
+                &worker_view(),
+                "position-9",
+                "",
+                1,
+                "",
+                "Start the placement."
+            )
+            .is_err()
+        );
+        assert!(
+            placement_draft(
+                &worker_view(),
+                "position-1",
+                "",
+                0,
+                "",
+                "Start the placement."
+            )
+            .is_err()
+        );
         let token = "b".repeat(64);
         let ready = PlacementPreview {
             token: token.clone(),
@@ -11178,15 +11753,27 @@ mod tests {
         assert_eq!(rows[0].title, "Pour slab");
         assert_eq!(rows[0].sub, "Ready · user-2 · 2026-01-20");
         assert_eq!(rows[1].sub, "In progress · user-2");
-        assert_eq!(pick_project_task(&page, "task-2"), Pick::Show("task-2".to_owned()));
-        assert_eq!(pick_project_task(&page, "gone"), Pick::Missing("gone".to_owned()));
+        assert_eq!(
+            pick_project_task(&page, "task-2"),
+            Pick::Show("task-2".to_owned())
+        );
+        assert_eq!(
+            pick_project_task(&page, "gone"),
+            Pick::Missing("gone".to_owned())
+        );
         assert!(find_project_task(&page, "task-1").is_some());
         assert!(find_project_task(&page, "gone").is_none());
         let empty = ProjectTaskPage { items: Vec::new() };
         assert!(project_task_rows(&empty).is_empty());
-        assert_eq!(pick_project_task(&empty, "task-1"), Pick::Missing("task-1".to_owned()));
+        assert_eq!(
+            pick_project_task(&empty, "task-1"),
+            Pick::Missing("task-1".to_owned())
+        );
         assert_eq!(project_task_state_label("start_approval"), "Start approval");
-        assert_eq!(project_task_state_label("completion_approval"), "Completion approval");
+        assert_eq!(
+            project_task_state_label("completion_approval"),
+            "Completion approval"
+        );
         assert_eq!(project_task_state_label("cancelled"), "Cancelled");
         assert_eq!(project_task_state_label("mystery"), "Task");
     }
@@ -11208,15 +11795,8 @@ mod tests {
         assert_eq!(draft.assignee_user_id, "user-2");
         assert_eq!(draft.due_at.as_deref(), Some("2026-01-20T00:00:00Z"));
         assert_eq!(draft.key, key);
-        let no_due = create_project_task_draft(
-            "project-1",
-            "Pour slab",
-            "",
-            "user-2",
-            "  ",
-            &key,
-        )
-        .expect("due optional");
+        let no_due = create_project_task_draft("project-1", "Pour slab", "", "user-2", "  ", &key)
+            .expect("due optional");
         assert_eq!(no_due.due_at, None);
         assert_eq!(
             create_project_task_draft("project-1", " x ", "", "user-2", "", &key)

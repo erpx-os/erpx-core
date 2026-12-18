@@ -193,6 +193,25 @@ pub struct ReviseReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MilestonePlacement {
+    pub parent_milestone_id: Option<String>,
+    pub parent_supplied: bool,
+    pub ordinal_position: Option<i64>,
+    pub depends_on_milestone_ids: Option<Vec<String>>,
+}
+
+impl MilestonePlacement {
+    pub fn keep() -> Self {
+        Self {
+            parent_milestone_id: None,
+            parent_supplied: false,
+            ordinal_position: None,
+            depends_on_milestone_ids: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkLog {
     pub id: String,
     pub project_id: String,
@@ -912,9 +931,24 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
-    fn create_milestone<'a>(
+    fn create_milestone<'a>(&'a self, _input: &'a CreateMilestone) -> Fut<'a, CreateReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "milestone create is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn revise_milestone<'a>(&'a self, _input: &'a ReviseMilestone) -> Fut<'a, ReviseReceipt> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "milestone revise is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn create_milestone_placed<'a>(
         &'a self,
         _input: &'a CreateMilestone,
+        _placement: &'a MilestonePlacement,
     ) -> Fut<'a, CreateReceipt> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
@@ -922,9 +956,10 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
-    fn revise_milestone<'a>(
+    fn revise_milestone_placed<'a>(
         &'a self,
         _input: &'a ReviseMilestone,
+        _placement: &'a MilestonePlacement,
     ) -> Fut<'a, ReviseReceipt> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
@@ -939,10 +974,7 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
-    fn list_cost_allocations<'a>(
-        &'a self,
-        _project_id: &'a str,
-    ) -> Fut<'a, CostAllocationPage> {
+    fn list_cost_allocations<'a>(&'a self, _project_id: &'a str) -> Fut<'a, CostAllocationPage> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "cost allocation list is unavailable".to_owned(),
@@ -956,10 +988,7 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
-    fn decide_work_log<'a>(
-        &'a self,
-        _input: &'a DecideWorkLog,
-    ) -> Fut<'a, DecideReceipt> {
+    fn decide_work_log<'a>(&'a self, _input: &'a DecideWorkLog) -> Fut<'a, DecideReceipt> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "work log decision is unavailable".to_owned(),
@@ -980,10 +1009,7 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
-    fn create_cost_allocation<'a>(
-        &'a self,
-        _input: &'a CreateCost,
-    ) -> Fut<'a, CreateCostReceipt> {
+    fn create_cost_allocation<'a>(&'a self, _input: &'a CreateCost) -> Fut<'a, CreateCostReceipt> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "cost allocation create is unavailable".to_owned(),
@@ -1049,10 +1075,7 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
-    fn list_attachment_sets<'a>(
-        &'a self,
-        _project_id: &'a str,
-    ) -> Fut<'a, AttachmentSetPage> {
+    fn list_attachment_sets<'a>(&'a self, _project_id: &'a str) -> Fut<'a, AttachmentSetPage> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "attachment set list is unavailable".to_owned(),
@@ -1096,10 +1119,7 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
-    fn get_attachment_upload_status<'a>(
-        &'a self,
-        _upload_id: &'a str,
-    ) -> Fut<'a, UploadStatus> {
+    fn get_attachment_upload_status<'a>(&'a self, _upload_id: &'a str) -> Fut<'a, UploadStatus> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "attachment upload status is unavailable".to_owned(),
@@ -1127,10 +1147,7 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
-    fn list_worker_accounts<'a>(
-        &'a self,
-        _query: &'a str,
-    ) -> Fut<'a, WorkerAccountsPage> {
+    fn list_worker_accounts<'a>(&'a self, _query: &'a str) -> Fut<'a, WorkerAccountsPage> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "worker accounts are unavailable".to_owned(),
@@ -1144,10 +1161,7 @@ pub trait ProjectsPort: Send + Sync {
             ))
         })
     }
-    fn prepare_worker<'a>(
-        &'a self,
-        _input: &'a PrepareWorker,
-    ) -> Fut<'a, PrepareWorkerReceipt> {
+    fn prepare_worker<'a>(&'a self, _input: &'a PrepareWorker) -> Fut<'a, PrepareWorkerReceipt> {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "worker preparation is unavailable".to_owned(),
@@ -1226,10 +1240,7 @@ impl<T: Transport> HttpProjectsPort<T> {
         }
     }
 
-    pub fn with_upload_transport(
-        mut self,
-        transport: std::sync::Arc<dyn BytesTransport>,
-    ) -> Self {
+    pub fn with_upload_transport(mut self, transport: std::sync::Arc<dyn BytesTransport>) -> Self {
         self.upload_transport = Some(transport);
         self
     }
@@ -1253,10 +1264,7 @@ impl<T: Transport> HttpProjectsPort<T> {
         if let Some(context) = &self.context {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
+            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
             out.push((
                 CTX_HEADERS[3].to_owned(),
                 context.assignment_version().to_string(),
@@ -1489,7 +1497,11 @@ fn map_status(status: u16, body: &str) -> ProjectsError {
     match status {
         401 => ProjectsError::Unauthorized,
         403 => ProjectsError::Forbidden(message),
-        404 if matches!(error_code(body).as_deref(), Some("PROJECT_NOT_FOUND" | "PROJECT_MILESTONE_NOT_FOUND")) => {
+        404 if matches!(
+            error_code(body).as_deref(),
+            Some("PROJECT_NOT_FOUND" | "PROJECT_MILESTONE_NOT_FOUND")
+        ) =>
+        {
             ProjectsError::NotFound
         }
         404 => ProjectsError::Unavailable(message),
@@ -1745,7 +1757,9 @@ pub fn amount_minor_of(value: &str) -> Option<i64> {
         Some(value) => value.parse().ok()?,
     };
     let minor = whole.checked_mul(100)?.checked_add(fraction)?;
-    (0..=i64::MAX as i128).contains(&minor).then_some(minor as i64)
+    (0..=i64::MAX as i128)
+        .contains(&minor)
+        .then_some(minor as i64)
 }
 
 fn cost_source_of(row: &Value) -> Result<CostSource, ProjectsError> {
@@ -1886,7 +1900,10 @@ fn attachment_set_of(row: &Value) -> Result<AttachmentSet, ProjectsError> {
 
 fn handoff_of(row: &Value) -> Result<HandoffView, ProjectsError> {
     let status = req_text(row, "status", "handoff")?;
-    if !matches!(status.as_str(), "pending" | "accepted" | "rejected" | "cancelled") {
+    if !matches!(
+        status.as_str(),
+        "pending" | "accepted" | "rejected" | "cancelled"
+    ) {
         return Err(malformed("handoff"));
     }
     let version = req_num(row, "version", "handoff")?;
@@ -1922,14 +1939,8 @@ fn handoff_of(row: &Value) -> Result<HandoffView, ProjectsError> {
     {
         return Err(malformed("handoff"));
     }
-    if snapshot
-        .get("packages")
-        .and_then(Value::as_array)
-        .is_none()
-        || snapshot
-            .get("actuals")
-            .and_then(Value::as_array)
-            .is_none()
+    if snapshot.get("packages").and_then(Value::as_array).is_none()
+        || snapshot.get("actuals").and_then(Value::as_array).is_none()
     {
         return Err(malformed("handoff"));
     }
@@ -2223,11 +2234,7 @@ fn project_graph_of(data: &Value, project_id: &str) -> Result<ProjectGraph, Proj
             .filter(|task| task.milestone_id.as_deref() == Some(package.milestone.id.as_str()))
             .map(|task| task.id.as_str())
             .collect();
-        let mut nested: Vec<&str> = package
-            .tasks
-            .iter()
-            .map(|task| task.id.as_str())
-            .collect();
+        let mut nested: Vec<&str> = package.tasks.iter().map(|task| task.id.as_str()).collect();
         bound.sort_unstable();
         nested.sort_unstable();
         if bound != nested {
@@ -2331,8 +2338,8 @@ fn project_graph_of(data: &Value, project_id: &str) -> Result<ProjectGraph, Proj
 }
 
 fn data_of(body: &str) -> Result<Value, ProjectsError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| ProjectsError::Unavailable(error.to_string()))?;
+    let root: Value = serde_json::from_str(body)
+        .map_err(|error| ProjectsError::Unavailable(error.to_string()))?;
     root.get("data")
         .cloned()
         .ok_or_else(|| ProjectsError::Unavailable("missing data envelope".into()))
@@ -2379,13 +2386,10 @@ pub fn validate_save(input: &SaveProject) -> Result<(), ProjectsError> {
         return Err(save_invalid("Reload the project and try again."));
     }
     if input.member_user_ids.len() > 200
-        || input
-            .member_user_ids
-            .iter()
-            .any(|member| {
-                let len = member.chars().count();
-                !(1..=160).contains(&len) || member.chars().any(char::is_control)
-            })
+        || input.member_user_ids.iter().any(|member| {
+            let len = member.chars().count();
+            !(1..=160).contains(&len) || member.chars().any(char::is_control)
+        })
     {
         return Err(save_invalid("Review the member list."));
     }
@@ -2462,7 +2466,10 @@ pub fn validate_transition(input: &TransitionMilestone) -> Result<(), ProjectsEr
     }
     let key_len = input.key.chars().count();
     if !(8..=180).contains(&key_len)
-        || input.key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || input
+            .key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err(ProjectsError::Invalid(
             "Reload the milestone and try again.".to_owned(),
@@ -2494,7 +2501,6 @@ fn transition_receipt_of(
     }
     Ok(TransitionReceipt { id, version, state })
 }
-
 
 fn digits_at(bytes: &[u8], start: usize, count: usize) -> Option<i64> {
     let end = start.checked_add(count)?;
@@ -2630,9 +2636,7 @@ pub fn validate_create(input: &CreateMilestone) -> Result<(), ProjectsError> {
         ));
     }
     if due_millis(&input.due_at).is_none() {
-        return Err(ProjectsError::Invalid(
-            "Enter a valid due date.".to_owned(),
-        ));
+        return Err(ProjectsError::Invalid("Enter a valid due date.".to_owned()));
     }
     if input.owner_user_id.is_empty()
         || input.owner_user_id.encode_utf16().count() > 200
@@ -2650,7 +2654,10 @@ pub fn validate_create(input: &CreateMilestone) -> Result<(), ProjectsError> {
     }
     let key_len = input.key.chars().count();
     if !(8..=180).contains(&key_len)
-        || input.key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || input
+            .key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err(ProjectsError::Invalid(
             "Reload the milestones and try again.".to_owned(),
@@ -2706,9 +2713,7 @@ pub fn validate_revise(input: &ReviseMilestone) -> Result<(), ProjectsError> {
         ));
     }
     if due_millis(&input.due_at).is_none() {
-        return Err(ProjectsError::Invalid(
-            "Enter a valid due date.".to_owned(),
-        ));
+        return Err(ProjectsError::Invalid("Enter a valid due date.".to_owned()));
     }
     if input.owner_user_id.is_empty()
         || input.owner_user_id.encode_utf16().count() > 200
@@ -2731,7 +2736,10 @@ pub fn validate_revise(input: &ReviseMilestone) -> Result<(), ProjectsError> {
     }
     let key_len = input.key.chars().count();
     if !(8..=180).contains(&key_len)
-        || input.key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        || input
+            .key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
     {
         return Err(ProjectsError::Invalid(
             "Reload the milestone and try again.".to_owned(),
@@ -2768,15 +2776,132 @@ fn revise_receipt_of(
     Ok(ReviseReceipt { id, version })
 }
 
+pub fn validate_milestone_placement(
+    input: &MilestonePlacement,
+    self_id: Option<&str>,
+) -> Result<(), ProjectsError> {
+    if input.parent_supplied {
+        if let Some(parent) = &input.parent_milestone_id {
+            if !bare_id(parent) || self_id == Some(parent.as_str()) {
+                return Err(ProjectsError::Invalid(
+                    "Choose a different parent package in this project.".to_owned(),
+                ));
+            }
+        }
+    }
+    if let Some(ordinal) = input.ordinal_position {
+        if !(0..=1_000_000).contains(&ordinal) {
+            return Err(ProjectsError::Invalid(
+                "Enter an order between 0 and 1000000.".to_owned(),
+            ));
+        }
+    }
+    if let Some(dependencies) = &input.depends_on_milestone_ids {
+        if dependencies.len() > 50 {
+            return Err(ProjectsError::Invalid(
+                "Use at most fifty prerequisite milestones.".to_owned(),
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for dependency in dependencies {
+            if self_id == Some(dependency.as_str()) {
+                return Err(ProjectsError::Invalid(
+                    "A milestone cannot depend on itself.".to_owned(),
+                ));
+            }
+            if !bare_id(dependency) || !seen.insert(dependency.clone()) {
+                return Err(ProjectsError::Invalid(
+                    "Prerequisite milestones must be unique current project milestones.".to_owned(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn placed_insert(map: &mut serde_json::Map<String, Value>, placement: &MilestonePlacement) {
+    if placement.parent_supplied {
+        let parent = match &placement.parent_milestone_id {
+            Some(parent) => Value::String(parent.clone()),
+            None => Value::Null,
+        };
+        map.insert("parentMilestoneId".to_owned(), parent);
+    }
+    if let Some(ordinal) = placement.ordinal_position {
+        map.insert("ordinalPosition".to_owned(), Value::from(ordinal));
+    }
+    if let Some(dependencies) = &placement.depends_on_milestone_ids {
+        map.insert(
+            "dependsOnMilestoneIds".to_owned(),
+            Value::Array(
+                dependencies
+                    .iter()
+                    .map(|dependency| Value::String(dependency.clone()))
+                    .collect(),
+            ),
+        );
+    }
+}
+
+fn create_placed_body(input: &CreateMilestone, placement: &MilestonePlacement) -> String {
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "title".to_owned(),
+        Value::String(js_trim(&input.title).to_owned()),
+    );
+    map.insert(
+        "description".to_owned(),
+        Value::String(js_trim(&input.description).to_owned()),
+    );
+    map.insert("dueAt".to_owned(), Value::String(input.due_at.clone()));
+    map.insert(
+        "ownerUserId".to_owned(),
+        Value::String(input.owner_user_id.clone()),
+    );
+    map.insert(
+        "reason".to_owned(),
+        Value::String(js_trim(&input.reason).to_owned()),
+    );
+    placed_insert(&mut map, placement);
+    Value::Object(map).to_string()
+}
+
+fn revise_placed_body(input: &ReviseMilestone, placement: &MilestonePlacement) -> String {
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "title".to_owned(),
+        Value::String(js_trim(&input.title).to_owned()),
+    );
+    map.insert(
+        "description".to_owned(),
+        Value::String(js_trim(&input.description).to_owned()),
+    );
+    map.insert("dueAt".to_owned(), Value::String(input.due_at.clone()));
+    map.insert(
+        "ownerUserId".to_owned(),
+        Value::String(input.owner_user_id.clone()),
+    );
+    map.insert(
+        "expectedVersion".to_owned(),
+        Value::from(input.expected_version),
+    );
+    map.insert(
+        "reason".to_owned(),
+        Value::String(js_trim(&input.reason).to_owned()),
+    );
+    placed_insert(&mut map, placement);
+    Value::Object(map).to_string()
+}
+
 fn bare_id(value: &str) -> bool {
-    !value.is_empty()
-        && !value.chars().any(char::is_control)
-        && !value.contains('/')
+    !value.is_empty() && !value.chars().any(char::is_control) && !value.contains('/')
 }
 
 fn key_ok(key: &str) -> bool {
     (8..=180).contains(&key.chars().count())
-        && !key.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        && !key
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
 }
 
 pub fn validate_save_work_log(input: &SaveWorkLog) -> Result<(), ProjectsError> {
@@ -2823,10 +2948,7 @@ fn save_work_log_body(input: &SaveWorkLog) -> String {
     body.to_string()
 }
 
-fn work_log_receipt_of(
-    data: &Value,
-    input: &SaveWorkLog,
-) -> Result<WorkLogReceipt, ProjectsError> {
+fn work_log_receipt_of(data: &Value, input: &SaveWorkLog) -> Result<WorkLogReceipt, ProjectsError> {
     let id = req_nonempty(data, "id", "work log save")?;
     let version = req_num(data, "version", "work log save")?;
     let state = req_text(data, "state", "work log save")?;
@@ -2889,10 +3011,7 @@ fn decide_work_log_body(input: &DecideWorkLog) -> String {
     .to_string()
 }
 
-fn decide_receipt_of(
-    data: &Value,
-    input: &DecideWorkLog,
-) -> Result<DecideReceipt, ProjectsError> {
+fn decide_receipt_of(data: &Value, input: &DecideWorkLog) -> Result<DecideReceipt, ProjectsError> {
     let id = req_nonempty(data, "id", "work log decision")?;
     let version = req_num(data, "version", "work log decision")?;
     let state = req_text(data, "state", "work log decision")?;
@@ -3020,9 +3139,7 @@ fn create_cost_receipt_of(
     Ok(CreateCostReceipt { id, version, state })
 }
 
-pub fn validate_create_project_task(
-    input: &CreateProjectTask,
-) -> Result<(), ProjectsError> {
+pub fn validate_create_project_task(input: &CreateProjectTask) -> Result<(), ProjectsError> {
     if !bare_id(&input.project_id) {
         return Err(ProjectsError::Invalid(
             "Reload the project and try again.".to_owned(),
@@ -3049,9 +3166,7 @@ pub fn validate_create_project_task(
     }
     if let Some(due_at) = &input.due_at {
         if due_millis(due_at).is_none() {
-            return Err(ProjectsError::Invalid(
-                "Enter a valid due date.".to_owned(),
-            ));
+            return Err(ProjectsError::Invalid("Enter a valid due date.".to_owned()));
         }
     }
     if !key_ok(&input.key) {
@@ -3198,7 +3313,11 @@ fn handoff_receipt_of(
     let handoff_id = req_nonempty(data, "handoffId", "handoff")?;
     let snapshot_sha256 = sha256_of(data, "snapshotSha256", "handoff")?;
     let want_version = expected_version.checked_add(1).unwrap_or(-1);
-    if id != project_id || version != want_version || state != want_state || handoff_id != want_handoff_id {
+    if id != project_id
+        || version != want_version
+        || state != want_state
+        || handoff_id != want_handoff_id
+    {
         return Err(malformed("handoff"));
     }
     Ok(HandoffReceipt {
@@ -3447,15 +3566,13 @@ const UPLOAD_MAX_BYTES: i64 = 10 * 1024 * 1024;
 fn media_ok(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= 100
-        && !value.chars().any(|c| char::is_control(c) || char::is_whitespace(c))
+        && !value
+            .chars()
+            .any(|c| char::is_control(c) || char::is_whitespace(c))
 }
 
-pub fn validate_create_attachment_set(
-    input: &CreateAttachmentSet,
-) -> Result<(), ProjectsError> {
-    let reload = || {
-        ProjectsError::Invalid("Reload the project and try again.".to_owned())
-    };
+pub fn validate_create_attachment_set(input: &CreateAttachmentSet) -> Result<(), ProjectsError> {
+    let reload = || ProjectsError::Invalid("Reload the project and try again.".to_owned());
     if input.target_type != "project"
         || !bare_id(&input.target_id)
         || input.component_kind != "record"
@@ -3517,9 +3634,7 @@ fn create_set_of(
 pub fn validate_reserve_attachment_file(
     input: &ReserveAttachmentFile,
 ) -> Result<(), ProjectsError> {
-    let reload = || {
-        ProjectsError::Invalid("Reload the file set and try again.".to_owned())
-    };
+    let reload = || ProjectsError::Invalid("Reload the file set and try again.".to_owned());
     let filename = js_trim(&input.filename);
     if !bare_id(&input.set_id)
         || filename.is_empty()
@@ -3573,8 +3688,7 @@ fn reserve_receipt_of(
         escape(slug),
         escape(&upload_id)
     );
-    let url_ok = upload_url == path
-        || upload_url == format!("{base}{path}");
+    let url_ok = upload_url == path || upload_url == format!("{base}{path}");
     if expires_at < 0 || !url_ok {
         return Err(malformed("attachment reserve"));
     }
@@ -3616,10 +3730,7 @@ fn scan_attempts_of(row: &Value, kind: &str) -> Result<i64, ProjectsError> {
     Ok(attempts)
 }
 
-fn complete_receipt_of(
-    data: &Value,
-    upload_id: &str,
-) -> Result<CompleteReceipt, ProjectsError> {
+fn complete_receipt_of(data: &Value, upload_id: &str) -> Result<CompleteReceipt, ProjectsError> {
     let kind = "attachment upload";
     let found_id = req_nonempty(data, "uploadIntentId", kind)?;
     let link_id = req_nonempty(data, "attachmentLinkId", kind)?;
@@ -3632,8 +3743,12 @@ fn complete_receipt_of(
     if found_id != upload_id
         || !matches!(
             status.as_str(),
-            "scan_pending" | "available" | "scan_receipt_invalid" | "malware_rejected"
-                | "scan_error" | "destroyed"
+            "scan_pending"
+                | "available"
+                | "scan_receipt_invalid"
+                | "malware_rejected"
+                | "scan_error"
+                | "destroyed"
         )
     {
         return Err(malformed(kind));
@@ -3753,9 +3868,9 @@ fn worker_accounts_of(data: &Value) -> Result<WorkerAccountsPage, ProjectsError>
     let kind = "worker account";
     let company_id = req_nonempty(data, "companyId", kind)?;
     let items = worker_rows(data, "accounts", kind)?
-    .iter()
-    .map(|row| worker_account_of(row, kind))
-    .collect::<Result<Vec<WorkerAccount>, ProjectsError>>()?;
+        .iter()
+        .map(|row| worker_account_of(row, kind))
+        .collect::<Result<Vec<WorkerAccount>, ProjectsError>>()?;
     let mut seen = BTreeSet::new();
     if items.len() > 50 || items.iter().any(|found| !seen.insert(found.id.clone())) {
         return Err(malformed(kind));
@@ -4034,7 +4149,8 @@ fn worker_date_ok(value: &str) -> bool {
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
-    let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(|byte| byte.is_ascii_digit());
+    let digits =
+        |range: std::ops::Range<usize>| bytes[range].iter().all(|byte| byte.is_ascii_digit());
     if !digits(0..4) || !digits(5..7) || !digits(8..10) {
         return false;
     }
@@ -4074,7 +4190,10 @@ pub fn validate_worker_profile(input: &WorkerProfile) -> Result<(), ProjectsErro
     if !(2..=200).contains(&worker_reason_len(&input.legal_name))
         || !worker_email_ok(&input.email)
         || input.country_code.len() != 2
-        || !input.country_code.bytes().all(|byte| byte.is_ascii_uppercase())
+        || !input
+            .country_code
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase())
         || !worker_id(&input.branch_id)
         || !(2..=160).contains(&worker_reason_len(&input.job_title))
         || input.worker_type != "employee"
@@ -4083,7 +4202,10 @@ pub fn validate_worker_profile(input: &WorkerProfile) -> Result<(), ProjectsErro
             "salaried" | "daily" | "hourly" | "shift" | "contractor"
         )
         || !worker_date_ok(&input.start_date)
-        || !matches!(input.currency.as_str(), "USD" | "EUR" | "GBP" | "THB" | "SGD" | "CAD")
+        || !matches!(
+            input.currency.as_str(),
+            "USD" | "EUR" | "GBP" | "THB" | "SGD" | "CAD"
+        )
     {
         return Err(worker_invalid(message));
     }
@@ -4142,7 +4264,9 @@ pub fn validate_prepare_worker(input: &PrepareWorker) -> Result<(), ProjectsErro
                 || input.expected_engagement_version.is_some()
                 || input.reason.is_some()
             {
-                return Err(worker_invalid("Review the worker preparation and try again."));
+                return Err(worker_invalid(
+                    "Review the worker preparation and try again.",
+                ));
             }
             let profile = input
                 .input
@@ -4161,15 +4285,21 @@ pub fn validate_prepare_worker(input: &PrepareWorker) -> Result<(), ProjectsErro
                 .is_some_and(|found| (3..=1000).contains(&worker_reason_len(found)));
             if !person_ok
                 || input.expected_version < 1
-                || !input.expected_engagement_version.is_some_and(|found| found >= 1)
+                || !input
+                    .expected_engagement_version
+                    .is_some_and(|found| found >= 1)
                 || !reason_ok
                 || input.input.is_some()
             {
-                return Err(worker_invalid("Review the worker preparation and try again."));
+                return Err(worker_invalid(
+                    "Review the worker preparation and try again.",
+                ));
             }
             Ok(())
         }
-        _ => Err(worker_invalid("Review the worker preparation and try again.")),
+        _ => Err(worker_invalid(
+            "Review the worker preparation and try again.",
+        )),
     }
 }
 
@@ -4213,11 +4343,7 @@ pub fn validate_cancel_worker_placement(
     expected_version: i64,
     key: &str,
 ) -> Result<(), ProjectsError> {
-    if !worker_id(person_id)
-        || !worker_id(case_id)
-        || expected_version < 1
-        || !key_ok(key)
-    {
+    if !worker_id(person_id) || !worker_id(case_id) || expected_version < 1 || !key_ok(key) {
         return Err(worker_invalid("Reload the worker placement and try again."));
     }
     Ok(())
@@ -4286,7 +4412,10 @@ fn prepare_worker_body(input: &PrepareWorker) -> String {
 
 fn worker_placement_body(input: &WorkerPlacement) -> String {
     let mut map = serde_json::Map::new();
-    map.insert("positionId".to_owned(), Value::String(input.position_id.clone()));
+    map.insert(
+        "positionId".to_owned(),
+        Value::String(input.position_id.clone()),
+    );
     if let Some(found) = &input.manager_person_id {
         map.insert("managerPersonId".to_owned(), Value::String(found.clone()));
     }
@@ -4298,8 +4427,14 @@ fn worker_placement_body(input: &WorkerPlacement) -> String {
         "reason".to_owned(),
         Value::String(js_trim(&input.reason).to_owned()),
     );
-    map.insert("expectedVersion".to_owned(), Value::from(input.expected_version));
-    map.insert("contextKey".to_owned(), Value::String(input.context_key.clone()));
+    map.insert(
+        "expectedVersion".to_owned(),
+        Value::from(input.expected_version),
+    );
+    map.insert(
+        "contextKey".to_owned(),
+        Value::String(input.context_key.clone()),
+    );
     if let Some(found) = &input.token {
         map.insert("token".to_owned(), Value::String(found.clone()));
     }
@@ -4351,7 +4486,11 @@ fn placement_receipt_of(data: &Value, key: &str) -> Result<PlacementReceipt, Pro
     if id != format!("lifecycle-{key}") || version != 1 || status != "scheduled" {
         return Err(malformed(kind));
     }
-    Ok(PlacementReceipt { id, version, status })
+    Ok(PlacementReceipt {
+        id,
+        version,
+        status,
+    })
 }
 
 fn cancel_worker_receipt_of(
@@ -4487,10 +4626,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         })
     }
 
-    fn create_milestone<'a>(
-        &'a self,
-        input: &'a CreateMilestone,
-    ) -> Fut<'a, CreateReceipt> {
+    fn create_milestone<'a>(&'a self, input: &'a CreateMilestone) -> Fut<'a, CreateReceipt> {
         Box::pin(async move {
             validate_create(input)?;
             let suffix = format!("/{}/milestones", escape(&input.project_id));
@@ -4500,10 +4636,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         })
     }
 
-    fn revise_milestone<'a>(
-        &'a self,
-        input: &'a ReviseMilestone,
-    ) -> Fut<'a, ReviseReceipt> {
+    fn revise_milestone<'a>(&'a self, input: &'a ReviseMilestone) -> Fut<'a, ReviseReceipt> {
         Box::pin(async move {
             validate_revise(input)?;
             let suffix = format!(
@@ -4512,6 +4645,40 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 escape(&input.milestone_id)
             );
             let reply = self.post(&suffix, &revise_body(input), &input.key)?;
+            let data = data_of(&reply.body)?;
+            revise_receipt_of(&data, input)
+        })
+    }
+
+    fn create_milestone_placed<'a>(
+        &'a self,
+        input: &'a CreateMilestone,
+        placement: &'a MilestonePlacement,
+    ) -> Fut<'a, CreateReceipt> {
+        Box::pin(async move {
+            validate_create(input)?;
+            validate_milestone_placement(placement, None)?;
+            let suffix = format!("/{}/milestones", escape(&input.project_id));
+            let reply = self.post(&suffix, &create_placed_body(input, placement), &input.key)?;
+            let data = data_of(&reply.body)?;
+            create_receipt_of(&data, input)
+        })
+    }
+
+    fn revise_milestone_placed<'a>(
+        &'a self,
+        input: &'a ReviseMilestone,
+        placement: &'a MilestonePlacement,
+    ) -> Fut<'a, ReviseReceipt> {
+        Box::pin(async move {
+            validate_revise(input)?;
+            validate_milestone_placement(placement, Some(&input.milestone_id))?;
+            let suffix = format!(
+                "/{}/milestones/{}",
+                escape(&input.project_id),
+                escape(&input.milestone_id)
+            );
+            let reply = self.post(&suffix, &revise_placed_body(input, placement), &input.key)?;
             let data = data_of(&reply.body)?;
             revise_receipt_of(&data, input)
         })
@@ -4530,19 +4697,17 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 .map(work_log_of)
                 .collect::<Result<Vec<WorkLog>, ProjectsError>>()?;
             let mut seen = std::collections::BTreeSet::new();
-            if items.iter().any(|found| {
-                found.project_id != project_id || !seen.insert(found.id.clone())
-            }) {
+            if items
+                .iter()
+                .any(|found| found.project_id != project_id || !seen.insert(found.id.clone()))
+            {
                 return Err(malformed("work log"));
             }
             Ok(WorkLogPage { items })
         })
     }
 
-    fn list_cost_allocations<'a>(
-        &'a self,
-        project_id: &'a str,
-    ) -> Fut<'a, CostAllocationPage> {
+    fn list_cost_allocations<'a>(&'a self, project_id: &'a str) -> Fut<'a, CostAllocationPage> {
         Box::pin(async move {
             if project_id.is_empty() {
                 return Err(ProjectsError::Invalid("project id is required".into()));
@@ -4555,9 +4720,10 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 .map(cost_allocation_of)
                 .collect::<Result<Vec<CostAllocation>, ProjectsError>>()?;
             let mut seen = std::collections::BTreeSet::new();
-            if items.iter().any(|found| {
-                found.project_id != project_id || !seen.insert(found.id.clone())
-            }) {
+            if items
+                .iter()
+                .any(|found| found.project_id != project_id || !seen.insert(found.id.clone()))
+            {
                 return Err(malformed("cost allocation"));
             }
             Ok(CostAllocationPage { items })
@@ -4574,10 +4740,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         })
     }
 
-    fn decide_work_log<'a>(
-        &'a self,
-        input: &'a DecideWorkLog,
-    ) -> Fut<'a, DecideReceipt> {
+    fn decide_work_log<'a>(&'a self, input: &'a DecideWorkLog) -> Fut<'a, DecideReceipt> {
         Box::pin(async move {
             validate_decide_work_log(input)?;
             let suffix = format!(
@@ -4605,10 +4768,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         })
     }
 
-    fn list_cost_sources<'a>(
-        &'a self,
-        project_id: &'a str,
-    ) -> Fut<'a, CostSourcePage> {
+    fn list_cost_sources<'a>(&'a self, project_id: &'a str) -> Fut<'a, CostSourcePage> {
         Box::pin(async move {
             if project_id.is_empty() {
                 return Err(ProjectsError::Invalid("project id is required".into()));
@@ -4631,10 +4791,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         })
     }
 
-    fn create_cost_allocation<'a>(
-        &'a self,
-        input: &'a CreateCost,
-    ) -> Fut<'a, CreateCostReceipt> {
+    fn create_cost_allocation<'a>(&'a self, input: &'a CreateCost) -> Fut<'a, CreateCostReceipt> {
         Box::pin(async move {
             validate_create_cost(input)?;
             let suffix = format!("/{}/cost-allocations", escape(&input.project_id));
@@ -4662,8 +4819,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 .collect::<Result<Vec<ProjectTask>, ProjectsError>>()?;
             let mut seen = std::collections::BTreeSet::new();
             if items.iter().any(|found| {
-                found.project_id.as_deref() != Some(project_id)
-                    || !seen.insert(found.id.clone())
+                found.project_id.as_deref() != Some(project_id) || !seen.insert(found.id.clone())
             }) {
                 return Err(malformed("project task"));
             }
@@ -4697,9 +4853,10 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 .map(handoff_of)
                 .collect::<Result<Vec<HandoffView>, ProjectsError>>()?;
             let mut seen = std::collections::BTreeSet::new();
-            if items.iter().any(|found| {
-                found.project_id != project_id || !seen.insert(found.id.clone())
-            }) {
+            if items
+                .iter()
+                .any(|found| found.project_id != project_id || !seen.insert(found.id.clone()))
+            {
                 return Err(malformed("handoff"));
             }
             Ok(HandoffPage { items })
@@ -4794,10 +4951,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         })
     }
 
-    fn list_attachment_sets<'a>(
-        &'a self,
-        project_id: &'a str,
-    ) -> Fut<'a, AttachmentSetPage> {
+    fn list_attachment_sets<'a>(&'a self, project_id: &'a str) -> Fut<'a, AttachmentSetPage> {
         Box::pin(async move {
             if project_id.is_empty() {
                 return Err(ProjectsError::Invalid("project id is required".into()));
@@ -4872,10 +5026,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         })
     }
 
-    fn get_attachment_upload_status<'a>(
-        &'a self,
-        upload_id: &'a str,
-    ) -> Fut<'a, UploadStatus> {
+    fn get_attachment_upload_status<'a>(&'a self, upload_id: &'a str) -> Fut<'a, UploadStatus> {
         Box::pin(async move {
             if upload_id.is_empty() {
                 return Err(ProjectsError::Invalid("upload id is required".into()));
@@ -4906,7 +5057,9 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 return Err(ProjectsError::Invalid("project id is required".into()));
             }
             if !bare_id(link_id) {
-                return Err(ProjectsError::Invalid("attachment link id is required".into()));
+                return Err(ProjectsError::Invalid(
+                    "attachment link id is required".into(),
+                ));
             }
             let suffix = format!(
                 "/{}/attachment-links/{}/status",
@@ -4942,7 +5095,10 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 .iter()
                 .map(milestone_of)
                 .collect::<Result<Vec<Milestone>, ProjectsError>>()?;
-            if milestones.iter().any(|found| found.project_id != project_id) {
+            if milestones
+                .iter()
+                .any(|found| found.project_id != project_id)
+            {
                 return Err(malformed("milestone"));
             }
             Ok(Some(Wbs {
@@ -4992,8 +5148,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
                 }
             }
             if let Some(account_id) = &selection.account_id {
-                if view.account.as_ref().map(|found| found.id.as_str())
-                    != Some(account_id.as_str())
+                if view.account.as_ref().map(|found| found.id.as_str()) != Some(account_id.as_str())
                 {
                     return Err(malformed("worker startup"));
                 }
@@ -5034,10 +5189,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         })
     }
 
-    fn prepare_worker<'a>(
-        &'a self,
-        input: &'a PrepareWorker,
-    ) -> Fut<'a, PrepareWorkerReceipt> {
+    fn prepare_worker<'a>(&'a self, input: &'a PrepareWorker) -> Fut<'a, PrepareWorkerReceipt> {
         Box::pin(async move {
             validate_prepare_worker(input)?;
             let url = self.startup_url("/prepare");
@@ -5164,7 +5316,11 @@ mod tests {
     }
 
     impl Transport for Rec {
-        fn get(&self, url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
             self.log.lock().expect("log lock").push(url.to_owned());
             Ok(TransportResponse {
                 status: self.status,
@@ -5255,9 +5411,8 @@ mod tests {
 
     #[test]
     fn list_members_rejects_malformed_and_duplicate_rows() {
-        let bad = ProjectsError::Unavailable(
-            "malformed member row in projects response".to_owned(),
-        );
+        let bad =
+            ProjectsError::Unavailable("malformed member row in projects response".to_owned());
         for body in [
             r#"{"data":[{"user_id":""}]}"#,
             "{\"data\":[{\"user_id\":\"bad\\nid\"}]}",
@@ -5317,8 +5472,9 @@ mod tests {
 
     #[test]
     fn attachment_sets_reads_in_wire_order() {
-        let page = run(http(mk_rec(200, &attachment_page_json())).list_attachment_sets("project-1"))
-            .expect("attachment page");
+        let page =
+            run(http(mk_rec(200, &attachment_page_json())).list_attachment_sets("project-1"))
+                .expect("attachment page");
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].id, "set-1");
         assert_eq!(page.items[0].links[0].id, "link-1");
@@ -5394,10 +5550,7 @@ mod tests {
         ))
         .bind_attachment(&sample_bind()))
         .expect_err("denied must fail");
-        assert_eq!(
-            err,
-            ProjectsError::Forbidden("No file access".to_owned())
-        );
+        assert_eq!(err, ProjectsError::Forbidden("No file access".to_owned()));
         let err = run(http(mk_rec(
             409,
             r#"{"error":{"code":"ATTACHMENT_SET_CHANGED","message":"Changed"}}"#,
@@ -5474,8 +5627,7 @@ mod tests {
     fn create_attachment_set_posts_and_reads_set() {
         let rec = mk_rec(201, &create_set_json());
         let log = rec.log.clone();
-        let set = run(http(rec).create_attachment_set(&sample_create_set()))
-            .expect("created set");
+        let set = run(http(rec).create_attachment_set(&sample_create_set())).expect("created set");
         assert_eq!(set.id, "set-new");
         assert_eq!(set.state, "draft");
         assert_eq!(set.purpose_key, "handoff");
@@ -5495,16 +5647,16 @@ mod tests {
         let log = rec.log.clone();
         let mut bad = sample_create_set();
         bad.purpose_key = "everything".to_owned();
-        let err = run(http(rec.clone()).create_attachment_set(&bad))
-            .expect_err("bad purpose must fail");
+        let err =
+            run(http(rec.clone()).create_attachment_set(&bad)).expect_err("bad purpose must fail");
         assert_eq!(
             err,
             ProjectsError::Invalid("Reload the project and try again.".to_owned())
         );
         let mut bad = sample_create_set();
         bad.expected_target_version = 0;
-        let err = run(http(rec.clone()).create_attachment_set(&bad))
-            .expect_err("bad version must fail");
+        let err =
+            run(http(rec.clone()).create_attachment_set(&bad)).expect_err("bad version must fail");
         assert_eq!(
             err,
             ProjectsError::Invalid("Reload the project and try again.".to_owned())
@@ -5545,8 +5697,8 @@ mod tests {
     fn reserve_attachment_file_posts_and_reads_receipt() {
         let rec = mk_rec(201, &reserve_json());
         let log = rec.log.clone();
-        let receipt = run(http(rec).reserve_attachment_file(&sample_reserve()))
-            .expect("reserve receipt");
+        let receipt =
+            run(http(rec).reserve_attachment_file(&sample_reserve())).expect("reserve receipt");
         assert_eq!(receipt.upload_id, "upload-1");
         assert_eq!(receipt.link_id, "link-9");
         assert_eq!(receipt.expires_at, 1_769_299_200_000);
@@ -5564,16 +5716,16 @@ mod tests {
         let log = rec.log.clone();
         let mut bad = sample_reserve();
         bad.bytes = 0;
-        let err = run(http(rec.clone()).reserve_attachment_file(&bad))
-            .expect_err("empty file must fail");
+        let err =
+            run(http(rec.clone()).reserve_attachment_file(&bad)).expect_err("empty file must fail");
         assert_eq!(
             err,
             ProjectsError::Invalid("Reload the file set and try again.".to_owned())
         );
         let mut bad = sample_reserve();
         bad.bytes = 10 * 1024 * 1024 + 1;
-        let err = run(http(rec.clone()).reserve_attachment_file(&bad))
-            .expect_err("oversize must fail");
+        let err =
+            run(http(rec.clone()).reserve_attachment_file(&bad)).expect_err("oversize must fail");
         assert_eq!(
             err,
             ProjectsError::Invalid("Reload the file set and try again.".to_owned())
@@ -5610,7 +5762,7 @@ mod tests {
         };
         let log = bytes.log.clone();
         let receipt = run(
-            bytes_http(mk_rec(200, "{}"), bytes).complete_attachment_upload(&sample_complete()),
+            bytes_http(mk_rec(200, "{}"), bytes).complete_attachment_upload(&sample_complete())
         )
         .expect("complete receipt");
         assert_eq!(receipt.upload_id, "upload-1");
@@ -5621,22 +5773,24 @@ mod tests {
         assert!(!receipt.replay);
         let calls = log.lock().expect("log lock");
         assert_eq!(calls.len(), 1);
-        assert!(calls[0].0.ends_with("/project-attachments/uploads/upload-1/content"));
+        assert!(
+            calls[0]
+                .0
+                .ends_with("/project-attachments/uploads/upload-1/content")
+        );
         assert!(calls[0].1.iter().any(|(name, value)| {
             name.eq_ignore_ascii_case("content-type") && value == "application/pdf"
         }));
         assert_eq!(calls[0].2, vec![1, 2, 3]);
-        let replayed = run(
-            bytes_http(
-                mk_rec(200, "{}"),
-                BytesRec {
-                    log: Arc::new(Mutex::new(Vec::new())),
-                    status: 202,
-                    body: complete_json(true),
-                },
-            )
-            .complete_attachment_upload(&sample_complete()),
+        let replayed = run(bytes_http(
+            mk_rec(200, "{}"),
+            BytesRec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 202,
+                body: complete_json(true),
+            },
         )
+        .complete_attachment_upload(&sample_complete()))
         .expect("replay receipt");
         assert!(replayed.replay);
     }
@@ -5664,41 +5818,38 @@ mod tests {
         let log = bytes.log.clone();
         let mut bad = sample_complete();
         bad.bytes = Vec::new();
-        let err = run(
-            bytes_http(mk_rec(200, "{}"), bytes).complete_attachment_upload(&bad),
-        )
-        .expect_err("empty bytes must fail");
+        let err = run(bytes_http(mk_rec(200, "{}"), bytes).complete_attachment_upload(&bad))
+            .expect_err("empty bytes must fail");
         assert_eq!(
             err,
             ProjectsError::Invalid("Reload the upload and try again.".to_owned())
         );
         assert!(log.lock().expect("log lock").is_empty());
-        let denied = run(
-            bytes_http(
-                mk_rec(200, "{}"),
-                BytesRec {
-                    log: Arc::new(Mutex::new(Vec::new())),
-                    status: 403,
-                    body: r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"No file access"}}"#
-                        .to_owned(),
-                },
-            )
-            .complete_attachment_upload(&sample_complete()),
+        let denied = run(bytes_http(
+            mk_rec(200, "{}"),
+            BytesRec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 403,
+                body: r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"No file access"}}"#
+                    .to_owned(),
+            },
         )
+        .complete_attachment_upload(&sample_complete()))
         .expect_err("denied must fail");
-        assert_eq!(denied, ProjectsError::Forbidden("No file access".to_owned()));
+        assert_eq!(
+            denied,
+            ProjectsError::Forbidden("No file access".to_owned())
+        );
         let wrong = complete_json(false).replace("upload-1", "upload-9");
-        let err = run(
-            bytes_http(
-                mk_rec(200, "{}"),
-                BytesRec {
-                    log: Arc::new(Mutex::new(Vec::new())),
-                    status: 202,
-                    body: wrong,
-                },
-            )
-            .complete_attachment_upload(&sample_complete()),
+        let err = run(bytes_http(
+            mk_rec(200, "{}"),
+            BytesRec {
+                log: Arc::new(Mutex::new(Vec::new())),
+                status: 202,
+                body: wrong,
+            },
         )
+        .complete_attachment_upload(&sample_complete()))
         .expect_err("wrong upload id must fail");
         assert_eq!(
             err,
@@ -5712,8 +5863,8 @@ mod tests {
     fn attachment_upload_status_reads_scan_state() {
         let rec = mk_rec(200, &status_json());
         let log = rec.log.clone();
-        let status = run(http(rec).get_attachment_upload_status("upload-1"))
-            .expect("upload status");
+        let status =
+            run(http(rec).get_attachment_upload_status("upload-1")).expect("upload status");
         assert_eq!(status.upload_id, "upload-1");
         assert_eq!(status.link_id, "link-9");
         assert_eq!(status.set_id, "set-1");
@@ -5725,7 +5876,9 @@ mod tests {
         let calls = log.lock().expect("log lock");
         assert_eq!(
             calls.as_slice(),
-            ["http://127.0.0.1:4100/api/v1/holdings/acme/project-attachments/uploads/upload-1/status"]
+            [
+                "http://127.0.0.1:4100/api/v1/holdings/acme/project-attachments/uploads/upload-1/status"
+            ]
         );
     }
 
@@ -5763,8 +5916,8 @@ mod tests {
     fn attachment_link_status_reads_scan_and_states() {
         let rec = mk_rec(200, &link_status_json());
         let log = rec.log.clone();
-        let status = run(http(rec).get_attachment_link_status("project-1", "link-1"))
-            .expect("link status");
+        let status =
+            run(http(rec).get_attachment_link_status("project-1", "link-1")).expect("link status");
         assert_eq!(status.link_id, "link-1");
         assert_eq!(status.set_id, "set-1");
         assert_eq!(status.source_id.as_deref(), Some("source-1"));
@@ -5784,7 +5937,9 @@ mod tests {
         let calls = log.lock().expect("log lock");
         assert_eq!(
             calls.as_slice(),
-            ["http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/status"]
+            [
+                "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/status"
+            ]
         );
     }
 
@@ -5806,7 +5961,8 @@ mod tests {
                 "malformed attachment link status row in projects response".to_owned()
             )
         );
-        let bad = link_status_json().replace(r#""previewAvailable":true"#, r#""previewAvailable":"yes""#);
+        let bad =
+            link_status_json().replace(r#""previewAvailable":true"#, r#""previewAvailable":"yes""#);
         let err = run(http(mk_rec(200, &bad)).get_attachment_link_status("project-1", "link-1"))
             .expect_err("malformed preview flag must fail");
         assert!(matches!(err, ProjectsError::Unavailable(_)));
@@ -5819,9 +5975,9 @@ mod tests {
             ProjectsError::Invalid("project id is required".to_owned())
         );
         assert!(log.lock().expect("log lock").is_empty());
-        let err = run(http(mk_rec(200, &link_status_json()))
-            .get_attachment_link_status("project-1", ""))
-            .expect_err("missing link must fail");
+        let err =
+            run(http(mk_rec(200, &link_status_json())).get_attachment_link_status("project-1", ""))
+                .expect_err("missing link must fail");
         assert_eq!(
             err,
             ProjectsError::Invalid("attachment link id is required".to_owned())
@@ -5911,15 +6067,11 @@ mod tests {
         let conflict = run(http(Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 409,
-            body: r#"{"error":{"code":"PROJECT_SOURCE_CHANGED","message":"Reload it"}}"#
-                .to_owned(),
+            body: r#"{"error":{"code":"PROJECT_SOURCE_CHANGED","message":"Reload it"}}"#.to_owned(),
         })
         .save_project(&sample_save()))
         .expect_err("conflict must fail");
-        assert_eq!(
-            conflict,
-            ProjectsError::Conflict("Reload it".to_owned())
-        );
+        assert_eq!(conflict, ProjectsError::Conflict("Reload it".to_owned()));
         for body in [
             r#"{"data":{"id":"project-2","version":3}}"#,
             r#"{"data":{"id":"project-1","version":0}}"#,
@@ -5934,9 +6086,7 @@ mod tests {
             .expect_err("malformed must fail");
             assert_eq!(
                 err,
-                ProjectsError::Unavailable(
-                    "malformed save row in projects response".to_owned()
-                ),
+                ProjectsError::Unavailable("malformed save row in projects response".to_owned()),
                 "{body}"
             );
         }
@@ -5993,9 +6143,7 @@ mod tests {
         assert_eq!(seen.len(), 1);
         let line = &seen[0];
         assert!(
-            line.starts_with(
-                "POST http://127.0.0.1:4100/api/v1/holdings/acme/projects | "
-            ),
+            line.starts_with("POST http://127.0.0.1:4100/api/v1/holdings/acme/projects | "),
             "{line}"
         );
         for fragment in [
@@ -6012,8 +6160,9 @@ mod tests {
         let denied = run(http(Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 403,
-            body: r#"{"error":{"code":"PACKAGE_REQUIRED","message":"Purchased capability required"}}"#
-                .to_owned(),
+            body:
+                r#"{"error":{"code":"PACKAGE_REQUIRED","message":"Purchased capability required"}}"#
+                    .to_owned(),
         })
         .save_project(&sample_create_save()))
         .expect_err("denied must fail");
@@ -6048,9 +6197,7 @@ mod tests {
             .expect_err("malformed create must fail");
             assert_eq!(
                 err,
-                ProjectsError::Unavailable(
-                    "malformed save row in projects response".to_owned()
-                )
+                ProjectsError::Unavailable("malformed save row in projects response".to_owned())
             );
         }
     }
@@ -6075,8 +6222,8 @@ mod tests {
                 .to_owned(),
         };
         let log = rec.log.clone();
-        let receipt = run(http(rec).transition_milestone(&sample_transition()))
-            .expect("transition receipt");
+        let receipt =
+            run(http(rec).transition_milestone(&sample_transition())).expect("transition receipt");
         assert_eq!(
             receipt,
             TransitionReceipt {
@@ -6127,8 +6274,7 @@ mod tests {
         let missing = run(http(Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 404,
-            body: r#"{"error":{"code":"PROJECT_MILESTONE_NOT_FOUND","message":"Gone"}}"#
-                .to_owned(),
+            body: r#"{"error":{"code":"PROJECT_MILESTONE_NOT_FOUND","message":"Gone"}}"#.to_owned(),
         })
         .transition_milestone(&sample_transition()))
         .expect_err("missing must fail");
@@ -6161,8 +6307,7 @@ mod tests {
         let rec = Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 200,
-            body: r#"{"data":{"id":"milestone-1","version":3,"state":"in_progress"}}"#
-                .to_owned(),
+            body: r#"{"data":{"id":"milestone-1","version":3,"state":"in_progress"}}"#.to_owned(),
         };
         let log = rec.log.clone();
         let mut bad = sample_transition();
@@ -6230,7 +6375,8 @@ mod tests {
         let denied = run(http(Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 403,
-            body: r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"Only owner"}}"#.to_owned(),
+            body: r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"Only owner"}}"#
+                .to_owned(),
         })
         .create_milestone(&sample_create()))
         .expect_err("denied must fail");
@@ -6356,7 +6502,8 @@ mod tests {
         let denied = run(http(Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 403,
-            body: r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"Only owner"}}"#.to_owned(),
+            body: r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"Only owner"}}"#
+                .to_owned(),
         })
         .revise_milestone(&sample_revise()))
         .expect_err("denied must fail");
@@ -6364,19 +6511,16 @@ mod tests {
         let conflict = run(http(Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 409,
-            body: r#"{"error":{"code":"PROJECT_MILESTONE_CHANGED","message":"Reload it"}}"#.to_owned(),
+            body: r#"{"error":{"code":"PROJECT_MILESTONE_CHANGED","message":"Reload it"}}"#
+                .to_owned(),
         })
         .revise_milestone(&sample_revise()))
         .expect_err("conflict must fail");
-        assert_eq!(
-            conflict,
-            ProjectsError::Conflict("Reload it".to_owned())
-        );
+        assert_eq!(conflict, ProjectsError::Conflict("Reload it".to_owned()));
         let missing = run(http(Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             status: 404,
-            body: r#"{"error":{"code":"PROJECT_MILESTONE_NOT_FOUND","message":"Gone"}}"#
-                .to_owned(),
+            body: r#"{"error":{"code":"PROJECT_MILESTONE_NOT_FOUND","message":"Gone"}}"#.to_owned(),
         })
         .revise_milestone(&sample_revise()))
         .expect_err("missing must fail");
@@ -6442,6 +6586,166 @@ mod tests {
     const LOG_ROW: &str = r#"{"id":"log-1","project_id":"project-1","user_id":"user-2","work_date":"2026-01-14","minutes":480,"state":"submitted","version":1,"reviewed_by":null,"rejection_reason":"","created_at":1768435200000,"updated_at":1768435200000,"is_actor":false,"can_review":true}"#;
     const COST_ROW: &str = r#"{"id":"alloc-1","project_id":"project-1","journal_line_id":"line-1","amount_minor":"15000","amount":"150.00","state":"draft","version":1,"created_by":"user-2","approved_by":null,"rejection_reason":"","created_at":1768435200000,"updated_at":1768435200000,"journal_id":"journal-1","journal_number":"JV-7","entry_date":"2026-01-10","currency":"THB","journal_status":"posted","account_code":"5100","account_name":"Site costs","can_review":true,"is_creator":false}"#;
 
+    fn sample_placement() -> MilestonePlacement {
+        MilestonePlacement {
+            parent_milestone_id: Some("milestone-0".to_owned()),
+            parent_supplied: true,
+            ordinal_position: Some(2),
+            depends_on_milestone_ids: Some(vec![
+                "milestone-0".to_owned(),
+                "milestone-9".to_owned(),
+            ]),
+        }
+    }
+
+    #[test]
+    fn placement_validation_mirrors_server_bounds() {
+        assert!(validate_milestone_placement(&sample_placement(), None).is_ok());
+        assert!(
+            validate_milestone_placement(&MilestonePlacement::keep(), Some("milestone-1")).is_ok()
+        );
+        let mut self_parent = sample_placement();
+        self_parent.parent_milestone_id = Some("milestone-1".to_owned());
+        assert_eq!(
+            validate_milestone_placement(&self_parent, Some("milestone-1")),
+            Err(ProjectsError::Invalid(
+                "Choose a different parent package in this project.".to_owned()
+            ))
+        );
+        let mut self_dep = sample_placement();
+        self_dep.depends_on_milestone_ids = Some(vec!["milestone-1".to_owned()]);
+        assert_eq!(
+            validate_milestone_placement(&self_dep, Some("milestone-1")),
+            Err(ProjectsError::Invalid(
+                "A milestone cannot depend on itself.".to_owned()
+            ))
+        );
+        let mut dup = sample_placement();
+        dup.depends_on_milestone_ids =
+            Some(vec!["milestone-0".to_owned(), "milestone-0".to_owned()]);
+        assert_eq!(
+            validate_milestone_placement(&dup, None),
+            Err(ProjectsError::Invalid(
+                "Prerequisite milestones must be unique current project milestones.".to_owned()
+            ))
+        );
+        let mut many = sample_placement();
+        many.depends_on_milestone_ids =
+            Some((0..51).map(|found| format!("milestone-{found}")).collect());
+        assert_eq!(
+            validate_milestone_placement(&many, None),
+            Err(ProjectsError::Invalid(
+                "Use at most fifty prerequisite milestones.".to_owned()
+            ))
+        );
+        for ordinal in [-1, 1_000_001] {
+            let mut bad = sample_placement();
+            bad.ordinal_position = Some(ordinal);
+            assert_eq!(
+                validate_milestone_placement(&bad, None),
+                Err(ProjectsError::Invalid(
+                    "Enter an order between 0 and 1000000.".to_owned()
+                ))
+            );
+        }
+        let mut bad_parent = sample_placement();
+        bad_parent.parent_milestone_id = Some("bad/id".to_owned());
+        assert!(validate_milestone_placement(&bad_parent, None).is_err());
+    }
+
+    #[test]
+    fn create_placed_posts_parent_ordinal_and_dependencies() {
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"milestone-mile-new-0123456789abcdef0123456789abcdef","version":1}}"#
+                .to_owned(),
+        };
+        let log = rec.log.clone();
+        let receipt = run(http(rec).create_milestone_placed(&sample_create(), &sample_placement()))
+            .expect("placed create receipt");
+        assert_eq!(receipt.version, 1);
+        let seen = log.lock().expect("log lock").clone();
+        assert_eq!(seen.len(), 1);
+        for fragment in [
+            r#""parentMilestoneId":"milestone-0""#,
+            r#""ordinalPosition":2"#,
+            r#""dependsOnMilestoneIds":["milestone-0","milestone-9"]"#,
+        ] {
+            assert!(seen[0].contains(fragment), "{}", seen[0]);
+        }
+    }
+
+    #[test]
+    fn create_placed_denied_and_invalid_never_post() {
+        let denied = run(http(Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 403,
+            body: r#"{"error":{"code":"PROJECT_OWNER_REQUIRED","message":"Only owner"}}"#
+                .to_owned(),
+        })
+        .create_milestone_placed(&sample_create(), &sample_placement()))
+        .expect_err("denied must fail");
+        assert_eq!(denied, ProjectsError::Forbidden("Only owner".to_owned()));
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"milestone-mile-new-0123456789abcdef0123456789abcdef","version":1}}"#
+                .to_owned(),
+        };
+        let log = rec.log.clone();
+        let mut bad = sample_placement();
+        bad.ordinal_position = Some(1_000_001);
+        let err = run(http(rec).create_milestone_placed(&sample_create(), &bad))
+            .expect_err("bad ordinal must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("Enter an order between 0 and 1000000.".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn revise_placed_keep_omits_and_top_level_sends_null() {
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"milestone-1","version":3}}"#.to_owned(),
+        };
+        let log = rec.log.clone();
+        run(http(rec).revise_milestone_placed(&sample_revise(), &MilestonePlacement::keep()))
+            .expect("keep revise receipt");
+        let seen = log.lock().expect("log lock").clone();
+        assert_eq!(seen.len(), 1);
+        assert!(!seen[0].contains("parentMilestoneId"), "{}", seen[0]);
+        assert!(!seen[0].contains("dependsOnMilestoneIds"), "{}", seen[0]);
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: r#"{"data":{"id":"milestone-1","version":3}}"#.to_owned(),
+        };
+        let log = rec.log.clone();
+        let top = MilestonePlacement {
+            parent_milestone_id: None,
+            parent_supplied: true,
+            ordinal_position: None,
+            depends_on_milestone_ids: Some(Vec::new()),
+        };
+        run(http(rec).revise_milestone_placed(&sample_revise(), &top))
+            .expect("top-level revise receipt");
+        let seen = log.lock().expect("log lock").clone();
+        assert!(
+            seen[0].contains(r#""parentMilestoneId":null"#),
+            "{}",
+            seen[0]
+        );
+        assert!(
+            seen[0].contains(r#""dependsOnMilestoneIds":[]"#),
+            "{}",
+            seen[0]
+        );
+    }
+
     #[test]
     fn list_work_logs_reads_rows_in_wire_order() {
         let rec = Rec {
@@ -6468,15 +6772,29 @@ mod tests {
 
     #[test]
     fn list_work_logs_rejects_malformed_rows() {
-        let bad = ProjectsError::Unavailable(
-            "malformed work log row in projects response".to_owned(),
-        );
+        let bad =
+            ProjectsError::Unavailable("malformed work log row in projects response".to_owned());
         for body in [
-            format!(r#"{{"data":[{}]}}"#, LOG_ROW.replace(r#""state":"submitted""#, r#""state":"open""#)),
-            format!(r#"{{"data":[{}]}}"#, LOG_ROW.replace(r#""minutes":480"#, r#""minutes":0"#)),
-            format!(r#"{{"data":[{}]}}"#, LOG_ROW.replace(r#""work_date":"2026-01-14""#, r#""work_date":"2026-02-30""#)),
-            format!(r#"{{"data":[{}]}}"#, LOG_ROW.replace(r#""can_review":true"#, r#""can_review":"yes""#)),
-            format!(r#"{{"data":[{}]}}"#, LOG_ROW.replace(r#""project_id":"project-1""#, r#""project_id":"project-2""#)),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                LOG_ROW.replace(r#""state":"submitted""#, r#""state":"open""#)
+            ),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                LOG_ROW.replace(r#""minutes":480"#, r#""minutes":0"#)
+            ),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                LOG_ROW.replace(r#""work_date":"2026-01-14""#, r#""work_date":"2026-02-30""#)
+            ),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                LOG_ROW.replace(r#""can_review":true"#, r#""can_review":"yes""#)
+            ),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                LOG_ROW.replace(r#""project_id":"project-1""#, r#""project_id":"project-2""#)
+            ),
             format!(r#"{{"data":[{LOG_ROW},{LOG_ROW}]}}"#),
         ] {
             let err = run(http(Rec {
@@ -6537,9 +6855,21 @@ mod tests {
             "malformed cost allocation row in projects response".to_owned(),
         );
         for body in [
-            format!(r#"{{"data":[{}]}}"#, COST_ROW.replace(r#""amount_minor":"15000""#, r#""amount_minor":"soon""#)),
-            format!(r#"{{"data":[{}]}}"#, COST_ROW.replace(r#""state":"draft""#, r#""state":"submitted""#)),
-            format!(r#"{{"data":[{}]}}"#, COST_ROW.replace(r#""entry_date":"2026-01-10""#, r#""entry_date":"10/01/2026""#)),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                COST_ROW.replace(r#""amount_minor":"15000""#, r#""amount_minor":"soon""#)
+            ),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                COST_ROW.replace(r#""state":"draft""#, r#""state":"submitted""#)
+            ),
+            format!(
+                r#"{{"data":[{}]}}"#,
+                COST_ROW.replace(
+                    r#""entry_date":"2026-01-10""#,
+                    r#""entry_date":"10/01/2026""#
+                )
+            ),
         ] {
             let err = run(http(Rec {
                 log: Arc::new(Mutex::new(Vec::new())),
@@ -6843,9 +7173,7 @@ mod tests {
         .expect_err("stale must fail");
         assert_eq!(
             stale,
-            ProjectsError::Conflict(
-                "This allocation changed. Reload and try again.".to_owned()
-            )
+            ProjectsError::Conflict("This allocation changed. Reload and try again.".to_owned())
         );
     }
 
@@ -6960,7 +7288,10 @@ mod tests {
             format!(
                 r#"{{"data":[{}]}}"#,
                 SOURCE_JSON
-                    .replace(r#""remaining_minor":"9000""#, r#""remaining_minor":"15001""#)
+                    .replace(
+                        r#""remaining_minor":"9000""#,
+                        r#""remaining_minor":"15001""#
+                    )
                     .replace(r#""remaining":"90""#, r#""remaining":"150.01""#)
             ),
             format!(
@@ -6969,7 +7300,10 @@ mod tests {
             ),
             format!(
                 r#"{{"data":[{}]}}"#,
-                SOURCE_JSON.replace(r#""entry_date":"2026-01-10""#, r#""entry_date":"2026-02-30""#)
+                SOURCE_JSON.replace(
+                    r#""entry_date":"2026-01-10""#,
+                    r#""entry_date":"2026-02-30""#
+                )
             ),
             format!(
                 r#"{{"data":[{}]}}"#,
@@ -6986,7 +7320,8 @@ mod tests {
                 .expect_err("must fail");
             assert_eq!(err, bad_source(), "{body}");
         }
-        let err = run(http(mk_rec(200, "{}")).list_cost_sources("")).expect_err("empty id must fail");
+        let err =
+            run(http(mk_rec(200, "{}")).list_cost_sources("")).expect_err("empty id must fail");
         assert_eq!(
             err,
             ProjectsError::Invalid("project id is required".to_owned())
@@ -7026,9 +7361,8 @@ mod tests {
     #[test]
     fn create_cost_posts_and_reads_strict_receipt() {
         let key = "proj-cost-new-0123456789abcdef0123456789abcdef";
-        let body = format!(
-            r#"{{"data":{{"id":"project-cost-{key}","version":1,"state":"draft"}}}}"#
-        );
+        let body =
+            format!(r#"{{"data":{{"id":"project-cost-{key}","version":1,"state":"draft"}}}}"#);
         let holder = mk_rec(200, &body);
         let log = holder.log.clone();
         let receipt = run(http(holder).create_cost_allocation(&sample_create_cost()))
@@ -7095,9 +7429,7 @@ mod tests {
         .expect_err("stale must fail");
         assert_eq!(
             stale,
-            ProjectsError::Conflict(
-                "This expense line changed. Reload and try again.".to_owned()
-            )
+            ProjectsError::Conflict("This expense line changed. Reload and try again.".to_owned())
         );
     }
 
@@ -7108,7 +7440,10 @@ mod tests {
         input.expected_version = Some(2);
         input.expected_id = Some("alloc-1".to_owned());
         input.key = "proj-cost-revise-0123456789abcdef0123456789abcdef-v2".to_owned();
-        let holder = mk_rec(200, r#"{"data":{"id":"alloc-1","version":3,"state":"draft"}}"#);
+        let holder = mk_rec(
+            200,
+            r#"{"data":{"id":"alloc-1","version":3,"state":"draft"}}"#,
+        );
         let log = holder.log.clone();
         let receipt = run(http(holder).create_cost_allocation(&input)).expect("revise receipt");
         assert_eq!(
@@ -7191,7 +7526,10 @@ mod tests {
         assert_eq!(got.packages.len(), 1);
         assert_eq!(got.packages[0].wbs, "1");
         assert_eq!(got.packages[0].tasks.len(), 1);
-        assert_eq!(got.packages[0].cost_by_currency, vec![("THB".to_owned(), 7501)]);
+        assert_eq!(
+            got.packages[0].cost_by_currency,
+            vec![("THB".to_owned(), 7501)]
+        );
         assert_eq!(got.tasks.len(), 2);
         assert_eq!(got.unassigned_tasks[0].id, "task-2");
         assert_eq!(got.actuals.len(), 2);
@@ -7243,7 +7581,8 @@ mod tests {
             .expect("specific missing"),
             None
         );
-        let err = run(http(mk_rec(200, &graph_json())).get_project_graph("")).expect_err("empty id");
+        let err =
+            run(http(mk_rec(200, &graph_json())).get_project_graph("")).expect_err("empty id");
         assert_eq!(
             err,
             ProjectsError::Invalid("project id is required".to_owned())
@@ -7389,7 +7728,10 @@ mod tests {
         let page = run(http(rec).list_worker_accounts(" ada ")).expect("accounts");
         assert_eq!(page.items[0].email, "ada@example.com");
         let calls = log.lock().expect("log lock").clone();
-        assert!(calls[0].ends_with("/people/project-worker-startup/accounts?query=ada"), "{calls:?}");
+        assert!(
+            calls[0].ends_with("/people/project-worker-startup/accounts?query=ada"),
+            "{calls:?}"
+        );
         let body = r#"{"data":{"companyId":"company-1","people":[{"id":"person-1","legalName":"Ada","version":2,"engagementId":"engagement-1","engagementVersion":3}]}}"#;
         let page = run(http(mk_rec(200, body)).list_worker_people("")).expect("people");
         assert_eq!(page.items[0].engagement_version, 3);
@@ -7414,8 +7756,7 @@ mod tests {
 
     #[test]
     fn prepare_worker_create_posts_and_replay_same_key() {
-        let receipt =
-            r#"{"data":{"id":"person-proj-worker-prep-nonce-1","version":1}}"#.to_owned();
+        let receipt = r#"{"data":{"id":"person-proj-worker-prep-nonce-1","version":1}}"#.to_owned();
         let rec = mk_rec(201, &receipt);
         let log = rec.log.clone();
         let port = http(rec);
@@ -7428,12 +7769,21 @@ mod tests {
         let calls = log.lock().expect("log lock").clone();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0], calls[1]);
-        assert!(calls[0].contains("/people/project-worker-startup/prepare"), "{calls:?}");
+        assert!(
+            calls[0].contains("/people/project-worker-startup/prepare"),
+            "{calls:?}"
+        );
         assert!(calls[0].contains(r#""mode":"create""#), "{calls:?}");
         assert!(calls[0].contains(r#""workerType":"employee""#), "{calls:?}");
-        assert!(calls[0].contains(r#""acceptRecommendedPay":false"#), "{calls:?}");
+        assert!(
+            calls[0].contains(r#""acceptRecommendedPay":false"#),
+            "{calls:?}"
+        );
         assert!(!calls[0].contains("preferredName"), "{calls:?}");
-        assert!(calls[0].contains("idempotency-key:proj-worker-prep-nonce-1"), "{calls:?}");
+        assert!(
+            calls[0].contains("idempotency-key:proj-worker-prep-nonce-1"),
+            "{calls:?}"
+        );
         let mut bad = worker_create_w();
         bad.expected_version = 1;
         let rec = mk_rec(201, &receipt);
@@ -7465,7 +7815,10 @@ mod tests {
         let got = run(http(rec).prepare_worker(&worker_link_w())).expect("link receipt");
         assert_eq!(got.version, 3);
         let calls = log.lock().expect("log lock").clone();
-        assert!(calls[0].contains(r#""expectedEngagementVersion":3"#), "{calls:?}");
+        assert!(
+            calls[0].contains(r#""expectedEngagementVersion":3"#),
+            "{calls:?}"
+        );
         assert!(calls[0].contains(r#""personId":"person-1""#), "{calls:?}");
         let wrong = r#"{"data":{"id":"person-1","version":2}}"#;
         assert!(matches!(
@@ -7484,7 +7837,8 @@ mod tests {
     #[test]
     fn worker_placement_preview_submit_and_cancel() {
         let token = "b".repeat(64);
-        let preview_body = format!(r#"{{"data":{{"token":"{token}","ready":true,"blockers":[]}}}}"#);
+        let preview_body =
+            format!(r#"{{"data":{{"token":"{token}","ready":true,"blockers":[]}}}}"#);
         let rec = mk_rec(200, &preview_body);
         let log = rec.log.clone();
         let preview = run(http(rec).preview_worker_placement("person-1", &worker_placement_w()))
@@ -7492,21 +7846,31 @@ mod tests {
         assert!(preview.ready);
         assert_eq!(preview.token, token);
         let calls = log.lock().expect("log lock").clone();
-        assert!(calls[0].contains("/person-1/placement/preview"), "{calls:?}");
+        assert!(
+            calls[0].contains("/person-1/placement/preview"),
+            "{calls:?}"
+        );
         assert!(!calls[0].contains("idempotency-key"), "{calls:?}");
         assert!(!calls[0].contains(r#""token""#), "{calls:?}");
         let mut submit = worker_placement_w();
         submit.token = Some(token.clone());
         let key = placement_submit_key_of(&submit);
-        let receipt = format!(r#"{{"data":{{"id":"lifecycle-{key}","version":1,"status":"scheduled"}}}}"#);
+        let receipt =
+            format!(r#"{{"data":{{"id":"lifecycle-{key}","version":1,"status":"scheduled"}}}}"#);
         let rec = mk_rec(201, &receipt);
         let log = rec.log.clone();
         let got = run(http(rec).submit_worker_placement("person-1", &submit)).expect("submit");
         assert_eq!(got.id, format!("lifecycle-{key}"));
         assert_eq!(got.status, "scheduled");
         let calls = log.lock().expect("log lock").clone();
-        assert!(calls[0].contains(&format!("idempotency-key:{key}")), "{calls:?}");
-        assert!(calls[0].contains(&format!(r#""token":"{token}""#)), "{calls:?}");
+        assert!(
+            calls[0].contains(&format!("idempotency-key:{key}")),
+            "{calls:?}"
+        );
+        assert!(
+            calls[0].contains(&format!(r#""token":"{token}""#)),
+            "{calls:?}"
+        );
         let rec = mk_rec(200, &preview_body);
         let log = rec.log.clone();
         assert!(run(http(rec).submit_worker_placement("person-1", &worker_placement_w())).is_err());
@@ -7529,7 +7893,10 @@ mod tests {
         .expect("cancel");
         assert_eq!(got.status, "cancelled");
         let calls = log.lock().expect("log lock").clone();
-        assert!(calls[0].contains("/person-1/placements/case-1/cancel"), "{calls:?}");
+        assert!(
+            calls[0].contains("/person-1/placements/case-1/cancel"),
+            "{calls:?}"
+        );
         assert!(calls[0].contains(r#""expectedVersion":2"#), "{calls:?}");
         let err = run(http(mk_rec(
             403,
@@ -7538,8 +7905,12 @@ mod tests {
         .cancel_worker_placement("person-1", "case-1", 2, "proj-worker-cancel-nonce-1-v2"))
         .expect_err("denied cancel");
         assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
-        let blocked = format!(r#"{{"data":{{"token":"{token}","ready":false,"blockers":["Assign a manager."]}}}}"#);
-        let preview = run(http(mk_rec(200, &blocked)).preview_worker_placement("person-1", &worker_placement_w()))
+        let blocked = format!(
+            r#"{{"data":{{"token":"{token}","ready":false,"blockers":["Assign a manager."]}}}}"#
+        );
+        let preview =
+            run(http(mk_rec(200, &blocked))
+                .preview_worker_placement("person-1", &worker_placement_w()))
             .expect("blocked preview");
         assert!(!preview.ready);
         assert_eq!(preview.blockers, vec!["Assign a manager.".to_owned()]);
@@ -7600,8 +7971,7 @@ mod tests {
         let bad = ProjectsError::Unavailable(
             "malformed project task row in projects response".to_owned(),
         );
-        let wrong_project =
-            project_task_json("task-1", "ready", "null", "\"project-2\"");
+        let wrong_project = project_task_json("task-1", "ready", "null", "\"project-2\"");
         let null_project = project_task_json("task-1", "ready", "null", "null");
         let bad_state = project_task_json("task-1", "mystery", "null", "\"project-1\"");
         let bad_due = project_task_json("task-1", "ready", "\"soon\"", "\"project-1\"");
@@ -7642,19 +8012,44 @@ mod tests {
         assert_eq!(receipt.state, "ready");
         let calls = log.lock().expect("log lock").clone();
         assert_eq!(calls.len(), 1);
-        assert!(calls[0].starts_with(
-            "POST http://127.0.0.1:4100/api/v1/holdings/acme/staff-tasks | "
-        ));
+        assert!(
+            calls[0].starts_with("POST http://127.0.0.1:4100/api/v1/holdings/acme/staff-tasks | ")
+        );
         assert!(calls[0].contains(r#""title":"Pour slab""#), "{}", calls[0]);
-        assert!(calls[0].contains(r#""assigneeUserId":"user-2""#), "{}", calls[0]);
-        assert!(calls[0].contains(r#""projectId":"project-1""#), "{}", calls[0]);
-        assert!(calls[0].contains(r#""dueAt":"2026-01-20T00:00:00Z""#), "{}", calls[0]);
+        assert!(
+            calls[0].contains(r#""assigneeUserId":"user-2""#),
+            "{}",
+            calls[0]
+        );
+        assert!(
+            calls[0].contains(r#""projectId":"project-1""#),
+            "{}",
+            calls[0]
+        );
+        assert!(
+            calls[0].contains(r#""dueAt":"2026-01-20T00:00:00Z""#),
+            "{}",
+            calls[0]
+        );
         assert!(calls[0].contains(r#""expectedVersion":1"#), "{}", calls[0]);
         assert!(calls[0].contains(r#""startApprovers":[]"#), "{}", calls[0]);
-        assert!(calls[0].contains(r#""completionApprovers":[]"#), "{}", calls[0]);
-        assert_eq!(calls[0].matches("idempotency-key:").count(), 1, "{}", calls[0]);
+        assert!(
+            calls[0].contains(r#""completionApprovers":[]"#),
+            "{}",
+            calls[0]
+        );
+        assert_eq!(
+            calls[0].matches("idempotency-key:").count(),
+            1,
+            "{}",
+            calls[0]
+        );
         assert_eq!(calls[0].matches("origin:").count(), 1, "{}", calls[0]);
-        assert!(calls[0].contains("origin:http://127.0.0.1:4100"), "{}", calls[0]);
+        assert!(
+            calls[0].contains("origin:http://127.0.0.1:4100"),
+            "{}",
+            calls[0]
+        );
         assert_eq!(calls[0].matches("content-type:").count(), 1, "{}", calls[0]);
         let mut no_due = project_task_w();
         no_due.due_at = None;
@@ -7668,7 +8063,10 @@ mod tests {
             "acme",
             vec![
                 ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
-                ("origin".to_owned(), "https://acme.jesadakorn.com".to_owned()),
+                (
+                    "origin".to_owned(),
+                    "https://acme.jesadakorn.com".to_owned(),
+                ),
             ],
             mk_rec(200, &body),
         );
