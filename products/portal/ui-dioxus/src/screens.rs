@@ -5,9 +5,9 @@ use dioxus::prelude::*;
 use erpx_client::wire::{command_key, escape};
 
 use crate::port::{
-    BindingScope, EvidenceReservation, EvidenceSet, LinkStatus, PortalError, PortalPage,
-    PortalPort, PortalRecord, RecordReceipt, Thread, TicketItem, TicketProjection, UPLOAD_MAX_BYTES,
-    UploadFile, enrollment_accept_key, enrollment_signup_key, upload_media_type,
+    BindingScope, EvidenceLink, EvidenceReservation, EvidenceSet, LinkStatus, PortalError,
+    PortalPage, PortalPort, PortalRecord, RecordReceipt, Thread, TicketItem, TicketProjection,
+    UPLOAD_MAX_BYTES, UploadFile, enrollment_accept_key, enrollment_signup_key, upload_media_type,
 };
 
 const CSS: &str = include_str!("portal.css");
@@ -301,6 +301,33 @@ pub fn ticket_file_href(slug: &str, item_id: &str, link_id: &str) -> String {
     )
 }
 
+pub fn evidence_preview_ready(link: &EvidenceLink) -> bool {
+    link.active() && link.preview_available
+}
+
+pub fn evidence_preview_href(slug: &str, link_id: &str) -> String {
+    format!(
+        "/api/customer-portal/{}/attachments/attachment-links/{}/content?variant=preview",
+        escape(slug),
+        escape(link_id)
+    )
+}
+
+pub fn evidence_state_text(link: &EvidenceLink) -> &'static str {
+    if link.link_state == "bound" {
+        "Sent with your support request"
+    } else if matches!(
+        link.source_state.as_deref(),
+        Some("scan_error" | "malware_rejected" | "destroyed")
+    ) {
+        "Security scan failed"
+    } else if link.ready() {
+        "Ready to send"
+    } else {
+        "Waiting for security scan"
+    }
+}
+
 pub fn record_action_key(
     binding_id: &str,
     version: i64,
@@ -504,7 +531,7 @@ pub fn RecordDetail(
     let upload_held = upload_busy && upload_failed.as_ref().is_some_and(retryable);
     let can_upload = allowed && open && !support_requested;
     let upload_ready = upload_file.as_ref().is_some_and(upload_file_ok);
-    let evidence_links: Vec<(String, String, String, bool)> = evidence
+    let evidence_links: Vec<(String, String, String, &'static str, bool)> = evidence
         .iter()
         .flat_map(|set| set.links.iter())
         .filter(|link| link.active())
@@ -513,7 +540,8 @@ pub fn RecordDetail(
                 link.id.clone(),
                 link.filename.clone(),
                 link.media_type.clone(),
-                link.ready(),
+                evidence_state_text(link),
+                evidence_preview_ready(link),
             )
         })
         .collect();
@@ -572,7 +600,7 @@ pub fn RecordDetail(
                 p { class: "ptl-muted", "No evidence files yet. Ready files will be attached to your support request." }
             } else {
                 ul {
-                    for (link_id, filename, media_type, ready) in &evidence_links {
+                    for (link_id, filename, media_type, state_text, preview) in &evidence_links {
                         {
                             let held_mine = withdraw_held
                                 && withdraw_attempt
@@ -581,10 +609,20 @@ pub fn RecordDetail(
                             let withdraw_disabled = (withdraw_busy && !held_mine)
                                 || (!held_mine && !withdraw_valid);
                             let withdraw_id = link_id.clone();
-                            let state_text = if *ready { "Ready to send" } else { "Waiting for security scan" };
                             rsx! {
                                 li { key: "{link_id}",
-                                    span { "{filename} · {media_type} · {state_text}" }
+                                    if *preview {
+                                        a {
+                                            class: "ptl-file",
+                                            href: "{evidence_preview_href(&slug, link_id)}",
+                                            target: "_blank",
+                                            rel: "noopener noreferrer",
+                                            aria_label: "Open sanitized preview of {filename}",
+                                            "{filename} · {media_type} · {state_text} · sanitized preview"
+                                        }
+                                    } else {
+                                        span { "{filename} · {media_type} · {state_text}" }
+                                    }
                                     if can_withdraw {
                                         button {
                                             class: "ptl-btn ptl-btn-ghost",
@@ -2400,5 +2438,255 @@ pub fn EnrollNotice(verified: bool) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+    use dioxus::prelude::*;
+
+    use super::{
+        RecordDetail, evidence_preview_href, evidence_preview_ready, evidence_state_text,
+    };
+    use crate::port::{BindingScope, EvidenceLink, EvidenceSet, PortalRecord};
+
+    fn sample_link(id: &str, source: Option<&str>, state: &str, preview: bool) -> EvidenceLink {
+        EvidenceLink {
+            id: id.to_owned(),
+            filename: format!("{id}.jpg"),
+            media_type: "image/jpeg".to_owned(),
+            bytes: Some(10),
+            source_state: source.map(str::to_owned),
+            link_state: state.to_owned(),
+            preview_available: preview,
+            created_at: 1,
+            expires_at: 999,
+            bound_at: None,
+        }
+    }
+
+    #[test]
+    fn evidence_preview_href_is_sanitized_preview_only() {
+        assert_eq!(
+            evidence_preview_href("acme", "link-1"),
+            "/api/customer-portal/acme/attachments/attachment-links/link-1/content?variant=preview"
+        );
+        assert_eq!(
+            evidence_preview_href("a/b c", "x/y"),
+            "/api/customer-portal/a%2Fb%20c/attachments/attachment-links/x%2Fy/content?variant=preview"
+        );
+        assert!(!evidence_preview_href("acme", "link-1").contains("original"));
+    }
+
+    #[test]
+    fn evidence_preview_gate_requires_active_link_with_preview() {
+        assert!(evidence_preview_ready(&sample_link(
+            "l1",
+            Some("available"),
+            "draft",
+            true
+        )));
+        assert!(evidence_preview_ready(&sample_link(
+            "l2",
+            Some("scanning"),
+            "draft",
+            true
+        )));
+        assert!(!evidence_preview_ready(&sample_link(
+            "l3",
+            Some("available"),
+            "draft",
+            false
+        )));
+        assert!(!evidence_preview_ready(&sample_link(
+            "l4",
+            Some("available"),
+            "withdrawn",
+            true
+        )));
+        assert!(!evidence_preview_ready(&sample_link(
+            "l5",
+            Some("available"),
+            "expired",
+            true
+        )));
+        assert!(evidence_preview_ready(&sample_link(
+            "l6",
+            Some("available"),
+            "bound",
+            true
+        )));
+    }
+
+    #[test]
+    fn evidence_state_text_covers_ready_bound_failed_and_waiting() {
+        assert_eq!(
+            evidence_state_text(&sample_link("s1", Some("available"), "draft", true)),
+            "Ready to send"
+        );
+        assert_eq!(
+            evidence_state_text(&sample_link("s2", Some("available"), "bound", true)),
+            "Sent with your support request"
+        );
+        assert_eq!(
+            evidence_state_text(&sample_link("s3", Some("malware_rejected"), "draft", false)),
+            "Security scan failed"
+        );
+        assert_eq!(
+            evidence_state_text(&sample_link("s4", Some("scan_error"), "draft", false)),
+            "Security scan failed"
+        );
+        assert_eq!(
+            evidence_state_text(&sample_link("s5", Some("destroyed"), "draft", false)),
+            "Security scan failed"
+        );
+        assert_eq!(
+            evidence_state_text(&sample_link("s6", Some("scanning"), "draft", false)),
+            "Waiting for security scan"
+        );
+        assert_eq!(
+            evidence_state_text(&sample_link("s7", None, "draft", false)),
+            "Waiting for security scan"
+        );
+    }
+
+    fn sample_record() -> PortalRecord {
+        PortalRecord {
+            binding_id: "binding-1".to_owned(),
+            binding_version: 3,
+            order_id: "order-1".to_owned(),
+            number: "SO-1".to_owned(),
+            kind: "sales".to_owned(),
+            state: "confirmed".to_owned(),
+            due_date: "2026-02-01".to_owned(),
+            currency: "THB".to_owned(),
+            updated_at: 10,
+            fulfillments: Vec::new(),
+            actions: Vec::new(),
+            shared_files: Vec::new(),
+            purchase: None,
+            support_threads: None,
+        }
+    }
+
+    fn sample_sets() -> Vec<EvidenceSet> {
+        vec![EvidenceSet {
+            id: "set-1".to_owned(),
+            component_ref: Some("request_support".to_owned()),
+            state: "draft".to_owned(),
+            required_count: 1,
+            expected_target_version: 3,
+            links: vec![
+                sample_link("link-ready", Some("available"), "draft", true),
+                sample_link("link-scan", Some("scanning"), "draft", false),
+                sample_link("link-gone", Some("available"), "withdrawn", true),
+                sample_link("link-bound", Some("available"), "bound", true),
+                sample_link("link-rejected", Some("malware_rejected"), "draft", false),
+            ],
+        }]
+    }
+
+    #[component]
+    fn DetailRoot() -> Element {
+        let withdraw_reason = use_signal(String::new);
+        let note = use_signal(String::new);
+        rsx! {
+            RecordDetail {
+                slug: "acme".to_owned(),
+                record: sample_record(),
+                scope: Some(BindingScope {
+                    id: "binding-1".to_owned(),
+                    company_id: "co1".to_owned(),
+                    branch_id: None,
+                    department_id: None,
+                    version: 3,
+                }),
+                threads: Vec::new(),
+                threads_loading: false,
+                threads_error: None,
+                support_attempt: None,
+                support_failed: None,
+                support_failed_for: None,
+                support_notice: None,
+                on_support_ack: Callback::new(|_: String| {}),
+                evidence: sample_sets(),
+                evidence_loading: false,
+                evidence_error: None,
+                evidence_refreshing: false,
+                withdraw_reason,
+                withdraw_attempt: None,
+                withdraw_failed: None,
+                withdraw_notice: None,
+                note,
+                attempt: None,
+                failed: None,
+                notice: None,
+                on_ack: Callback::new(|_: ()| {}),
+                on_support: Callback::new(|_: ()| {}),
+                on_retry: Callback::new(|_: ()| {}),
+                on_retry_threads: Callback::new(|_: ()| {}),
+                on_retry_evidence: Callback::new(|_: ()| {}),
+                on_withdraw: Callback::new(|_: String| {}),
+                upload_available: false,
+                upload_file: None,
+                upload_attempt: None,
+                upload_failed: None,
+                upload_notice: None,
+                on_upload_pick: Callback::new(|_: dioxus::html::FileData| {}),
+                on_upload: Callback::new(|_: ()| {}),
+                on_retry_upload: Callback::new(|_: ()| {}),
+            }
+        }
+    }
+
+    fn collect_texts(out: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    out.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => out.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn record_detail_links_only_previewable_active_evidence() {
+        let mut dom = VirtualDom::new_with_props(DetailRoot, ());
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        let has = |needle: &str| texts.iter().any(|text| text.contains(needle));
+        assert!(has(
+            "/api/customer-portal/acme/attachments/attachment-links/link-ready/content?variant=preview"
+        ));
+        assert!(has("sanitized preview"));
+        assert!(has("Ready to send"));
+        assert!(has("link-scan.jpg"));
+        assert!(has("Waiting for security scan"));
+        assert!(!has("attachment-links/link-scan/content"));
+        assert!(!has("link-gone.jpg"));
+        assert!(!has("attachment-links/link-gone/content"));
+        assert!(has(
+            "/api/customer-portal/acme/attachments/attachment-links/link-bound/content?variant=preview"
+        ));
+        assert!(has("Sent with your support request"));
+        assert!(has("link-rejected.jpg"));
+        assert!(has("Security scan failed"));
+        assert!(!has("attachment-links/link-rejected/content"));
+        assert!(!texts.iter().any(|text| text.contains("variant=original")));
     }
 }
