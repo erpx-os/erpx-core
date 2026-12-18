@@ -171,6 +171,32 @@ pub struct CashierPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Credit {
+    pub id: String,
+    pub party_id: String,
+    pub limit_minor: i64,
+    pub terms: i64,
+    pub state: String,
+    pub requested_by: String,
+    pub approved_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartyOption {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreditPage {
+    pub items: Vec<Credit>,
+    pub parties: Vec<PartyOption>,
+    pub permissions: Vec<String>,
+    pub user_id: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuestAccount {
     pub id: String,
     pub name: String,
@@ -1227,6 +1253,23 @@ pub fn can_shift_review(state: &str, user_id: &str, current_user_id: &str) -> bo
     state == "closed" && !current_user_id.is_empty() && user_id != current_user_id
 }
 
+pub const MAX_CREDIT_LIMIT_MINOR: i64 = 99_999_999_999;
+
+pub fn can_credit_request(permissions: &[String]) -> bool {
+    can_cashier(permissions)
+}
+
+pub fn can_credit_decide(credit: &Credit, permissions: &[String], user_id: &str) -> bool {
+    can_approve(permissions)
+        && credit.state == "requested"
+        && !user_id.is_empty()
+        && credit.requested_by != user_id
+}
+
+pub fn can_credit_apply(account: &GuestAccount, credit: &Credit) -> bool {
+    can_charge_add(&account.state) && credit.state == "approved"
+}
+
 pub fn can_configure(permissions: &[String]) -> bool {
     has_perm(permissions, "pms.configure")
 }
@@ -1635,6 +1678,10 @@ pub enum SectionAction {
     CashMove { shift_id: String, amount_minor: i64, reason: String },
     ShiftClose { shift_id: String, counted_minor: i64, handover: String },
     ShiftReview { shift_id: String },
+    CreditRequest { party_id: String, limit_minor: i64, terms: i64 },
+    CreditApprove { credit_id: String },
+    CreditReject { credit_id: String },
+    GuestAccountCredit { account_id: String, credit_id: String },
     GuestSave {
         id: Option<String>,
         name: String,
@@ -1810,6 +1857,10 @@ impl SectionAction {
             SectionAction::CashMove { .. } => "cash.move",
             SectionAction::ShiftClose { .. } => "shift.close",
             SectionAction::ShiftReview { .. } => "shift.review",
+            SectionAction::CreditRequest { .. } => "credit.request",
+            SectionAction::CreditApprove { .. } => "credit.approve",
+            SectionAction::CreditReject { .. } => "credit.reject",
+            SectionAction::GuestAccountCredit { .. } => "guest_account.credit",
             SectionAction::GuestSave { .. } => "guest.save",
             SectionAction::ServiceRequest { .. } => "guest.service_request",
             SectionAction::ItemSave { .. } => "item.save",
@@ -1867,6 +1918,9 @@ impl SectionAction {
             SectionAction::CashMove { shift_id, .. }
             | SectionAction::ShiftClose { shift_id, .. }
             | SectionAction::ShiftReview { shift_id } => Some(shift_id),
+            SectionAction::CreditApprove { credit_id }
+            | SectionAction::CreditReject { credit_id } => Some(credit_id),
+            SectionAction::GuestAccountCredit { account_id, .. } => Some(account_id),
             SectionAction::GuestSave { id, .. } => id.as_deref(),
             SectionAction::ServiceRequest { guest_id, .. } => Some(guest_id),
             SectionAction::ItemSave { id, .. } => id.as_deref(),
@@ -1881,6 +1935,7 @@ impl SectionAction {
             SectionAction::LostSave { id, .. } => id.as_deref(),
             SectionAction::LostRelease { id, .. } => Some(id),
             SectionAction::ShiftOpen { .. }
+            | SectionAction::CreditRequest { .. }
             | SectionAction::NightStart
             | SectionAction::BlockCreate { .. }
             | SectionAction::ReservationCreate { .. }
@@ -1930,6 +1985,10 @@ impl SectionAction {
             SectionAction::CashMove { .. }
             | SectionAction::ShiftClose { .. }
             | SectionAction::ShiftReview { .. } => Some("shift"),
+            SectionAction::CreditApprove { .. } | SectionAction::CreditReject { .. } => {
+                Some("credit")
+            }
+            SectionAction::GuestAccountCredit { .. } => Some("guest_account"),
             SectionAction::GuestSave { id: Some(_), .. } => Some("guest"),
             SectionAction::ServiceRequest { .. } => Some("guest"),
             SectionAction::ItemSave { id: Some(_), .. } => Some("item"),
@@ -1944,6 +2003,7 @@ impl SectionAction {
             SectionAction::LostSave { id: Some(_), .. } => Some("lost"),
             SectionAction::LostRelease { .. } => Some("lost"),
             SectionAction::NightStart
+            | SectionAction::CreditRequest { .. }
             | SectionAction::BlockCreate { .. }
             | SectionAction::ReservationCreate { .. }
             | SectionAction::GuestAccountCreate { .. }
@@ -2680,6 +2740,34 @@ pub fn build_section_command(
         SectionAction::ShiftReview { shift_id } => {
             serde_json::json!({"id": shift_id})
         }
+        SectionAction::CreditRequest { party_id, limit_minor, terms } => {
+            if !valid_id(party_id) {
+                return Err(PmsError::Invalid("choose a customer for this credit".into()));
+            }
+            if !(1..=MAX_CREDIT_LIMIT_MINOR).contains(limit_minor) {
+                return Err(PmsError::Invalid(
+                    "credit limit must be above zero".into(),
+                ));
+            }
+            if !(1..=365).contains(terms) {
+                return Err(PmsError::Invalid(
+                    "credit terms must be between 1 and 365 days".into(),
+                ));
+            }
+            serde_json::json!({"partyId": party_id, "limit": limit_minor, "terms": terms})
+        }
+        SectionAction::CreditApprove { credit_id } => {
+            serde_json::json!({"id": credit_id})
+        }
+        SectionAction::CreditReject { credit_id } => {
+            serde_json::json!({"id": credit_id})
+        }
+        SectionAction::GuestAccountCredit { account_id, credit_id } => {
+            if !valid_id(credit_id) {
+                return Err(PmsError::Invalid("choose an approved credit".into()));
+            }
+            serde_json::json!({"id": account_id, "creditId": credit_id})
+        }
         SectionAction::GuestSave {
             id,
             name,
@@ -3179,6 +3267,13 @@ pub trait PmsPort: Send + Sync {
         Box::pin(async move {
             Err(PmsError::Invalid(
                 "cashier shifts are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_credits<'a>(&'a self) -> Fut<'a, CreditPage> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "company credit is not supported by this port".to_owned(),
             ))
         })
     }
@@ -4248,6 +4343,72 @@ fn shifts_of(snapshot: &Value) -> Result<Vec<Shift>, PmsError> {
         }
     }
     Ok(shifts)
+}
+
+fn credit_of(row: &Value) -> Result<Credit, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    Ok(Credit {
+        id,
+        party_id: req_text(data, &["partyId"], true, "credit customer")?.to_owned(),
+        limit_minor: req_int_of(data, "limit", "credit limit")?,
+        terms: req_int_of(data, "terms", "credit terms")?,
+        state: req_text(data, &["state"], true, "credit state")?.to_owned(),
+        requested_by: req_text(data, &["requestedBy"], true, "credit requester")?.to_owned(),
+        approved_by: opt_text_of(data, "approvedBy", "credit approver")?,
+    })
+}
+
+fn credits_of(snapshot: &Value) -> Result<Vec<Credit>, PmsError> {
+    let mut credits = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "credit" {
+            credits.push(credit_of(row)?);
+        }
+    }
+    Ok(credits)
+}
+
+fn parties_of(data: &Value) -> Result<Vec<PartyOption>, PmsError> {
+    match data.get("parties") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => {
+            let mut out = Vec::with_capacity(list.len());
+            for row in list {
+                if !row.is_object() {
+                    return Err(bad("malformed parties in PMS response"));
+                }
+                let id = req_text(row, &["id"], true, "party id")?.to_owned();
+                let name = opt_text_of(row, "name", "party name")?;
+                out.push(PartyOption {
+                    name: if name.trim().is_empty() { id.clone() } else { name },
+                    id,
+                });
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad("malformed parties in PMS response")),
+    }
+}
+
+fn credit_page_of(body: &str) -> Result<CreditPage, PmsError> {
+    let data = data_of(body)?;
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Ok(CreditPage {
+            items: Vec::new(),
+            parties: Vec::new(),
+            permissions: Vec::new(),
+            user_id: String::new(),
+            currency: String::new(),
+        });
+    };
+    Ok(CreditPage {
+        items: credits_of(snapshot)?,
+        parties: parties_of(&data)?,
+        permissions: permissions_of(&data)?,
+        user_id: user_id_of(&data)?,
+        currency: currency_of(snapshot).unwrap_or_default(),
+    })
 }
 
 fn item_of(row: &Value) -> Result<Item, PmsError> {
@@ -5815,6 +5976,13 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
         })
     }
 
+    fn list_credits<'a>(&'a self) -> Fut<'a, CreditPage> {
+        Box::pin(async move {
+            let reply = self.get("")?;
+            credit_page_of(&reply.body)
+        })
+    }
+
     fn get_shift<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Shift>> {
         Box::pin(async move {
             if id.is_empty() {
@@ -6026,7 +6194,8 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                             SectionAction::NightStart => {
                                 section_suffix("night-audit", None, &["dayControls=1"])?
                             }
-                            SectionAction::ShiftOpen { .. } => {
+                            SectionAction::ShiftOpen { .. }
+                            | SectionAction::CreditRequest { .. } => {
                                 section_suffix("cashier", None, &[])?
                             }
                             SectionAction::GuestSave { id: None, .. } => {

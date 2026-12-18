@@ -3,11 +3,12 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    ACCOUNT_KEYS, ACCOUNT_STATUSES, AccountFilter, CashierPage, ChannelReport, Document, Entry,
-    Folio,
+    ACCOUNT_KEYS, ACCOUNT_STATUSES, AccountFilter, CashierPage, ChannelReport, Credit,
+    CreditPage, Document, Entry, Folio,
     Guest, GuestAccount, GuestAccountDetail, GuestAccountPage, GuestFilter, GuestOption, GuestPage,
     HousekeepingPage, ITEM_KINDS, InventoryFilter, InventoryPage, Item, LOST_RELEASE_STATES,
-    LostItem, MaintenanceBlock, Movement, Night, NightAuditPage, PAYMENT_METHODS, PacePoint,
+    LostItem, MaintenanceBlock, Movement, Night, NightAuditPage, PAYMENT_METHODS, PartyOption,
+    PacePoint,
     PmsError, PmsPort, RATE_MARKETS, REFUND_POCKETS, RoomTypeOption,
     PropertySettings, RangeReport, RateOption, ReportEntriesFilter, ReportEntry, ReportFilter,
     Reservation, ReservationDetail, ReservationFilter, ReservationGuestInput,
@@ -17,6 +18,7 @@ use crate::port::{
     TodayView, can_accounting_approve, can_accounting_prepare, can_approve, can_assign_room,
     can_apply_deposit, can_audit, can_block, can_booking_fees_approve, can_booking_fees_prepare,
     can_cancel, can_cashier, can_charge_add, can_check_in, can_checkout, can_change_guest,
+    can_credit_apply, can_credit_decide, can_credit_request,
     can_edit_request,
     can_financial,
     can_frontdesk, can_guest_save, can_guests_view, can_housekeeping, can_inspect, can_item_save,
@@ -408,6 +410,59 @@ pub fn own_open_shifts(page: &CashierPage) -> Vec<Shift> {
                 && shift.state == "open"
                 && shift.date == page.business_date
         })
+        .cloned()
+        .collect()
+}
+
+pub fn credit_state_label(state: &str) -> &str {
+    match state {
+        "requested" => "Requested",
+        "approved" => "Approved",
+        "rejected" => "Rejected",
+        other => other,
+    }
+}
+
+pub fn party_label(parties: &[PartyOption], id: &str) -> String {
+    parties
+        .iter()
+        .find(|party| party.id == id)
+        .map(|party| party.name.clone())
+        .unwrap_or_else(|| id.to_owned())
+}
+
+pub fn credit_row(credit: &Credit, parties: &[PartyOption], currency: &str) -> Row {
+    Row {
+        id: credit.id.clone(),
+        title: party_label(parties, &credit.party_id),
+        sub: join_bits(&[
+            credit_state_label(&credit.state),
+            &format!("{} days", credit.terms),
+            &credit.requested_by,
+        ]),
+        amount: money(credit.limit_minor, currency),
+    }
+}
+
+pub fn credit_rows(page: &CreditPage) -> Vec<Row> {
+    page.items
+        .iter()
+        .map(|credit| credit_row(credit, &page.parties, &page.currency))
+        .collect()
+}
+
+pub fn requested_credits(page: &CreditPage) -> Vec<Credit> {
+    page.items
+        .iter()
+        .filter(|credit| credit.state == "requested")
+        .cloned()
+        .collect()
+}
+
+pub fn approved_credits(page: &CreditPage) -> Vec<Credit> {
+    page.items
+        .iter()
+        .filter(|credit| credit.state == "approved")
         .cloned()
         .collect()
 }
@@ -1061,6 +1116,18 @@ fn held_section_line(action: &SectionAction) -> String {
         }
         SectionAction::ShiftReview { shift_id } => {
             format!("the original review of shift {shift_id}")
+        }
+        SectionAction::CreditRequest { party_id, limit_minor, terms } => {
+            format!("the original credit request for customer {party_id} with limit {limit_minor} over {terms} day(s)")
+        }
+        SectionAction::CreditApprove { credit_id } => {
+            format!("the original approval of credit {credit_id}")
+        }
+        SectionAction::CreditReject { credit_id } => {
+            format!("the original rejection of credit {credit_id}")
+        }
+        SectionAction::GuestAccountCredit { account_id, credit_id } => {
+            format!("the original transfer of guest account {account_id} receivable to approved credit {credit_id}")
         }
         SectionAction::GuestSave { id, name, .. } => match id {
             Some(id) => format!(
@@ -5572,6 +5639,227 @@ fn AccountCloseForm(
     }
 }
 
+#[allow(non_snake_case)]
+fn CreditRequestForm(
+    port: Arc<dyn PmsPort>,
+    parties: Vec<PartyOption>,
+    currency: String,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let first_party = parties.first().map(|party| party.id.clone()).unwrap_or_default();
+    let mut d_party = use_signal(move || first_party);
+    let mut d_limit = use_signal(String::new);
+    let mut d_terms = use_signal(|| "30".to_owned());
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let party_now = d_party.read().clone();
+    let limit_now = d_limit.read().clone();
+    let terms_now = d_terms.read().clone();
+    let can_request = allowed && !parties.is_empty();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Request company / agent credit" }
+            p { class: "pms-muted", "Ask for a credit limit for a customer. An approver who did not make the request must approve it before it can be used." }
+            if !allowed {
+                p { class: "pms-muted", "Requesting credit needs the cashier permission in this workspace." }
+            } else if parties.is_empty() {
+                p { class: "pms-muted", "No customers are available to request credit for." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-credit-party",
+                    "Customer"
+                    select {
+                        id: "pms-credit-party",
+                        class: "pms-input",
+                        value: "{party_now}",
+                        disabled: state.locked || !can_request,
+                        onchange: move |event| d_party.set(event.value()),
+                        for party in parties.clone() {
+                            option { key: "{party.id}", value: "{party.id}", "{party.name}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-credit-limit",
+                    "Credit limit ({currency})"
+                    input {
+                        id: "pms-credit-limit",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        placeholder: "5000.00",
+                        value: "{limit_now}",
+                        disabled: state.locked || !can_request,
+                        oninput: move |event| d_limit.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-credit-terms",
+                    "Credit days"
+                    input {
+                        id: "pms-credit-terms",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "numeric",
+                        value: "{terms_now}",
+                        disabled: state.locked || !can_request,
+                        oninput: move |event| d_terms.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_request,
+                    onclick: move |_| {
+                        let party_id = d_party.read().clone();
+                        let terms = d_terms.read().trim().parse::<i64>().unwrap_or(0);
+                        match parse_minor(&d_limit.read()) {
+                            Some(limit_minor)
+                                if !party_id.is_empty()
+                                    && (1..=crate::port::MAX_CREDIT_LIMIT_MINOR).contains(&limit_minor)
+                                    && (1..=365).contains(&terms) =>
+                            {
+                                sub.queue.call((String::new(), SectionAction::CreditRequest {
+                                    party_id,
+                                    limit_minor,
+                                    terms,
+                                }));
+                            }
+                            _ => sub.validation.set(Some("Choose a customer, enter a credit limit above zero, and a term between 1 and 365 days.".to_owned())),
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Request credit" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn CreditDecisionActions(
+    port: Arc<dyn PmsPort>,
+    credit: Credit,
+    parties: Vec<PartyOption>,
+    currency: String,
+    permissions: Vec<String>,
+    user_id: String,
+    done: Callback<()>,
+) -> Element {
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let busy = state.submitting || state.uncertain;
+    let decide_ok = can_credit_decide(&credit, &permissions, &user_id);
+    let approve_ok = crate::port::can_approve(&permissions);
+    let credit_id = credit.id.clone();
+    let row = credit_row(&credit, &parties, &currency);
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Credit request" }
+            div { class: "pms-field",
+                dt { "{row.title}" }
+                dd { "{row.sub} · {row.amount}" }
+            }
+            if !approve_ok {
+                p { class: "pms-muted", "Approving or rejecting credit needs the approve permission in this workspace." }
+            } else if credit.state == "requested" && !decide_ok {
+                p { class: "pms-muted", "A different approver must decide this request — the requester cannot approve it." }
+            }
+            div { class: "pms-action-form",
+                button {
+                    class: "pms-btn",
+                    disabled: busy || !decide_ok,
+                    onclick: {
+                        let credit_id = credit_id.clone();
+                        move |_| sub.queue.call((credit_id.clone(), SectionAction::CreditApprove { credit_id: credit_id.clone() }))
+                    },
+                    if state.submitting { "Working…" } else { "Approve credit" }
+                }
+                button {
+                    class: "pms-btn pms-btn-ghost",
+                    disabled: busy || !decide_ok,
+                    onclick: {
+                        let credit_id = credit_id.clone();
+                        move |_| sub.queue.call((credit_id.clone(), SectionAction::CreditReject { credit_id: credit_id.clone() }))
+                    },
+                    "Reject credit"
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn AccountCreditForm(
+    port: Arc<dyn PmsPort>,
+    account: GuestAccount,
+    credits: Vec<Credit>,
+    parties: Vec<PartyOption>,
+    currency: String,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let first_credit = credits.first().map(|credit| credit.id.clone()).unwrap_or_default();
+    let mut d_credit = use_signal(move || first_credit);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let credit_now = d_credit.read().clone();
+    let picked = credits.iter().find(|credit| credit.id == credit_now);
+    let can_apply = allowed
+        && picked.is_some_and(|credit| can_credit_apply(&account, credit));
+    let account_id = account.id.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Transfer receivable to approved credit" }
+            p { class: "pms-muted", "Put this bill on an approved company / agent credit limit instead of settling it from the till." }
+            if !allowed {
+                p { class: "pms-muted", "Transferring a bill to credit needs the cashier permission in this workspace." }
+            } else if credits.is_empty() {
+                p { class: "pms-muted", "No approved credit is available. Request credit above and have a different approver approve it first." }
+            } else if !can_charge_add(&account.state) {
+                p { class: "pms-muted", "A closed bill cannot be transferred to credit." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-account-credit",
+                    "Approved credit"
+                    select {
+                        id: "pms-account-credit",
+                        class: "pms-input",
+                        value: "{credit_now}",
+                        disabled: state.locked || !can_apply,
+                        onchange: move |event| d_credit.set(event.value()),
+                        for credit in credits.clone() {
+                            option { key: "{credit.id}", value: "{credit.id}", "{party_label(&parties, &credit.party_id)} · {money(credit.limit_minor, &currency)} · {credit.terms} days" }
+                        }
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_apply,
+                    onclick: {
+                        let account_id = account_id.clone();
+                        move |_| {
+                            let credit_id = d_credit.read().clone();
+                            if credit_id.is_empty() {
+                                sub.validation.set(Some("Choose an approved credit.".to_owned()));
+                            } else {
+                                sub.queue.call((account_id.clone(), SectionAction::GuestAccountCredit {
+                                    account_id: account_id.clone(),
+                                    credit_id,
+                                }));
+                            }
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Transfer to credit" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
 fn account_detail(detail: &GuestAccountDetail) -> Element {
     rsx! {
         {account_fields(&detail.account)}
@@ -5637,6 +5925,11 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         let p = fifth.clone();
         async move { p.list_reservations_in(&ReservationFilter::default(), None).await }
     });
+    let sixth = port.clone();
+    let credits = use_resource(move || {
+        let p = sixth.clone();
+        async move { p.list_credits().await }
+    });
     let got = list.read();
     let (page_data, list_error): (Option<GuestAccountPage>, Option<PmsError>) =
         match view((*got).as_ref()) {
@@ -5672,6 +5965,8 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         g.restart();
         let mut v = reservation_choices;
         v.restart();
+        let mut cr = credits;
+        cr.restart();
     });
     let cursor_now = cursor.read().clone();
     let page_now = page_no(cursor_now.as_deref());
@@ -5696,6 +5991,37 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
             View::Fail(_) => (Vec::new(), false),
             View::Wait => (Vec::new(), true),
         };
+    let got_credits = credits.read();
+    let (credit_page, credit_error, credits_waiting): (Option<CreditPage>, Option<PmsError>, bool) =
+        match view((*got_credits).as_ref()) {
+            View::Ready(page) => (Some((*page).clone()), None, false),
+            View::Fail(error) => (None, Some(error.clone()), false),
+            View::Wait => (None, None, true),
+        };
+    let retry_credits = Callback::new(move |_: ()| {
+        let mut c = credits;
+        c.restart();
+    });
+    let credit_parties: Vec<PartyOption> = credit_page
+        .as_ref()
+        .map(|page| page.parties.clone())
+        .unwrap_or_default();
+    let credit_currency: String = credit_page
+        .as_ref()
+        .map(|page| page.currency.clone())
+        .unwrap_or_default();
+    let credit_user: String = credit_page
+        .as_ref()
+        .map(|page| page.user_id.clone())
+        .unwrap_or_default();
+    let pending_credits: Vec<Credit> = credit_page
+        .as_ref()
+        .map(|page| requested_credits(page))
+        .unwrap_or_default();
+    let approved_credit_list: Vec<Credit> = credit_page
+        .as_ref()
+        .map(|page| approved_credits(page))
+        .unwrap_or_default();
     let page_accounts: Vec<GuestAccount> = page_data
         .as_ref()
         .map(|page| page.items.clone())
@@ -5837,6 +6163,34 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                 h2 { class: "pms-h2", "New guest account" }
                 {AccountCreateForm(port.clone(), guest_opts.clone(), reservation_opts.clone(), guests_waiting || reservations_waiting, can_account_create(&permissions_now), refresh_all)}
             }
+            section { class: "pms-card", aria_label: "Company credit",
+                h2 { class: "pms-h2", "Company credit" }
+                if credits_waiting {
+                    p { class: "pms-muted", "Loading…" }
+                }
+                if let Some(error) = &credit_error {
+                    {fail_block(error, retry_credits)}
+                }
+                if !credits_waiting && credit_error.is_none() {
+                    {CreditRequestForm(port.clone(), credit_parties.clone(), credit_currency.clone(), can_credit_request(&permissions_now), refresh_all)}
+                    h3 { class: "pms-h3", "Awaiting a decision" }
+                    if pending_credits.is_empty() {
+                        p { class: "pms-muted", "No credit requests are awaiting a decision." }
+                    }
+                    for credit in pending_credits.clone() {
+                        {CreditDecisionActions(port.clone(), credit.clone(), credit_parties.clone(), credit_currency.clone(), permissions_now.clone(), credit_user.clone(), refresh_all)}
+                    }
+                    if !approved_credit_list.is_empty() {
+                        h3 { class: "pms-h3", "Approved credit" }
+                        for credit in approved_credit_list.clone() {
+                            div { key: "approved-{credit.id}", class: "pms-field",
+                                dt { "{party_label(&credit_parties, &credit.party_id)}" }
+                                dd { "{credit_state_label(&credit.state)} · {money(credit.limit_minor, &credit_currency)} · {credit.terms} days" }
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Guest account record",
                     h2 { class: "pms-h2", "Guest account {id}" }
@@ -5849,6 +6203,7 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                             {PaymentForm(port.clone(), detail.account.clone(), payment_shifts.clone(), can_payment(&permissions_now, &detail.account.state), refresh_all)}
                             {ApplyDepositForm(port.clone(), detail.account.clone(), can_payment(&permissions_now, &detail.account.state), refresh_all)}
                             {RefundRequestForm(port.clone(), detail.account.clone(), can_payment(&permissions_now, &detail.account.state), refresh_all)}
+                            {AccountCreditForm(port.clone(), detail.account.clone(), approved_credit_list.clone(), credit_parties.clone(), credit_currency.clone(), can_credit_request(&permissions_now), refresh_all)}
                             {AccountRenameForm(port.clone(), detail.account.clone(), can_cashier(&permissions_now), refresh_all)}
                             {AccountTransferForm(port.clone(), detail.account.clone(), detail.entries.clone(), page_accounts.clone(), can_cashier(&permissions_now), refresh_all)}
                             {AccountMergeForm(port.clone(), detail.account.clone(), page_accounts.clone(), can_cashier(&permissions_now), refresh_all)}
