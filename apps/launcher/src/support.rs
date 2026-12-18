@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_support_product_ui::{
-    HttpSupportPort, IncidentList, IncidentRecord, PortalList, PortalRecord, ServiceTeamList,
-    SessionList, SessionRecord, SlaList, SupportHome, SupportPort, TicketList, TicketRecord,
+    CaseList, CaseRecord, DeskList, DeskRecord, HttpSupportPort, IncidentList, IncidentRecord,
+    PortalList, PortalRecord, ServiceTeamList, SessionList, SessionRecord, SlaList, SupportHome,
+    SupportPort, TicketList, TicketRecord,
 };
 
 #[derive(Clone)]
@@ -20,6 +21,10 @@ enum Screen {
     Home,
     Tickets,
     Ticket,
+    Desk,
+    DeskRecord,
+    Case,
+    CaseRecord,
     Incidents,
     Incident,
     Sessions,
@@ -31,11 +36,15 @@ enum Screen {
 }
 
 impl Screen {
-    fn all() -> [Screen; 11] {
+    fn all() -> [Screen; 15] {
         [
             Screen::Home,
             Screen::Tickets,
             Screen::Ticket,
+            Screen::Desk,
+            Screen::DeskRecord,
+            Screen::Case,
+            Screen::CaseRecord,
             Screen::Incidents,
             Screen::Incident,
             Screen::Sessions,
@@ -52,6 +61,10 @@ impl Screen {
             Screen::Home => "sup-home",
             Screen::Tickets => "sup-tickets",
             Screen::Ticket => "sup-ticket",
+            Screen::Desk => "sup-desk",
+            Screen::DeskRecord => "sup-desk-record",
+            Screen::Case => "sup-case",
+            Screen::CaseRecord => "sup-case-record",
             Screen::Incidents => "sup-incidents",
             Screen::Incident => "sup-incident",
             Screen::Sessions => "sup-sessions",
@@ -68,6 +81,10 @@ impl Screen {
             Screen::Home => "Home",
             Screen::Tickets => "Tickets",
             Screen::Ticket => "Ticket",
+            Screen::Desk => "Desk",
+            Screen::DeskRecord => "Desk record",
+            Screen::Case => "Cases",
+            Screen::CaseRecord => "Case record",
             Screen::Incidents => "Incidents",
             Screen::Incident => "Incident",
             Screen::Sessions => "Sessions",
@@ -81,6 +98,14 @@ impl Screen {
 
     fn ticket_lookup(self) -> bool {
         matches!(self, Screen::Ticket)
+    }
+
+    fn desk_lookup(self) -> bool {
+        matches!(self, Screen::DeskRecord)
+    }
+
+    fn case_lookup(self) -> bool {
+        matches!(self, Screen::CaseRecord)
     }
 
     fn incident_lookup(self) -> bool {
@@ -100,7 +125,116 @@ fn lookup_ready(value: &str) -> bool {
     let trimmed = value.trim();
     !trimmed.is_empty()
         && trimmed.chars().count() <= 200
-        && !trimmed.chars().any(char::is_control)
+        && !trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    lookup_ready(text).then(|| text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Ticket(String),
+    Desk(String),
+    Case(String),
+    Incident(String),
+    Session(String),
+    PortalRecord(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/support/") {
+        return Entry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "support" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "support" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || clean_id(id).is_none() {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "ticket" => Entry::Link(Link::Ticket(id.to_owned())),
+        "desk" => Entry::Link(Link::Desk(id.to_owned())),
+        "case" => Entry::Link(Link::Case(id.to_owned())),
+        "incident" => Entry::Link(Link::Incident(id.to_owned())),
+        "session" => Entry::Link(Link::Session(id.to_owned())),
+        "portal" => Entry::Link(Link::PortalRecord(id.to_owned())),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        let raw = format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        );
+        Some(raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_SUPPORT_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_SUPPORT_TICKET_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/support/{slug}/ticket/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_SUPPORT_DESK_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/support/{slug}/desk/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_SUPPORT_CASE_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/support/{slug}/case/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_SUPPORT_INCIDENT_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/support/{slug}/incident/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_SUPPORT_SESSION_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/support/{slug}/session/{id}"));
+    }
+    crate::select::setting("ERPX_SUPPORT_PORTAL_ID")
+        .and_then(|value| clean_id(&value))
+        .map(|id| format!("/support/{slug}/portal/{id}"))
 }
 
 #[component]
@@ -116,6 +250,26 @@ fn TicketsView(port: Port, slug: String) -> Element {
 #[component]
 fn TicketView(port: Port, slug: String, id: String) -> Element {
     TicketRecord(port.0, slug, id)
+}
+
+#[component]
+fn DeskView(port: Port, slug: String) -> Element {
+    DeskList(port.0, slug)
+}
+
+#[component]
+fn DeskRecordView(port: Port, slug: String, id: String) -> Element {
+    DeskRecord(port.0, slug, id)
+}
+
+#[component]
+fn CaseView(port: Port, slug: String) -> Element {
+    CaseList(port.0, slug)
+}
+
+#[component]
+fn CaseRecordView(port: Port, slug: String, id: String) -> Element {
+    CaseRecord(port.0, slug, id)
 }
 
 #[component]
@@ -171,19 +325,61 @@ pub fn SupportStandalone() -> Element {
         http = http.with_context(context);
     }
     let port: Arc<dyn SupportPort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
-    let mut ticket_text = use_signal(String::new);
-    let mut ticket_id = use_signal(|| None::<String>);
-    let mut incident_text = use_signal(String::new);
-    let mut incident_id = use_signal(|| None::<String>);
-    let mut session_text = use_signal(String::new);
-    let mut session_id = use_signal(|| None::<String>);
-    let mut portal_text = use_signal(String::new);
-    let mut portal_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Ticket(_)) => Screen::Ticket,
+        Entry::Link(Link::Desk(_)) => Screen::DeskRecord,
+        Entry::Link(Link::Case(_)) => Screen::CaseRecord,
+        Entry::Link(Link::Incident(_)) => Screen::Incident,
+        Entry::Link(Link::Session(_)) => Screen::Session,
+        Entry::Link(Link::PortalRecord(_)) => Screen::PortalRecord,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_ticket = match &entry {
+        Entry::Link(Link::Ticket(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_desk = match &entry {
+        Entry::Link(Link::Desk(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_case = match &entry {
+        Entry::Link(Link::Case(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_incident = match &entry {
+        Entry::Link(Link::Incident(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_session = match &entry {
+        Entry::Link(Link::Session(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_portal = match &entry {
+        Entry::Link(Link::PortalRecord(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let mut ticket_text = use_signal(|| linked_ticket.clone().unwrap_or_default());
+    let mut ticket_id = use_signal(|| linked_ticket.clone());
+    let mut desk_text = use_signal(|| linked_desk.clone().unwrap_or_default());
+    let mut desk_id = use_signal(|| linked_desk.clone());
+    let mut case_text = use_signal(|| linked_case.clone().unwrap_or_default());
+    let mut case_id = use_signal(|| linked_case.clone());
+    let mut incident_text = use_signal(|| linked_incident.clone().unwrap_or_default());
+    let mut incident_id = use_signal(|| linked_incident.clone());
+    let mut session_text = use_signal(|| linked_session.clone().unwrap_or_default());
+    let mut session_id = use_signal(|| linked_session.clone());
+    let mut portal_text = use_signal(|| linked_portal.clone().unwrap_or_default());
+    let mut portal_id = use_signal(|| linked_portal.clone());
     let active = *screen.read();
     let ticket_value = ticket_text.read().clone();
     let open_ticket = ticket_id.read().clone();
+    let desk_value = desk_text.read().clone();
+    let open_desk = desk_id.read().clone();
+    let case_value = case_text.read().clone();
+    let open_case = case_id.read().clone();
     let incident_value = incident_text.read().clone();
     let open_incident = incident_id.read().clone();
     let session_value = session_text.read().clone();
@@ -191,6 +387,16 @@ pub fn SupportStandalone() -> Element {
     let portal_value = portal_text.read().clone();
     let open_portal = portal_id.read().clone();
     let view = Port(port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "sup-root",
+                section { class: "sup-card", aria_label: "Support record link unavailable",
+                    h2 { class: "sup-h2", "Record link unavailable" }
+                    p { class: "sup-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{active.key()}",
@@ -207,6 +413,38 @@ pub fn SupportStandalone() -> Element {
                 rsx! {
                     div { key: "sup-ticket-{id}",
                         TicketView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        },
+        Screen::Desk => rsx! {
+            div { key: "{active.key()}",
+                DeskView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::DeskRecord => {
+            if let Some(id) = &open_desk {
+                rsx! {
+                    div { key: "sup-desk-record-{id}",
+                        DeskRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        },
+        Screen::Case => rsx! {
+            div { key: "{active.key()}",
+                CaseView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::CaseRecord => {
+            if let Some(id) = &open_case {
+                rsx! {
+                    div { key: "sup-case-record-{id}",
+                        CaseRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                     }
                 }
             } else {
@@ -320,6 +558,84 @@ pub fn SupportStandalone() -> Element {
                             }
                         },
                         "Open ticket"
+                    }
+                }
+            }
+        }
+        if active.desk_lookup() {
+            div { class: "sup-root",
+                section { class: "sup-card", aria_label: "Desk record lookup",
+                    h2 { class: "sup-h2", "{active.label()}" }
+                    label { class: "sup-form-label", r#for: "sup-lookup-desk",
+                        "Desk ticket ID"
+                        input {
+                            id: "sup-lookup-desk",
+                            class: "sup-input",
+                            type: "text",
+                            value: "{desk_value}",
+                            placeholder: "Desk ticket ID",
+                            aria_label: "Desk ticket ID",
+                            oninput: move |evt| desk_text.set(evt.value()),
+                            onkeydown: move |event| {
+                                if event.key() == Key::Named(NamedKey::Enter) {
+                                    let query = desk_text.read().trim().to_owned();
+                                    if lookup_ready(&query) {
+                                        desk_id.set(Some(query));
+                                    }
+                                }
+                            },
+                        }
+                    }
+                    button {
+                        class: "sup-btn",
+                        type: "button",
+                        disabled: !lookup_ready(&desk_value),
+                        onclick: move |_| {
+                            let query = desk_text.read().trim().to_owned();
+                            if lookup_ready(&query) {
+                                desk_id.set(Some(query));
+                            }
+                        },
+                        "Open desk record"
+                    }
+                }
+            }
+        }
+        if active.case_lookup() {
+            div { class: "sup-root",
+                section { class: "sup-card", aria_label: "Case record lookup",
+                    h2 { class: "sup-h2", "{active.label()}" }
+                    label { class: "sup-form-label", r#for: "sup-lookup-case",
+                        "Case ID"
+                        input {
+                            id: "sup-lookup-case",
+                            class: "sup-input",
+                            type: "text",
+                            value: "{case_value}",
+                            placeholder: "Case ID",
+                            aria_label: "Case ID",
+                            oninput: move |evt| case_text.set(evt.value()),
+                            onkeydown: move |event| {
+                                if event.key() == Key::Named(NamedKey::Enter) {
+                                    let query = case_text.read().trim().to_owned();
+                                    if lookup_ready(&query) {
+                                        case_id.set(Some(query));
+                                    }
+                                }
+                            },
+                        }
+                    }
+                    button {
+                        class: "sup-btn",
+                        type: "button",
+                        disabled: !lookup_ready(&case_value),
+                        onclick: move |_| {
+                            let query = case_text.read().trim().to_owned();
+                            if lookup_ready(&query) {
+                                case_id.set(Some(query));
+                            }
+                        },
+                        "Open case record"
                     }
                 }
             }
@@ -447,12 +763,12 @@ pub fn SupportStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{lookup_ready, Screen};
+    use super::{Entry, Link, Screen, clean_id, entry_for, lookup_ready};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 11);
+        assert_eq!(all.len(), 15);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -467,7 +783,85 @@ mod tests {
         assert!(!lookup_ready(""));
         assert!(!lookup_ready("   "));
         assert!(!lookup_ready("ticket\n1"));
+        assert!(!lookup_ready("ticket 1"));
         assert!(!lookup_ready(&"x".repeat(201)));
         assert!(lookup_ready(&"x".repeat(200)));
+        assert_eq!(clean_id("  ticket-1  ").as_deref(), Some("ticket-1"));
+        assert_eq!(clean_id("ticket 1"), None);
+        assert_eq!(clean_id(&"x".repeat(201)), None);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/support/acme/ticket/ticket-1".to_owned())),
+            Entry::Link(Link::Ticket("ticket-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/support/acme/desk/ticket-1".to_owned())),
+            Entry::Link(Link::Desk("ticket-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/support/acme/case/ticket-1".to_owned())),
+            Entry::Link(Link::Case("ticket-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/support/acme/incident/incident-1".to_owned())),
+            Entry::Link(Link::Incident("incident-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/support/acme/session/session-1".to_owned())),
+            Entry::Link(Link::Session("session-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/support/acme/portal/portal-1".to_owned())),
+            Entry::Link(Link::PortalRecord("portal-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/support/acme/ticket/ticket-1?tab=pay".to_owned())),
+            Entry::Link(Link::Ticket("ticket-1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/support/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/support/other/ticket/ticket-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/support/acme/ticket/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/support/acme/ticket".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/support/acme/bogus/record-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/support//acme/ticket/ticket-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/support/acme/ticket/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/support/acme/ticket/{}", "x".repeat(201)))
+            ),
+            Entry::Unavailable
+        );
     }
 }
