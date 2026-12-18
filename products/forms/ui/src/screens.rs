@@ -326,7 +326,7 @@ pub fn leave_guard(edits: u64, view: &View) -> bool {
 }
 
 pub fn guard_install_script() -> &'static str {
-    "if(!window.__erpxFormsLeaveGuard){window.__erpxFormsDirty=false;window.__erpxFormsSource=location.href;window.__erpxFormsLeaveGuard=function(e){if(window.__erpxFormsDirty){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',window.__erpxFormsLeaveGuard);window.__erpxFormsPopGuard=function(e){if(window.__erpxFormsDirty&&location.href!==window.__erpxFormsSource){e.stopImmediatePropagation();window.__erpxFormsLeaveDestination=location.href;history.pushState(history.state,'',window.__erpxFormsSource);}};window.addEventListener('popstate',window.__erpxFormsPopGuard,true);window.__erpxFormsClickGuard=function(e){if(!window.__erpxFormsDirty||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!(e.target instanceof Element))return;const a=e.target.closest('a');if(!a||a.target==='_blank'||a.hasAttribute('download')||a.href.startsWith('#')||a.href===location.href)return;e.preventDefault();e.stopPropagation();window.__erpxFormsLeaveDestination=a.href;};document.addEventListener('click',window.__erpxFormsClickGuard,true);window.__erpxFormsNavGuard=function(e){if(window.__erpxFormsDirty&&e.cancelable&&e.navigationType==='traverse'&&e.destination&&e.destination.url!==window.__erpxFormsSource){e.preventDefault();window.__erpxFormsLeaveDestination=e.destination.url;}};window.navigation?.addEventListener('navigate',window.__erpxFormsNavGuard);}"
+    "if(!window.__erpxFormsLeaveGuard){window.__erpxFormsDirty=false;window.__erpxFormsSource=location.href;window.__erpxFormsLeaveGuard=function(e){if(window.__erpxFormsDirty){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',window.__erpxFormsLeaveGuard);window.__erpxFormsPopGuard=function(e){if(window.__erpxFormsDirty&&location.href!==window.__erpxFormsSource){e.stopImmediatePropagation();window.__erpxFormsLeaveDestination=location.href;history.pushState(history.state,'',window.__erpxFormsSource);}};window.addEventListener('popstate',window.__erpxFormsPopGuard,true);window.__erpxFormsClickGuard=function(e){if(!window.__erpxFormsDirty||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!(e.target instanceof Element))return;const a=e.target.closest('a');if(!a||a.target==='_blank'||a.hasAttribute('download')||(a.getAttribute('href')||'').startsWith('#')||a.href===location.href)return;e.preventDefault();e.stopPropagation();window.__erpxFormsLeaveDestination=a.href;};document.addEventListener('click',window.__erpxFormsClickGuard,true);window.__erpxFormsNavGuard=function(e){if(window.__erpxFormsDirty&&e.cancelable&&e.navigationType==='traverse'&&e.destination&&e.destination.url!==window.__erpxFormsSource){e.preventDefault();window.__erpxFormsLeaveDestination=e.destination.url;}};window.navigation?.addEventListener('navigate',window.__erpxFormsNavGuard);}"
 }
 
 pub fn guard_script(active: bool) -> &'static str {
@@ -1509,9 +1509,1006 @@ mod tests {
         assert!(remove.contains("removeEventListener('popstate'"));
         assert!(remove.contains("removeEventListener('click'"));
         assert!(remove.contains("__erpxFormsLeaveDestination"));
+        assert!(install.contains("(a.getAttribute('href')||'').startsWith('#')"));
         assert_eq!(
             leave_text(),
             "Your newer details have not been submitted. A request with an uncertain result keeps its original body and key while this form stays open."
         );
+    }
+
+    use std::any::Any;
+    use std::collections::{HashMap, VecDeque};
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+
+    use dioxus::dioxus_vdom::{
+        AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId, VirtualDom,
+    };
+    use dioxus::html::geometry::{ClientPoint, ElementPoint, PagePoint, ScreenPoint};
+    use dioxus::html::input_data::{MouseButton, MouseButtonSet};
+    use dioxus::html::{
+        AnimationData, BeforeInputData, CancelData, ClipboardData, CompositionData, DragData,
+        FileData, FocusData, FormData, FormValue, HasFileData, HasFormData, HasMouseData,
+        HtmlEventConverter, ImageData, InteractionElementOffset, InteractionLocation,
+        KeyboardData, MediaData, Modifiers, ModifiersInteraction, MountedData, MouseData,
+        PlatformEventData, PointerData, PointerInteraction, ResizeData, ScrollData,
+        SelectionData, ToggleData, TouchData, TransitionData, VisibleData, WheelData,
+        set_event_converter,
+    };
+    use dioxus::prelude::*;
+    use erpx_client::wire::valid_command_key;
+
+    use super::PublicForm;
+    use crate::port::FormPort;
+
+    #[derive(Clone, Debug)]
+    struct Sent {
+        version: i64,
+        body: Submission,
+        key: String,
+    }
+
+    struct Fake {
+        loads: Mutex<VecDeque<Result<Presentation, FormError>>>,
+        sends: Mutex<VecDeque<Result<Receipt, FormError>>>,
+        sent: Mutex<Vec<Sent>>,
+        load_count: Mutex<u64>,
+    }
+
+    impl Fake {
+        fn new(
+            loads: Vec<Result<Presentation, FormError>>,
+            sends: Vec<Result<Receipt, FormError>>,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                loads: Mutex::new(loads.into()),
+                sends: Mutex::new(sends.into()),
+                sent: Mutex::new(Vec::new()),
+                load_count: Mutex::new(0),
+            })
+        }
+
+        fn sent(&self) -> Vec<Sent> {
+            self.sent.lock().unwrap().clone()
+        }
+    }
+
+    impl FormPort for Fake {
+        fn load(&self, _config: &Config) -> Result<Presentation, FormError> {
+            *self.load_count.lock().unwrap() += 1;
+            self.loads
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err(FormError::Unavailable("no load queued.".into())))
+        }
+
+        fn submit(
+            &self,
+            _config: &Config,
+            form_version: i64,
+            submission: &Submission,
+            key: &str,
+        ) -> Result<Receipt, FormError> {
+            self.sent.lock().unwrap().push(Sent {
+                version: form_version,
+                body: submission.clone(),
+                key: key.to_owned(),
+            });
+            self.sends
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err(FormError::Unavailable("no send queued.".into())))
+        }
+    }
+
+    #[derive(Clone)]
+    struct Port(Arc<dyn FormPort>);
+
+    impl PartialEq for Port {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct FormProps {
+        port: Port,
+        config: Config,
+    }
+
+    fn root(props: FormProps) -> Element {
+        PublicForm(props.port.0, props.config)
+    }
+
+    struct El {
+        tag: String,
+        text: String,
+        attrs: Vec<(String, String)>,
+        kids: Vec<usize>,
+        parent: Option<usize>,
+    }
+
+    impl El {
+        fn blank(tag: &str) -> Self {
+            Self {
+                tag: tag.to_owned(),
+                text: String::new(),
+                attrs: Vec::new(),
+                kids: Vec::new(),
+                parent: None,
+            }
+        }
+    }
+
+    struct Tree {
+        els: Vec<El>,
+        by_id: HashMap<usize, usize>,
+        stack: Vec<usize>,
+    }
+
+    impl Tree {
+        fn new() -> Self {
+            Self {
+                els: vec![El::blank("#root")],
+                by_id: HashMap::from([(0, 0)]),
+                stack: Vec::new(),
+            }
+        }
+
+        fn top(&self) -> usize {
+            *self.stack.last().expect("mutation stack")
+        }
+
+        fn detach(&mut self, idx: usize) {
+            if let Some(parent) = self.els[idx].parent.take() {
+                self.els[parent].kids.retain(|kid| *kid != idx);
+            }
+        }
+
+        fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+            for (offset, item) in items.iter().enumerate() {
+                self.detach(*item);
+                self.els[*item].parent = Some(parent);
+                self.els[parent].kids.insert(at + offset, *item);
+            }
+        }
+
+        fn clone_sub(&mut self, idx: usize) -> usize {
+            let src = &self.els[idx];
+            let copy = El {
+                tag: src.tag.clone(),
+                text: src.text.clone(),
+                attrs: src.attrs.clone(),
+                kids: Vec::new(),
+                parent: None,
+            };
+            let at = self.els.len();
+            self.els.push(copy);
+            let kids = self.els[idx].kids.clone();
+            for kid in kids {
+                let kid_copy = self.clone_sub(kid);
+                self.els[kid_copy].parent = Some(at);
+                self.els[at].kids.push(kid_copy);
+            }
+            at
+        }
+
+        fn apply(&mut self, mutations: Mutations) {
+            for edit in mutations.edits {
+                match edit {
+                    Mutation::PushId { id } => {
+                        let node = self.by_id[&id.raw()];
+                        self.stack.push(node);
+                    }
+                    Mutation::SetId { id } => {
+                        let node = self.top();
+                        self.by_id.insert(id.raw(), node);
+                    }
+                    Mutation::Child { index } => {
+                        let parent = self.top();
+                        let kid = self.els[parent].kids[index];
+                        *self.stack.last_mut().expect("mutation stack") = kid;
+                    }
+                    Mutation::Pop => {
+                        self.stack.pop();
+                    }
+                    Mutation::CreateElement { tag, .. } => {
+                        let at = self.els.len();
+                        self.els.push(El::blank(&tag));
+                        self.stack.push(at);
+                    }
+                    Mutation::CreateText { value } => {
+                        let at = self.els.len();
+                        let mut el = El::blank("");
+                        el.text = value;
+                        self.els.push(el);
+                        self.stack.push(at);
+                    }
+                    Mutation::Clone => {
+                        let node = self.top();
+                        let copy = self.clone_sub(node);
+                        *self.stack.last_mut().expect("mutation stack") = copy;
+                    }
+                    Mutation::AppendChildren { m } => {
+                        let parent_at = self.stack.len() - m - 1;
+                        let parent = self.stack[parent_at];
+                        let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                        let at = self.els[parent].kids.len();
+                        self.insert(parent, at, &items);
+                    }
+                    Mutation::ReplaceWith { m } => {
+                        let target_at = self.stack.len() - m - 1;
+                        let target = self.stack[target_at];
+                        let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                        self.stack.pop();
+                        if let Some(parent) = self.els[target].parent {
+                            let at = self
+                                .els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == target)
+                                .expect("replace target");
+                            self.detach(target);
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::InsertAfter { m } => {
+                        let anchor_at = self.stack.len() - m - 1;
+                        let anchor = self.stack[anchor_at];
+                        let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                        if let Some(parent) = self.els[anchor].parent {
+                            let at = self
+                                .els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == anchor)
+                                .expect("insert anchor")
+                                + 1;
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::InsertBefore { m } => {
+                        let anchor_at = self.stack.len() - m - 1;
+                        let anchor = self.stack[anchor_at];
+                        let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                        if let Some(parent) = self.els[anchor].parent {
+                            let at = self
+                                .els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == anchor)
+                                .expect("insert anchor");
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::SetAttribute { name, value, .. } => {
+                        let node = self.top();
+                        let text = match value {
+                            AttributeValue::Text(found) => Some(found),
+                            AttributeValue::Int(found) => Some(found.to_string()),
+                            AttributeValue::Float(found) => Some(found.to_string()),
+                            AttributeValue::Bool(found) => Some(found.to_string()),
+                            AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                        };
+                        self.els[node].attrs.retain(|(key, _)| *key != name);
+                        if let Some(text) = text {
+                            self.els[node].attrs.push((name, text));
+                        }
+                    }
+                    Mutation::SetText { value } => {
+                        let node = self.top();
+                        self.els[node].text = value;
+                        let kids = std::mem::take(&mut self.els[node].kids);
+                        for kid in kids {
+                            self.els[kid].parent = None;
+                        }
+                    }
+                    Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                    Mutation::Remove => {
+                        if let Some(node) = self.stack.pop() {
+                            self.detach(node);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn text_of(&self, idx: usize) -> String {
+            let mut out = self.els[idx].text.clone();
+            for kid in self.els[idx].kids.clone() {
+                out.push_str(&self.text_of(kid));
+            }
+            out
+        }
+
+        fn attr(&self, idx: usize, name: &str) -> Option<&str> {
+            self.els[idx]
+                .attrs
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        }
+
+        fn id_of(&self, idx: usize) -> Option<ElementId> {
+            self.by_id
+                .iter()
+                .find(|(_, node)| **node == idx)
+                .map(|(raw, _)| ElementId::from_raw(*raw))
+        }
+
+        fn live(&self) -> Vec<usize> {
+            fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+                out.push(idx);
+                for kid in tree.els[idx].kids.clone() {
+                    walk(tree, kid, out);
+                }
+            }
+            let mut out = Vec::new();
+            walk(self, 0, &mut out);
+            out
+        }
+
+        fn field(&self, id: &str) -> usize {
+            self.live()
+                .into_iter()
+                .find(|idx| self.attr(*idx, "id") == Some(id))
+                .expect("field not found")
+        }
+
+        fn button(&self, needle: &str) -> usize {
+            self.live()
+                .into_iter()
+                .find(|idx| {
+                    self.els[*idx].tag == "button" && self.text_of(*idx).contains(needle)
+                })
+                .expect("button not found")
+        }
+
+        fn form(&self) -> usize {
+            self.live()
+                .into_iter()
+                .find(|idx| self.els[*idx].tag == "form")
+                .expect("form not found")
+        }
+    }
+
+    struct ClickData;
+
+    impl InteractionLocation for ClickData {
+        fn client_coordinates(&self) -> ClientPoint {
+            ClientPoint::new(0.0, 0.0)
+        }
+
+        fn screen_coordinates(&self) -> ScreenPoint {
+            ScreenPoint::new(0.0, 0.0)
+        }
+
+        fn page_coordinates(&self) -> PagePoint {
+            PagePoint::new(0.0, 0.0)
+        }
+    }
+
+    impl InteractionElementOffset for ClickData {
+        fn element_coordinates(&self) -> ElementPoint {
+            ElementPoint::new(0.0, 0.0)
+        }
+    }
+
+    impl ModifiersInteraction for ClickData {
+        fn modifiers(&self) -> Modifiers {
+            Modifiers::empty()
+        }
+    }
+
+    impl PointerInteraction for ClickData {
+        fn trigger_button(&self) -> Option<MouseButton> {
+            Some(MouseButton::Primary)
+        }
+
+        fn held_buttons(&self) -> MouseButtonSet {
+            MouseButtonSet::new()
+        }
+    }
+
+    impl HasMouseData for ClickData {
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    struct Text {
+        value: String,
+    }
+
+    impl HasFileData for Text {
+        fn files(&self) -> Vec<FileData> {
+            Vec::new()
+        }
+    }
+
+    impl HasFormData for Text {
+        fn value(&self) -> String {
+            self.value.clone()
+        }
+
+        fn valid(&self) -> bool {
+            true
+        }
+
+        fn values(&self) -> Vec<(String, FormValue)> {
+            vec![("value".to_owned(), FormValue::Text(self.value.clone()))]
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    struct Conv;
+
+    impl HtmlEventConverter for Conv {
+        fn convert_animation_data(&self, _event: &PlatformEventData) -> AnimationData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_before_input_data(&self, _event: &PlatformEventData) -> BeforeInputData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_cancel_data(&self, _event: &PlatformEventData) -> CancelData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_clipboard_data(&self, _event: &PlatformEventData) -> ClipboardData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_composition_data(&self, _event: &PlatformEventData) -> CompositionData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_drag_data(&self, _event: &PlatformEventData) -> DragData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_focus_data(&self, _event: &PlatformEventData) -> FocusData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_form_data(&self, event: &PlatformEventData) -> FormData {
+            let data = event.downcast::<Text>().expect("test text events carry text");
+            FormData::new(Text {
+                value: data.value.clone(),
+            })
+        }
+
+        fn convert_image_data(&self, _event: &PlatformEventData) -> ImageData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_keyboard_data(&self, _event: &PlatformEventData) -> KeyboardData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_media_data(&self, _event: &PlatformEventData) -> MediaData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_mounted_data(&self, _event: &PlatformEventData) -> MountedData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_mouse_data(&self, event: &PlatformEventData) -> MouseData {
+            event
+                .downcast::<MouseData>()
+                .expect("test clicks carry mouse data");
+            MouseData::new(ClickData)
+        }
+
+        fn convert_pointer_data(&self, _event: &PlatformEventData) -> PointerData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_resize_data(&self, _event: &PlatformEventData) -> ResizeData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_scroll_data(&self, _event: &PlatformEventData) -> ScrollData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_selection_data(&self, _event: &PlatformEventData) -> SelectionData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_toggle_data(&self, _event: &PlatformEventData) -> ToggleData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_touch_data(&self, _event: &PlatformEventData) -> TouchData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_transition_data(&self, _event: &PlatformEventData) -> TransitionData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_visible_data(&self, _event: &PlatformEventData) -> VisibleData {
+            panic!("unsupported test event conversion")
+        }
+
+        fn convert_wheel_data(&self, _event: &PlatformEventData) -> WheelData {
+            panic!("unsupported test event conversion")
+        }
+    }
+
+    fn install_converter() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| set_event_converter(Box::new(Conv)));
+    }
+
+    struct Live {
+        dom: VirtualDom,
+        tree: Tree,
+        texts: Vec<String>,
+    }
+
+    impl Live {
+        fn start(fake: Arc<Fake>) -> Self {
+            Self::start_cfg(fake, form_config())
+        }
+
+        fn start_cfg(fake: Arc<Fake>, config: Config) -> Self {
+            install_converter();
+            let port: Arc<dyn FormPort> = fake;
+            let mut live = Self {
+                dom: VirtualDom::new_with_props(
+                    root,
+                    FormProps {
+                        port: Port(port),
+                        config,
+                    },
+                ),
+                tree: Tree::new(),
+                texts: Vec::new(),
+            };
+            let mutations = live.dom.rebuild_to_vec();
+            live.collect(&mutations);
+            live.tree.apply(mutations);
+            live.settle();
+            live
+        }
+
+        fn collect(&mut self, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        self.texts.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => self.texts.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        fn settle(&mut self) {
+            let mut empty = 0;
+            for _ in 0..128 {
+                self.dom.process_events();
+                let mutations = self.dom.render_immediate_to_vec();
+                let done = mutations.edits.is_empty();
+                self.collect(&mutations);
+                self.tree.apply(mutations);
+                if done {
+                    empty += 1;
+                    if empty >= 3 {
+                        break;
+                    }
+                } else {
+                    empty = 0;
+                }
+            }
+        }
+
+        fn send(&mut self, name: &str, data: Box<dyn Any>, idx: usize) {
+            let id = self.tree.id_of(idx).expect("element id");
+            let event = Event::new(
+                Rc::new(PlatformEventData::new(data)) as Rc<dyn Any>,
+                true,
+            );
+            self.dom
+                .runtime()
+                .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+            self.settle();
+        }
+
+        fn type_in(&mut self, field: &str, value: &str) {
+            let idx = self.tree.field(field);
+            self.send(
+                "input",
+                Box::new(Text {
+                    value: value.to_owned(),
+                }),
+                idx,
+            );
+        }
+
+        fn click_field(&mut self, field: &str) {
+            let idx = self.tree.field(field);
+            self.send("click", Box::new(MouseData::new(ClickData)), idx);
+        }
+
+        fn click_button(&mut self, needle: &str) {
+            let idx = self.tree.button(needle);
+            self.send("click", Box::new(MouseData::new(ClickData)), idx);
+        }
+
+        fn submit(&mut self) {
+            let idx = self.tree.form();
+            self.send(
+                "submit",
+                Box::new(Text {
+                    value: String::new(),
+                }),
+                idx,
+            );
+        }
+
+        fn has(&self, needle: &str) -> bool {
+            self.texts.iter().any(|text| text.contains(needle))
+        }
+
+        fn attr(&self, field: &str, name: &str) -> Option<String> {
+            let idx = self.tree.field(field);
+            self.tree.attr(idx, name).map(ToOwned::to_owned)
+        }
+    }
+
+    fn live(fake: Arc<Fake>) -> Live {
+        Live::start(fake)
+    }
+
+    fn fill(live: &mut Live) {
+        live.type_in("frm-name", "  Ada Lovelace  ");
+        live.type_in("frm-detail", "ada@example.invalid");
+        live.type_in("frm-brief", "Please help with delivery");
+    }
+
+    fn ready() -> Presentation {
+        presentation(Some("Approved hi"), Some("Approved sum"), true)
+    }
+
+    #[test]
+    fn live_send_records_and_thanks() {
+        let fake = Fake::new(vec![Ok(ready())], vec![Ok(receipt())]);
+        let mut live = live(fake.clone());
+        assert!(live.has("Send request"), "{:?}", live.texts);
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].version, 2);
+        assert_eq!(sent[0].body.contact_name, "Ada Lovelace");
+        assert_eq!(sent[0].body.contact_detail, "ada@example.invalid");
+        assert_eq!(sent[0].body.brief, "Please help with delivery");
+        assert!(sent[0].body.consent);
+        assert_eq!(sent[0].body.source, "Direct web form");
+        assert_eq!(sent[0].body.campaign_id, None);
+        assert!(valid_command_key(&sent[0].key), "{}", sent[0].key);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+        assert!(live.has("Your message is awaiting review."), "{:?}", live.texts);
+        assert!(live.has("lead-1"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_send_needs_consent() {
+        let fake = Fake::new(vec![Ok(ready())], vec![Ok(receipt())]);
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.submit();
+        assert!(fake.sent().is_empty());
+        assert!(
+            live.has("Agree to be contacted about this request."),
+            "{:?}",
+            live.texts
+        );
+        assert_eq!(
+            live.attr("frm-consent", "aria-invalid").as_deref(),
+            Some("true")
+        );
+        assert_eq!(live.attr("frm-name", "aria-invalid").as_deref(), Some("false"));
+    }
+
+    #[test]
+    fn live_retry_replays_exact() {
+        let fake = Fake::new(
+            vec![Ok(ready())],
+            vec![
+                Err(FormError::Unavailable(
+                    "Form service is unavailable.".into(),
+                )),
+                Ok(receipt()),
+            ],
+        );
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 1);
+        assert!(
+            live.has("The result is uncertain. Retry sends the exact submitted request."),
+            "{:?}",
+            live.texts
+        );
+        assert!(live.has("Retry submitted request"), "{:?}", live.texts);
+        live.type_in("frm-brief", "A different brief");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
+        assert!(
+            live.has("Retry the submitted request first. Your newer details are still here."),
+            "{:?}",
+            live.texts
+        );
+        live.click_button("Retry submitted request");
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].key, sent[0].key);
+        assert_eq!(sent[1].body, sent[0].body);
+        assert_eq!(sent[1].body.brief, "Please help with delivery");
+        assert!(
+            live.has("Your submitted request is awaiting review. Your newer details are still here."),
+            "{:?}",
+            live.texts
+        );
+        assert!(!live.has("Thank you"), "{:?}", live.texts);
+        assert_eq!(
+            live.attr("frm-brief", "value").as_deref(),
+            Some("A different brief")
+        );
+    }
+
+    #[test]
+    fn live_denied_keeps_details_new_key() {
+        let fake = Fake::new(
+            vec![Ok(ready())],
+            vec![
+                Err(FormError::Denied("Use the form website.".into())),
+                Ok(receipt()),
+            ],
+        );
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert!(live.has("Use the form website."), "{:?}", live.texts);
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
+        live.type_in("frm-brief", "Please help with pickup");
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_ne!(sent[1].key, sent[0].key);
+        assert_eq!(sent[1].body.brief, "Please help with pickup");
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_conflict_reload_new_version() {
+        let mut next = ready();
+        next.version = 3;
+        let fake = Fake::new(
+            vec![Ok(ready()), Ok(next)],
+            vec![
+                Err(FormError::Conflict(
+                    "The approved form changed. Reload before submitting.".into(),
+                )),
+                Ok(receipt()),
+            ],
+        );
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert!(
+            live.has("The approved form changed. Reload before submitting."),
+            "{:?}",
+            live.texts
+        );
+        live.click_button("Reload form");
+        assert_eq!(*fake.load_count.lock().unwrap(), 2);
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].version, 2);
+        assert_eq!(sent[1].version, 3);
+        assert_ne!(sent[1].key, sent[0].key);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_load_retry_then_form() {
+        let fake = Fake::new(
+            vec![
+                Err(FormError::Unavailable(
+                    "Form service is unavailable.".into(),
+                )),
+                Ok(ready()),
+            ],
+            vec![Ok(receipt())],
+        );
+        let mut live = live(fake.clone());
+        assert!(live.has("Form service is unavailable."), "{:?}", live.texts);
+        assert!(!live.has("Send request"), "{:?}", live.texts);
+        live.click_button("Try again");
+        assert_eq!(*fake.load_count.lock().unwrap(), 2);
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_field_validation_follows_precedence_and_recovers() {
+        let fake = Fake::new(vec![Ok(ready())], vec![Ok(receipt())]);
+        let mut live = live(fake.clone());
+        live.type_in("frm-name", "A");
+        live.type_in("frm-detail", "ab");
+        live.type_in("frm-brief", "ab");
+        live.submit();
+        assert!(fake.sent().is_empty());
+        assert!(
+            live.has("Agree to be contacted about this request."),
+            "{:?}",
+            live.texts
+        );
+        assert_eq!(
+            live.attr("frm-consent", "aria-invalid").as_deref(),
+            Some("true")
+        );
+        assert_eq!(live.attr("frm-name", "aria-invalid").as_deref(), Some("false"));
+        live.click_field("frm-consent");
+        live.submit();
+        assert!(fake.sent().is_empty());
+        assert!(
+            live.has("Name must be between 2 and 160 characters."),
+            "{:?}",
+            live.texts
+        );
+        assert_eq!(live.attr("frm-name", "aria-invalid").as_deref(), Some("true"));
+        assert_eq!(
+            live.attr("frm-detail", "aria-invalid").as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            live.attr("frm-consent", "aria-invalid").as_deref(),
+            Some("false")
+        );
+        live.type_in("frm-name", "Ada Lovelace");
+        live.submit();
+        assert!(fake.sent().is_empty());
+        assert!(
+            live.has("Contact detail must be between 3 and 2000 characters."),
+            "{:?}",
+            live.texts
+        );
+        assert_eq!(
+            live.attr("frm-detail", "aria-invalid").as_deref(),
+            Some("true")
+        );
+        assert_eq!(live.attr("frm-name", "aria-invalid").as_deref(), Some("false"));
+        live.type_in("frm-detail", "ada@example.invalid");
+        live.submit();
+        assert!(fake.sent().is_empty());
+        assert!(
+            live.has("Brief must be between 3 and 3000 characters."),
+            "{:?}",
+            live.texts
+        );
+        assert_eq!(live.attr("frm-brief", "aria-invalid").as_deref(), Some("true"));
+        assert_eq!(
+            live.attr("frm-detail", "aria-invalid").as_deref(),
+            Some("false")
+        );
+        live.type_in("frm-brief", "Please help with delivery");
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].body.contact_name, "Ada Lovelace");
+        assert_eq!(sent[0].body.contact_detail, "ada@example.invalid");
+        assert_eq!(sent[0].body.brief, "Please help with delivery");
+        assert!(sent[0].body.consent);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_rate_limited_keeps_details_new_key() {
+        let fake = Fake::new(
+            vec![Ok(ready())],
+            vec![
+                Err(FormError::RateLimited(
+                    "Too many submissions. Try again later.".into(),
+                )),
+                Ok(receipt()),
+            ],
+        );
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
+        assert!(
+            live.has("Too many submissions. Try again later."),
+            "{:?}",
+            live.texts
+        );
+        assert!(
+            live.has("Too many submissions. Wait a moment, then try again. Your details are still here."),
+            "{:?}",
+            live.texts
+        );
+        assert!(!live.has("Retry submitted request"), "{:?}", live.texts);
+        assert!(!live.has("Reload form"), "{:?}", live.texts);
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_ne!(sent[1].key, sent[0].key);
+        assert_eq!(sent[1].body, sent[0].body);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_uncertain_resubmit_replays_exact() {
+        let fake = Fake::new(
+            vec![Ok(ready())],
+            vec![
+                Err(FormError::Unavailable(
+                    "Form service is unavailable.".into(),
+                )),
+                Ok(receipt()),
+            ],
+        );
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].key, sent[0].key);
+        assert_eq!(sent[1].body, sent[0].body);
+        assert_eq!(sent[1].version, sent[0].version);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_submit_carries_tracking() {
+        let fake = Fake::new(vec![Ok(ready())], vec![Ok(receipt())]);
+        let config = form_config()
+            .with_source("spring sale")
+            .with_campaign_id("camp-1");
+        let mut live = Live::start_cfg(fake.clone(), config);
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].body.source, "spring sale");
+        assert_eq!(sent[0].body.campaign_id.as_deref(), Some("camp-1"));
+        assert!(live.has("Thank you"), "{:?}", live.texts);
     }
 }
