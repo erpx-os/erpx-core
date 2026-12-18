@@ -197381,6 +197381,61 @@
         ],
         "migratedSlots": []
       }
+    },
+    {
+      "id": "runtime.p08-upgrade-rehearsal.integration",
+      "lane": "integration",
+      "owner": "shared.runtime",
+      "modules": [
+        "operations"
+      ],
+      "files": [
+        "tests/integration/shared.runtime/rust-p08-upgrade-rehearsal.test.rs"
+      ],
+      "fixture": "postgres",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "P08 upgrade rehearsal: subset-root N-1 validation, dump/restore and restore validation on leased disposable databases."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-platform-runtime-server",
+        "targets": [
+          "p08_upgrade_rehearsal"
+        ],
+        "features": []
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "platform/runtime/server/Cargo.toml"
+      ],
+      "apps": [
+        "apps"
+      ],
+      "packages": [
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server"
+      ],
+      "postgres": {
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ],
+        "migratedSlots": []
+      }
     }
   ]
 }
