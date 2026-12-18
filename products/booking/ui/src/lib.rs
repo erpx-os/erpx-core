@@ -13,13 +13,15 @@ pub use port::{
 };
 pub use screens::{
     DocumentRecord, HotelList, HotelRecord as HotelRecordScreen, ManageRecord, PaymentRecord,
-    Pick, RecoverRecord, Row, Sel, View, add_sel, auto_poll, can_cancel_all, check_edit_bounds,
+    Pick, RecoverRecord, Row, Sel, View, add_sel, auto_poll, can_cancel_all, cart_hotel_ok,
+    check_edit_bounds,
     child_ages_of, content_line, doc_date, doc_filename, doc_href, doc_html, drop_sel, edit_of,
     entry_line, entry_row, error_line, find_hotel,
     guest_of, hotel_row,
     hotel_rows, manage_href, media_href, money, offer_row, history_row, hotel_line, nights_total,
     pay_note, pay_title, pending_attempt, pick_hotel, pin_ok, policy_line, polls, proposal_expired,
-    purchase_label, refund_label,
-    recover_of, retryable, room_content_of, room_of, room_row, search_of, sel_label, sel_qty,
+    purchase_label, quote_fits, refund_label,
+    recover_of, retryable, room_content_of, room_of, room_row, search_block, search_of, sel_label,
+    sel_qty,
     sel_rooms, show_history, view,
 };

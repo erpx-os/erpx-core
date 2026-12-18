@@ -972,30 +972,47 @@ pub fn quote_of(value: &Value) -> Option<Quote> {
     })
 }
 
-fn hotel_record_of(data: &Value, property_id: &str) -> Result<Option<HotelRecord>, BookingError> {
+fn hotel_record_row(row: &Value) -> Result<HotelRecord, BookingError> {
+    let hotel = hotel_of(row.get("hotel").ok_or_else(bad)?).ok_or_else(bad)?;
+    let mut offers = Vec::new();
+    for offer in row
+        .get("offers")
+        .ok_or_else(bad)?
+        .as_array()
+        .ok_or_else(bad)?
+    {
+        let quote = quote_of(offer).ok_or_else(bad)?;
+        if quote.property_id != hotel.id {
+            return Err(bad());
+        }
+        offers.push(quote);
+    }
+    Ok(HotelRecord { hotel, offers })
+}
+
+fn hotel_records_of(data: &Value) -> Result<Vec<HotelRecord>, BookingError> {
     let rows = data.as_array().ok_or_else(bad)?;
-    match rows.len() {
+    let mut records = Vec::new();
+    for row in rows {
+        let record = hotel_record_row(row)?;
+        if records.iter().any(|seen: &HotelRecord| seen.hotel.id == record.hotel.id) {
+            return Err(bad());
+        }
+        records.push(record);
+    }
+    Ok(records)
+}
+
+fn hotel_record_of(data: &Value, property_id: &str) -> Result<Option<HotelRecord>, BookingError> {
+    let mut records = hotel_records_of(data)?;
+    match records.len() {
         0 => Ok(None),
         1 => {
-            let row = &rows[0];
-            let hotel = hotel_of(row.get("hotel").ok_or_else(bad)?).ok_or_else(bad)?;
-            if hotel.id != property_id {
+            let record = records.remove(0);
+            if record.hotel.id != property_id {
                 return Err(bad());
             }
-            let mut offers = Vec::new();
-            for offer in row
-                .get("offers")
-                .ok_or_else(bad)?
-                .as_array()
-                .ok_or_else(bad)?
-            {
-                let quote = quote_of(offer).ok_or_else(bad)?;
-                if quote.property_id != hotel.id {
-                    return Err(bad());
-                }
-                offers.push(quote);
-            }
-            Ok(Some(HotelRecord { hotel, offers }))
+            Ok(Some(record))
         }
         _ => Err(bad()),
     }
@@ -1488,6 +1505,14 @@ pub trait BookingPort: Send + Sync {
         search: &'a SearchInput,
         property_id: &'a str,
     ) -> Fut<'a, Option<HotelRecord>>;
+    fn offers<'a>(&'a self, search: &'a SearchInput) -> Fut<'a, Vec<HotelRecord>> {
+        let _ = search;
+        Box::pin(async move {
+            Err(BookingError::Unavailable(
+                "booking offers unavailable".to_owned(),
+            ))
+        })
+    }
     fn payment_status<'a>(
         &'a self,
         attempt: &'a str,
@@ -1748,6 +1773,25 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
                 .post("availability", &body.to_string(), None, None, None)?
                 .ok_or_else(bad)?;
             hotel_record_of(&data_of(&reply.body)?, property_id)
+        })
+    }
+
+    fn offers<'a>(&'a self, search: &'a SearchInput) -> Fut<'a, Vec<HotelRecord>> {
+        Box::pin(async move {
+            validate_search(search)?;
+            let body = serde_json::json!({
+                "search": {
+                    "arrival": search.arrival,
+                    "departure": search.departure,
+                    "adults": search.adults,
+                    "childAges": search.child_ages,
+                    "quantity": search.quantity
+                }
+            });
+            let reply = self
+                .post("availability", &body.to_string(), None, None, None)?
+                .ok_or_else(bad)?;
+            hotel_records_of(&data_of(&reply.body)?)
         })
     }
 
@@ -2013,5 +2057,252 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
                 .ok_or_else(bad)?;
             change_receipt_of(&data_of(&reply.body)?, booking_id, booking_number)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        reply: Arc<(u16, String)>,
+    }
+
+    impl Rec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                reply: Arc::new((status, body.to_owned())),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    fn send(
+        rec: &Rec,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        rec.log.lock().expect("log lock").push((
+            method.to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+            body.to_owned(),
+        ));
+        Ok(TransportResponse {
+            status: rec.reply.0,
+            body: rec.reply.1.clone(),
+        })
+    }
+
+    impl Transport for Rec {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            send(self, "GET", url, headers, "")
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            send(self, "POST", url, headers, body)
+        }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            send(self, "PATCH", url, headers, body)
+        }
+    }
+
+    fn port(rec: Rec) -> HttpBookingPort<Rec> {
+        HttpBookingPort::new(
+            "https://acme.example",
+            "acme",
+            "https://acme.example",
+            vec![
+                ("authorization".to_owned(), "Bearer stale".to_owned()),
+                ("idempotency-key".to_owned(), "stale".to_owned()),
+            ],
+            rec,
+        )
+        .expect("port")
+    }
+
+    fn search() -> SearchInput {
+        SearchInput {
+            arrival: "2026-11-01".to_owned(),
+            departure: "2026-11-03".to_owned(),
+            adults: 2,
+            child_ages: vec![7],
+            quantity: 1,
+        }
+    }
+
+    fn hotel(id: &str) -> Value {
+        serde_json::json!({
+            "id": id,
+            "name": "Hotel One",
+            "description": "Sea view stay",
+            "address": "1 Beach Road",
+            "contactEmail": "stay@hotel.example",
+            "contactPhone": "+66 2 000 0000",
+            "currency": "THB",
+            "checkIn": "14:00",
+            "checkOut": "12:00",
+            "timezone": "Asia/Bangkok",
+            "images": [],
+            "roomContent": [{"typeId": "deluxe", "description": "Sea view", "images": []}]
+        })
+    }
+
+    fn quote(property_id: &str) -> Value {
+        serde_json::json!({
+            "propertyId": property_id,
+            "currency": "THB",
+            "total": 300000,
+            "dueNow": 300000,
+            "dueAtHotel": 0,
+            "lines": [{
+                "typeId": "deluxe",
+                "rateId": "flex",
+                "arrival": "2026-11-01",
+                "departure": "2026-11-03",
+                "adults": 2,
+                "childAges": [7],
+                "quantity": 1,
+                "roomName": "Deluxe Sea View",
+                "rateName": "Flexible",
+                "inclusions": "Breakfast",
+                "total": 300000,
+                "dueNow": 300000,
+                "dueAtHotel": 0,
+                "nights": [{"date": "2026-11-01", "net": 250000, "service": 15000, "tax": 35000, "total": 300000}]
+            }]
+        })
+    }
+
+    fn data(data: Value) -> String {
+        serde_json::json!({ "data": data }).to_string()
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn offers_all_hotels_request_shape_and_parse() {
+        let body = data(serde_json::json!([
+            {"hotel": hotel("hotel-1"), "offers": [quote("hotel-1")]},
+            {"hotel": hotel("hotel-2"), "offers": []}
+        ]));
+        let rec = Rec::new(200, &body);
+        let found = run(port(rec.clone()).offers(&search())).expect("offers read");
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].hotel.id, "hotel-1");
+        assert_eq!(found[0].offers.len(), 1);
+        assert_eq!(found[0].offers[0].property_id, "hotel-1");
+        assert_eq!(found[1].hotel.id, "hotel-2");
+        assert!(found[1].offers.is_empty());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0].1.ends_with("/api/public/booking/acme/availability"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent.get("propertyId"), None);
+        assert_eq!(sent["search"]["arrival"], json!("2026-11-01"));
+        assert_eq!(sent["search"]["childAges"], json!([7]));
+        assert_eq!(header(&calls[0].2, "authorization"), None);
+        assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+        assert_eq!(header(&calls[0].2, "origin"), Some("https://acme.example"));
+        assert_eq!(
+            header(&calls[0].2, "content-type"),
+            Some("application/json")
+        );
+    }
+
+    #[test]
+    fn offers_rejections_are_unavailable() {
+        let duplicate = data(serde_json::json!([
+            {"hotel": hotel("hotel-1"), "offers": []},
+            {"hotel": hotel("hotel-1"), "offers": []}
+        ]));
+        assert!(matches!(
+            run(port(Rec::new(200, &duplicate)).offers(&search())),
+            Err(BookingError::Unavailable(_))
+        ));
+        let mismatch = data(serde_json::json!([
+            {"hotel": hotel("hotel-1"), "offers": [quote("hotel-2")]}
+        ]));
+        assert!(matches!(
+            run(port(Rec::new(200, &mismatch)).offers(&search())),
+            Err(BookingError::Unavailable(_))
+        ));
+        let mut bad_quote = quote("hotel-1");
+        bad_quote["total"] = json!(-1);
+        let negative = data(serde_json::json!([
+            {"hotel": hotel("hotel-1"), "offers": [bad_quote]}
+        ]));
+        assert!(matches!(
+            run(port(Rec::new(200, &negative)).offers(&search())),
+            Err(BookingError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn offers_validation_stays_local_and_denied_maps() {
+        let rec = Rec::new(200, &data(serde_json::json!([])));
+        let mut bad = search();
+        bad.departure = bad.arrival.clone();
+        assert!(matches!(
+            run(port(rec.clone()).offers(&bad)),
+            Err(BookingError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+        let denied = Rec::new(
+            403,
+            &serde_json::json!({"error": {"code": "FORBIDDEN", "message": "no"}}).to_string(),
+        );
+        assert_eq!(
+            run(port(denied).offers(&search())),
+            Err(BookingError::Unauthorized)
+        );
+        let missing = Rec::new(
+            404,
+            &serde_json::json!({"error": {"code": "NOT_FOUND", "message": "no"}}).to_string(),
+        );
+        assert_eq!(
+            run(port(missing).offers(&search())),
+            Err(BookingError::NotFound)
+        );
     }
 }

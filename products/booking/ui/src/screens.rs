@@ -576,6 +576,10 @@ pub fn sel_rooms(cart: &[Sel]) -> Vec<RoomChoice> {
     cart.iter().map(|item| item.room.clone()).collect()
 }
 
+pub fn quote_fits(intent: &[RoomChoice], cart: &[Sel]) -> bool {
+    sel_rooms(cart) == intent
+}
+
 pub fn add_sel(cart: &[Sel], item: Sel) -> Result<Vec<Sel>, BookingError> {
     check_room(&item.room)?;
     if cart.len() >= 10 {
@@ -591,6 +595,27 @@ pub fn add_sel(cart: &[Sel], item: Sel) -> Result<Vec<Sel>, BookingError> {
     let mut next = cart.to_vec();
     next.push(item);
     Ok(next)
+}
+
+pub fn cart_hotel_ok(
+    cart: &[Sel],
+    cart_hotel: Option<&str>,
+    property_id: &str,
+) -> Result<(), BookingError> {
+    if cart.is_empty() {
+        return Ok(());
+    }
+    match cart_hotel {
+        Some(seen) if seen == property_id => Ok(()),
+        _ => Err(BookingError::Invalid(
+            "A reservation belongs to one hotel. Remove selected rooms to switch hotels."
+                .to_owned(),
+        )),
+    }
+}
+
+pub fn search_block(pending: bool) -> Option<&'static str> {
+    pending.then_some("Recover the original reservation before searching again.")
 }
 
 pub fn drop_sel(cart: &[Sel], index: usize) -> Vec<Sel> {
@@ -1979,8 +2004,10 @@ fn SelPanel(
     slug: String,
     property_id: String,
     cart: Signal<Vec<Sel>>,
+    cart_hotel: Signal<Option<String>>,
+    pend: Signal<bool>,
 ) -> Element {
-    SelForm(port.0, slug, property_id, cart)
+    SelForm(port.0, slug, property_id, cart, cart_hotel, pend)
 }
 
 #[allow(non_snake_case)]
@@ -1989,6 +2016,8 @@ fn SelForm(
     slug: String,
     property_id: String,
     mut cart: Signal<Vec<Sel>>,
+    mut cart_hotel: Signal<Option<String>>,
+    mut pend: Signal<bool>,
 ) -> Element {
     let mut guest_name = use_signal(String::new);
     let mut guest_email = use_signal(String::new);
@@ -1998,13 +2027,16 @@ fn SelForm(
     let mut local_error = use_signal(|| None::<String>);
     let mut quote_intent = use_signal(|| None::<Vec<RoomChoice>>);
     let quote_port = port.clone();
-    let quote_property = property_id.clone();
+    let quote_hotel = cart_hotel;
     let quote_res = use_resource(move || {
         let p = quote_port.clone();
-        let quote_property = quote_property.clone();
+        let quote_hotel = quote_hotel;
         async move {
             match quote_intent.read().clone() {
-                Some(rooms) => Some(p.quote(&quote_property, &rooms).await),
+                Some(rooms) => {
+                    let property = quote_hotel.read().clone().unwrap_or_default();
+                    Some(p.quote(&property, &rooms).await)
+                }
                 None => None,
             }
         }
@@ -2021,15 +2053,26 @@ fn SelForm(
             }
         }
     });
+    use_effect(move || {
+        let got = reserve_res.read();
+        let done = matches!((*got).as_ref(), Some(Some(Ok(_))));
+        pend.set(reserve_pending.read().is_some() && !done);
+    });
     let quote_got = quote_res.read();
     let quote_state: Option<Option<Result<QuoteGrant, BookingError>>> = (*quote_got).clone();
     let reserve_got = reserve_res.read();
     let reserve_state: Option<Option<Result<Receipt, BookingError>>> = (*reserve_got).clone();
+    let quote_rooms = quote_intent.read().clone();
     let quoted: Option<QuoteGrant> = match &quote_state {
         Some(Some(Ok(grant))) => Some(grant.clone()),
         _ => None,
     }
-    .filter(|grant| grant.quote.property_id == property_id);
+    .filter(|grant| {
+        grant.quote.property_id == property_id
+            && quote_rooms
+                .as_ref()
+                .is_some_and(|rooms| quote_fits(rooms, &cart.read()))
+    });
     let receipt: Option<Receipt> = match &reserve_state {
         Some(Some(Ok(done))) => Some(done.clone()),
         _ => None,
@@ -2046,9 +2089,9 @@ fn SelForm(
     let quote_waiting = quote_intent.read().is_some() && quote_state.is_none();
     let reserve_waiting = reserve_intent.read().is_some() && reserve_state.is_none();
     let busy = quote_waiting || reserve_waiting;
-    let locked = pending.is_some() || busy;
+    let locked = pending.is_some() || busy || *pend.read();
     let on_review = Callback::new(move |_: ()| {
-        if reserve_pending.read().is_some() {
+        if reserve_pending.read().is_some() || *pend.read() {
             local_error.set(Some(
                 "Recover the original reservation before requesting a fresh quote.".to_owned(),
             ));
@@ -2071,6 +2114,13 @@ fn SelForm(
         if !*agreed.read() {
             local_error.set(Some(
                 "Review the dates, full price and cancellation terms first.".to_owned(),
+            ));
+            return;
+        }
+        if reserve_pending.read().is_none() && *pend.read() {
+            local_error.set(Some(
+                "Recover the original reservation first. Your newer details are retained."
+                    .to_owned(),
             ));
             return;
         }
@@ -2120,6 +2170,7 @@ fn SelForm(
         };
         local_error.set(None);
         reserve_pending.set(Some(call.clone()));
+        pend.set(true);
         reserve_intent.set(Some(call));
         let mut r = reserve_res;
         r.restart();
@@ -2129,6 +2180,7 @@ fn SelForm(
             return;
         };
         local_error.set(None);
+        pend.set(true);
         reserve_intent.set(Some(call));
         let mut r = reserve_res;
         r.restart();
@@ -2164,6 +2216,7 @@ fn SelForm(
         agreed.set(false);
         local_error.set(None);
         cart.set(Vec::new());
+        cart_hotel.set(None);
         let mut a = reserve_res;
         a.restart();
         let mut b = quote_res;
@@ -2208,6 +2261,9 @@ fn SelForm(
                                             return;
                                         }
                                         let next = drop_sel(&cart.read(), index);
+                                        if next.is_empty() {
+                                            cart_hotel.set(None);
+                                        }
                                         cart.set(next);
                                         agreed.set(false);
                                         quote_intent.set(None);
@@ -2398,8 +2454,10 @@ fn OfferPanel(
     offer: Quote,
     content: Option<RoomContent>,
     cart: Signal<Vec<Sel>>,
+    cart_hotel: Signal<Option<String>>,
+    pend: Signal<bool>,
 ) -> Element {
-    OfferForm(port.0, slug, property_id, offer, content, cart)
+    OfferForm(port.0, slug, property_id, offer, content, cart, cart_hotel, pend)
 }
 
 #[allow(non_snake_case)]
@@ -2410,6 +2468,8 @@ fn OfferForm(
     offer: Quote,
     content: Option<RoomContent>,
     mut cart: Signal<Vec<Sel>>,
+    mut cart_hotel: Signal<Option<String>>,
+    mut pend: Signal<bool>,
 ) -> Element {
     let line = offer.lines.first().cloned();
     let mut arrival = use_signal(|| line.as_ref().map(|seen| seen.arrival.clone()).unwrap_or_default());
@@ -2452,6 +2512,15 @@ fn OfferForm(
             }
         }
     });
+    use_effect(move || {
+        let got = reserve_res.read();
+        let done = matches!((*got).as_ref(), Some(Some(Ok(_))));
+        if reserve_pending.read().is_some() && !done {
+            pend.set(true);
+        } else if done {
+            pend.set(false);
+        }
+    });
     let quote_got = quote_res.read();
     let quote_state: Option<Option<Result<QuoteGrant, BookingError>>> = (*quote_got).clone();
     let reserve_got = reserve_res.read();
@@ -2476,10 +2545,11 @@ fn OfferForm(
     let quote_waiting = quote_intent.read().is_some() && quote_state.is_none();
     let reserve_waiting = reserve_intent.read().is_some() && reserve_state.is_none();
     let busy = quote_waiting || reserve_waiting;
-    let locked = pending.is_some() || busy;
+    let pend_now = *pend.read();
+    let locked = pending.is_some() || busy || pend_now;
     let line_for_review = line.clone();
     let on_review = Callback::new(move |_: ()| {
-        if reserve_pending.read().is_some() {
+        if reserve_pending.read().is_some() || *pend.read() {
             local_error.set(Some("Recover the original reservation before requesting a fresh quote.".to_owned()));
             return;
         }
@@ -2503,6 +2573,10 @@ fn OfferForm(
     let on_reserve = Callback::new(move |_: ()| {
         if !*agreed.read() {
             local_error.set(Some("Review the dates, full price and cancellation terms first.".to_owned()));
+            return;
+        }
+        if reserve_pending.read().is_none() && *pend.read() {
+            local_error.set(Some("Recover the original reservation first. Your newer details are retained.".to_owned()));
             return;
         }
         let Some(grant) = quoted_for_reserve.clone() else {
@@ -2540,6 +2614,7 @@ fn OfferForm(
         };
         local_error.set(None);
         reserve_pending.set(Some(call.clone()));
+        pend.set(true);
         reserve_intent.set(Some(call));
         let mut r = reserve_res;
         r.restart();
@@ -2549,6 +2624,7 @@ fn OfferForm(
             return;
         };
         local_error.set(None);
+        pend.set(true);
         reserve_intent.set(Some(call));
         let mut r = reserve_res;
         r.restart();
@@ -2556,6 +2632,7 @@ fn OfferForm(
     let on_discard = Callback::new(move |_: ()| {
         reserve_pending.set(None);
         reserve_intent.set(None);
+        pend.set(false);
         local_error.set(None);
         let mut r = reserve_res;
         r.restart();
@@ -2569,6 +2646,7 @@ fn OfferForm(
     let on_refresh_quote = Callback::new(move |_: ()| {
         reserve_pending.set(None);
         reserve_intent.set(None);
+        pend.set(false);
         quote_intent.set(None);
         agreed.set(false);
         local_error.set(None);
@@ -2580,6 +2658,7 @@ fn OfferForm(
     let on_new = Callback::new(move |_: ()| {
         reserve_pending.set(None);
         reserve_intent.set(None);
+        pend.set(false);
         quote_intent.set(None);
         agreed.set(false);
         local_error.set(None);
@@ -2589,8 +2668,9 @@ fn OfferForm(
         b.restart();
     });
     let line_for_add = line.clone();
+    let add_property = property_id.clone();
     let on_add_sel = Callback::new(move |_: ()| {
-        if reserve_pending.read().is_some() {
+        if reserve_pending.read().is_some() || *pend.read() {
             local_error.set(Some(
                 "Recover the original reservation before adding more rooms.".to_owned(),
             ));
@@ -2614,9 +2694,16 @@ fn OfferForm(
                     label: sel_label(&line_now),
                 };
                 let current = cart.read().clone();
+                if let Err(error) =
+                    cart_hotel_ok(&current, cart_hotel.read().as_deref(), &add_property)
+                {
+                    local_error.set(Some(error_line(&error)));
+                    return;
+                }
                 match add_sel(&current, item) {
                     Ok(next) => {
                         cart.set(next);
+                        cart_hotel.set(Some(add_property.clone()));
                         local_error.set(None);
                     }
                     Err(error) => local_error.set(Some(error_line(&error))),
@@ -2891,13 +2978,13 @@ fn OfferForm(
                     div { class: "bk-actions",
                         button {
                             class: "bk-btn bk-btn-ghost",
-                            disabled: pending.is_some() || reserve_waiting,
+                            disabled: pending.is_some() || reserve_waiting || pend_now,
                             onclick: move |_| on_back.call(()),
                             "Back / refresh quote"
                         }
                         button {
                             class: "bk-btn",
-                            disabled: reserve_waiting || pending.is_some(),
+                            disabled: reserve_waiting || pending.is_some() || pend_now,
                             onclick: move |_| on_reserve.call(()),
                             if reserve_waiting {
                                 "Preparing booking…"
@@ -2912,13 +2999,13 @@ fn OfferForm(
                     div { class: "bk-actions",
                         button {
                             class: "bk-btn bk-btn-ghost",
-                            disabled: busy || pending.is_some(),
+                            disabled: busy || pending.is_some() || pend_now,
                             onclick: move |_| on_add_sel.call(()),
                             "Add room to selection"
                         }
                         button {
                             class: "bk-btn",
-                            disabled: busy || pending.is_some(),
+                            disabled: busy || pending.is_some() || pend_now,
                             onclick: move |_| on_review.call(()),
                             "Review price and policy"
                         }
@@ -2951,6 +3038,8 @@ pub fn HotelRecord(
     let mut quantity = use_signal(|| search.quantity.to_string());
     let mut search_error = use_signal(|| None::<String>);
     let mut cart = use_signal(Vec::<Sel>::new);
+    let mut cart_hotel = use_signal(|| None::<String>);
+    let mut pend = use_signal(|| false);
     let first = port.clone();
     let want = property_id.clone();
     let record = use_resource(move || {
@@ -2967,6 +3056,10 @@ pub fn HotelRecord(
         r.restart();
     });
     let apply = Callback::new(move |_: ()| {
+        if let Some(message) = search_block(*pend.read()) {
+            search_error.set(Some(message.to_owned()));
+            return;
+        }
         match search_of(
             &arrival.read(),
             &departure.read(),
@@ -2977,6 +3070,7 @@ pub fn HotelRecord(
             Ok(input) => {
                 if input != *applied.read() {
                     cart.set(Vec::new());
+                    cart_hotel.set(None);
                 }
                 applied.set(input);
                 search_error.set(None);
@@ -2992,6 +3086,7 @@ pub fn HotelRecord(
     let children_now = children.read().clone();
     let quantity_now = quantity.read().clone();
     let hotel_search_error = search_error.read().clone();
+    let pend_now = *pend.read();
     rsx! {
         div { class: "bk-root",
             style { "{CSS}" }
@@ -3109,6 +3204,7 @@ pub fn HotelRecord(
                 }
                 button {
                     class: "bk-btn",
+                    disabled: pend_now,
                     onclick: move |_| apply.call(()),
                     "Search availability"
                 }
@@ -3124,10 +3220,10 @@ pub fn HotelRecord(
                             p { class: "bk-muted", "No offers for these dates." }
                         } else {
                             for quote in record.offers.iter() {
-                                OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), offer: quote.clone(), content: quote.lines.first().and_then(|line| room_content_of(&record.hotel, &line.type_id).cloned()), cart: cart }
+                                OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), offer: quote.clone(), content: quote.lines.first().and_then(|line| room_content_of(&record.hotel, &line.type_id).cloned()), cart: cart, cart_hotel: cart_hotel, pend: pend }
                             }
                         }
-                        SelPanel { port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), cart: cart }
+                        SelPanel { port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), cart: cart, cart_hotel: cart_hotel, pend: pend }
                     },
                     View::Ready(None) => not_found("Hotel not found"),
                 }
@@ -3145,6 +3241,9 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
     });
     let mut picked = use_signal(|| None::<String>);
     let mut cart = use_signal(Vec::<Sel>::new);
+    let mut cart_hotel = use_signal(|| None::<String>);
+    let mut pend = use_signal(|| false);
+    let mut offers_intent = use_signal(|| None::<SearchInput>);
     let mut applied = use_signal(|| search.clone());
     let mut arrival = use_signal(|| search.arrival.clone());
     let mut departure = use_signal(|| search.departure.clone());
@@ -3170,6 +3269,16 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
             }
         }
     });
+    let third = port.clone();
+    let offers_res = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match offers_intent.read().clone() {
+                Some(wanted) => Some(p.offers(&wanted).await),
+                None => None,
+            }
+        }
+    });
     let got = catalog.read();
     let (rows, hotels_now, list_error) = match view((*got).as_ref()) {
         View::Ready(hotels) => (hotel_rows(hotels), hotels.clone(), None),
@@ -3179,6 +3288,10 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let got_offers = offers_res.read().clone();
+    let offers_searched = offers_intent.read().is_some();
+    let cart_hotel_now = cart_hotel.read().clone();
+    let pend_now = *pend.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut c = catalog;
         c.restart();
@@ -3187,7 +3300,15 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
         let mut r = record;
         r.restart();
     });
+    let retry_offers = Callback::new(move |_: ()| {
+        let mut r = offers_res;
+        r.restart();
+    });
     let apply = Callback::new(move |_: ()| {
+        if let Some(message) = search_block(*pend.read()) {
+            search_error.set(Some(message.to_owned()));
+            return;
+        }
         match search_of(
             &arrival.read(),
             &departure.read(),
@@ -3198,9 +3319,13 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
             Ok(input) => {
                 if input != *applied.read() {
                     cart.set(Vec::new());
+                    cart_hotel.set(None);
                 }
+                offers_intent.set(Some(input.clone()));
                 applied.set(input);
                 search_error.set(None);
+                let mut r = offers_res;
+                r.restart();
             }
             Err(error) => search_error.set(Some(error_line(&error))),
         }
@@ -3328,6 +3453,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                 }
                 button {
                     class: "bk-btn",
+                    disabled: pend_now,
                     onclick: move |_| apply.call(()),
                     "Search availability"
                 }
@@ -3349,6 +3475,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                                     let next_id = row.id.clone();
                                     if picked.read().as_deref() != Some(next_id.as_str()) {
                                         cart.set(Vec::new());
+                                        cart_hotel.set(None);
                                     }
                                     picked.set(Some(next_id));
                                 },
@@ -3371,17 +3498,43 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(record)) => rsx! {
                             {hotel_view(record, &holding_slug)}
-                            h3 { class: "bk-h3", "Offers" }
-                            if record.offers.is_empty() {
-                                p { class: "bk-muted", "No offers for these dates." }
-                            } else {
-                                for quote in record.offers.iter() {
-                                    OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), offer: quote.clone(), content: quote.lines.first().and_then(|line| room_content_of(&record.hotel, &line.type_id).cloned()), cart: cart }
+                            if !offers_searched {
+                                h3 { class: "bk-h3", "Offers" }
+                                if record.offers.is_empty() {
+                                    p { class: "bk-muted", "No offers for these dates." }
+                                } else {
+                                    for quote in record.offers.iter() {
+                                        OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), offer: quote.clone(), content: quote.lines.first().and_then(|line| room_content_of(&record.hotel, &line.type_id).cloned()), cart: cart, cart_hotel: cart_hotel, pend: pend }
+                                    }
                                 }
+                                SelPanel { port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), cart: cart, cart_hotel: cart_hotel, pend: pend }
                             }
-                            SelPanel { port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), cart: cart }
                         },
                         View::Ready(None) => not_found("Hotel not found"),
+                    }
+                }
+            }
+            if offers_searched {
+                section { class: "bk-card", aria_label: "Available rooms",
+                    match view(got_offers.as_ref().and_then(|inner| inner.as_ref())) {
+                        View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_offers),
+                        View::Ready(records) => rsx! {
+                            if records.iter().all(|record| record.offers.is_empty()) {
+                                p { class: "bk-muted", "No rooms match these dates and guests. Try different dates or contact the hotel." }
+                            } else {
+                                for record in records.iter() {
+                                    div { key: "{record.hotel.id}",
+                                        h3 { class: "bk-h3", "{record.hotel.name}" }
+                                        p { class: "bk-muted", "{record.hotel.address}" }
+                                        for quote in record.offers.iter() {
+                                            OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), offer: quote.clone(), content: quote.lines.first().and_then(|line| room_content_of(&record.hotel, &line.type_id).cloned()), cart: cart, cart_hotel: cart_hotel, pend: pend }
+                                        }
+                                    }
+                                }
+                            }
+                            SelPanel { port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: cart_hotel_now.clone().unwrap_or_default(), cart: cart, cart_hotel: cart_hotel, pend: pend }
+                        },
                     }
                 }
             }
@@ -3845,5 +3998,71 @@ mod tests {
             entry_line(&entry, "THB"),
             "Net 2,500.00 THB · Service 150.00 THB · Tax 350.00 THB"
         );
+    }
+
+    #[test]
+    fn cart_hotel_guard_allows_empty_and_same_hotel_only() {
+        let empty: Vec<Sel> = Vec::new();
+        assert!(cart_hotel_ok(&empty, None, "hotel-1").is_ok());
+        assert!(cart_hotel_ok(&empty, Some("hotel-2"), "hotel-1").is_ok());
+        let cart = vec![Sel {
+            room: RoomChoice {
+                type_id: "deluxe".to_owned(),
+                rate_id: "flex".to_owned(),
+                arrival: "2026-11-01".to_owned(),
+                departure: "2026-11-03".to_owned(),
+                adults: 2,
+                child_ages: Vec::new(),
+                quantity: 1,
+            },
+            label: "Deluxe · Flexible".to_owned(),
+        }];
+        assert!(cart_hotel_ok(&cart, Some("hotel-1"), "hotel-1").is_ok());
+        assert_eq!(
+            cart_hotel_ok(&cart, Some("hotel-2"), "hotel-1"),
+            Err(BookingError::Invalid(
+                "A reservation belongs to one hotel. Remove selected rooms to switch hotels."
+                    .to_owned()
+            ))
+        );
+        assert!(matches!(
+            cart_hotel_ok(&cart, None, "hotel-1"),
+            Err(BookingError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn search_block_only_while_reserve_pending() {
+        assert_eq!(search_block(false), None);
+        assert_eq!(
+            search_block(true),
+            Some("Recover the original reservation before searching again.")
+        );
+    }
+
+    #[test]
+    fn quote_fits_only_for_the_quoted_cart_rooms() {
+        let room = |arrival: &str, quantity: i64| RoomChoice {
+            type_id: "deluxe".to_owned(),
+            rate_id: "flex".to_owned(),
+            arrival: arrival.to_owned(),
+            departure: "2026-11-03".to_owned(),
+            adults: 2,
+            child_ages: Vec::new(),
+            quantity,
+        };
+        let cart = vec![Sel {
+            room: room("2026-11-01", 1),
+            label: "Deluxe · Flexible".to_owned(),
+        }];
+        assert!(quote_fits(&[room("2026-11-01", 1)], &cart));
+        assert!(!quote_fits(&[room("2026-11-01", 1)], &[]));
+        assert!(!quote_fits(&[room("2026-11-01", 1)], &[
+            Sel {
+                room: room("2026-11-02", 2),
+                label: "Deluxe · Flexible".to_owned(),
+            }
+        ]));
+        assert!(!quote_fits(&[], &cart));
     }
 }
