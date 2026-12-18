@@ -20,6 +20,7 @@ export function stageWorkflowNotification(
   },
 ): Promise<SqlStatement> {
   void actor;
+  void input.recipientSql;
   return nativeSystemNotificationStatement(
     db,
     input.companyId,
@@ -31,7 +32,7 @@ export function stageWorkflowNotification(
       message: '',
       kind: 'workflow_notification',
       documentTable: input.documentTable,
-      recipientSql: input.recipientSql,
+      recipientSql: 'workflow_recipient_primary',
     },
     input.id,
     input.now,

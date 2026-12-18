@@ -9,7 +9,7 @@ use crate::port::{
     HousekeepingPage, ITEM_KINDS, InventoryFilter, InventoryPage, Item, LOST_RELEASE_STATES,
     LostItem, MaintenanceBlock, Movement, Night, NightAuditPage, PAYMENT_METHODS, PartyOption,
     PacePoint,
-    PmsError, PmsPort, RATE_MARKETS, REFUND_POCKETS, RoomTypeOption,
+    PmsError, PmsPort, RATE_MARKETS, REFUND_POCKETS, Refund, RoomTypeOption,
     PropertySettings, RangeReport, RateOption, ReportEntriesFilter, ReportEntry, ReportFilter,
     Reservation, ReservationDetail, ReservationFilter, ReservationGuestInput,
     ReservationLineInput, ReservationPage, ROOM_STATUSES, Room, RoomFilter, RoomPage,
@@ -17,7 +17,7 @@ use crate::port::{
     SERVICE_STATES, SectionAction, SectionIntent, ServiceRequest, SettingsPage, Shift,
     StaffOption, STAY_STATUSES, Stay, StayAction, StayFilter, StayIntent, StayPage, Task,
     TodayView, can_accounting_approve, can_accounting_prepare, can_approve, can_assign_room,
-    can_apply_deposit, can_audit, can_block, can_booking_fees_approve, can_booking_fees_prepare,
+    can_adjustment, can_apply_deposit, can_audit, can_block, can_booking_fees_approve, can_booking_fees_prepare,
     can_booking_save,
     can_cancel, can_cashier, can_charge_add, can_check_in, can_checkout, can_change_guest,
     can_correction_request, can_correction_review,
@@ -29,7 +29,8 @@ use crate::port::{
     can_move_room, can_night_resume, can_no_show, can_online_accounting_approve, can_payment,
     can_online_accounting_prepare, can_property_create, can_property_enable, can_property_save,
     can_rate_calendar, can_rate_save,
-    can_refund_request, can_reservation_cancel, can_reservation_no_show, can_reservations,
+    can_refund_decide, can_refund_pay, can_refund_request, can_reservation_cancel,
+    can_reservation_no_show, can_reservations,
     can_room_dnd,
     can_room_observe, can_room_save, can_room_type_save, can_route_guest_account,
     can_service_request, can_shift_close, can_shift_review, can_stock_move, can_task_assign,
@@ -470,6 +471,37 @@ pub fn approved_credits(page: &CreditPage) -> Vec<Credit> {
         .collect()
 }
 
+pub fn refund_state_label(state: &str) -> &str {
+    match state {
+        "requested" => "Requested",
+        "approved" => "Approved",
+        "rejected" => "Rejected",
+        "paid" => "Paid",
+        other => other,
+    }
+}
+
+pub fn refund_row(refund: &Refund, currency: &str) -> Row {
+    Row {
+        id: refund.id.clone(),
+        title: format!("{} refund", refund.pocket),
+        sub: join_bits(&[
+            refund_state_label(&refund.state),
+            &refund.reason,
+            &refund.requested_by,
+        ]),
+        amount: money(refund.amount_minor, currency),
+    }
+}
+
+pub fn refunds_for_account(refunds: &[Refund], account_id: &str) -> Vec<Refund> {
+    refunds
+        .iter()
+        .filter(|refund| refund.guest_account_id == account_id)
+        .cloned()
+        .collect()
+}
+
 fn payment_method_label(method: &str) -> &'static str {
     match method {
         "transfer" => "Bank transfer",
@@ -899,6 +931,31 @@ pub fn correctable_entries(entries: &[Entry], corrections: &[ChargeCorrection]) 
         .collect()
 }
 
+pub fn reversible_entries(entries: &[Entry]) -> Vec<Entry> {
+    let reversed: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry.original_id.as_str())
+        .filter(|original| !original.is_empty())
+        .collect();
+    entries
+        .iter()
+        .filter(|entry| entry.kind == "charge" || entry.kind == "transfer")
+        .filter(|entry| entry.total_minor > 0)
+        .filter(|entry| entry.method != "opening")
+        .filter(|entry| !reversed.contains(&entry.id.as_str()))
+        .cloned()
+        .collect()
+}
+
+pub fn reversal_components(entry: &Entry) -> (i64, i64, i64, i64) {
+    (
+        -entry.net_minor,
+        -entry.service_minor,
+        -entry.tax_minor,
+        -entry.total_minor,
+    )
+}
+
 pub fn correction_row(correction: &ChargeCorrection) -> Row {
     Row {
         id: correction.id.clone(),
@@ -1137,6 +1194,15 @@ fn held_section_line(action: &SectionAction) -> String {
         SectionAction::RefundRequest { account_id, amount_minor, pocket, .. } => {
             format!("the original {pocket} refund request of {amount_minor} on guest account {account_id}")
         }
+        SectionAction::RefundApprove { refund_id } => {
+            format!("the original approval of refund {refund_id}")
+        }
+        SectionAction::RefundReject { refund_id } => {
+            format!("the original rejection of refund {refund_id}")
+        }
+        SectionAction::RefundPay { refund_id, method, .. } => {
+            format!("the original {method} payment of refund {refund_id}")
+        }
         SectionAction::GuestAccountCreate { guest_id, reservation_id, name, .. } => {
             if reservation_id.trim().is_empty() {
                 format!("the original creation of guest account '{}' for guest {guest_id}", name.trim())
@@ -1180,6 +1246,20 @@ fn held_section_line(action: &SectionAction) -> String {
         SectionAction::GuestAccountCredit { account_id, credit_id } => {
             format!("the original transfer of guest account {account_id} receivable to approved credit {credit_id}")
         }
+        SectionAction::GuestAccountAdjustment {
+            account_id,
+            original_entry_id,
+            description,
+            total_minor,
+            ..
+        } => match original_entry_id {
+            Some(original) => {
+                format!("the original reversal of entry {original} on guest account {account_id} described as '{}'", description.trim())
+            }
+            None => {
+                format!("the original adjustment of {total_minor} to guest account {account_id} described as '{}'", description.trim())
+            }
+        },
         SectionAction::ChargeCorrectionRequest { entry_id, reason } => {
             format!("the original charge correction request for entry {entry_id} with reason '{}'", reason.trim())
         }
@@ -4963,6 +5043,245 @@ fn ChargeAddForm(
     }
 }
 
+fn AdjustmentForm(
+    port: Arc<dyn PmsPort>,
+    account: GuestAccount,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_desc = use_signal(String::new);
+    let mut d_net = use_signal(String::new);
+    let mut d_service = use_signal(String::new);
+    let mut d_tax = use_signal(String::new);
+    let mut d_total = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let desc_now = d_desc.read().clone();
+    let net_now = d_net.read().clone();
+    let service_now = d_service.read().clone();
+    let tax_now = d_tax.read().clone();
+    let total_now = d_total.read().clone();
+    let can_post = allowed && can_adjustment(&account.state);
+    let account_id = account.id.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Posted adjustment" }
+            if !allowed {
+                p { class: "pms-muted", "Adjustments need the cashier permission in this workspace." }
+            } else if !can_adjustment(&account.state) {
+                p { class: "pms-muted", "Adjustments can be posted only while this guest account is open." }
+            }
+            p { class: "pms-muted", "Post a signed entry to this bill. Negative amounts reduce the balance; net, service and tax must add up to the total." }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-acct-adjust-desc",
+                    "Description"
+                    input {
+                        id: "pms-acct-adjust-desc",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{desc_now}",
+                        disabled: state.locked || !can_post,
+                        oninput: move |event| d_desc.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-acct-adjust-net",
+                    "Net ({account.currency})"
+                    input {
+                        id: "pms-acct-adjust-net",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        placeholder: "0.00",
+                        value: "{net_now}",
+                        disabled: state.locked || !can_post,
+                        oninput: move |event| d_net.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-acct-adjust-service",
+                    "Service ({account.currency})"
+                    input {
+                        id: "pms-acct-adjust-service",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        placeholder: "0.00",
+                        value: "{service_now}",
+                        disabled: state.locked || !can_post,
+                        oninput: move |event| d_service.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-acct-adjust-tax",
+                    "Tax ({account.currency})"
+                    input {
+                        id: "pms-acct-adjust-tax",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        placeholder: "0.00",
+                        value: "{tax_now}",
+                        disabled: state.locked || !can_post,
+                        oninput: move |event| d_tax.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-acct-adjust-total",
+                    "Total ({account.currency})"
+                    input {
+                        id: "pms-acct-adjust-total",
+                        class: "pms-input",
+                        r#type: "text",
+                        inputmode: "decimal",
+                        placeholder: "-250.00 or 250.00",
+                        value: "{total_now}",
+                        disabled: state.locked || !can_post,
+                        oninput: move |event| d_total.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_post,
+                    onclick: {
+                        let account_id = account_id.clone();
+                        move |_| {
+                            let description = d_desc.read().trim().to_owned();
+                            let parsed = (
+                                parse_signed_minor(&d_net.read()),
+                                parse_signed_minor(&d_service.read()),
+                                parse_signed_minor(&d_tax.read()),
+                                parse_signed_minor(&d_total.read()),
+                            );
+                            match parsed {
+                                (Some(net_minor), Some(service_minor), Some(tax_minor), Some(total_minor)) => {
+                                    if description.is_empty() || description.chars().count() > 2000 {
+                                        sub.validation.set(Some("Describe this adjustment (up to 2000 characters).".to_owned()));
+                                    } else if total_minor == 0 {
+                                        sub.validation.set(Some("Enter an adjustment above or below zero.".to_owned()));
+                                    } else if net_minor
+                                        .checked_add(service_minor)
+                                        .and_then(|sum| sum.checked_add(tax_minor))
+                                        != Some(total_minor)
+                                    {
+                                        sub.validation.set(Some("Net, service and tax must add up to the total.".to_owned()));
+                                    } else {
+                                        sub.queue.call((account_id.clone(), SectionAction::GuestAccountAdjustment {
+                                            account_id: account_id.clone(),
+                                            original_entry_id: None,
+                                            description,
+                                            net_minor,
+                                            service_minor,
+                                            tax_minor,
+                                            total_minor,
+                                        }));
+                                    }
+                                }
+                                _ => sub.validation.set(Some("Enter each amount like -250, 250 or 250.50.".to_owned())),
+                            }
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Post adjustment" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+fn ReverseEntryForm(
+    port: Arc<dyn PmsPort>,
+    account: GuestAccount,
+    entries: Vec<Entry>,
+    allowed: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut d_entry = use_signal(String::new);
+    let mut d_desc = use_signal(String::new);
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let busy = state.submitting || state.uncertain;
+    let reversible = reversible_entries(&entries);
+    let entry_now = d_entry.read().clone();
+    let desc_now = d_desc.read().clone();
+    let first_entry = reversible.first().map(|item| item.id.clone()).unwrap_or_default();
+    let entry_id = if reversible.iter().any(|item| item.id == entry_now) {
+        entry_now
+    } else {
+        first_entry
+    };
+    let can_reverse = allowed && can_adjustment(&account.state) && !reversible.is_empty();
+    let entry_choices = reversible.clone();
+    let click_account = account.clone();
+    let click_entries = reversible.clone();
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Reverse a charge" }
+            if !allowed {
+                p { class: "pms-muted", "Reversals need the cashier permission in this workspace." }
+            } else if !can_adjustment(&account.state) {
+                p { class: "pms-muted", "Charges can be reversed only while this guest account is open." }
+            } else if reversible.is_empty() {
+                p { class: "pms-muted", "This bill has no charge that can be reversed." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-acct-reverse-entry",
+                    "Charge"
+                    select {
+                        id: "pms-acct-reverse-entry",
+                        class: "pms-input",
+                        value: "{entry_id}",
+                        disabled: state.locked || !can_reverse,
+                        onchange: move |event| d_entry.set(event.value()),
+                        for entry in entry_choices.clone() {
+                            option { key: "{entry.id}", value: "{entry.id}", "{entry.description} · {money(entry.total_minor, &entry.currency)}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-acct-reverse-desc",
+                    "Reason"
+                    input {
+                        id: "pms-acct-reverse-desc",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{desc_now}",
+                        disabled: state.locked || !can_reverse,
+                        oninput: move |event| d_desc.set(event.value()),
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: busy || !can_reverse,
+                    onclick: move |_| {
+                        let description = d_desc.read().trim().to_owned();
+                        let entry = click_entries.iter().find(|item| item.id == entry_id);
+                        match entry {
+                            Some(entry) => {
+                                if description.is_empty() || description.chars().count() > 2000 {
+                                    sub.validation.set(Some("Give a reason for this reversal (up to 2000 characters).".to_owned()));
+                                } else {
+                                    let (net_minor, service_minor, tax_minor, total_minor) =
+                                        reversal_components(entry);
+                                    sub.queue.call((click_account.id.clone(), SectionAction::GuestAccountAdjustment {
+                                        account_id: click_account.id.clone(),
+                                        original_entry_id: Some(entry.id.clone()),
+                                        description,
+                                        net_minor,
+                                        service_minor,
+                                        tax_minor,
+                                        total_minor,
+                                    }));
+                                }
+                            }
+                            _ => sub.validation.set(Some("Choose a charge on this bill to reverse.".to_owned())),
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Reverse charge" }
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
 fn PaymentForm(
     port: Arc<dyn PmsPort>,
     account: GuestAccount,
@@ -5294,7 +5613,182 @@ fn RefundRequestForm(
                     if state.submitting { "Working…" } else { "Request refund" }
                 }
             }
-            p { class: "pms-muted", "A refund is paid only after another cashier approves this request." }
+            p { class: "pms-muted", "A refund is paid only after a different approver approves this request below." }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn RefundDecisionActions(
+    port: Arc<dyn PmsPort>,
+    refund: Refund,
+    currency: String,
+    permissions: Vec<String>,
+    user_id: String,
+    done: Callback<()>,
+) -> Element {
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let busy = state.submitting || state.uncertain;
+    let decide_ok = can_refund_decide(&refund, &permissions, &user_id);
+    let approve_ok = can_approve(&permissions);
+    let refund_id = refund.id.clone();
+    let row = refund_row(&refund, &currency);
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Refund request" }
+            div { class: "pms-field",
+                dt { "{row.title}" }
+                dd { "{row.sub} · {row.amount}" }
+            }
+            if !approve_ok {
+                p { class: "pms-muted", "Approving or rejecting a refund needs the approve permission in this workspace." }
+            } else if refund.state == "requested" && !decide_ok {
+                p { class: "pms-muted", "A different approver must decide this refund — the requester cannot approve it." }
+            }
+            div { class: "pms-action-form",
+                button {
+                    class: "pms-btn",
+                    disabled: busy || !decide_ok,
+                    onclick: {
+                        let refund_id = refund_id.clone();
+                        move |_| sub.queue.call((refund_id.clone(), SectionAction::RefundApprove { refund_id: refund_id.clone() }))
+                    },
+                    if state.submitting { "Working…" } else { "Approve refund" }
+                }
+                button {
+                    class: "pms-btn pms-btn-ghost",
+                    disabled: busy || !decide_ok,
+                    onclick: {
+                        let refund_id = refund_id.clone();
+                        move |_| sub.queue.call((refund_id.clone(), SectionAction::RefundReject { refund_id: refund_id.clone() }))
+                    },
+                    "Reject refund"
+                }
+            }
+            {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn RefundPayForm(
+    port: Arc<dyn PmsPort>,
+    refund: Refund,
+    account: GuestAccount,
+    shifts: Vec<Shift>,
+    permissions: Vec<String>,
+    done: Callback<()>,
+) -> Element {
+    let first_shift = shifts.first().map(|shift| shift.id.clone()).unwrap_or_default();
+    let mut d_method = use_signal(|| "cash".to_owned());
+    let mut d_reference = use_signal(String::new);
+    let mut d_shift = use_signal(|| first_shift.clone());
+    let mut sub = use_section_submit(port);
+    use_submit_refresh(sub, done);
+    let state = submit_state(&sub);
+    let method_now = d_method.read().clone();
+    let reference_now = d_reference.read().clone();
+    let shift_now = d_shift.read().clone();
+    let shift_effective = if shift_now.trim().is_empty() {
+        first_shift.clone()
+    } else {
+        shift_now
+    };
+    let picked_shift = shifts.iter().find(|shift| shift.id == shift_effective);
+    let cashier_ok = can_cashier(&permissions);
+    let can_pay = picked_shift.is_some_and(|shift| {
+        can_refund_pay(&refund, &account, &permissions, &method_now, Some(shift))
+    });
+    let cash_short = method_now == "cash"
+        && picked_shift.is_some_and(|shift| shift.cash_minor < refund.amount_minor);
+    let refund_id = refund.id.clone();
+    let shift_choices = shifts.clone();
+    let row = refund_row(&refund, &account.currency);
+    rsx! {
+        div { class: "pms-actions",
+            h3 { class: "pms-h3", "Pay approved refund" }
+            div { class: "pms-field",
+                dt { "{row.title}" }
+                dd { "{row.sub} · {row.amount}" }
+            }
+            if !cashier_ok {
+                p { class: "pms-muted", "Paying a refund needs the cashier permission in this workspace." }
+            } else if !can_charge_add(&account.state) {
+                p { class: "pms-muted", "A refund can be paid only while this guest account is open." }
+            } else if shifts.is_empty() {
+                p { class: "pms-muted", "Open your cashier shift for the current business date first — refunds are paid from that shift." }
+            } else if cash_short {
+                p { class: "pms-muted", "This shift holds less cash than the refund. Collect cash or pay by transfer or EDC instead." }
+            }
+            div { class: "pms-action-form",
+                label { class: "pms-form-field", for: "pms-refund-pay-method-{refund.id}",
+                    "How the refund was paid"
+                    select {
+                        id: "pms-refund-pay-method-{refund.id}",
+                        class: "pms-input",
+                        value: "{method_now}",
+                        disabled: state.locked || !can_pay,
+                        onchange: move |event| d_method.set(event.value()),
+                        for method in PAYMENT_METHODS {
+                            option { key: "{method}", value: "{method}", "{payment_method_label(method)}" }
+                        }
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-refund-pay-reference-{refund.id}",
+                    "Transfer or EDC reference"
+                    input {
+                        id: "pms-refund-pay-reference-{refund.id}",
+                        class: "pms-input",
+                        r#type: "text",
+                        value: "{reference_now}",
+                        disabled: state.locked || !can_pay,
+                        oninput: move |event| d_reference.set(event.value()),
+                    }
+                }
+                label { class: "pms-form-field", for: "pms-refund-pay-shift-{refund.id}",
+                    "Cashier shift"
+                    select {
+                        id: "pms-refund-pay-shift-{refund.id}",
+                        class: "pms-input",
+                        value: "{shift_effective}",
+                        disabled: state.locked || !can_pay,
+                        onchange: move |event| d_shift.set(event.value()),
+                        for shift in shift_choices.clone() {
+                            option { key: "{shift.id}", value: "{shift.id}", "{shift.name}" }
+                        }
+                    }
+                }
+                button {
+                    class: "pms-btn",
+                    disabled: state.submitting || state.uncertain || !can_pay,
+                    onclick: {
+                        let refund_id = refund_id.clone();
+                        let shift_effective = shift_effective.clone();
+                        move |_| {
+                            let reference = d_reference.read().trim().to_owned();
+                            let method = d_method.read().clone();
+                            let picked = d_shift.read().clone();
+                            let shift_id = if picked.trim().is_empty() { shift_effective.clone() } else { picked };
+                            if method != "cash" && reference.is_empty() {
+                                sub.validation.set(Some("Enter the transfer or EDC reference.".to_owned()));
+                            } else if shift_id.trim().is_empty() {
+                                sub.validation.set(Some("Choose your open cashier shift.".to_owned()));
+                            } else {
+                                sub.queue.call((refund_id.clone(), SectionAction::RefundPay {
+                                    refund_id: refund_id.clone(),
+                                    method,
+                                    reference,
+                                    shift_id,
+                                }));
+                            }
+                        }
+                    },
+                    if state.submitting { "Working…" } else { "Pay refund" }
+                }
+            }
             {submit_feedback(&sub, &state)}
         }
     }
@@ -6206,6 +6700,11 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         let p = seventh.clone();
         async move { p.list_charge_corrections().await }
     });
+    let eighth = port.clone();
+    let refunds = use_resource(move || {
+        let p = eighth.clone();
+        async move { p.list_refunds().await }
+    });
     let got = list.read();
     let (page_data, list_error): (Option<GuestAccountPage>, Option<PmsError>) =
         match view((*got).as_ref()) {
@@ -6245,6 +6744,8 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         cr.restart();
         let mut co = corrections;
         co.restart();
+        let mut rf = refunds;
+        rf.restart();
     });
     let cursor_now = cursor.read().clone();
     let page_now = page_no(cursor_now.as_deref());
@@ -6330,6 +6831,11 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         .as_ref()
         .map(|page| page.property_state.clone())
         .unwrap_or_default();
+    let got_refunds = refunds.read();
+    let refund_list: Vec<Refund> = match view((*got_refunds).as_ref()) {
+        View::Ready(list) => (*list).clone(),
+        _ => Vec::new(),
+    };
     let page_accounts: Vec<GuestAccount> = page_data
         .as_ref()
         .map(|page| page.items.clone())
@@ -6525,9 +7031,27 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                         View::Ready(Some(detail)) => rsx! {
                             {account_detail(detail)}
                             {ChargeAddForm(port.clone(), detail.account.clone(), can_cashier(&permissions_now), refresh_all)}
+                            {AdjustmentForm(port.clone(), detail.account.clone(), can_cashier(&permissions_now), refresh_all)}
+                            {ReverseEntryForm(port.clone(), detail.account.clone(), detail.entries.clone(), can_cashier(&permissions_now), refresh_all)}
                             {PaymentForm(port.clone(), detail.account.clone(), payment_shifts.clone(), can_payment(&permissions_now, &detail.account.state), refresh_all)}
                             {ApplyDepositForm(port.clone(), detail.account.clone(), can_payment(&permissions_now, &detail.account.state), refresh_all)}
                             {RefundRequestForm(port.clone(), detail.account.clone(), can_payment(&permissions_now, &detail.account.state), refresh_all)}
+                            h3 { class: "pms-h3", "Refunds" }
+                            if refunds_for_account(&refund_list, &detail.account.id).is_empty() {
+                                p { class: "pms-muted", "No refunds have been requested on this guest account." }
+                            }
+                            for refund in refunds_for_account(&refund_list, &detail.account.id) {
+                                if refund.state == "requested" {
+                                    {RefundDecisionActions(port.clone(), refund.clone(), detail.account.currency.clone(), permissions_now.clone(), credit_user.clone(), refresh_all)}
+                                } else if refund.state == "approved" {
+                                    {RefundPayForm(port.clone(), refund.clone(), detail.account.clone(), payment_shifts.clone(), permissions_now.clone(), refresh_all)}
+                                } else {
+                                    div { key: "refund-{refund.id}", class: "pms-field",
+                                        dt { "{refund_row(&refund, &detail.account.currency).title}" }
+                                        dd { "{refund_row(&refund, &detail.account.currency).sub} · {refund_row(&refund, &detail.account.currency).amount}" }
+                                    }
+                                }
+                            }
                             {AccountCreditForm(port.clone(), detail.account.clone(), approved_credit_list.clone(), credit_parties.clone(), credit_currency.clone(), can_credit_request(&permissions_now), refresh_all)}
                             {AccountRenameForm(port.clone(), detail.account.clone(), can_cashier(&permissions_now), refresh_all)}
                             {AccountTransferForm(port.clone(), detail.account.clone(), detail.entries.clone(), page_accounts.clone(), can_cashier(&permissions_now), refresh_all)}

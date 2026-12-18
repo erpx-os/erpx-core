@@ -10,14 +10,14 @@ use serde_json::Value;
 use crate::port::{
     AccountFilter, CashierPage, ChargeCorrection, ChargeCorrectionPage, Entry, Fut, Guest,
     GuestAccount, GuestAccountDetail, GuestAccountPage, GuestFilter, GuestPage, HttpPmsPort,
-    PmsError, PmsPort, Reservation, ReservationFilter, ReservationPage, RoomPage, SectionAction,
-    SectionIntent, StayPage, build_section_command, can_account_close, can_account_create,
-    can_account_merge, can_account_rename, can_correction_request, can_correction_review,
-    can_entry_transfer,
+    MAX_ADJUSTMENT_MINOR, PmsError, PmsPort, Reservation, ReservationFilter, ReservationPage,
+    RoomPage, SectionAction, SectionIntent, StayPage, build_section_command, can_adjustment,
+    can_account_close, can_account_create, can_account_merge, can_account_rename,
+    can_correction_request, can_correction_review, can_entry_transfer,
 };
 use crate::screens::{
     GuestAccounts, correctable_entries, correction_row, next_section_intent, pending_corrections,
-    section_terms_changed, transferable_entries,
+    reversible_entries, reversal_components, section_terms_changed, transferable_entries,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -55,7 +55,24 @@ fn entry(id: &str, kind: &str, total_minor: i64) -> Entry {
         kind: kind.to_owned(),
         reference: String::new(),
         total_minor,
+        net_minor: total_minor,
+        service_minor: 0,
+        tax_minor: 0,
+        method: String::new(),
+        original_id: String::new(),
         currency: "THB".to_owned(),
+    }
+}
+
+fn adjustment(original_entry_id: Option<&str>) -> SectionAction {
+    SectionAction::GuestAccountAdjustment {
+        account_id: "ga1".to_owned(),
+        original_entry_id: original_entry_id.map(str::to_owned),
+        description: "Goodwill reduction".to_owned(),
+        net_minor: -900,
+        service_minor: -100,
+        tax_minor: -53,
+        total_minor: -1053,
     }
 }
 
@@ -372,6 +389,118 @@ fn account_intent_reuse_rules_hold() {
     assert_ne!(fresh.key, prev.key);
     assert_eq!(fresh.key.len(), 32);
     assert!(fresh.key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+}
+
+#[test]
+fn adjustment_gates_reversals_and_targets_match_server() {
+    assert!(can_adjustment("open"));
+    assert!(can_adjustment("credit"));
+    assert!(!can_adjustment("closed"));
+    assert!(!can_adjustment(""));
+    let split = Entry {
+        net_minor: 900,
+        service_minor: 100,
+        tax_minor: 53,
+        ..entry("e1", "charge", 1053)
+    };
+    assert_eq!(reversal_components(&split), (-900, -100, -53, -1053));
+    let opening = Entry {
+        method: "opening".to_owned(),
+        ..entry("e6", "charge", 1053)
+    };
+    let entries = vec![
+        split.clone(),
+        entry("e2", "payment", -1053),
+        entry("e3", "transfer", 200),
+        entry("e4", "charge", 0),
+        entry("e5", "adjustment", -50),
+        opening,
+    ];
+    let kept = reversible_entries(&entries);
+    assert_eq!(
+        kept.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+        vec!["e1", "e3"]
+    );
+    let mut with_reversal = entries.clone();
+    with_reversal.push(Entry {
+        original_id: "e1".to_owned(),
+        ..entry("e9", "adjustment", -1053)
+    });
+    let kept = reversible_entries(&with_reversal);
+    assert_eq!(
+        kept.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+        vec!["e3"]
+    );
+    assert_eq!(adjustment(None).operation(), "guest_account.adjustment");
+    assert_eq!(adjustment(None).target_id(), Some("ga1"));
+    assert_eq!(adjustment(None).target_kind(), Some("guest_account"));
+    assert_eq!(adjustment(Some("e1")).operation(), "guest_account.adjustment");
+    assert_eq!(adjustment(Some("e1")).target_id(), Some("ga1"));
+    assert_eq!(adjustment(Some("e1")).target_kind(), Some("guest_account"));
+}
+
+#[test]
+fn build_adjustment_commands_envelope_and_validation_hold() {
+    let manual = build_section_command("prop1", 1, Some(3), &intent("ga1", adjustment(None)))
+        .expect("manual adjustment command");
+    assert_eq!(manual["operation"], "guest_account.adjustment");
+    assert_eq!(manual["propertyId"], "prop1");
+    assert_eq!(manual["expectedVersion"], 1);
+    assert_eq!(manual["input"]["guestAccountId"], "ga1");
+    assert_eq!(manual["input"]["description"], "Goodwill reduction");
+    assert_eq!(manual["input"]["net"], -900);
+    assert_eq!(manual["input"]["service"], -100);
+    assert_eq!(manual["input"]["tax"], -53);
+    assert_eq!(manual["input"]["total"], -1053);
+    assert!(manual["input"].get("originalEntryId").is_none());
+    assert_eq!(manual["input"].as_object().expect("input object").len(), 6);
+    let reversal =
+        build_section_command("prop1", 1, Some(3), &intent("ga1", adjustment(Some("e1"))))
+            .expect("reversal command");
+    assert_eq!(reversal["input"]["originalEntryId"], "e1");
+    assert_eq!(reversal["input"].as_object().expect("input object").len(), 7);
+    let make = |net: i64,
+                service: i64,
+                tax: i64,
+                total: i64,
+                description: &str,
+                original: Option<&str>| {
+        SectionAction::GuestAccountAdjustment {
+            account_id: "ga1".to_owned(),
+            original_entry_id: original.map(str::to_owned),
+            description: description.to_owned(),
+            net_minor: net,
+            service_minor: service,
+            tax_minor: tax,
+            total_minor: total,
+        }
+    };
+    let bad_cases: Vec<(String, SectionAction)> = vec![
+        ("ga1".to_owned(), make(0, 0, 0, 0, "Goodwill", None)),
+        ("ga1".to_owned(), make(-900, -100, -53, -1000, "Goodwill", None)),
+        (
+            "ga1".to_owned(),
+            make(
+                MAX_ADJUSTMENT_MINOR + 1,
+                0,
+                0,
+                MAX_ADJUSTMENT_MINOR + 1,
+                "Goodwill",
+                None,
+            ),
+        ),
+        ("ga1".to_owned(), make(-900, -100, -53, -1053, " ", None)),
+        (
+            "ga1".to_owned(),
+            make(-900, -100, -53, -1053, &"x".repeat(2001), None),
+        ),
+        ("ga1".to_owned(), make(-900, -100, -53, -1053, "Goodwill", Some(""))),
+        ("ga2".to_owned(), adjustment(None)),
+    ];
+    for (target, action) in bad_cases {
+        let built = build_section_command("prop1", 1, Some(3), &intent(&target, action));
+        assert!(matches!(built, Err(PmsError::Invalid(_))), "{built:?}");
+    }
 }
 
 #[test]
@@ -714,6 +843,51 @@ fn http_account_denied_maps_to_forbidden() {
     )))
     .expect_err("must deny");
     assert_eq!(err, PmsError::Forbidden);
+}
+
+#[test]
+fn http_adjustment_actions_use_account_facts() {
+    let rec = RouteRec::new(&account_detail_body());
+    let port = http(rec.clone());
+    run(port.section_action(&intent("ga1", adjustment(None)))).expect("manual adjustment");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1.contains("view=detail&id=ga1"), "{}", calls[0].1);
+    assert!(
+        calls[1].0.contains(r#""operation":"guest_account.adjustment""#),
+        "{}",
+        calls[1].0
+    );
+    assert!(calls[1].0.contains(r#""guestAccountId":"ga1""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""net":-900"#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""service":-100"#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""tax":-53"#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""total":-1053"#), "{}", calls[1].0);
+    assert!(!calls[1].0.contains("originalEntryId"), "{}", calls[1].0);
+    assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
+    let rec = RouteRec::new(&account_detail_body());
+    let port = http(rec.clone());
+    run(port.section_action(&intent("ga1", adjustment(Some("e1"))))).expect("reversal");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[1].0.contains(r#""originalEntryId":"e1""#), "{}", calls[1].0);
+    let rec = RouteRec::new(&account_detail_body());
+    let port = http(rec.clone());
+    let bad = intent(
+        "ga1",
+        SectionAction::GuestAccountAdjustment {
+            account_id: "ga1".to_owned(),
+            original_entry_id: None,
+            description: "Goodwill".to_owned(),
+            net_minor: -900,
+            service_minor: -100,
+            tax_minor: -53,
+            total_minor: -1000,
+        },
+    );
+    let err = run(port.section_action(&bad)).expect_err("must reject");
+    assert!(matches!(err, PmsError::Invalid(_)));
+    assert_eq!(rec.calls().len(), 1);
 }
 
 fn corrections_body() -> String {

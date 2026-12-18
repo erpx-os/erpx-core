@@ -13,7 +13,7 @@ import {nativeCollaborationGuard,nativeOwnerReadAll,nativeOwnerReadFirst} from '
 
 function application(db: SqlDatabase,purchase:Awaited<ReturnType<typeof workSocialReadScope>>={prefix:'',where:'TRUE',args:[]}) {
     const repository: SocialSourceRepository<SqlStatement> = { async publishedPost(id: string, companyId: string, userId: string, now: number, now2: number, value: string[]) {
-            return nativeOwnerReadFirst<PostRow>(db, companyId, value.length ? 'social_source_published_post_with_assignment' : 'social_source_published_post', [...purchase.args, id, companyId, userId, now, now2, ...value], undefined, { ctePrefix: purchase.prefix, runtimePredicate: purchase.where });
+            return nativeOwnerReadFirst<PostRow>(db, companyId, value.length ? 'social_source_published_post_with_assignment' : 'social_source_published_post', [...purchase.args, id, companyId, userId, now, now2, ...value], undefined, { ctePrefix: purchase.prefixKey, runtimePredicate: purchase.whereKey });
         },
         guardPublishedSource(key: string, step: string, id: string, company_id: string, version: number, user: string, now: number, now2: number) {
             return nativeCollaborationGuard(db, 'system', 'social_source_published_guard', key, step, [id, company_id, version, user, now, now2]);

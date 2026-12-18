@@ -2195,7 +2195,7 @@ fn screens_lock_every_action_while_result_unknown() {
     assert_eq!(src.matches("disabled: submitting || uncertain").count(), 8);
     assert_eq!(
         src.matches("disabled: state.submitting || state.uncertain").count(),
-        40
+        52
     );
 }
 
@@ -7054,9 +7054,16 @@ fn http_section_action_room_dnd_uses_detail_facts() {
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=r1"
     );
-    assert!(calls[1].0.contains(r#""operation":"room.dnd""#), "{}", calls[1].0);
-    assert!(calls[1].0.contains(r#""input":{"id":"r1","dnd":true}"#), "{}", calls[1].0);
-    assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
+    let body: serde_json::Value = serde_json::from_str(
+        calls[1].0.strip_prefix("POST ").expect("post call"),
+    )
+    .expect("post body");
+    assert_eq!(body["operation"], "room.dnd");
+    assert_eq!(
+        body["input"],
+        serde_json::json!({"id": "r1", "dnd": true})
+    );
+    assert_eq!(body["expectedVersion"], 1);
     assert_eq!(header(&calls[1].2, "idempotency-key"), Some("key-12345678"));
 }
 
@@ -7109,8 +7116,10 @@ fn http_section_action_room_save_update_uses_detail_facts() {
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/pms?view=detail&id=r1"
     );
-    let body: serde_json::Value =
-        serde_json::from_str(&calls[1].0).expect("post body");
+    let body: serde_json::Value = serde_json::from_str(
+        calls[1].0.strip_prefix("POST ").expect("post call"),
+    )
+    .expect("post body");
     assert_eq!(body["operation"], "room.save");
     assert_eq!(body["propertyId"], "prop1");
     assert_eq!(body["expectedVersion"], 1);
@@ -7143,8 +7152,10 @@ fn http_section_action_room_create_uses_list_facts() {
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert!(calls[0].1.contains("section=rooms"), "{}", calls[0].1);
-    let body: serde_json::Value =
-        serde_json::from_str(&calls[1].0).expect("post body");
+    let body: serde_json::Value = serde_json::from_str(
+        calls[1].0.strip_prefix("POST ").expect("post call"),
+    )
+    .expect("post body");
     assert_eq!(body["operation"], "room.save");
     assert_eq!(body["expectedVersion"], 1);
     assert_eq!(

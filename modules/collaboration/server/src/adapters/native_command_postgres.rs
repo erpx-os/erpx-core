@@ -300,6 +300,16 @@ async fn replay_receipt(
         .as_deref()
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
         .and_then(|value| value.get("companyId").and_then(Value::as_str).map(str::to_owned));
+    if crate::adapters::command_ledger::legacy_receipt(
+        &stored_hash,
+        stored_company.as_deref(),
+    ) {
+        sqlx::query("DELETE FROM command_receipts WHERE command_id=$1")
+            .bind(key)
+            .execute(&mut *connection)
+            .await?;
+        return Ok(None);
+    }
     if stored_operation != identity.operation
         || stored_actor != actor
         || stored_hash != identity.request_hash
@@ -313,8 +323,10 @@ async fn replay_receipt(
         )
         .into());
     }
-    let raw = raw.ok_or_else(|| invalid())?;
-    serde_json::from_str(&raw).map(Some).map_err(|_| invalid())
+    let raw = raw.ok_or_else(|| Error::from(native_command::unavailable()))?;
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|_| Error::from(native_command::unavailable()))
 }
 
 pub(crate) async fn write_ledger(
@@ -400,10 +412,16 @@ pub(crate) fn require_company(company: &str) -> Result<(), BusinessError> {
 }
 
 fn header<'a>(headers: &'a erpx_platform_runtime_server::public::http_support::HeaderMap, name: &str) -> Option<&'a str> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
 }
 
 /// Self-contained backend bound to one caller Holding pool. It executes the
@@ -441,6 +459,15 @@ impl<C: Clock + Send + Sync + 'static> PgCollaborationNativeBackend<C> {
             .filter(|value| !value.is_empty())
             .ok_or_else(native_command::context_invalid)?
             .to_owned();
+        if request
+            .headers
+            .get_all("x-erpx-context-assignment")
+            .iter()
+            .count()
+            > 1
+        {
+            return Err(native_command::context_invalid());
+        }
         let assignment = header(request.headers, "x-erpx-context-assignment")
             .unwrap_or("")
             .to_owned();
@@ -693,8 +720,8 @@ mod tests {
         assert!(Receipt::from_command(&foreign, "key-0001", 1, "company-1", "user-1").is_err());
     }
 
-    #[test]
-    fn resolve_rejects_body_company_and_missing_actor() {
+    #[tokio::test]
+    async fn resolve_rejects_body_company_and_missing_actor() {
         use erpx_platform_runtime_server::public::postgres::{
             DatabaseConfig, PoolLimits, connect_pool_lazy,
         };
@@ -717,14 +744,16 @@ mod tests {
             "authority":{"companyId":"company-1"}
         }))
         .unwrap();
-        let request = NativeCommandHttpRequest {
-            host: "",
-            holding_slug: "",
-            headers: &headers,
-            command: &body_only,
-            key: &key,
-        };
-        assert!(backend.resolve(&request).is_err());
+        {
+            let request = NativeCommandHttpRequest {
+                host: "",
+                holding_slug: "",
+                headers: &headers,
+                command: &body_only,
+                key: &key,
+            };
+            assert!(backend.resolve(&request).is_err());
+        }
         headers.insert(
             "x-erpx-context-company",
             erpx_platform_runtime_server::public::http_support::HeaderValue::from_str(
@@ -732,13 +761,31 @@ mod tests {
             )
             .unwrap(),
         );
-        assert!(backend.resolve(&request).is_err());
+        {
+            let request = NativeCommandHttpRequest {
+                host: "",
+                holding_slug: "",
+                headers: &headers,
+                command: &body_only,
+                key: &key,
+            };
+            assert!(backend.resolve(&request).is_err());
+        }
         headers.insert(
             "x-erpx-context-user",
             erpx_platform_runtime_server::public::http_support::HeaderValue::from_str("user-1")
                 .unwrap(),
         );
-        assert!(backend.resolve(&request).is_ok());
+        {
+            let request = NativeCommandHttpRequest {
+                host: "",
+                holding_slug: "",
+                headers: &headers,
+                command: &body_only,
+                key: &key,
+            };
+            assert!(backend.resolve(&request).is_ok());
+        }
         let mismatched = NativeCommand::parse(&json!({
             "kind":"msg_room_insert",
             "values":["r-1"],

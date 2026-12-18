@@ -218,6 +218,11 @@ pub struct Entry {
     pub kind: String,
     pub reference: String,
     pub total_minor: i64,
+    pub net_minor: i64,
+    pub service_minor: i64,
+    pub tax_minor: i64,
+    pub method: String,
+    pub original_id: String,
     pub currency: String,
 }
 
@@ -232,6 +237,18 @@ pub struct GuestAccountPage {
 pub struct GuestAccountDetail {
     pub account: GuestAccount,
     pub entries: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refund {
+    pub id: String,
+    pub guest_account_id: String,
+    pub amount_minor: i64,
+    pub pocket: String,
+    pub reason: String,
+    pub state: String,
+    pub requested_by: String,
+    pub approved_by: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1259,6 +1276,10 @@ pub fn can_charge_add(state: &str) -> bool {
     state == "open" || state == "credit"
 }
 
+pub fn can_adjustment(state: &str) -> bool {
+    state == "open" || state == "credit"
+}
+
 pub fn can_payment(permissions: &[String], state: &str) -> bool {
     can_cashier(permissions) && can_charge_add(state)
 }
@@ -1280,6 +1301,37 @@ pub fn can_refund_request(account: &GuestAccount, pocket: &str, amount_minor: i6
         Some(balance) => amount_minor > 0 && amount_minor <= balance,
         None => false,
     }
+}
+
+pub fn can_refund_decide(refund: &Refund, permissions: &[String], user_id: &str) -> bool {
+    can_approve(permissions)
+        && refund.state == "requested"
+        && !user_id.is_empty()
+        && refund.requested_by != user_id
+}
+
+pub fn can_refund_pay(
+    refund: &Refund,
+    account: &GuestAccount,
+    permissions: &[String],
+    method: &str,
+    shift: Option<&Shift>,
+) -> bool {
+    let Some(shift) = shift else {
+        return false;
+    };
+    let balance = match refund.pocket.as_str() {
+        "advance" => account.advance_minor,
+        "deposit" => account.deposit_minor,
+        _ => None,
+    };
+    can_cashier(permissions)
+        && refund.state == "approved"
+        && refund.guest_account_id == account.id
+        && can_charge_add(&account.state)
+        && PAYMENT_METHODS.contains(&method)
+        && balance.is_some_and(|balance| refund.amount_minor > 0 && refund.amount_minor <= balance)
+        && (method != "cash" || shift.cash_minor >= refund.amount_minor)
 }
 
 pub fn can_account_create(permissions: &[String]) -> bool {
@@ -1363,6 +1415,8 @@ pub fn can_shift_review(state: &str, user_id: &str, current_user_id: &str) -> bo
 }
 
 pub const MAX_CREDIT_LIMIT_MINOR: i64 = 99_999_999_999;
+
+pub const MAX_ADJUSTMENT_MINOR: i64 = 99_999_999_999;
 
 pub fn can_credit_request(permissions: &[String]) -> bool {
     can_cashier(permissions)
@@ -1782,6 +1836,9 @@ pub enum SectionAction {
     PaymentDeposit { account_id: String, amount_minor: i64, method: String, reference: String, shift_id: String },
     PaymentApplyDeposit { account_id: String, amount_minor: i64, reason: String },
     RefundRequest { account_id: String, amount_minor: i64, pocket: String, reason: String },
+    RefundApprove { refund_id: String },
+    RefundReject { refund_id: String },
+    RefundPay { refund_id: String, method: String, reference: String, shift_id: String },
     GuestAccountCreate { guest_id: String, reservation_id: String, name: String },
     GuestAccountUpdate { account_id: String, name: String },
     GuestAccountTransfer { account_id: String, entry_id: String, to_account_id: String, reason: String },
@@ -1795,6 +1852,15 @@ pub enum SectionAction {
     CreditApprove { credit_id: String },
     CreditReject { credit_id: String },
     GuestAccountCredit { account_id: String, credit_id: String },
+    GuestAccountAdjustment {
+        account_id: String,
+        original_entry_id: Option<String>,
+        description: String,
+        net_minor: i64,
+        service_minor: i64,
+        tax_minor: i64,
+        total_minor: i64,
+    },
     ChargeCorrectionRequest { entry_id: String, reason: String },
     ChargeCorrectionReview {
         correction_id: String,
@@ -1980,6 +2046,9 @@ impl SectionAction {
             SectionAction::PaymentDeposit { .. } => "payment.deposit",
             SectionAction::PaymentApplyDeposit { .. } => "payment.apply_deposit",
             SectionAction::RefundRequest { .. } => "refund.request",
+            SectionAction::RefundApprove { .. } => "refund.approve",
+            SectionAction::RefundReject { .. } => "refund.reject",
+            SectionAction::RefundPay { .. } => "refund.pay",
             SectionAction::GuestAccountCreate { .. } => "guest_account.create",
             SectionAction::GuestAccountUpdate { .. } => "guest_account.update",
             SectionAction::GuestAccountTransfer { .. } => "guest_account.transfer",
@@ -1993,6 +2062,7 @@ impl SectionAction {
             SectionAction::CreditApprove { .. } => "credit.approve",
             SectionAction::CreditReject { .. } => "credit.reject",
             SectionAction::GuestAccountCredit { .. } => "guest_account.credit",
+            SectionAction::GuestAccountAdjustment { .. } => "guest_account.adjustment",
             SectionAction::ChargeCorrectionRequest { .. } => "charge.correction.request",
             SectionAction::ChargeCorrectionReview { .. } => "charge.correction.review",
             SectionAction::GuestSave { .. } => "guest.save",
@@ -2049,7 +2119,11 @@ impl SectionAction {
             | SectionAction::GuestAccountUpdate { account_id, .. }
             | SectionAction::GuestAccountTransfer { account_id, .. }
             | SectionAction::GuestAccountClose { account_id, .. }
-            | SectionAction::GuestAccountMerge { account_id, .. } => Some(account_id),
+            | SectionAction::GuestAccountMerge { account_id, .. }
+            | SectionAction::GuestAccountAdjustment { account_id, .. } => Some(account_id),
+            SectionAction::RefundApprove { refund_id }
+            | SectionAction::RefundReject { refund_id }
+            | SectionAction::RefundPay { refund_id, .. } => Some(refund_id),
             SectionAction::ChargeCorrectionRequest { .. }
             | SectionAction::ChargeCorrectionReview { .. } => None,
             SectionAction::CashMove { shift_id, .. }
@@ -2118,7 +2192,11 @@ impl SectionAction {
             | SectionAction::GuestAccountUpdate { .. }
             | SectionAction::GuestAccountTransfer { .. }
             | SectionAction::GuestAccountClose { .. }
-            | SectionAction::GuestAccountMerge { .. } => Some("guest_account"),
+            | SectionAction::GuestAccountMerge { .. }
+            | SectionAction::GuestAccountAdjustment { .. } => Some("guest_account"),
+            SectionAction::RefundApprove { .. }
+            | SectionAction::RefundReject { .. }
+            | SectionAction::RefundPay { .. } => Some("refund"),
             SectionAction::ShiftOpen { .. } => None,
             SectionAction::CashMove { .. }
             | SectionAction::ShiftClose { .. }
@@ -2837,6 +2915,27 @@ pub fn build_section_command(
                 "reason": reason,
             })
         }
+        SectionAction::RefundApprove { refund_id } | SectionAction::RefundReject { refund_id } => {
+            serde_json::json!({"id": refund_id})
+        }
+        SectionAction::RefundPay { refund_id, method, reference, shift_id } => {
+            if !PAYMENT_METHODS.contains(&method.as_str()) {
+                return Err(PmsError::Invalid("choose how the refund was paid".into()));
+            }
+            if !valid_id(shift_id) {
+                return Err(PmsError::Invalid("choose your open cashier shift".into()));
+            }
+            let reference = opt_field(reference, "reference is too long (up to 2000 characters)")?;
+            if method != "cash" && reference.is_empty() {
+                return Err(PmsError::Invalid("enter the transfer or EDC reference".into()));
+            }
+            serde_json::json!({
+                "id": refund_id,
+                "method": method,
+                "reference": reference,
+                "shiftId": shift_id,
+            })
+        }
         SectionAction::GuestAccountCreate { guest_id, reservation_id, name } => {
             if !valid_id(guest_id) {
                 return Err(PmsError::Invalid("choose a guest for this guest account".into()));
@@ -2942,6 +3041,60 @@ pub fn build_section_command(
                 return Err(PmsError::Invalid("choose an approved credit".into()));
             }
             serde_json::json!({"id": account_id, "creditId": credit_id})
+        }
+        SectionAction::GuestAccountAdjustment {
+            account_id,
+            original_entry_id,
+            description,
+            net_minor,
+            service_minor,
+            tax_minor,
+            total_minor,
+        } => {
+            let description =
+                req_reason(description, 1, "describe this adjustment (up to 2000 characters)")?;
+            let original = match original_entry_id {
+                Some(original) if valid_id(original) => Some(original.as_str()),
+                Some(_) => {
+                    return Err(PmsError::Invalid("choose a valid entry to reverse".into()));
+                }
+                None => None,
+            };
+            let bounded = |value: &i64| value.unsigned_abs() <= MAX_ADJUSTMENT_MINOR.unsigned_abs();
+            if !bounded(net_minor)
+                || !bounded(service_minor)
+                || !bounded(tax_minor)
+                || !bounded(total_minor)
+            {
+                return Err(PmsError::Invalid(
+                    "adjustment amounts are outside the allowed range".into(),
+                ));
+            }
+            let summed = net_minor
+                .checked_add(*service_minor)
+                .and_then(|sum| sum.checked_add(*tax_minor));
+            if summed != Some(*total_minor) {
+                return Err(PmsError::Invalid(
+                    "net, service and tax must add up to the total".into(),
+                ));
+            }
+            if *total_minor == 0 {
+                return Err(PmsError::Invalid(
+                    "enter an adjustment above or below zero".into(),
+                ));
+            }
+            let mut input = serde_json::json!({
+                "guestAccountId": account_id,
+                "description": description,
+                "net": net_minor,
+                "service": service_minor,
+                "tax": tax_minor,
+                "total": total_minor,
+            });
+            if let Some(original) = original {
+                input["originalEntryId"] = serde_json::json!(original);
+            }
+            input
         }
         SectionAction::ChargeCorrectionRequest { entry_id, reason } => {
             if !valid_id(entry_id) {
@@ -3690,6 +3843,13 @@ pub trait PmsPort: Send + Sync {
         Box::pin(async move {
             Err(PmsError::Invalid(
                 "charge corrections are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn list_refunds<'a>(&'a self) -> Fut<'a, Vec<Refund>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "refunds are not supported by this port".to_owned(),
             ))
         })
     }
@@ -4951,6 +5111,11 @@ fn entry_of(row: &Value, currency: &str) -> Result<Entry, PmsError> {
         kind: req_text(data, &["kind"], true, "entry kind")?.to_owned(),
         reference: opt_text_of(data, "reference", "entry reference")?,
         total_minor: total,
+        net_minor: net,
+        service_minor: service,
+        tax_minor: tax,
+        method: opt_text_of(data, "method", "entry method")?,
+        original_id: opt_text_of(data, "originalId", "entry original")?,
         currency: currency.to_owned(),
     })
 }
@@ -4965,6 +5130,32 @@ fn entries_of(snapshot: &Value) -> Result<Vec<Entry>, PmsError> {
         }
     }
     Ok(entries)
+}
+
+fn refund_of(row: &Value) -> Result<Refund, PmsError> {
+    let id = req_id(row)?;
+    let data = req_data(row)?;
+    Ok(Refund {
+        id,
+        guest_account_id: req_text(data, &["guestAccountId"], true, "refund guest account")?
+            .to_owned(),
+        amount_minor: req_int_of(data, "amount", "refund amount")?,
+        pocket: req_text(data, &["pocket"], true, "refund pocket")?.to_owned(),
+        reason: opt_text_of(data, "reason", "refund reason")?,
+        state: req_text(data, &["state"], true, "refund state")?.to_owned(),
+        requested_by: req_text(data, &["requestedBy"], true, "refund requester")?.to_owned(),
+        approved_by: opt_text_of(data, "approvedBy", "refund approver")?,
+    })
+}
+
+fn refunds_of(snapshot: &Value) -> Result<Vec<Refund>, PmsError> {
+    let mut refunds = Vec::new();
+    for row in records_of(snapshot)? {
+        if row_kind(row)? == "refund" {
+            refunds.push(refund_of(row)?);
+        }
+    }
+    Ok(refunds)
 }
 
 fn request_of(row: &Value) -> Result<ServiceRequest, PmsError> {
@@ -6824,6 +7015,18 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             let suffix = section_suffix("guest-accounts", None, &[])?;
             let reply = self.get(&suffix)?;
             corrections_page_of(&reply.body)
+        })
+    }
+
+    fn list_refunds<'a>(&'a self) -> Fut<'a, Vec<Refund>> {
+        Box::pin(async move {
+            let suffix = section_suffix("guest-accounts", None, &[])?;
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let Some(snapshot) = snapshot_of(&data)? else {
+                return Ok(Vec::new());
+            };
+            refunds_of(snapshot)
         })
     }
 

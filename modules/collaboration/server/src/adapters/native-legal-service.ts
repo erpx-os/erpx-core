@@ -4,6 +4,7 @@ import { nativeSystemNotificationStatement } from './native-system-notification'
 
 /** Native-owned legal service statements. */
 export function legalService(db: SqlDatabase, companyId: string, userId: string, assignments: () => Promise<string>, subtypeTables: Record<string, string>) {
+  void assignments;
   const call = (kind: string, key: string, values: unknown[], extra: Record<string, unknown> = {}): Promise<SqlStatement> =>
     nativeSystemNotificationStatement(db, companyId,
       { userId, recordType: '', recordId: '', recordVersion: 0, message: '', kind, values_json: JSON.stringify(values), ...extra }, key, 0);
@@ -32,7 +33,7 @@ export function legalService(db: SqlDatabase, companyId: string, userId: string,
     updateSubtype: (f: { dataJson: string; id: string; recordKind: string }) =>
       call('legal_subtype_update', '', [f.dataJson, f.id], { table_name: subtypeTables[f.recordKind] }),
     routeRequester: async (f: { id: string; companyId: string; branchId: string | null; departmentId: string | null }) =>
-      call('legal_requester_route', '', [f.id, f.companyId, f.branchId, f.departmentId], { source_access_sql: await assignments() }),
+      call('legal_requester_route', '', [f.id, f.companyId, f.branchId, f.departmentId]),
     retainOwnerMembership: (f: { id: string; ownerId: string }) =>
       call('legal_member_retain', '', [f.id, f.ownerId]),
     advanceRecord: (f: { state: string; timestamp: number; id: string }) =>

@@ -442,7 +442,8 @@
       "resources": [
         "products/pms/ui",
         "apps/launcher/src/main.rs"
-      ]
+      ],
+      "integrated": true
     },
     {
       "id": "P05-PMS-03",
@@ -452,7 +453,8 @@
       "evidence": "delivery/p05-pms.md",
       "resources": [
         "platform/ui/src/foundation.rs"
-      ]
+      ],
+      "integrated": true
     },
     {
       "id": "P05-PMS-04",
@@ -472,7 +474,8 @@
       "evidence": "delivery/p05-pms.md",
       "resources": [
         "docs/status/foundation/delivery/p05-pms.md"
-      ]
+      ],
+      "integrated": true
     },
     {
       "id": "P05-FINANCE-01",

@@ -1064,7 +1064,7 @@ mod tests {
     #[tokio::test]
     async fn company_command_rejects_mismatched_context_company() {
         let probe = Arc::new(Probe::default());
-        let mut builder = Request::builder()
+        let builder = Request::builder()
             .method("POST")
             .uri("/api/v1/companies/company-1/collaboration/native-command")
             .header(header::HOST, "unused.example.test")
@@ -1072,13 +1072,15 @@ mod tests {
             .header(header::CONTENT_TYPE, "application/json")
             .header(KEY_HEADER, "collab-key-0001")
             .header("x-erpx-context-company", "company-2");
-        builder = builder.body(Body::from(
-            json!({"kind":"msg_room_insert","values":["a","b","c","d","e","f","g"]}).to_string(),
-        ));
+        let request = builder
+            .body(Body::from(
+                json!({"kind":"msg_room_insert","values":["a","b","c","d","e","f","g"]}).to_string(),
+            ))
+            .unwrap();
         let response = company_command(
             State(company_state(probe.clone())),
             Path("company-1".into()),
-            builder.unwrap(),
+            request,
         )
         .await;
         assert_eq!(response.status(), Code::FORBIDDEN);

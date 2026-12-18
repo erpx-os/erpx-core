@@ -1893,7 +1893,17 @@ pub async fn execute_calendar_read(
             ));
         }
     };
-    result.map_err(|_| storage())
+    result.map_err(|error| match &error {
+        sqlx::Error::Encode(source)
+            if source.to_string().contains("unbindable numeric value") =>
+        {
+            BusinessError::invalid(
+                "WORK_CALENDAR_READ_INVALID",
+                "Unsupported calendar read value.",
+            )
+        }
+        _ => storage(),
+    })
 }
 
 #[cfg(test)]

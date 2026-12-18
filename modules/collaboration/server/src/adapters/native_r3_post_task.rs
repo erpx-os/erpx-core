@@ -214,6 +214,14 @@ fn reads_unavailable() -> BusinessError {
     )
 }
 
+fn invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "POST_TASK_READ_INVALID",
+        "Review the post task read request.",
+    )
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -351,7 +359,7 @@ impl PgPostTaskBackend {
                     || (number.as_i64().is_none()
                         && number.as_f64().is_none_or(|float| !float.is_finite())))
             {
-                return Err(reads_unavailable());
+                return Err(invalid());
             }
         }
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));

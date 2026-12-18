@@ -38,10 +38,6 @@ struct AppState {
     targets: BTreeMap<(String, String), StatementTarget>,
     company_targets: BTreeMap<String, StatementTarget>,
     holding_targets: BTreeMap<String, StatementTarget>,
-    /// A single-target system deployment can serve any dynamic Company id; the
-    /// statement backend reads the real company from the request body. Multiple
-    /// targets stay fail-closed.
-    default_company: Option<StatementTarget>,
 }
 fn malformed() -> BusinessError {
     BusinessError::invalid(
@@ -210,7 +206,6 @@ async fn system_statement(
         let t = state
             .company_targets
             .get(&company_id)
-            .or(state.default_company.as_ref())
             .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))?;
         let headers = request.headers().clone();
         if let Some(company) = context_company(&headers)?
@@ -276,11 +271,6 @@ pub fn system_notification_statement_router(
             ));
         }
     }
-    let default_company = if company_targets.len() == 1 {
-        company_targets.values().next().cloned()
-    } else {
-        None
-    };
     Ok(Router::new()
         .route(
             "/api/v1/companies/{company_id}/collaboration/notification-statement",
@@ -290,7 +280,6 @@ pub fn system_notification_statement_router(
             targets: BTreeMap::new(),
             company_targets,
             holding_targets: BTreeMap::new(),
-            default_company,
         })))
 }
 
@@ -367,7 +356,6 @@ pub fn holding_notification_statement_router(
             targets: BTreeMap::new(),
             company_targets: BTreeMap::new(),
             holding_targets,
-            default_company: None,
         })))
 }
 
@@ -398,7 +386,6 @@ pub fn notification_statement_router(
             targets: configured,
             company_targets: BTreeMap::new(),
             holding_targets: BTreeMap::new(),
-            default_company: None,
         })))
 }
 // keep imports used
@@ -489,21 +476,14 @@ mod tests {
             targets: BTreeMap::from([((t.host.clone(), t.holding_slug.clone()), t)]),
             company_targets: BTreeMap::new(),
             holding_targets: BTreeMap::new(),
-            default_company: None,
         })
     }
 
     fn system_state(pairs: Vec<(String, StatementTarget)>) -> Arc<AppState> {
-        let default_company = if pairs.len() == 1 {
-            Some(pairs[0].1.clone())
-        } else {
-            None
-        };
         Arc::new(AppState {
             targets: BTreeMap::new(),
             company_targets: pairs.into_iter().collect(),
             holding_targets: BTreeMap::new(),
-            default_company,
         })
     }
 
@@ -512,7 +492,6 @@ mod tests {
             targets: BTreeMap::new(),
             company_targets: BTreeMap::new(),
             holding_targets: pairs.into_iter().collect(),
-            default_company: None,
         })
     }
 
@@ -794,7 +773,18 @@ mod tests {
         .await;
         assert_eq!(
             reply(response).await,
-            (StatusCode::BAD_REQUEST, MALFORMED.to_owned())
+            (StatusCode::NOT_FOUND, NOT_FOUND.to_owned())
+        );
+        assert_eq!(backend.seen.lock().unwrap().len(), 1);
+        let response = system_statement(
+            State(state.clone()),
+            Path("any-other-company".into()),
+            post(&[], &[], r#"{"companyId":""}"#),
+        )
+        .await;
+        assert_eq!(
+            reply(response).await,
+            (StatusCode::NOT_FOUND, NOT_FOUND.to_owned())
         );
         assert_eq!(backend.seen.lock().unwrap().len(), 1);
         let response =

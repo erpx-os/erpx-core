@@ -69,6 +69,14 @@ fn reads_unavailable() -> BusinessError {
     )
 }
 
+fn invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "BETA_READ_INVALID",
+        "Review the beta read request.",
+    )
+}
+
 pub type BetaTaskCreatorFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
@@ -299,7 +307,7 @@ impl PgBetaBackend {
                     || (number.as_i64().is_none()
                         && number.as_f64().is_none_or(|float| !float.is_finite())))
             {
-                return Err(reads_unavailable());
+                return Err(invalid());
             }
         }
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));

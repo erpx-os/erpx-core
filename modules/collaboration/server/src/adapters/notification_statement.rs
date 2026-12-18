@@ -363,23 +363,2394 @@ fn resolve_cte_prefix(raw: Option<&str>) -> Result<String, BusinessError> {
     }
 }
 
-fn resolve_runtime_predicate(raw: Option<&str>) -> Result<String, BusinessError> {
-    match raw {
-        Some("(TRUE AND TRUE)") => Ok("(TRUE AND TRUE)".to_owned()),
-        Some(value)
-            if !value.is_empty()
-                && value
-                    .split(" AND ")
-                    .all(|atom| atom == "TRUE" || atom == "(TRUE)") =>
-        {
-            Ok(value.to_owned())
+const PACKAGE_CLOCK: &str = "floor(extract(epoch FROM clock_timestamp())*1000)::bigint";
+const PURCHASE_HEAD: &str = "WITH social_purchase_actor AS MATERIALIZED(SELECT ";
+const PURCHASE_CLOSE: &str = ") ";
+const RECEIPT_P: &str = "p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))";
+const BINDINGS_P: &str = "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id)";
+
+fn scheduled(company: &str, module: &str) -> String {
+    format!("EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id={company} AND f.module_id='{module}' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))")
+}
+
+fn commercial_candidates(
+    capability: &str,
+) -> Vec<(&'static str, i64, &'static [(&'static str, &'static [i64])])> {
+    match capability {
+        "work.social" => vec![("work-social", 1, &[("work", &[1])])],
+        "projects.wbs" | "projects.tasks" | "projects.handover" => vec![("projects", 1, &[])],
+        "legal.contracts" | "legal.documents" | "legal.matters" | "legal.obligations"
+        | "legal.access" => vec![("legal", 1, &[])],
+        "finance.accounting" | "finance.receivables" | "finance.payables" | "finance.banking"
+        | "finance.tax" | "finance.close" => vec![("finance", 1, &[])],
+        "finance.hotel-posting" | "pms.reservations" | "pms.front-desk" | "pms.rooms"
+        | "pms.housekeeping" | "pms.guest-accounts" | "pms.night-audit" => vec![("pms", 1, &[])],
+        "supply.purchasing" | "supply.receiving" | "supply.stock" | "supply.transfers"
+        | "supply.counts" => vec![("supply", 1, &[])],
+        "supply.advanced-inventory" => vec![("supply-advanced", 1, &[("supply", &[1])])],
+        "supply.quality" => vec![("supply-quality", 1, &[("supply", &[1])])],
+        "sales.orders" => vec![("sales", 1, &[])],
+        "inventory.stock-core" => vec![
+            ("pos", 1, &[]),
+            ("pms", 1, &[]),
+            ("sales", 1, &[]),
+            ("manufacturing", 1, &[]),
+        ],
+        "finance.sales-posting" => vec![("sales", 1, &[])],
+        "finance.pos-posting" => vec![("pos", 1, &[])],
+        "finance.production-costing" => vec![("manufacturing", 1, &[])],
+        "finance.service-invoice" => vec![("service", 1, &[])],
+        "finance.inventory-valuation" => vec![("supply", 1, &[])],
+        "pos.sales" => vec![("pos", 1, &[])],
+        "service.orders" => vec![("service", 1, &[])],
+        "service.parts-assets" => vec![("service-parts-assets", 1, &[("service", &[1])])],
+        "manufacturing.materials" | "manufacturing.costs" => vec![("manufacturing", 1, &[])],
+        "people.payroll" => vec![("people-payroll", 1, &[("people", &[1])])],
+        "people.expenses" => vec![("people-expenses", 1, &[("people", &[1])])],
+        "people.benefits" => vec![("people-benefits", 1, &[("people", &[1])])],
+        _ => vec![],
+    }
+}
+
+fn probe(source: &str, alias: &str, place: &str, version: &str, tail: &str) -> String {
+    format!("EXISTS(SELECT 1 FROM {source} {alias} WHERE {place}{version}{tail})")
+}
+
+fn commercial(
+    company: &str,
+    capability: &str,
+    purpose: &str,
+    now: &str,
+) -> Result<String, BusinessError> {
+    if !matches!(purpose, "new-work" | "settle-existing" | "history") {
+        return Err(invalid());
+    }
+    let candidates = commercial_candidates(capability);
+    if candidates.is_empty() {
+        return Ok("FALSE".to_owned());
+    }
+    let available = |alias: &str| -> String {
+        let mut text = format!("{alias}.starts_at<={now}");
+        if purpose == "new-work" {
+            text.push_str(&format!(
+                " AND {alias}.state='active' AND ({alias}.ends_at IS NULL OR {alias}.ends_at>{now})"
+            ));
+        } else if purpose == "settle-existing" {
+            text.push_str(&format!(" AND {alias}.state<>'inactive'"));
+        }
+        text
+    };
+    let mut rendered_candidates: Vec<String> = Vec::new();
+    for (package, version, dependencies) in &candidates {
+        let mut rendered = String::new();
+        if purpose == "history" {
+            let projection = |source: &str, predicate: &str| -> String {
+                format!(
+                    "SELECT package_id,package_version FROM {source} WHERE company_id={company} AND {predicate}"
+                )
+            };
+            let sources = format!(
+                "{}\n      UNION {}",
+                projection(
+                    "company_package_grants",
+                    &format!("starts_at<={now} AND state<>'inactive'")
+                ),
+                projection(
+                    "company_package_history_rights",
+                    &format!("retained_at<={now}\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>''")
+                )
+            );
+            let wrapped = format!("({sources})");
+            rendered.push_str(&probe(
+                &wrapped,
+                "purchase",
+                &format!("purchase.package_id='{package}' AND purchase.package_version"),
+                &format!("={version}"),
+                "",
+            ));
+            for (dependency, versions) in dependencies.iter() {
+                let list = versions
+                    .iter()
+                    .map(|value| value.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                rendered.push_str(&format!(
+                    " AND {}",
+                    probe(
+                        &wrapped,
+                        "parent",
+                        &format!("parent.package_id='{dependency}' AND parent.package_version"),
+                        &format!(" IN ({list})"),
+                        "",
+                    )
+                ));
+            }
+        } else {
+            rendered.push_str(&probe(
+                "company_package_grants",
+                "purchase",
+                &format!(
+                    "purchase.company_id={company} AND purchase.package_id='{package}' AND purchase.package_version"
+                ),
+                &format!("={version}"),
+                &format!(" AND {}", available("purchase")),
+            ));
+            for (dependency, versions) in dependencies.iter() {
+                let list = versions
+                    .iter()
+                    .map(|value| value.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                rendered.push_str(&format!(
+                    " AND {}",
+                    probe(
+                        "company_package_grants",
+                        "parent",
+                        &format!(
+                            "parent.company_id={company} AND parent.package_id='{dependency}' AND parent.package_version"
+                        ),
+                        &format!(" IN ({list})"),
+                        &format!(" AND {}", available("parent")),
+                    )
+                ));
+            }
+        }
+        rendered_candidates.push(format!("({rendered})"));
+    }
+    Ok(format!("({})", rendered_candidates.join(" OR ")))
+}
+
+fn current_where(authority: bool, hr: bool) -> String {
+    let mut text = "EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))".to_owned();
+    text.push_str("\n AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)");
+    text.push_str("\n AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)");
+    text.push_str("\n AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)");
+    if authority {
+        text.push_str(" AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)");
+    }
+    if hr {
+        text.push_str(" AND EXISTS(SELECT 1 FROM (SELECT \"company_id\",\"kind\",\"scope_id\",\"version\",\"position_id\",\"person_id\",\"effective_at\" FROM authority_seats) s JOIN (SELECT \"id\", \"user_id\", \"company_id\", \"legal_name\", \"preferred_name\", \"email\", \"phone\", \"country_code\", \"status\", \"version\", \"created_by\", \"created_at\", \"updated_at\", \"merged_into_id\", \"work_email\", \"work_phone\" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT \"id\", \"person_id\", \"company_id\", \"branch_id\", \"department_id\", \"worker_type\", \"employment_type\", \"status\", \"start_date\", \"end_date\", \"manager_person_id\", \"job_title\", \"currency\", \"version\", \"created_by\", \"created_at\", \"updated_at\", \"pay_group_id\", \"level_id\", \"position_id\", \"self_service_top_level\" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))");
+    }
+    text
+}
+
+fn flag(text: &str) -> Result<bool, BusinessError> {
+    match text {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(invalid()),
+    }
+}
+
+fn purchase_prefix(field: Option<&str>) -> Result<(String, bool), BusinessError> {
+    let raw = field.unwrap_or("");
+    if raw.is_empty() || raw == "pa:open:0" {
+        return Ok((String::new(), false));
+    }
+    if raw == "pa:unselected:4" {
+        let text = format!(
+            "{PURCHASE_HEAD}g.user_id,g.id assignment_id,g.role,g.company_id,{PACKAGE_CLOCK} now_ms FROM assignments g WHERE g.user_id=? AND g.company_id=? AND (?::text IS NULL OR g.id=?) AND iam_assignment_active(g.id,{PACKAGE_CLOCK}) AND iam_principal_active(g.user_id,g.company_id,{PACKAGE_CLOCK}){PURCHASE_CLOSE}"
+        );
+        return Ok((text, false));
+    }
+    let parts: Vec<&str> = raw.split(':').collect();
+    if parts.len() != 6 || parts[0] != "pa" || parts[1] != "selected" {
+        return Err(invalid());
+    }
+    let count: usize = parts[2].parse().map_err(|_| invalid())?;
+    let authority = flag(parts[3])?;
+    let hr = flag(parts[4])?;
+    let handover = flag(parts[5])?;
+    let expected = 23 + if authority { 6 } else { 0 } + if hr { 4 } else { 0 } + if handover { 2 } else { 0 };
+    if count != expected {
+        return Err(invalid());
+    }
+    let mut text = format!(
+        "{PURCHASE_HEAD}?::text user_id,?::text assignment_id,?::text role,?::text company_id,{PACKAGE_CLOCK} now_ms WHERE EXISTS(SELECT 1 FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope WHERE {})",
+        current_where(authority, hr)
+    );
+    text.push_str(PURCHASE_CLOSE);
+    if handover {
+        text = format!(
+            "{},social_operational_handover AS MATERIALIZED(SELECT ?::text post_id,?::jsonb sources) ",
+            text.trim_end()
+        );
+    }
+    Ok((text, handover))
+}
+
+fn operational(purpose: &str) -> Result<&'static str, BusinessError> {
+    match purpose {
+        "history" => Ok(crate::adapters::notification_templates::OP_OPERATIONAL_HISTORY),
+        "new-work" => Ok(crate::adapters::notification_templates::OP_OPERATIONAL_NEW_WORK),
+        "settle-existing" => {
+            Ok(crate::adapters::notification_templates::OP_OPERATIONAL_SETTLE)
         }
         _ => Err(invalid()),
     }
 }
 
-fn resolve_source_access(_raw: Option<&str>) -> Result<String, BusinessError> {
-    Err(invalid())
+fn absent_project(predicate: &str) -> String {
+    format!(
+        "SELECT 1 FROM (SELECT ps.source_kind kind,ps.source_id id FROM social_post_sources ps WHERE ps.post_id=p.id) source JOIN ({}) social_project_source ON social_project_source.source_kind=source.kind AND social_project_source.source_id=source.id AND social_project_source.company_id=p.company_id WHERE NOT ({predicate})",
+        crate::adapters::notification_templates::OP_PURCHASE_SOURCES
+    )
+}
+
+fn audience_predicate() -> Result<String, BusinessError> {
+    Ok(format!(
+        "(p.audience_kind IS DISTINCT FROM 'project' OR EXISTS(SELECT 1 FROM staff_projects audience_project\n      WHERE audience_project.id=p.audience_id AND audience_project.company_id=p.company_id\n      AND (audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))\n      AND iam_role_allows(social_purchase_actor.role,p.company_id,'records.read')\n      AND {}\n      AND {}))",
+        commercial(
+            "p.company_id",
+            "projects.wbs",
+            "history",
+            "social_purchase_actor.now_ms"
+        )?,
+        scheduled("p.company_id", "projects")
+    ))
+}
+
+fn project_read(purpose: &str, enforced: bool) -> Result<String, BusinessError> {
+    let inner = if enforced {
+        format!(
+            "{} AND {} AND (source.kind<>'staff_task' OR {}) AND iam_role_allows(social_purchase_actor.role,p.company_id,'records.read') AND {} AND (source.kind<>'staff_task' OR {})",
+            crate::adapters::notification_templates::OP_READ_POLICY,
+            scheduled("p.company_id", "projects"),
+            scheduled("p.company_id", "operations"),
+            commercial(
+                "p.company_id",
+                "projects.wbs",
+                purpose,
+                "social_purchase_actor.now_ms"
+            )?,
+            commercial(
+                "p.company_id",
+                "projects.tasks",
+                purpose,
+                "social_purchase_actor.now_ms"
+            )?
+        )
+    } else {
+        format!(
+            "{} AND TRUE",
+            crate::adapters::notification_templates::OP_READ_POLICY
+        )
+    };
+    Ok(format!(
+        "NOT EXISTS({}) AND {}",
+        absent_project(&inner),
+        if enforced {
+            audience_predicate()?
+        } else {
+            "TRUE".to_owned()
+        }
+    ))
+}
+
+fn project_only(purpose: &str) -> Result<String, BusinessError> {
+    Ok(format!(
+        "EXISTS(SELECT 1 FROM social_purchase_actor WHERE {})",
+        project_read(purpose, true)?
+    ))
+}
+
+fn pms_fact(alias: &str, source_ref: &str, company_ref: &str) -> String {
+    format!(
+        "EXISTS(SELECT 1 FROM ({SOCIAL_HOME_FEED_PMS_SOURCES}) {alias} WHERE {alias}.id={source_ref} AND {alias}.company_id={company_ref})"
+    )
+}
+
+fn pms_purchase(purpose: &str) -> Result<String, BusinessError> {
+    let purchased = |capability: &str| -> Result<String, BusinessError> {
+        commercial(
+            "social_pms_source.company_id",
+            capability,
+            purpose,
+            "social_purchase_actor.now_ms",
+        )
+    };
+    let financial = if purpose == "history" {
+        format!(
+            "social_pms_source.kind IN('guest_account','transfer') AND iam_role_allows(social_purchase_actor.role,social_pms_source.company_id,'finance.read') AND {} AND ({} OR {})",
+            scheduled("social_pms_source.company_id", "finance"),
+            purchased("finance.hotel-posting")?,
+            purchased("finance.accounting")?
+        )
+    } else {
+        "FALSE".to_owned()
+    };
+    let mut hotel = "CASE social_pms_source.kind".to_owned();
+    for (kind, capability) in [
+        ("reservation", "pms.reservations"),
+        ("stay", "pms.front-desk"),
+        ("room", "pms.rooms"),
+        ("block", "pms.rooms"),
+        ("task", "pms.housekeeping"),
+        ("guest_account", "pms.guest-accounts"),
+        ("refund", "pms.guest-accounts"),
+        ("correction", "pms.guest-accounts"),
+        ("transfer", "pms.guest-accounts"),
+        ("shift", "pms.guest-accounts"),
+        ("night", "pms.night-audit"),
+    ] {
+        hotel.push_str(&format!(" WHEN '{kind}' THEN {}", purchased(capability)?));
+    }
+    hotel.push_str(" ELSE FALSE END");
+    Ok(format!(
+        "(({}) AND ({hotel}) OR ({financial}))",
+        scheduled("social_pms_source.company_id", "pms")
+    ))
+}
+
+fn pms_read(purpose: &str) -> Result<String, BusinessError> {
+    Ok(format!(
+        "EXISTS(SELECT 1 FROM social_purchase_actor WHERE NOT EXISTS(SELECT 1 FROM (SELECT ps.source_kind kind,ps.source_id id FROM social_post_sources ps WHERE ps.post_id=p.id) source WHERE source.kind='pms_record' AND NOT EXISTS(SELECT 1 FROM ({SOCIAL_HOME_FEED_PMS_SOURCES}) social_pms_source WHERE social_pms_source.id=source.id AND social_pms_source.company_id=p.company_id AND {}))",
+        pms_purchase(purpose)?
+    ))
+}
+
+fn native_post() -> Result<String, BusinessError> {
+    let included = format!(
+        "EXISTS(SELECT 1 FROM ({}) included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id=p.company_id) OR native_source.source_kind='pms_record' AND {}",
+        crate::adapters::notification_templates::OP_PURCHASE_SOURCES,
+        pms_fact("included_pms", "native_source.source_id", "p.company_id")
+    );
+    Ok(format!(
+        "p.kind<>'system' AND NOT ({RECEIPT_P}) AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=p.id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=p.id AND NOT ({included})))"
+    ))
+}
+
+fn unresolved() -> String {
+    format!(
+        "EXISTS(SELECT 1 FROM social_post_sources unresolved_source WHERE unresolved_source.post_id=p.id AND NOT (unresolved_source.source_kind='staff_task' AND EXISTS(SELECT 1 FROM (SELECT * FROM staff_tasks) source_task WHERE source_task.id=unresolved_source.source_id AND source_task.company_id=p.company_id) OR EXISTS(SELECT 1 FROM ({}) source_project WHERE source_project.source_kind=unresolved_source.source_kind AND source_project.source_id=unresolved_source.source_id AND source_project.company_id=p.company_id) OR unresolved_source.source_kind='pms_record' AND {}))",
+        crate::adapters::notification_templates::OP_PURCHASE_SOURCES,
+        pms_fact("source_pms", "unresolved_source.source_id", "p.company_id")
+    )
+}
+
+fn purchased_where(
+    project_enforced: bool,
+    stories: bool,
+    handover: bool,
+    purpose: &str,
+) -> Result<String, BusinessError> {
+    let company = if stories {
+        "social_stories.company_id"
+    } else {
+        "p.company_id"
+    };
+    let purchased = commercial(
+        company,
+        "work.social",
+        purpose,
+        "social_purchase_actor.now_ms",
+    )?;
+    if stories {
+        return Ok(format!(
+            "EXISTS(SELECT 1 FROM social_purchase_actor WHERE {} AND {purchased})",
+            scheduled("social_purchase_actor.company_id", "collaboration")
+        ));
+    }
+    let typed = if handover {
+        format!(
+            "({RECEIPT_P} OR EXISTS(SELECT 1 FROM social_operational_handover temporary WHERE p.id=temporary.post_id AND {BINDINGS_P}=temporary.sources))"
+        )
+    } else {
+        RECEIPT_P.to_owned()
+    };
+    let project = project_read(purpose, project_enforced)?;
+    Ok(format!(
+        "EXISTS(SELECT 1 FROM social_purchase_actor WHERE {} AND CASE WHEN {typed} THEN {} AND {project} ELSE ({purchased} OR NOT ({}) AND NOT ({}) AND {project}) END)",
+        scheduled("social_purchase_actor.company_id", "collaboration"),
+        operational(purpose)?,
+        native_post()?,
+        unresolved()
+    ))
+}
+
+fn mode(text: &str) -> Result<&'static str, BusinessError> {
+    match text {
+        "disabled" => Ok("disabled"),
+        "shadow" => Ok("shadow"),
+        "enforced" => Ok("enforced"),
+        _ => Err(invalid()),
+    }
+}
+
+fn ws_where(sentinel: &str) -> Result<String, BusinessError> {
+    if sentinel == "ws:open" {
+        return Ok("TRUE".to_owned());
+    }
+    let parts: Vec<&str> = sentinel.split(':').collect();
+    if parts.len() != 7 || parts[0] != "ws" {
+        return Err(invalid());
+    }
+    let work = mode(parts[1])?;
+    let project = mode(parts[2])?;
+    let pms = mode(parts[3])?;
+    let purpose = parts[4];
+    let stories = flag(parts[5])?;
+    let handover = flag(parts[6])?;
+    if work != "enforced" {
+        if stories || (project != "enforced" && pms != "enforced") {
+            return Ok("TRUE".to_owned());
+        }
+        return Ok(format!(
+            "{} AND {}",
+            if project == "enforced" {
+                project_only("history")?
+            } else {
+                "TRUE".to_owned()
+            },
+            if pms == "enforced" {
+                pms_read("history")?
+            } else {
+                "TRUE".to_owned()
+            }
+        ));
+    }
+    let purchased = purchased_where(project == "enforced", stories, handover, purpose)?;
+    Ok(format!(
+        "({purchased}) AND {} AND {}",
+        if !stories && project == "enforced" {
+            project_only(purpose)?
+        } else {
+            "TRUE".to_owned()
+        },
+        if !stories && pms == "enforced" {
+            pms_read(purpose)?
+        } else {
+            "TRUE".to_owned()
+        }
+    ))
+}
+
+fn queue_where(sentinel: &str) -> Result<String, BusinessError> {
+    let parts: Vec<&str> = sentinel.split(':').collect();
+    if parts.len() != 4 || parts[0] != "q" {
+        return Err(invalid());
+    }
+    let work = mode(parts[1])?;
+    let project = mode(parts[2])?;
+    let pms = mode(parts[3])?;
+    let purchase = if work == "enforced" {
+        purchased_where(project == "enforced", false, false, "settle-existing")?
+    } else {
+        "TRUE".to_owned()
+    };
+    Ok(format!(
+        "{} AND ({purchase}) AND {} AND {}",
+        scheduled("social_purchase_actor.company_id", "agent"),
+        if project == "enforced" {
+            project_read("settle-existing", true)?
+        } else {
+            "TRUE".to_owned()
+        },
+        if pms == "enforced" {
+            pms_read("settle-existing")?
+        } else {
+            "TRUE".to_owned()
+        }
+    ))
+}
+
+fn decisions_where(sentinel: &str) -> Result<String, BusinessError> {
+    let parts: Vec<&str> = sentinel.split(':').collect();
+    if parts.len() != 6 || parts[0] != "dec" {
+        return Err(invalid());
+    }
+    let purpose = parts[1];
+    let alias = parts[2];
+    if !matches!(alias, "new_work" | "settle_existing" | "history") {
+        return Err(invalid());
+    }
+    let work = mode(parts[3])?;
+    let project = mode(parts[4])?;
+    let pms = mode(parts[5])?;
+    let enforced_project = if project == "enforced" {
+        project_only(purpose)?
+    } else {
+        "TRUE".to_owned()
+    };
+    let owner = if work == "enforced" {
+        let purchased = purchased_where(project == "enforced", false, false, purpose)?;
+        let tail = if project == "enforced" {
+            format!(
+                "NOT EXISTS({})",
+                absent_project(&commercial(
+                    "p.company_id",
+                    "projects.handover",
+                    purpose,
+                    "social_purchase_actor.now_ms"
+                )?)
+            )
+        } else {
+            "TRUE".to_owned()
+        };
+        format!(
+            "({purchased}) AND EXISTS(SELECT 1 FROM social_purchase_actor WHERE NOT ({RECEIPT_P}) OR {tail}"
+        )
+    } else {
+        enforced_project.clone()
+    };
+    let decision = format!(
+        "({owner}) AND {enforced_project} AND {}",
+        if pms == "enforced" {
+            pms_read(purpose)?
+        } else {
+            "TRUE".to_owned()
+        }
+    );
+    Ok(format!("({decision}) {alias}"))
+}
+
+fn staff_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    match token {
+        "commerce:off" | "procurement:off" | "quality:off" | "project:off" | "followup:off" => {
+            Ok("TRUE".to_owned())
+        }
+        "commerce:allow" => Ok((if inbox { COMM_INBOX } else { COMM_STAFF }).to_owned()),
+        "commerce:deny" => Ok((if inbox { COMM_INBOX_DENY } else { COMM_STAFF_DENY }).to_owned()),
+        "quality:deny" => Ok(format!(
+            "NOT ({})",
+            if inbox { QUAL_REL_INBOX } else { QUAL_REL_STAFF }
+        )),
+        "quality:allow" => Ok(format!(
+            "(NOT ({}) OR {})",
+            if inbox { QUAL_REL_INBOX } else { QUAL_REL_STAFF },
+            if inbox { QUAL_VIS_INBOX } else { QUAL_VIS_STAFF }
+        )),
+        "followup:read" => Ok((if inbox { FOLLOW_INBOX_READ } else { FOLLOW_STAFF_READ }).to_owned()),
+        "followup:deny" => Ok((if inbox { FOLLOW_INBOX_DENY } else { FOLLOW_STAFF_DENY }).to_owned()),
+        other if other.starts_with("procurement:") => {
+            let variant = &other["procurement:".len()..];
+            let text = match (inbox, variant) {
+                (false, "both") => PROC_STAFF_BOTH,
+                (false, "commerce") => PROC_STAFF_COMMERCE,
+                (false, "finance") => PROC_STAFF_FINANCE,
+                (false, "none") => PROC_STAFF_NONE,
+                (true, "both") => PROC_INBOX_BOTH,
+                (true, "commerce") => PROC_INBOX_COMMERCE,
+                (true, "finance") => PROC_INBOX_FINANCE,
+                (true, "none") => PROC_INBOX_NONE,
+                _ => return Err(invalid()),
+            };
+            Ok(text.to_owned())
+        }
+        other if other.starts_with("project:") => {
+            let suffix = &other["project:".len()..];
+            if !matches!(suffix, "RECORDS_FINANCE" | "RECORDS" | "FINANCE" | "NONE") {
+                return Err(invalid());
+            }
+            let kind = if inbox {
+                "e.source_type"
+            } else {
+                "staff_notifications.record_type"
+            };
+            let relevant = format!(
+                "({kind} IN {PROJ_SOURCE_KINDS} OR {kind} IN ('task','staff_task','staff_task_alert') AND {})",
+                if inbox { PROJ_REL_INBOX } else { PROJ_REL_STAFF }
+            );
+            let visible = match (inbox, suffix) {
+                (false, "RECORDS_FINANCE") => PROJ_VIS_STAFF_RECORDS_FINANCE,
+                (false, "RECORDS") => PROJ_VIS_STAFF_RECORDS,
+                (false, "FINANCE") => PROJ_VIS_STAFF_FINANCE,
+                (false, _) => PROJ_VIS_STAFF_NONE,
+                (true, "RECORDS_FINANCE") => PROJ_VIS_INBOX_RECORDS_FINANCE,
+                (true, "RECORDS") => PROJ_VIS_INBOX_RECORDS,
+                (true, "FINANCE") => PROJ_VIS_INBOX_FINANCE,
+                (true, _) => PROJ_VIS_INBOX_NONE,
+            };
+            Ok(format!("(NOT ({relevant}) OR {visible})"))
+        }
+        other if other.starts_with("transfer:") => transfer_scope(other, inbox),
+        other if other.starts_with("landed:") => landed_scope(other, inbox),
+        other if other.starts_with("legal:") => legal_scope(other, inbox),
+        other if other.starts_with("count:") => count_scope(other, inbox),
+        other if other.starts_with("crm:") => crm_scope(other, inbox),
+        other if other.starts_with("marketing:") => marketing_scope(other, inbox),
+        other if other.starts_with("assets:") => assets_scope(other, inbox),
+        other if other.starts_with("talent:") => talent_scope(other, inbox),
+        other if other.starts_with("manufacturing:") => manufacturing_scope(other, inbox),
+        other if other.starts_with("payroll:") => payroll_scope(other, inbox),
+        other if other.starts_with("people:") => people_scope(other, inbox),
+        other if other.starts_with("learning:") => learning_scope(other, inbox),
+        other if other.starts_with("work:") => work_scope(other, inbox),
+        other if other.starts_with("benefits:") => benefits_scope(other, inbox),
+        other if other.starts_with("workforce:") => workforce_scope(other, inbox),
+        other if other.starts_with("finance:") => finance_scope(other, inbox),
+        _ => Err(invalid()),
+    }
+}
+
+fn staff_predicates(
+    runtime: &str,
+    inbox: bool,
+    expected_binds: usize,
+) -> Result<String, BusinessError> {
+    let Some(list) = runtime.strip_prefix("keys:") else {
+        return Err(invalid());
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for token in list.split(',') {
+        parts.push(staff_scope(token, inbox)?);
+    }
+    let joined = parts.join(" AND ");
+    if joined.matches('?').count() != expected_binds {
+        return Err(invalid());
+    }
+    Ok(joined)
+}
+
+fn assignment_read(alias: &str, permission: &str) -> String {
+    format!(
+        "{}{alias}.company_id\n    AND iam_assignment_active(g.id,{PACKAGE_CLOCK})\n    AND iam_principal_active(g.user_id,g.company_id,{PACKAGE_CLOCK})\n    AND iam_role_allows(g.role,g.company_id,'{permission}')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id={alias}.branch_id OR g.scope_kind='department' AND g.scope_node_id={alias}.department_id))",
+        crate::adapters::notification_templates::ASSIGNMENT_READ_HEAD
+    )
+}
+
+fn branch_tuple(alias: &str) -> String {
+    format!("(?::text IS NULL OR {alias}.branch_id=?)")
+}
+
+fn source_scope_rows(rows: &str, alias: &str) -> String {
+    use crate::adapters::notification_templates::*;
+    format!("{SEG_SOURCE_ROWS_0}{alias}{SEG_SOURCE_ROWS_1}{rows}{SEG_SOURCE_ROWS_2}{alias}{SEG_SOURCE_ROWS_3}")
+}
+
+fn clock_cte(alias: &str) -> String {
+    use crate::adapters::notification_templates::*;
+    format!("{alias}{SEG_CLOCK_CTE_0}{PACKAGE_CLOCK}{SEG_CLOCK_CTE_1}")
+}
+
+fn clock_scoped(
+    alias: &str,
+    rows: &str,
+    id: &str,
+    company: &str,
+    permission: &str,
+    capability: &str,
+) -> String {
+    use crate::adapters::notification_templates::*;
+    format!(
+        "{SEG_CLOCK_SCOPED_0}{alias}{SEG_CLOCK_SCOPED_1}{PACKAGE_CLOCK}{SEG_CLOCK_SCOPED_2}{rows}{SEG_CLOCK_SCOPED_3}{alias}{SEG_CLOCK_SCOPED_4}{alias}{SEG_CLOCK_SCOPED_5}{alias}{SEG_CLOCK_SCOPED_6}{id}{SEG_CLOCK_SCOPED_7}{alias}{SEG_CLOCK_SCOPED_8}{company}{SEG_CLOCK_SCOPED_9}{}{SEG_CLOCK_SCOPED_10}{}{SEG_CLOCK_SCOPED_11}{capability}{SEG_CLOCK_SCOPED_12}",
+        branch_tuple(alias),
+        assignment_read(alias, permission)
+    )
+}
+
+fn child_agg_head(table: &str, alias: &str) -> String {
+    use crate::adapters::notification_templates::*;
+    format!("{SEG_CHILD_AGG_HEAD_0}{alias}{SEG_CHILD_AGG_HEAD_1}{alias}{SEG_CHILD_AGG_HEAD_2}{table}{SEG_CHILD_AGG_HEAD_3}{alias}{SEG_CHILD_AGG_HEAD_4}")
+}
+
+fn child_json_agg(table: &str, alias: &str, place: &str) -> String {
+    format!("{} WHERE {place})", child_agg_head(table, alias))
+}
+
+fn child_join_json_agg(table: &str, alias: &str, join: &str, place: &str) -> String {
+    format!("{} JOIN {join} WHERE {place})", child_agg_head(table, alias))
+}
+
+fn source_rows_exists(
+    rows: &str,
+    alias: &str,
+    id: &str,
+    company: &str,
+    predicates: &str,
+) -> String {
+    use crate::adapters::notification_templates::*;
+    format!(
+        "{SEG_SOURCE_ROWS_EXISTS_0}{rows}{SEG_SOURCE_ROWS_EXISTS_1}{alias}{SEG_SOURCE_ROWS_EXISTS_2}{alias}{SEG_SOURCE_ROWS_EXISTS_3}{id}{SEG_SOURCE_ROWS_EXISTS_4}{alias}{SEG_SOURCE_ROWS_EXISTS_5}{company}{SEG_SOURCE_ROWS_EXISTS_6}{predicates}{SEG_SOURCE_ROWS_EXISTS_7}"
+    )
+}
+
+fn marked_rows(marker: &str) -> String {
+    use crate::adapters::notification_templates::*;
+    format!("{SEG_CREATE_MARKED_0}{marker}{SEG_CREATE_MARKED_1}")
+}
+
+fn marked_rows_join(rows: &[String]) -> String {
+    use crate::adapters::notification_templates::*;
+    format!(
+        "{SEG_MARKED_ROWS_0}{}{SEG_MARKED_ROWS_1}",
+        rows.join(" UNION ALL ")
+    )
+}
+
+fn count_initial_marked_exists(rows: &str, id: &str, alias: &str) -> String {
+    use crate::adapters::notification_templates::*;
+    format!(
+        "{SEG_COUNT_MARKED_EXISTS_0}{rows}{SEG_COUNT_MARKED_EXISTS_1}{alias}{SEG_COUNT_MARKED_EXISTS_2}{alias}{SEG_COUNT_MARKED_EXISTS_3}{id}{SEG_COUNT_MARKED_EXISTS_4}"
+    )
+}
+
+fn count_authority_scope(alias: &str) -> String {
+    use crate::adapters::notification_templates::*;
+    format!("{SEG_COUNT_AUTHORITY_0}{alias}{SEG_COUNT_AUTHORITY_1}")
+}
+
+fn transfer_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    let kind = if inbox {
+        "e.source_type"
+    } else {
+        "staff_notifications.record_type"
+    };
+    let id = if inbox {
+        "e.source_id"
+    } else {
+        "staff_notifications.record_id"
+    };
+    let company = if inbox {
+        "e.company_id"
+    } else {
+        "staff_notifications.company_id"
+    };
+    let relevant = format!("{kind} IN ('transfer','stock_transfer','inventory_transfer','inventory_transit')");
+    match token {
+        "transfer:off" => Ok("TRUE".to_owned()),
+        "transfer:deny" => Ok(format!("NOT ({relevant})")),
+        "transfer:allow" => {
+            let parent = "FROM inventory_transit d JOIN inventory_transfers t ON t.id=d.transfer_id AND t.company_id=d.company_id AND t.source_warehouse_id=d.source_warehouse_id AND t.target_warehouse_id=d.target_warehouse_id AND t.source_branch_id=d.source_branch_id AND t.target_branch_id=d.target_branch_id AND t.delivery_mode='transit'";
+            let sources = format!(
+                "{SEG_TRANSFER_SRC_0}{SEG_TRANSFER_DETAIL_HEAD}{SEG_TRANSFER_SRC_1}{parent}{SEG_TRANSFER_SRC_2}{parent}{SEG_TRANSFER_SRC_3}"
+            );
+            let visible = clock_scoped(
+                "transfer_source",
+                &sources,
+                id,
+                company,
+                "inventory.read",
+                &commercial(
+                    "transfer_source.company_id",
+                    "supply.transfers",
+                    "history",
+                    "transfer_source_clock.now_ms",
+                )?,
+            );
+            Ok(format!("(NOT ({relevant}) OR {visible})"))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+fn landed_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    let kind = if inbox {
+        "e.source_type"
+    } else {
+        "staff_notifications.record_type"
+    };
+    let id = if inbox {
+        "e.source_id"
+    } else {
+        "staff_notifications.record_id"
+    };
+    let company = if inbox {
+        "e.company_id"
+    } else {
+        "staff_notifications.company_id"
+    };
+    let relevant = format!("{kind}='landed_cost'");
+    match token {
+        "landed:off" => Ok("TRUE".to_owned()),
+        "landed:deny" => Ok(format!("NOT ({relevant})")),
+        "landed:allow" => {
+            let rows_sql = landed_rows_sql();
+            let rows = source_scope_rows(&rows_sql, "s");
+            let mut caps: Vec<String> = Vec::new();
+            for capability in [
+                "supply.advanced-inventory",
+                "supply.receiving",
+                "supply.stock",
+            ] {
+                caps.push(commercial(
+                    "landed_source.company_id",
+                    capability,
+                    "history",
+                    "landed_source_clock.now_ms",
+                )?);
+            }
+            let visible = clock_scoped(
+                "landed_source",
+                &rows,
+                id,
+                company,
+                "finance.read",
+                &caps.join(" AND "),
+            );
+            Ok(format!("(NOT ({relevant}) OR {visible})"))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+fn legal_item_purchase_alias(alias: &str) -> Result<String, BusinessError> {
+    legal_item_purchase_alias_p(alias, "settle-existing", "legal_queued_clock.now_ms")
+}
+
+fn legal_item_purchase_alias_p(
+    alias: &str,
+    purpose: &str,
+    clock: &str,
+) -> Result<String, BusinessError> {
+    let mut parts: Vec<String> = Vec::new();
+    for (code, kinds) in [
+        ("legal.contracts", vec!["contract", "template"]),
+        (
+            "legal.matters",
+            vec!["request", "matter", "counsel", "ip"],
+        ),
+        (
+            "legal.obligations",
+            vec![
+                "obligation",
+                "compliance",
+                "license",
+                "corporate",
+                "privacy",
+                "rule",
+            ],
+        ),
+    ] {
+        let list = kinds
+            .iter()
+            .map(|kind| format!("'{kind}'"))
+            .collect::<Vec<_>>()
+            .join(",");
+        parts.push(format!(
+            "({alias}.kind IN ({list}) AND {})",
+            commercial(&format!("{alias}.company_id"), code, purpose, clock)?
+        ));
+    }
+    Ok(format!("({})", parts.join(" OR ")))
+}
+
+fn legal_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    if token == "legal:off" {
+        return Ok("TRUE".to_owned());
+    }
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 4 || parts[0] != "legal" {
+        return Err(invalid());
+    }
+    let permitted = flag(parts[1])?;
+    let release_variant = flag(parts[2])?;
+    let requester = flag(parts[3])?;
+    let kind = if inbox {
+        "e.source_type"
+    } else {
+        "staff_notifications.record_type"
+    };
+    let id = if inbox {
+        "e.source_id"
+    } else {
+        "staff_notifications.record_id"
+    };
+    let company = if inbox {
+        "e.company_id"
+    } else {
+        "staff_notifications.company_id"
+    };
+    let mut visibility = format!(
+        "legal_native.company_id=? AND (?::text IS NULL OR legal_native.branch_id=?) AND (?::text IS NULL OR legal_native.department_id=?) AND (legal_native.classification='internal' OR EXISTS(SELECT 1 FROM legal_members lm WHERE lm.item_id=legal_native.id AND lm.user_id=?))"
+    );
+    if requester {
+        visibility.push_str(" AND legal_native.kind='request' AND legal_native.created_by=?");
+    }
+    let permission = if permitted { "TRUE" } else { "FALSE" };
+    let release = if release_variant {
+        format!(
+            "({} OR legal_native.kind IN ('rule','template'))",
+            scheduled("legal_native.company_id", "legal")
+        )
+    } else {
+        scheduled("legal_native.company_id", "legal")
+    };
+    let purchase = format!(
+        "EXISTS(WITH legal_purchase_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM legal_purchase_clock WHERE {})",
+        legal_item_purchase_alias_p(
+            "legal_native",
+            "history",
+            "legal_purchase_clock.now_ms"
+        )?
+    );
+    let native = format!(
+        "EXISTS(SELECT 1 FROM legal_items legal_native WHERE legal_native.id={id} AND legal_native.company_id={company} AND {visibility} AND {permission} AND {} AND {release} AND {purchase})",
+        assignment_read("legal_native", "legal.read")
+    );
+    Ok(format!("({kind}<>'legal' OR {native})"))
+}
+
+fn count_purchase_predicate(id: &str, company: &str) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    let clock = "count_source_clock.now_ms";
+    let caps_sql = |alias: &str, caps: &[&str], modules: &[&str]| -> Result<String, BusinessError> {
+        let mut parts: Vec<String> = Vec::new();
+        for capability in caps {
+            parts.push(commercial(
+                &format!("{alias}.company_id"),
+                capability,
+                "history",
+                clock,
+            )?);
+        }
+        for module in modules {
+            parts.push(scheduled(&format!("{alias}.company_id"), module));
+        }
+        Ok(parts.join(" AND "))
+    };
+    let disposal = format!(
+        "{}{}",
+        QUALITY_DISPOSAL_ROWS_HEAD,
+        QUALITY_DISPOSAL_ROWS_REST.replace("@@SOURCE@@", QUALITY_DISPOSAL_SOURCE_ROWS)
+    );
+    let mut ordinary = format!(
+        "({}{}{}",
+        commercial(company, "supply.counts", "history", clock)?,
+        SEG_COUNT_ORDINARY_0,
+        disposal
+    );
+    ordinary.push_str(
+        &format!(
+            "{}{id}{}{company}{}{}{}{}{})",
+            SEG_COUNT_ORDINARY_1,
+            SEG_COUNT_ORDINARY_2,
+            SEG_COUNT_ORDINARY_3,
+            commercial(
+                "actual_disposal.company_id",
+                "sales.orders",
+                "history",
+                clock
+            )?,
+            SEG_COUNT_ORDINARY_4,
+            commercial(
+                "actual_disposal.company_id",
+                "inventory.stock-core",
+                "history",
+                clock
+            )?,
+            SEG_COUNT_ORDINARY_5,
+        ),
+    );
+    let service_pred = source_rows_exists(
+        INIT_ROWS_SERVICE,
+        "pos_source",
+        id,
+        company,
+        &caps_sql(
+            "pos_source",
+            &["service.orders", "service.parts-assets", "finance.service-invoice"],
+            &["field_service", "inventory", "finance"],
+        )?,
+    );
+    let pos_pred = source_rows_exists(
+        INIT_ROWS_POS,
+        "pos_source",
+        id,
+        company,
+        &caps_sql(
+            "pos_source",
+            &["pos.sales", "inventory.stock-core", "finance.pos-posting"],
+            &["pos", "inventory", "finance"],
+        )?,
+    );
+    let manufacturing_pred = source_rows_exists(
+        INIT_ROWS_MANUFACTURING,
+        "manufacturing_source",
+        id,
+        company,
+        &caps_sql(
+            "manufacturing_source",
+            &[
+                "manufacturing.materials",
+                "manufacturing.costs",
+                "inventory.stock-core",
+                "finance.production-costing",
+            ],
+            &["manufacturing", "inventory", "finance"],
+        )?,
+    );
+    let initial_pred = source_rows_exists(
+        INIT_ROWS_INVENTORY,
+        "initial_source",
+        id,
+        company,
+        &caps_sql(
+            "initial_source",
+            &[
+                "sales.orders",
+                "inventory.stock-core",
+                "finance.sales-posting",
+            ],
+            &["sales", "inventory", "finance"],
+        )?,
+    );
+    let service_marked =
+        count_initial_marked_exists(&marked_rows("_serviceInitialPhysicalStockCount"), id, "marker");
+    let pos_marked =
+        count_initial_marked_exists(&marked_rows("_posInitialPhysicalStockCount"), id, "marker");
+    let manufacturing_marked = count_initial_marked_exists(
+        &marked_rows("_manufacturingInitialPhysicalStockCount"),
+        id,
+        "marker",
+    );
+    let initial_marked =
+        count_initial_marked_exists(&marked_rows("_initialPhysicalStockCount"), id, "initial_marker");
+    Ok(format!(
+        "(CASE WHEN {service_marked} THEN {service_pred} WHEN {pos_marked} THEN {pos_pred} WHEN {manufacturing_marked} THEN {manufacturing_pred} WHEN {initial_marked} THEN {initial_pred} ELSE {ordinary} END)"
+    ))
+}
+
+fn count_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    let kind = if inbox {
+        "e.source_type"
+    } else {
+        "staff_notifications.record_type"
+    };
+    let id = if inbox {
+        "e.source_id"
+    } else {
+        "staff_notifications.record_id"
+    };
+    let company = if inbox {
+        "e.company_id"
+    } else {
+        "staff_notifications.company_id"
+    };
+    let relevant = format!("{kind} IN ('stock_count','inventory_stock_count')");
+    if token == "count:off" {
+        return Ok("TRUE".to_owned());
+    }
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 3 || parts[0] != "count" {
+        return Err(invalid());
+    }
+    let enforced = match parts[2] {
+        "enforced" => true,
+        "shadow" => false,
+        _ => return Err(invalid()),
+    };
+    let all_marked = marked_rows_join(&[
+        marked_rows("_initialPhysicalStockCount"),
+        marked_rows("_manufacturingInitialPhysicalStockCount"),
+        marked_rows("_posInitialPhysicalStockCount"),
+        marked_rows("_serviceInitialPhysicalStockCount"),
+    ]);
+    let initial_marked = format!("EXISTS({all_marked} initial_marker WHERE initial_marker.id={id})");
+    match parts[1] {
+        "deny" => {
+            if enforced {
+                Ok(format!("NOT ({relevant})"))
+            } else {
+                Ok(format!(
+                    "(NOT ({relevant}) OR NOT ({initial_marked}))"
+                ))
+            }
+        }
+        "allow" => {
+            let predicate =
+                count_purchase_predicate("count_source.id", "count_source.company_id")?;
+            let allowed = if enforced {
+                predicate.clone()
+            } else {
+                format!("(NOT EXISTS({all_marked} marker WHERE marker.id=count_source.id) OR {predicate})")
+            };
+            let visible = format!(
+                "{SEG_COUNT_VISIBLE_0}{}{SEG_COUNT_VISIBLE_1}{}{SEG_COUNT_VISIBLE_2}{id}{SEG_COUNT_VISIBLE_3}{company}{SEG_COUNT_VISIBLE_4}{}{SEG_COUNT_VISIBLE_5}{}{SEG_COUNT_VISIBLE_6}{allowed}{SEG_COUNT_VISIBLE_7}",
+                clock_cte("count_source_clock"),
+                count_authority_scope("count_source"),
+                branch_tuple("count_source"),
+                assignment_read("count_source", "inventory.read")
+            );
+            if enforced {
+                Ok(format!("(NOT ({relevant}) OR {visible})"))
+            } else {
+                Ok(format!(
+                    "(NOT ({relevant}) OR NOT ({initial_marked}) OR {visible})"
+                ))
+            }
+        }
+        _ => Err(invalid()),
+    }
+}
+
+
+fn crm_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    if token == "crm:off" {
+        return Ok("TRUE".to_owned());
+    }
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 3 || parts[0] != "crm" {
+        return Err(invalid());
+    }
+    let read = flag(parts[1])?;
+    let pms = flag(parts[2])?;
+    let (kind, id, company) = if inbox {
+        ("e.source_type", "e.source_id", "e.company_id")
+    } else {
+        (
+            "staff_notifications.record_type",
+            "staff_notifications.record_id",
+            "staff_notifications.company_id",
+        )
+    };
+    let read_sql = if read { "TRUE" } else { "FALSE" };
+    let pms_sql = if pms { "TRUE" } else { "FALSE" };
+    Ok(format!(
+        "(NOT ({kind} IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM ({CRM_NATIVE_IDS}) native_crm WHERE native_crm.id={id})) OR EXISTS(WITH crm_clock{CRM_CLOCK_CTE} SELECT 1 FROM ({CRM_RECORD_ROWS}) crm_source CROSS JOIN crm_clock WHERE crm_source.id={id} AND crm_source.company_id={company} AND {read_sql} AND {CRM_HISTORY_SALES}{CRM_CASE_TAIL}{pms_sql} AND (?::text IS NULL OR crm_source.branch_id=?) AND {CRM_HISTORY_PMS} AND {CRM_ASSIGN_SOURCE})))"
+    ))
+}
+
+
+fn marketing_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    if token == "marketing:off" {
+        return Ok("TRUE".to_owned());
+    }
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 2 || parts[0] != "marketing" {
+        return Err(invalid());
+    }
+    let visible = if flag(parts[1])? { "TRUE" } else { "FALSE" };
+    let (kind, id, company) = if inbox {
+        ("e.source_type", "e.source_id", "e.company_id")
+    } else {
+        (
+            "staff_notifications.record_type",
+            "staff_notifications.record_id",
+            "staff_notifications.company_id",
+        )
+    };
+    let history = commercial(
+        "marketing_source.company_id",
+        "sales.marketing",
+        "history",
+        "marketing_clock.now_ms",
+    )?;
+    let authority = format!(
+        "EXISTS(SELECT 1 FROM (SELECT marketing_source.company_id,COALESCE(marketing_source.branch_id,?::text) branch_id,COALESCE(marketing_source.department_id,?::text) department_id) marketing_authority WHERE {})",
+        assignment_read("marketing_authority", "records.read")
+    );
+    let source = format!(
+        "EXISTS(WITH marketing_clock AS MATERIALIZED((SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)) SELECT 1 FROM ({MKT_ROWS}) marketing_source CROSS JOIN marketing_clock WHERE marketing_source.id={id} AND marketing_source.company_id={company} AND {visible} AND (marketing_source.branch_id IS NULL OR ?::text IS NULL OR marketing_source.branch_id=?) AND (marketing_source.department_id IS NULL OR ?::text IS NULL OR marketing_source.department_id=?) AND {history}\n AND {authority} AND EXISTS(SELECT 1 FROM assignments selected WHERE selected.id=? AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array('marketing'::text))))"
+    );
+    Ok(format!(
+        "(NOT ({kind} IN ('marketing_asset','marketing_candidate','marketing_campaign','marketing_campaign_cost') OR EXISTS(SELECT 1 FROM ({MKT_NATIVE_IDS}) native_marketing WHERE native_marketing.id={id})) OR {source})"
+    ))
+}
+
+
+fn assets_history_sources(company: &str, now: &str) -> String {
+    format!("SELECT package_id,package_version FROM company_package_grants WHERE company_id={company} AND starts_at<={now} AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id={company} AND retained_at<={now}\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>''")
+}
+
+fn assets_history_probe(company: &str, now: &str, alias: &str, package: &str, version: &str) -> String {
+    format!("EXISTS(SELECT 1 FROM ({}) {alias} WHERE {alias}.package_id='{package}' AND {alias}.package_version{version})", assets_history_sources(company, now))
+}
+
+fn assets_visible(kind: &str, id: &str, company: &str, denied: bool) -> String {
+    let (table, alias) = match kind {
+        "asset" => ("operational_assets", "asset_native_asset"),
+        "maintenance_work" => ("maintenance_work_orders", "asset_native_maintenance_work"),
+        _ => ("maintenance_preventive_plans", "asset_native_maintenance_plan"),
+    };
+    if denied {
+        return format!("EXISTS(SELECT 1 FROM {table} {alias} WHERE {alias}.id={id} AND {alias}.company_id={company} AND FALSE)");
+    }
+    let clock = "asset_source_clock.now_ms";
+    let purchase = if kind == "maintenance_plan" {
+        format!("EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE (({} AND {})))",
+            assets_history_probe(&format!("{alias}.company_id"), clock, "purchase", "assets-preventive", "=1"),
+            assets_history_probe(&format!("{alias}.company_id"), clock, "parent", "assets", " IN (1)"))
+    } else {
+        format!("EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE (({})))",
+            assets_history_probe(&format!("{alias}.company_id"), clock, "purchase", "assets", "=1"))
+    };
+    format!("EXISTS(SELECT 1 FROM {table} {alias} WHERE {alias}.id={id} AND {alias}.company_id={company} AND {alias}.company_id=? AND (?::text IS NULL OR {alias}.branch_id=?) AND (?::text IS NULL OR {alias}.department_id=?) AND {} AND {purchase})", assignment_read(alias, "records.read"))
+}
+
+fn assets_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    if token == "assets:off" {
+        return Ok("TRUE".to_owned());
+    }
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 2 || parts[0] != "assets" || parts[1].len() != 3 {
+        return Err(invalid());
+    }
+    let bits: Vec<bool> = parts[1].chars().map(|c| c == '1').collect();
+    if parts[1].chars().any(|c| c != '0' && c != '1') {
+        return Err(invalid());
+    }
+    let (kind_type, id, company) = if inbox {
+        ("e.source_type", "e.source_id", "e.company_id")
+    } else {
+        (
+            "staff_notifications.record_type",
+            "staff_notifications.record_id",
+            "staff_notifications.company_id",
+        )
+    };
+    let mut arms: Vec<String> = Vec::new();
+    for (index, source_kind) in ["asset", "maintenance_work", "maintenance_plan"].iter().enumerate() {
+        arms.push(format!(
+            "({kind_type}='{source_kind}' AND {})",
+            assets_visible(source_kind, id, company, !bits[index])
+        ));
+    }
+    Ok(format!(
+        "({kind_type} NOT IN ('asset','maintenance_work','maintenance_plan') OR {})",
+        arms.join(" OR ")
+    ))
+}
+
+
+fn talent_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    if token == "talent:off" {
+        return Ok("TRUE".to_owned());
+    }
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 2 || parts[0] != "talent" {
+        return Err(invalid());
+    }
+    let permission = if flag(parts[1])? { "TRUE" } else { "FALSE" };
+    let (kind, id, company) = if inbox {
+        ("e.source_type", "e.source_id", "e.company_id")
+    } else {
+        (
+            "staff_notifications.record_type",
+            "staff_notifications.record_id",
+            "staff_notifications.company_id",
+        )
+    };
+    let purchase = [
+        "recruit.positions",
+        "recruit.candidates",
+        "recruit.applications",
+        "recruit.offers",
+    ]
+    .iter()
+    .map(|capability| {
+        format!("(talent_source.capability='{capability}' AND {TALENT_HISTORY_PREDICATE})")
+    })
+    .collect::<Vec<_>>()
+    .join(" OR ");
+    Ok(format!(
+        "({kind}<>'talent_application' OR EXISTS(WITH talent_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM ({TALENT_SOURCES_SQL}) talent_source CROSS JOIN (SELECT ?::text company_id,?::text branch_id,?::text department_id) talent_viewer CROSS JOIN talent_source_clock WHERE talent_source.id={id} AND talent_source.company_id={company} AND talent_source.company_id=talent_viewer.company_id AND {permission} AND talent_source.kind='application' AND (talent_source.kind='candidate' OR (talent_viewer.branch_id IS NULL OR talent_source.branch_id=talent_viewer.branch_id) AND (talent_viewer.department_id IS NULL OR talent_source.department_id=talent_viewer.department_id)) AND {} AND {} AND ({purchase})))",
+        assignment_read("talent_viewer", "records.read"),
+        assignment_read("talent_viewer", "records.review")
+    ))
+}
+
+fn manuf_history_probe(package: &str, alias: &str, parent: Option<&str>) -> String {
+    use crate::adapters::notification_templates::MANUF_PURCHASE_SOURCES;
+    match parent {
+        None => format!(
+            "((EXISTS(SELECT 1 FROM {MANUF_PURCHASE_SOURCES} {alias} WHERE {alias}.package_id='{package}' AND {alias}.package_version=1)))"
+        ),
+        Some(parent_package) => format!(
+            "((EXISTS(SELECT 1 FROM {MANUF_PURCHASE_SOURCES} {alias} WHERE {alias}.package_id='{package}' AND {alias}.package_version=1) AND EXISTS(SELECT 1 FROM {MANUF_PURCHASE_SOURCES} parent WHERE parent.package_id='{parent_package}' AND parent.package_version IN (1))))"
+        ),
+    }
+}
+
+fn manufacturing_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    if token == "manufacturing:off" {
+        return Ok("TRUE".to_owned());
+    }
+    if token != "manufacturing:on" {
+        return Err(invalid());
+    }
+    let (kind, id, company) = if inbox {
+        ("e.source_type", "e.source_id", "e.company_id")
+    } else {
+        (
+            "staff_notifications.record_type",
+            "staff_notifications.record_id",
+            "staff_notifications.company_id",
+        )
+    };
+    let base = manuf_history_probe("manufacturing", "purchase", None);
+    let advanced = manuf_history_probe("manufacturing-mrp", "purchase", Some("manufacturing"));
+    Ok(format!(
+        "(NOT ({kind} IN ('manufacturing_spec','manufacturing_order','production_run','planning_scenario','planning_recommendation')) OR EXISTS(WITH production_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM (SELECT source.*,?::text department_id FROM ({MANUF_RECORD_ROWS}) source) production_source CROSS JOIN production_source_clock WHERE production_source.id={id} AND production_source.company_id={company} AND (production_source.branch_id IS NULL OR ?::text IS NULL OR production_source.branch_id=?) AND {} AND EXISTS(SELECT 1 FROM assignments selected WHERE selected.id=? AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array(production_source.module_id))) AND ?::jsonb @> jsonb_build_array(production_source.module_id) AND CASE WHEN production_source.kind='specification' THEN {base} WHEN production_source.kind='order' THEN {base} ELSE {base} END AND (NOT production_source.advanced OR {advanced})))",
+        assignment_read("production_source", "records.read")
+    ))
+}
+
+
+fn current_actor_scope(permission: Option<&str>, authority: bool, hr: bool) -> String {
+    use crate::adapters::notification_templates::*;
+    let mut sql = format!("{ACTOR_SCOPE_BASE}");
+    if let Some(permission) = permission {
+        sql.push_str(&format!(" AND iam_role_allows(g.role,g.company_id,'{permission}')"));
+    }
+    sql.push_str(&format!(")\n AND NOT EXISTS({ACTOR_REVOKED_PROBE})\n AND (?::integer IS NULL OR COALESCE(({ACTOR_MEMBER_VERSION}),0)=?)\n AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"));
+    if authority {
+        sql.push_str(&format!(" AND {ACTOR_SCOPE_AUTHORITY}"));
+    }
+    if hr {
+        sql.push_str(&format!(" AND EXISTS({HR_SEAT_HEAD} {HR_SEATS_FROM} {HR_PEOPLE_JOIN} ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL {HR_ENGAGEMENTS_JOIN} ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))"));
+    }
+    sql
+}
+
+fn payroll_inline_assignment() -> String {
+    "EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=payroll_actor_scope.company_id AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active') AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=payroll_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=payroll_actor_scope.department_id))".to_owned()
+}
+
+fn payroll_authority_sql(company: &str, branch: &str, department: &str, assignment: &str) -> String {
+    format!("(SELECT {assignment} FROM (SELECT {company} company_id,{branch} branch_id,{department} department_id) payroll_actor_scope) AND (?::text IS NULL OR {branch}=?) AND (?::text IS NULL OR {department}=?)")
+}
+
+fn payroll_company_authority(company: &str, permission: &str, allowed: bool) -> String {
+    if allowed {
+        payroll_authority_sql(company, "NULL::text", "NULL::text", &assignment_read("payroll_actor_scope", permission))
+    } else {
+        "FALSE".to_owned()
+    }
+}
+
+fn payroll_visible_sql(kind: &str, id: &str, company: &str, policy: &str, purchase: &str) -> String {
+    let body = match kind {
+        "correction" => format!("SELECT s.run_id target_id FROM hr_payroll_corrections s JOIN hr_payroll_runs r ON r.id=s.run_id AND r.company_id=s.company_id CROSS JOIN payroll_source_clock WHERE s.id={id} AND s.company_id={company} AND ({policy}) AND {purchase}"),
+        _ => format!("SELECT s.id target_id FROM hr_payroll_advances s JOIN hr_engagements payroll_engagement ON payroll_engagement.id=s.engagement_id AND payroll_engagement.company_id=s.company_id JOIN hr_people p ON p.id=s.person_id AND p.id=payroll_engagement.person_id AND p.company_id=s.company_id CROSS JOIN payroll_source_clock WHERE s.id={id} AND s.company_id={company} AND ({policy}) AND {purchase}"),
+    };
+    format!("WITH payroll_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) {body}")
+}
+
+fn payroll_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    if token == "payroll:off" {
+        return Ok("(TRUE) AND (TRUE)".to_owned());
+    }
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 4 || parts[0] != "payroll" {
+        return Err(invalid());
+    }
+    let company_bit = flag(parts[1])?;
+    let authority_bit = flag(parts[2])?;
+    let hr_bit = flag(parts[3])?;
+    let (kind_type, id, company) = if inbox {
+        ("e.source_type", "e.source_id", "e.company_id")
+    } else {
+        (
+            "staff_notifications.record_type",
+            "staff_notifications.record_id",
+            "staff_notifications.company_id",
+        )
+    };
+    let purchase = commercial(
+        "s.company_id",
+        "people.payroll",
+        "history",
+        "payroll_source_clock.now_ms",
+    )?;
+    let correction_policy = payroll_company_authority(company, "payroll.read", company_bit);
+    let correction_sql = payroll_visible_sql("correction", id, company, &correction_policy, &purchase);
+    let self_authority = payroll_authority_sql(
+        "s.company_id",
+        "payroll_engagement.branch_id",
+        "payroll_engagement.department_id",
+        &payroll_inline_assignment(),
+    );
+    let privileged = payroll_company_authority("s.company_id", "payroll.read", company_bit);
+    let advance_policy = format!("((p.user_id=? AND {self_authority}) OR ({privileged}))");
+    let advance_sql = payroll_visible_sql("advance", id, company, &advance_policy, &purchase);
+    let payroll_where = format!(
+        "({kind_type} NOT IN ('payroll_correction','payroll_advance') OR ({kind_type}='payroll_correction' AND EXISTS({correction_sql})) OR ({kind_type}='payroll_advance' AND EXISTS({advance_sql})))"
+    );
+    let actual = format!("SELECT claim.* FROM finance_expenses claim WHERE claim.company_id={company} AND (claim.id={id} OR EXISTS(SELECT 1 FROM expense_payment_drafts payment WHERE payment.id={id} AND payment.expense_id=claim.id AND payment.company_id=claim.company_id))");
+    let expense_where = format!(
+        "(NOT EXISTS({actual}) OR EXISTS(WITH expense_source_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM ({actual}) expense_source CROSS JOIN expense_source_clock CROSS JOIN LATERAL(SELECT expense_source.company_id,expense_source.branch_id,expense_source.department_id) workforce_actor_scope WHERE {} AND {} AND TRUE))",
+        commercial(
+            "expense_source.company_id",
+            "people.expenses",
+            "history",
+            "expense_source_clock.now_ms",
+        )?,
+        current_actor_scope(None, authority_bit, hr_bit)
+    );
+    Ok(format!("({payroll_where}) AND ({expense_where})"))
+}
+
+fn people_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    if token == "people:off" {
+        return Ok("TRUE".to_owned());
+    }
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 6 || parts[0] != "people" {
+        return Err(invalid());
+    }
+    let hr_bit = flag(parts[1])?;
+    let directory_bit = flag(parts[2])?;
+    let payroll_bit = flag(parts[3])?;
+    let finance_bit = flag(parts[4])?;
+    let suppress = flag(parts[5])?;
+    let (kind_type, id, company) = if inbox {
+        ("e.source_type", "e.source_id", "e.company_id")
+    } else {
+        (
+            "staff_notifications.record_type",
+            "staff_notifications.record_id",
+            "staff_notifications.company_id",
+        )
+    };
+    let branch = "people_engagement.branch_id";
+    let department = "people_engagement.department_id";
+    let inline = payroll_authority_sql("s.company_id", branch, department, &payroll_inline_assignment());
+    let scoped = |permission: &str, allowed: bool| -> String {
+        if allowed {
+            payroll_authority_sql(
+                "s.company_id",
+                branch,
+                department,
+                &assignment_read("payroll_actor_scope", permission),
+            )
+        } else {
+            "FALSE".to_owned()
+        }
+    };
+    let scopes = [
+        format!("(s.clearance_type='hr' AND {})", scoped("people.manage", hr_bit)),
+        format!("(s.clearance_type='handover' AND {inline})"),
+        format!("(s.clearance_type='equipment' AND {inline})"),
+        format!(
+            "(s.clearance_type='directory' AND {})",
+            scoped("iam.directory.manage", directory_bit && !suppress)
+        ),
+        format!(
+            "(s.clearance_type='payroll' AND {})",
+            scoped("payroll.prepare", payroll_bit && !suppress)
+        ),
+        format!(
+            "(s.clearance_type='finance' AND {})",
+            scoped("finance.write", finance_bit && !suppress)
+        ),
+    ];
+    let policy = format!(
+        "s.clearance_type IS NOT NULL AND (s.assignee_id=? OR s.completed_by=?) AND ({})",
+        scopes.join(" OR ")
+    );
+    let purchase = commercial(
+        "s.company_id",
+        "people.lifecycle",
+        "history",
+        "people_source_clock.now_ms",
+    )?;
+    Ok(format!(
+        "({kind_type}<>'retirement_clearance' OR EXISTS(WITH people_source_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT s.id target_id FROM people_preparation_tasks s JOIN people_lifecycle_cases c ON c.id=s.case_id AND c.company_id=s.company_id JOIN hr_engagements people_engagement ON people_engagement.id=c.engagement_id AND people_engagement.company_id=c.company_id CROSS JOIN people_source_clock WHERE s.id={id} AND s.company_id={company} AND ({policy}) AND {purchase}))"
+    ))
+}
+
+
+fn learning_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    if token == "learning:off" {
+        return Ok("TRUE".to_owned());
+    }
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 4 || parts[0] != "learning" || parts[2].len() != 4 {
+        return Err(invalid());
+    }
+    let permitted = if flag(parts[1])? { "TRUE" } else { "FALSE" };
+    let histories: Vec<&str> = parts[2]
+        .chars()
+        .map(|c| match c {
+            '1' => Ok("TRUE"),
+            '0' => Ok("FALSE"),
+            _ => Err(invalid()),
+        })
+        .collect::<Result<Vec<_>, BusinessError>>()?;
+    let scheduled_sql = match parts[3] {
+        "t" => "TRUE".to_owned(),
+        "f" => "FALSE".to_owned(),
+        "e" => format!(
+            "(SELECT (FALSE OR ({})) FROM (SELECT learning_source.company_id::text company_id) engineering_subject)",
+            scheduled("learning_source.company_id", "learning")
+        ),
+        _ => return Err(invalid()),
+    };
+    let (kind, id, company) = if inbox {
+        ("e.source_type", "e.source_id", "e.company_id")
+    } else {
+        (
+            "staff_notifications.record_type",
+            "staff_notifications.record_id",
+            "staff_notifications.company_id",
+        )
+    };
+    let capabilities = [
+        "learn.courses",
+        "learn.assignments",
+        "learn.results",
+        "learn.certificates",
+    ]
+    .iter()
+    .zip(histories.iter())
+    .map(|(capability, history)| format!("(learning_source.capability='{capability}' AND {history})"))
+    .collect::<Vec<_>>()
+    .join(" OR ");
+    Ok(format!(
+        "(NOT ({kind} IN ('learning_course','learning_assignment','learning_result','learning_certificate','learning_certificate_revocation','learning_eligibility_handoff')) OR EXISTS(WITH learning_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM ({LEARNING_NATIVE_SOURCES}) learning_source CROSS JOIN learning_source_clock WHERE learning_source.id={id} AND learning_source.company_id={company} AND {permitted} AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.branch_id=?) AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.department_id=?) AND EXISTS(SELECT 1 FROM (SELECT learning_source.company_id,?::text branch_id,?::text department_id) learning_actor_scope WHERE {}) AND ({capabilities}) AND {scheduled_sql}))",
+        assignment_read("learning_actor_scope", "records.read")
+    ))
+}
+
+
+fn work_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    if token == "work:off" {
+        return Ok("TRUE".to_owned());
+    }
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 3 || parts[0] != "work" {
+        return Err(invalid());
+    }
+    let authority_bit = flag(parts[1])?;
+    let hr_bit = flag(parts[2])?;
+    let (kind_type, id, company) = if inbox {
+        ("e.source_type", "e.source_id", "e.company_id")
+    } else {
+        (
+            "staff_notifications.record_type",
+            "staff_notifications.record_id",
+            "staff_notifications.company_id",
+        )
+    };
+    let scope = format!(
+        "EXISTS(SELECT 1 FROM (SELECT a.company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE {} AND {})",
+        current_actor_scope(None, authority_bit, hr_bit),
+        scheduled("a.company_id", "collaboration")
+    );
+    Ok(format!(
+        "({kind_type} NOT IN ('handbook','handbook_article') OR EXISTS(SELECT 1 FROM handbook_articles a WHERE a.id={id} AND a.company_id={company} AND {scope} AND ((a.archived=0 AND a.published_revision IS NOT NULL) OR ?::text='holding_owner' OR EXISTS(SELECT 1 FROM handbook_editors editor WHERE editor.company_id=a.company_id AND editor.user_id=?))))"
+    ))
+}
+
+
+fn benefits_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    if token == "benefits:off" {
+        return Ok("TRUE".to_owned());
+    }
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 6 || parts[0] != "benefits" {
+        return Err(invalid());
+    }
+    let perm = flag(parts[1])?;
+    let rev = flag(parts[2])?;
+    let auth = flag(parts[3])?;
+    let hr = flag(parts[4])?;
+    let template = match (perm, rev, auth, hr) {
+        (false, false, false, false) => BENEFITS_NOPERM_NOREV_NOAUTH_NOHR,
+        (false, false, false, true) => BENEFITS_NOPERM_NOREV_NOAUTH_HR,
+        (false, false, true, false) => BENEFITS_NOPERM_NOREV_AUTH_NOHR,
+        (false, false, true, true) => BENEFITS_NOPERM_NOREV_AUTH_HR,
+        (false, true, false, false) => BENEFITS_NOPERM_REV_NOAUTH_NOHR,
+        (false, true, false, true) => BENEFITS_NOPERM_REV_NOAUTH_HR,
+        (false, true, true, false) => BENEFITS_NOPERM_REV_AUTH_NOHR,
+        (false, true, true, true) => BENEFITS_NOPERM_REV_AUTH_HR,
+        (true, false, false, false) => BENEFITS_PERM_NOREV_NOAUTH_NOHR,
+        (true, false, false, true) => BENEFITS_PERM_NOREV_NOAUTH_HR,
+        (true, false, true, false) => BENEFITS_PERM_NOREV_AUTH_NOHR,
+        (true, false, true, true) => BENEFITS_PERM_NOREV_AUTH_HR,
+        (true, true, false, false) => BENEFITS_PERM_REV_NOAUTH_NOHR,
+        (true, true, false, true) => BENEFITS_PERM_REV_NOAUTH_HR,
+        (true, true, true, false) => BENEFITS_PERM_REV_AUTH_NOHR,
+        (true, true, true, true) => BENEFITS_PERM_REV_AUTH_HR,
+    };
+    let scheduled_sql = match parts[5] {
+        "t" => None,
+        "f" => Some("FALSE".to_owned()),
+        "e" => Some(format!(
+            "(SELECT (FALSE OR ({})) FROM (SELECT benefit_source.company_id::text company_id) engineering_subject)",
+            scheduled("benefit_source.company_id", "benefits")
+        )),
+        _ => return Err(invalid()),
+    };
+    let mut sql = template.to_owned();
+    if let Some(scheduled_sql) = scheduled_sql {
+        sql = sql.replace(" AND TRUE))", &format!(" AND {scheduled_sql}))"));
+    }
+    if inbox {
+        sql = sql
+            .replace("staff_notifications.record_type", "e.source_type")
+            .replace("staff_notifications.record_id", "e.source_id")
+            .replace("staff_notifications.company_id", "e.company_id");
+    }
+    Ok(sql)
+}
+
+
+fn workforce_perm_scope(permission: &str, allowed: bool, authority_bit: bool, hr_bit: bool) -> String {
+    if allowed {
+        current_actor_scope(Some(permission), authority_bit, hr_bit)
+    } else {
+        "FALSE".to_owned()
+    }
+}
+
+fn workforce_render(template: &str, subs: &[(&str, &str)]) -> String {
+    let mut sql = template.to_owned();
+    for (name, value) in subs {
+        sql = sql.replace(&format!("__{name}__"), value);
+    }
+    sql
+}
+
+fn workforce_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    if token == "workforce:off" {
+        return Ok("TRUE".to_owned());
+    }
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 10 || parts[0] != "workforce" {
+        return Err(invalid());
+    }
+    let auth = flag(parts[1])?;
+    let hr = flag(parts[2])?;
+    let time_manage = flag(parts[3])?;
+    let comp_read = flag(parts[4])?;
+    let comp_payroll = flag(parts[5])?;
+    let evidence = flag(parts[6])?;
+    let roster_read = flag(parts[7])?;
+    let roster_manage = flag(parts[8])?;
+    let roster_approve = flag(parts[9])?;
+    let (kind_type, id, company) = if inbox {
+        ("e.source_type", "e.source_id", "e.company_id")
+    } else {
+        (
+            "staff_notifications.record_type",
+            "staff_notifications.record_id",
+            "staff_notifications.company_id",
+        )
+    };
+    let clock = "WITH workforce_source_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)";
+    let current = current_actor_scope(None, auth, hr);
+    let purchase = |purpose: &str| -> Result<String, BusinessError> {
+        commercial(
+            "workforce_native.company_id",
+            "people.workforce",
+            purpose,
+            "workforce_source_clock.now_ms",
+        )
+    };
+    let history = purchase("history")?;
+    let simple_can_act = format!(
+        "CASE WHEN workforce_native.state IN ('draft','rejected') THEN {} ELSE {} END",
+        purchase("new-work")?,
+        purchase("settle-existing")?
+    );
+    let time_policy = format!(
+        "(workforce_person.user_id=? OR workforce_native.submitted_by=? OR ({}) OR ({}) OR ({}))",
+        workforce_perm_scope("people.time.manage", time_manage, auth, hr),
+        workforce_perm_scope("people.compensation.read", comp_read, auth, hr),
+        workforce_perm_scope("people.compensation.payroll", comp_payroll, auth, hr)
+    );
+    let time_can_act = format!(
+        "CASE WHEN workforce_native.status='submitted' AND workforce_native.submitted_by<>? AND workforce_person.user_id<>? THEN {} ELSE {} END",
+        purchase("settle-existing")?,
+        purchase("new-work")?
+    );
+    let time_sql = workforce_render(
+        WF_SOURCE_TIME,
+        &[
+            ("CANACT", &time_can_act),
+            ("ID", id),
+            ("COMPANY", company),
+            ("CURRENT", &current),
+            ("POLICY", &time_policy),
+            ("PURCHASE", &history),
+        ],
+    );
+    let leave_policy = format!(
+        "(workforce_native.created_by=? OR workforce_native.decided_by=? OR {WF_PARTICIPANT_LEAVE} OR {WF_PARTICIPANT_LEAVE_CANCELLATION} OR ({}))",
+        workforce_perm_scope("leave.evidence.read", evidence, auth, hr)
+    );
+    let leave_sql = workforce_render(
+        WF_SOURCE_LEAVE,
+        &[
+            ("CANACT", &simple_can_act),
+            ("ID", id),
+            ("COMPANY", company),
+            ("CURRENT", &current),
+            ("POLICY", &leave_policy),
+            ("PURCHASE", &history),
+        ],
+    );
+    let overtime_policy = format!("(workforce_native.created_by=? OR {WF_PARTICIPANT_OVERTIME})");
+    let overtime_sql = workforce_render(
+        WF_SOURCE_OVERTIME,
+        &[
+            ("CANACT", &simple_can_act),
+            ("ID", id),
+            ("COMPANY", company),
+            ("CURRENT", &current),
+            ("POLICY", &overtime_policy),
+            ("PURCHASE", &history),
+        ],
+    );
+    let manager = format!(
+        "(({}) OR ({}) OR ({}))",
+        workforce_perm_scope("roster.read", roster_read, auth, hr),
+        workforce_perm_scope("roster.manage", roster_manage, auth, hr),
+        workforce_perm_scope("roster.approve", roster_approve, auth, hr)
+    );
+    let week_sql = workforce_render(
+        ROSTER_WEEK,
+        &[
+            ("ID", id),
+            ("COMPANY", company),
+            ("CURRENT", &current),
+            ("MANAGER", &manager),
+        ],
+    );
+    let request_sql = workforce_render(
+        ROSTER_REQUEST,
+        &[
+            ("ID", id),
+            ("COMPANY", company),
+            ("CURRENT", &current),
+            ("MANAGER", &manager),
+        ],
+    );
+    let coverage_manage = workforce_perm_scope("roster.manage", roster_manage, auth, hr);
+    let coverage_sql = workforce_render(
+        ROSTER_COVERAGE,
+        &[
+            ("ID", id),
+            ("COMPANY", company),
+            ("CURRENT", &current),
+            ("MANAGE", &coverage_manage),
+        ],
+    );
+    Ok(format!(
+        "({kind_type} NOT IN ('leave','leave_cancellation','overtime','time_entry') OR ({kind_type} IN ('leave','leave_cancellation') AND EXISTS({clock} {leave_sql})) OR ({kind_type}='overtime' AND EXISTS({clock} {overtime_sql})) OR ({kind_type}='time_entry' AND EXISTS({clock} {time_sql}))) AND ({kind_type} NOT IN('roster_week','roster_request','roster_coverage') OR ({kind_type}='roster_week' AND EXISTS({week_sql})) OR ({kind_type}='roster_request' AND EXISTS({request_sql})) OR ({kind_type}='roster_coverage' AND EXISTS({coverage_sql})))"
+    ))
+}
+
+
+fn landed_rows_sql() -> String {
+    use crate::adapters::notification_templates::*;
+    format!(
+        "{SEG_LANDED_ROWS_0}{}{SEG_LANDED_ROWS_1}{}{SEG_LANDED_ROWS_2}{LANDED_RECEIPT_SOURCES}{SEG_LANDED_ROWS_3}",
+        child_json_agg(
+            "inventory_landed_cost_lines",
+            "line",
+            "line.landed_cost_id=c.id"
+        ),
+        child_join_json_agg(
+            "inventory_landed_cost_lots",
+            "lot",
+            "inventory_landed_cost_lines line ON line.id=lot.landed_cost_line_id",
+            "line.landed_cost_id=c.id"
+        )
+    )
+}
+
+fn fin_root_owner_exists(root: &str, src: &str, alias: &str) -> String {
+    use crate::adapters::notification_templates::*;
+    format!("{FIN_OWNER_HEAD}{root}{FIN_OWNER_JOIN}{src}) {alias} ON {alias}.id=root.id AND {alias}.company_id=root.company_id)")
+}
+
+fn fin_roots(kind: &str) -> &'static str {
+    use crate::adapters::notification_templates::*;
+    if kind == "journal" {
+        FIN_ROOTS_JOURNAL_D
+    } else {
+        FIN_ROOTS_PLAIN_D
+    }
+}
+
+fn fin_book_roots(alias: &str) -> &'static str {
+    use crate::adapters::notification_templates::*;
+    match alias {
+        "d" => FIN_BOOK_ROOTS_D,
+        "initial_finance_document" => FIN_BOOK_ROOTS_INITIAL,
+        "workspace_records" => FIN_BOOK_ROOTS_WORKSPACE,
+        _ => FIN_BOOK_ROOTS_J,
+    }
+}
+
+fn fin_root_owner_book(alias: &str, src: &str, join_alias: &str) -> String {
+    use crate::adapters::notification_templates::*;
+    format!("{FIN_OWNER_HEAD}{}{FIN_OWNER_JOIN}{src}) {join_alias} ON {join_alias}.id=root.id AND {join_alias}.company_id=root.company_id)", fin_book_roots(alias))
+}
+
+fn fin_journal_line_sum(column: &str) -> String {
+    format!("(SELECT sum({column}) FROM finance_journal_lines WHERE journal_id=j.id)")
+}
+
+fn fin_landed_journal() -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    Ok(format!(
+        "{FIN_LANDED_HEAD_0}{}{FIN_LANDED_HEAD_1}{}{FIN_LANDED_HEAD_2}{}{FIN_LANDED_HEAD_3}{}{FIN_LANDED_HEAD_4}{}{FIN_LANDED_HEAD_5}",
+        clock_cte("landed_finance_clock"),
+        landed_rows_sql(),
+        commercial(
+            "source.company_id",
+            "supply.advanced-inventory",
+            "history",
+            "landed_finance_clock.now_ms",
+        )?,
+        fin_journal_line_sum("debit_minor"),
+        fin_journal_line_sum("credit_minor")
+    ))
+}
+
+fn fin_inventory_journal() -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    Ok(format!(
+        "{FIN_INV_COUNT_JOURNAL} UNION {FIN_INV_TRANSIT_JOURNAL} UNION ({})",
+        fin_landed_journal()?
+    ))
+}
+
+fn fin_read_predicate(alias: &str, clock: &str, owner: &str) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    let (journal, marked, caps, modules): (&str, &str, &[&str], &[&str]) = match owner {
+        "service" => (
+            FIN_INV_SERVICE_INITIAL,
+            FIN_INV_SERVICE_MARKED,
+            &["service.orders", "service.parts-assets", "finance.service-invoice"],
+            &["field_service", "inventory", "finance"],
+        ),
+        "pos" => (
+            FIN_INV_POS_INITIAL,
+            FIN_INV_POS_MARKED,
+            &["pos.sales", "inventory.stock-core", "finance.pos-posting"],
+            &["pos", "inventory", "finance"],
+        ),
+        _ => (
+            FIN_INV_MANUF_INITIAL,
+            FIN_INV_MANUF_MARKED,
+            &[
+                "manufacturing.materials",
+                "manufacturing.costs",
+                "inventory.stock-core",
+                "finance.production-costing",
+            ],
+            &["manufacturing", "inventory", "finance"],
+        ),
+    };
+    let _ = marked;
+    let mut parts: Vec<String> = Vec::new();
+    for capability in caps {
+        parts.push(commercial(&format!("{alias}.company_id"), capability, "history", clock)?);
+    }
+    for module in modules {
+        parts.push(scheduled(&format!("{alias}.company_id"), module));
+    }
+    Ok(format!(
+        "({} AND {} AND {})",
+        fin_root_owner_book(alias, journal, "source"),
+        parts[..caps.len()].join(" AND "),
+        parts[caps.len()..].join(" AND ")
+    ))
+}
+
+fn fin_marked_predicate(alias: &str, owner: &str) -> String {
+    use crate::adapters::notification_templates::*;
+    let marked = match owner {
+        "service" => FIN_INV_SERVICE_MARKED,
+        "pos" => FIN_INV_POS_MARKED,
+        _ => FIN_INV_MANUF_MARKED,
+    };
+    fin_root_owner_book(alias, marked, "marker")
+}
+
+fn fin_initial_valid(alias: &str, clock: &str) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    let source_join = fin_root_owner_exists(FIN_ROOTS_JOURNAL_INITIAL, FIN_INV_SALES_INITIAL, "source");
+    let mut predicates: Vec<String> = Vec::new();
+    for capability in ["sales.orders", "inventory.stock-core", "finance.sales-posting"] {
+        predicates.push(commercial(
+            "initial_finance_document.company_id",
+            capability,
+            "history",
+            clock,
+        )?);
+    }
+    for module in ["sales", "inventory", "finance"] {
+        predicates.push(scheduled("initial_finance_document.company_id", module));
+    }
+    Ok(format!(
+        "{FIN_INITIAL_FILTER_HEAD}{alias}.id AND initial_finance_document.company_id={alias}.company_id AND {source_join} AND {} AND {})",
+        predicates[..3].join(" AND "),
+        predicates[3..].join(" AND ")
+    ))
+}
+
+fn fin_journal_filter(alias: &str, clock: &str) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    let marker_join = fin_root_owner_exists(FIN_ROOTS_JOURNAL_INITIAL, FIN_INV_INITIAL_MARKED, "marker");
+    let marked = format!(
+        "{FIN_INITIAL_FILTER_HEAD}{alias}.id AND initial_finance_document.company_id={alias}.company_id AND ({marker_join} OR {} OR {} OR {})",
+        fin_marked_predicate("initial_finance_document", "manufacturing"),
+        fin_marked_predicate("initial_finance_document", "pos"),
+        fin_marked_predicate("initial_finance_document", "service")
+    );
+    let valid = fin_initial_valid(alias, clock)?;
+    Ok(format!(
+        "(NOT ({marked}) OR (TRUE AND (CASE WHEN {} THEN {} WHEN {} THEN {} WHEN {} THEN {} ELSE {valid} END)))",
+        fin_marked_predicate(alias, "service"),
+        fin_read_predicate(alias, clock, "service")?,
+        fin_marked_predicate(alias, "pos"),
+        fin_read_predicate(alias, clock, "pos")?,
+        fin_marked_predicate(alias, "manufacturing"),
+        fin_read_predicate(alias, clock, "manufacturing")?
+    ))
+}
+
+fn fin_purchase(capability: &str) -> &'static str {
+    use crate::adapters::notification_templates::*;
+    match capability {
+        "finance.accounting" => FIN_PUR_ACCOUNTING,
+        "finance.banking" => FIN_PUR_BANKING,
+        "finance.pos-posting" => FIN_PUR_POS_POSTING,
+        "finance.hotel-posting" => FIN_PUR_HOTEL_POSTING,
+        "finance.asset-recognition" => FIN_PUR_ASSET_RECOGNITION,
+        "finance.asset-disposal" => FIN_PUR_ASSET_DISPOSAL,
+        "people.payroll" => FIN_PUR_PEOPLE_PAYROLL,
+        "finance.sales-posting" => FIN_PUR_SALES_POSTING,
+        "finance.inventory-valuation" => FIN_PUR_INVENTORY_VALUATION,
+        "assets.parts-costs" => FIN_PUR_ASSETS_PARTS_COSTS,
+        "finance.production-costing" => FIN_PUR_PRODUCTION_COSTING,
+        _ => FIN_PUR_SERVICE_INVOICE,
+    }
+}
+
+fn fin_commerce_source(side: &str, kind: &str) -> &'static str {
+    use crate::adapters::notification_templates::*;
+    match (side, kind) {
+        ("sales", "invoice") => COM_SALES_INVOICE,
+        ("sales", "journal") => COM_SALES_JOURNAL,
+        ("sales", "refund") => COM_SALES_REFUND,
+        ("sales", _) => COM_SALES_SUPPLIER_BATCH,
+        ("purchase", "invoice") => COM_PURCHASE_INVOICE,
+        ("purchase", "journal") => COM_PURCHASE_JOURNAL,
+        ("purchase", "refund") => COM_PURCHASE_REFUND,
+        _ => COM_PURCHASE_SUPPLIER_BATCH,
+    }
+}
+
+fn fin_owner_predicate(kind: &str, capability: &str) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    if capability == "finance.service-invoice" {
+        return Ok(if kind == "journal" {
+            fin_root_owner_book("d", FIN_INV_SERVICE_INITIAL, "source")
+        } else {
+            "FALSE".to_owned()
+        });
+    }
+    if capability == "finance.sales-posting" || capability == "finance.inventory-valuation" {
+        let side = if capability == "finance.sales-posting" {
+            "sales"
+        } else {
+            "purchase"
+        };
+        let commerce = if kind == "journal" {
+            let retained = if capability == "finance.sales-posting" {
+                FIN_JOURNAL_SALES_RETAINED
+            } else {
+                FIN_JOURNAL_INVENTORY_RETAINED
+            };
+            fin_root_owner_exists(fin_roots("journal"), retained, "owner_source")
+        } else {
+            let linked = fin_root_owner_exists(fin_roots(kind), fin_commerce_source(side, kind), "owner_source");
+            if capability == "finance.sales-posting" && kind == "invoice" {
+                format!("({linked} OR (d.kind='receivable' AND d.source_type='standalone' AND d.source_id IS NULL AND EXISTS({FIN_SALES_COMPLETION_RECEIPT})))")
+            } else {
+                linked
+            }
+        };
+        if kind != "journal" {
+            return Ok(commerce);
+        }
+        let inventory = if capability == "finance.inventory-valuation" {
+            fin_inventory_journal()?
+        } else {
+            FIN_INV_SALES_COUNT_JOURNAL.to_owned()
+        };
+        return Ok(format!(
+            "({commerce} OR {})",
+            fin_root_owner_exists(fin_roots("journal"), &inventory, "owner_source")
+        ));
+    }
+    if capability == "assets.parts-costs" {
+        return Ok(if kind == "journal" {
+            fin_root_owner_exists(fin_roots("journal"), FIN_MAINT_JOURNAL, "owner_source")
+        } else {
+            "FALSE".to_owned()
+        });
+    }
+    if capability == "finance.production-costing" {
+        return Ok(if kind == "journal" {
+            format!(
+                "({} OR {})",
+                fin_root_owner_exists(fin_roots("journal"), FIN_MANUF_JOURNAL, "owner_source"),
+                fin_root_owner_book("d", FIN_INV_MANUF_INITIAL, "source")
+            )
+        } else {
+            "FALSE".to_owned()
+        });
+    }
+    if kind == "refund" || kind == "supplier-batch" {
+        return Ok("FALSE".to_owned());
+    }
+    if capability == "finance.pos-posting" || capability == "finance.hotel-posting" {
+        let source = if capability == "finance.pos-posting" {
+            match kind {
+                "invoice" => FIN_POS_SRC_INVOICE,
+                _ => FIN_POS_SRC_JOURNAL,
+            }
+        } else if kind == "invoice" {
+            PMS_INVOICE_SRC
+        } else {
+            PMS_JOURNAL_SRC
+        };
+        let direct = fin_root_owner_exists(fin_roots(kind), source, "owner_source");
+        if kind == "journal" && capability == "finance.pos-posting" {
+            return Ok(format!(
+                "({direct} OR {})",
+                fin_root_owner_book("d", FIN_INV_POS_INITIAL, "source")
+            ));
+        }
+        return Ok(direct);
+    }
+    if kind == "journal" && capability == "finance.asset-recognition" {
+        return Ok(format!(
+            "{FIN_OWNER_HEAD}{}) root JOIN finance_assets a ON a.activation_journal_id=root.id AND a.company_id=root.company_id)",
+            fin_roots("journal")
+        ));
+    }
+    if kind == "journal" && capability == "finance.asset-disposal" {
+        return Ok(format!(
+            "{FIN_OWNER_HEAD}{}) root JOIN finance_asset_disposals a ON a.journal_id=root.id AND a.company_id=root.company_id AND a.status='posted')",
+            fin_roots("journal")
+        ));
+    }
+    if kind == "journal" && capability == "people.payroll" {
+        return Ok(fin_root_owner_exists(fin_roots("journal"), PAYROLL_JOURNAL_SRC, "owner_source"));
+    }
+    Ok("FALSE".to_owned())
+}
+
+fn fin_document(surface: &str, kind: &str) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    let base = if kind == "refund" || kind == "supplier-batch" {
+        "finance.banking"
+    } else {
+        "finance.accounting"
+    };
+    let head = match (surface, kind) {
+        ("staff", "invoice") => FIN_HEAD_STAFF_INVOICE,
+        ("staff", "journal") => FIN_HEAD_STAFF_JOURNAL,
+        ("staff", "refund") => FIN_HEAD_STAFF_REFUND,
+        ("staff", _) => FIN_HEAD_STAFF_SUPPLIER_BATCH,
+        ("inbox", "invoice") => FIN_HEAD_INBOX_INVOICE,
+        ("inbox", "journal") => FIN_HEAD_INBOX_JOURNAL,
+        ("inbox", "refund") => FIN_HEAD_INBOX_REFUND,
+        _ => FIN_HEAD_INBOX_SUPPLIER_BATCH,
+    };
+    let mut branches: Vec<String> = Vec::new();
+    for capability in [
+        "finance.pos-posting",
+        "finance.hotel-posting",
+        "finance.asset-recognition",
+        "finance.asset-disposal",
+        "people.payroll",
+        "finance.sales-posting",
+        "finance.inventory-valuation",
+        "assets.parts-costs",
+        "finance.production-costing",
+        "finance.service-invoice",
+    ] {
+        branches.push(format!(
+            "({} AND {})",
+            fin_purchase(capability),
+            fin_owner_predicate(kind, capability)?
+        ));
+    }
+    Ok(format!(
+        "{head}({} OR {}))",
+        fin_purchase(base),
+        branches.join(" OR ")
+    ))
+}
+
+fn finance_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
+    use crate::adapters::notification_templates::*;
+    if token == "finance:off" {
+        return Ok("TRUE".to_owned());
+    }
+    let enforced = match token {
+        "finance:enforced" => true,
+        "finance:shadow" => false,
+        _ => return Err(invalid()),
+    };
+    let surface = if inbox { "inbox" } else { "staff" };
+    let (kind_type, journal_head, allowed_head) = if inbox {
+        ("e.source_type", FIN_INITIAL_JOURNAL_HEAD_INBOX, FIN_INITIAL_ALLOWED_HEAD_INBOX)
+    } else {
+        (
+            "record_type",
+            FIN_INITIAL_JOURNAL_HEAD_STAFF,
+            FIN_INITIAL_ALLOWED_HEAD_STAFF,
+        )
+    };
+    let initial_row = format!(
+        "{journal_head}({} OR {} OR {} OR {}))",
+        fin_root_owner_exists(fin_roots("journal"), FIN_INV_SALES_INITIAL, "source"),
+        fin_root_owner_book("d", FIN_INV_MANUF_INITIAL, "source"),
+        fin_root_owner_book("d", FIN_INV_POS_INITIAL, "source"),
+        fin_root_owner_book("d", FIN_INV_SERVICE_INITIAL, "source")
+    );
+    let known_initial = format!(
+        "{journal_head}({} OR {} OR {} OR {}))",
+        fin_root_owner_exists(fin_roots("journal"), FIN_INV_INITIAL_MARKED, "marker"),
+        fin_marked_predicate("d", "manufacturing"),
+        fin_marked_predicate("d", "pos"),
+        fin_marked_predicate("d", "service")
+    );
+    let initial_allowed = format!(
+        "{allowed_head}{} FROM finance_notice_clock))",
+        fin_journal_filter("d", "finance_notice_clock.now_ms")?
+    );
+    let ordinary = if enforced {
+        format!(
+            "({} OR {} OR {} OR {})",
+            fin_document(surface, "invoice")?,
+            fin_document(surface, "journal")?,
+            fin_document(surface, "refund")?,
+            fin_document(surface, "supplier-batch")?
+        )
+    } else {
+        "TRUE".to_owned()
+    };
+    if enforced {
+        Ok(format!(
+            "({kind_type} NOT IN ('invoice','journal','refund','supplier_batch') OR CASE WHEN {kind_type}='journal' AND {known_initial} THEN {initial_row} AND {initial_allowed} AND {FIN_CURRENT} ELSE {FIN_CURRENT} AND {ordinary} END)"
+        ))
+    } else {
+        Ok(format!(
+            "({kind_type} NOT IN ('invoice','journal','refund','supplier_batch') OR CASE WHEN {kind_type}='journal' AND {known_initial} THEN {initial_row} AND {initial_allowed} AND {FIN_CURRENT} ELSE {ordinary} END)"
+        ))
+    }
+}
+
+fn alias_stories(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut index = 0;
+    while index < bytes.len() {
+        let prev_ok = index == 0 || {
+            let prev = bytes[index - 1] as char;
+            !(prev.is_ascii_alphanumeric() || prev == '_' || prev == '.')
+        };
+        if bytes[index] == b'p'
+            && prev_ok
+            && bytes.get(index + 1) == Some(&b'.')
+        {
+            out.push_str("social_stories");
+            index += 1;
+        } else {
+            out.push(bytes[index] as char);
+            index += 1;
+        }
+    }
+    out
+}
+
+fn scope_access(stories: bool, assigned: bool) -> String {
+    let fence = if assigned {
+        SOCIAL_SOURCE_PUBLISHED_ASSIGNMENT_FENCE
+    } else {
+        ""
+    };
+    if stories {
+        format!(
+            "{}{}{}",
+            alias_stories(SOCIAL_SOURCE_PUBLISHED_ACCESS_HEAD),
+            alias_stories(fence),
+            alias_stories(SOCIAL_SOURCE_PUBLISHED_ACCESS_TAIL)
+        )
+    } else {
+        format!(
+            "{}{}{}",
+            SOCIAL_SOURCE_PUBLISHED_ACCESS_HEAD, fence, SOCIAL_SOURCE_PUBLISHED_ACCESS_TAIL
+        )
+    }
+}
+
+fn social_scope(alias: &str, department: bool, assigned: bool) -> String {
+    let base = format!(
+        "{alias}.company_id=? AND {alias}.state='published' AND {}",
+        scope_access(alias == "social_stories", assigned)
+    );
+    if department {
+        format!("{base} AND ({alias}.department_id=? OR ({alias}.department_id IS NULL AND ({alias}.branch_id IS NULL OR {alias}.branch_id=?)))")
+    } else {
+        format!("{base} AND ({alias}.branch_id IS NULL OR ?::text IS NULL OR {alias}.branch_id=?)")
+    }
+}
+
+fn feed_runtime(sentinel: &str) -> Result<String, BusinessError> {
+    let parts: Vec<&str> = sentinel.split('|').collect();
+    if parts.len() != 3 {
+        return Err(invalid());
+    }
+    let (department, assigned) = scope_parts(parts[1])?;
+    let filter_name = parts[2].strip_prefix("filter:").unwrap_or(parts[2]);
+    let filter = match filter_name {
+        "" => "",
+        "team" => " AND p.kind='team'",
+        "record" => " AND p.kind='record'",
+        "following" => " AND (p.author_id IN(SELECT target_id FROM social_follows f WHERE f.principal_id=? AND f.target_type='user') OR EXISTS(SELECT 1 FROM social_post_topics pt JOIN social_follows f ON f.target_type='topic' AND f.target_id=pt.tag WHERE pt.post_id=p.id AND f.principal_id=?))",
+        _ => return Err(invalid()),
+    };
+    Ok(format!(
+        "{}{filter} AND {}",
+        social_scope("p", department, assigned),
+        ws_where(parts[0])?
+    ))
+}
+
+fn stories_runtime(sentinel: &str) -> Result<String, BusinessError> {
+    let parts: Vec<&str> = sentinel.split('|').collect();
+    if parts.len() != 2 {
+        return Err(invalid());
+    }
+    let (department, assigned) = scope_parts(parts[1])?;
+    Ok(format!(
+        "{} AND {}",
+        social_scope("social_stories", department, assigned),
+        ws_where(parts[0])?
+    ))
+}
+
+fn guard_runtime(total: usize) -> Result<String, BusinessError> {
+    let current = total.checked_sub(11).ok_or_else(invalid)?;
+    let (authority, hr) = match current {
+        16 => (false, false),
+        20 => (false, true),
+        22 => (true, false),
+        26 => (true, true),
+        _ => return Err(invalid()),
+    };
+    Ok(format!(
+        "{} AND EXISTS(SELECT 1 FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope WHERE {})",
+        scheduled("message_file_source.company_id", "collaboration"),
+        current_where(authority, hr)
+    ))
+}
+
+fn scope_parts(sentinel: &str) -> Result<(bool, bool), BusinessError> {
+    let parts: Vec<&str> = sentinel.split(':').collect();
+    if parts.len() != 3 || parts[0] != "scope" {
+        return Err(invalid());
+    }
+    let department = match parts[1] {
+        "department" => true,
+        "branch" => false,
+        _ => return Err(invalid()),
+    };
+    Ok((department, flag(parts[2])?))
+}
+
+fn legal_runtime() -> String {
+    format!(
+        "EXISTS(SELECT 1 FROM legal_settings runtime_legal_settings WHERE runtime_legal_settings.company_id=i.company_id AND runtime_legal_settings.enabled AND {})",
+        scheduled("runtime_legal_settings.company_id", "legal")
+    )
+}
+
+fn legal_item_purchase() -> Result<String, BusinessError> {
+    legal_item_purchase_alias("i")
+}
+
+fn legal_queued(extra: Option<&str>, enforced: bool) -> Result<String, BusinessError> {
+    if !enforced {
+        return Ok("TRUE".to_owned());
+    }
+    let extra_text = match extra {
+        Some(code) => format!(
+            " AND {}",
+            commercial(
+                "i.company_id",
+                code,
+                "settle-existing",
+                "legal_queued_clock.now_ms"
+            )?
+        ),
+        None => String::new(),
+    };
+    Ok(format!(
+        "EXISTS(WITH legal_queued_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM legal_queued_clock WHERE {}{extra_text})",
+        legal_item_purchase()?
+    ))
+}
+
+fn legal_predicate(sentinel: &str, feature: bool) -> Result<String, BusinessError> {
+    let parts: Vec<&str> = sentinel.split(':').collect();
+    if parts.len() != 3 || parts[0] != "legal" {
+        return Err(invalid());
+    }
+    let enforced = flag(parts[1])?;
+    let kind_ok = if feature {
+        parts[2] == "feature"
+    } else {
+        parts[2] == "operations"
+    };
+    if !kind_ok {
+        return Err(invalid());
+    }
+    Ok(format!(
+        "{} AND {}",
+        legal_runtime(),
+        legal_queued(
+            if feature {
+                Some("legal.obligations")
+            } else {
+                None
+            },
+            enforced
+        )?
+    ))
+}
+
+const LEGAL_DEADLINE_CTE: &str = "WITH due AS (SELECT i.*,d.days FROM legal_items i JOIN legal_settings s ON s.company_id=i.company_id AND s.enabled CROSS JOIN LATERAL (SELECT min(t.days) days FROM (SELECT value::int days FROM jsonb_array_elements_text(s.reminder_days) UNION SELECT 0 UNION SELECT -1) t WHERE (i.due_date::date-(clock_timestamp() AT TIME ZONE i.timezone)::date)<=t.days) d WHERE %PREDICATE% AND d.days IS NOT NULL AND i.due_date IS NOT NULL AND i.state NOT IN ('completed','closed','archived','cancelled','terminated','expired') AND (i.due_date::date-(clock_timestamp() AT TIME ZONE i.timezone)::date)<=d.days AND EXISTS(SELECT 1 FROM legal_members m WHERE m.item_id=i.id AND m.user_id=i.owner_id)), added AS (INSERT INTO legal_reminders SELECT id,due_date,days,owner_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint FROM due ON CONFLICT DO NOTHING RETURNING *)";
+const LEGAL_ENVELOPE_CTE: &str = "WITH expired AS (UPDATE legal_envelopes e SET state='expired' FROM legal_items i WHERE i.id=e.item_id AND e.state='sent' AND e.expires_at<=? AND %PREDICATE% RETURNING e.item_id,e.id), changed AS (UPDATE legal_items i SET state='draft',version=version+1,updated_at=? FROM expired e WHERE i.id=e.item_id AND i.state='signing' RETURNING i.id,i.version)";
+
+fn resolve_runtime_predicate(raw: Option<&str>) -> Result<String, BusinessError> {
+    let value = raw.unwrap_or("");
+    if value.is_empty()
+        || value.contains(';')
+        || value.contains("--")
+        || value.contains("/*")
+    {
+        return Err(invalid());
+    }
+    Ok(value.to_owned())
+}
+
+fn resolve_source_access(kind: &str) -> Result<String, BusinessError> {
+    match kind {
+        "legal_requester_route" => Ok(
+            "SELECT \"id\",\"user_id\",\"role\",\"company_id\" FROM assignments".to_owned(),
+        ),
+        "social_mention_notice" => Ok(format!(
+            "{}{}",
+            SOCIAL_SOURCE_PUBLISHED_ACCESS_HEAD, SOCIAL_SOURCE_PUBLISHED_ACCESS_TAIL
+        )),
+        "collaboration_org_team" | "org_node_room" => Ok("FROM (SELECT \"id\", \"kind\", \"slug\", \"display_name\", \"parent_id\", \"company_id\", \"branch_id\", \"status\", \"hierarchy_revision\" FROM organization_nodes) organization_nodes".to_owned()),
+        "collaboration_org_room" => Ok("FROM (SELECT \"id\", \"kind\", \"slug\", \"display_name\", \"parent_id\", \"company_id\", \"branch_id\", \"status\", \"hierarchy_revision\" FROM organization_nodes) n".to_owned()),
+        _ => Err(invalid()),
+    }
 }
 
 fn resolve_workflow_recipient(record_type: &str) -> Result<String, BusinessError> {
@@ -388,7 +2759,11 @@ fn resolve_workflow_recipient(record_type: &str) -> Result<String, BusinessError
             return Ok("CASE WHEN d.state='in_progress' THEN d.assignee_user_id ELSE r.steps_json::jsonb -> (CASE WHEN d.state='resolved' OR d.state='fulfilled' THEN 'confirm' WHEN d.state='returned' THEN 'draft' WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,departmentPolicyVersion}' IS NOT NULL THEN 'purchase_' || COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0)::text WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,spendingPolicy}' IS NOT NULL THEN 'purchase_' || (d.approval_json::jsonb #> '{route,steps}' -> COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0) ->> 'stage') ELSE d.state END) ->> 'primaryUserId' END".to_owned());
         }
         "invoice" => "CASE WHEN d.status='partially_paid' THEN 'posted' ELSE d.status END",
-        "expense" | "leave" | "staff_task" | "order" | "payroll" => return Err(invalid()),
+        "expense" => "CASE WHEN d.workflow_stage='department_approval' AND EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND s.ordinal=(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1) AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion')) THEN 'department_approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.workflow_version=2 THEN d.workflow_stage ELSE CASE d.status WHEN 'in_review' THEN 'department_approval' WHEN 'approved' THEN 'gl_posting' WHEN 'posted' THEN 'payment' WHEN 'rejected' THEN 'draft' ELSE d.status END END",
+        "leave" => "CASE WHEN d.state='pending_approval' THEN 'approval_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text ELSE d.state END",
+        "staff_task" => "CASE WHEN d.state IN ('ready','in_progress','rework') THEN 'work' WHEN d.state='start_approval' THEN 'start_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text WHEN d.state='completion_approval' THEN 'completion_' || ((SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1))::text ELSE d.state END",
+        "order" => "CASE WHEN d.state='partially_fulfilled' THEN 'confirmed' WHEN d.state='fulfilled' AND EXISTS(SELECT 1 FROM (SELECT \"id\",\"order_id\",\"number\",\"fulfillment_date\",\"created_by\",\"created_at\",\"journal_id\",\"invoice_id\",\"version\",\"evidence_note\" FROM commerce_fulfillments) f JOIN (SELECT \"id\",\"company_id\",\"chart_id\",\"period_id\",\"journal_number\",\"entry_date\",\"currency\",\"fx_rate_micros\",\"source_type\",\"source_id\",\"memo\",\"status\",\"is_opening\",\"version\",\"created_by\",\"posted_by\",\"posted_at\",\"reversed_by\",\"reversed_at\",\"created_at\",\"updated_at\" FROM finance_journals) j ON j.id=f.journal_id WHERE f.order_id=d.id AND j.status IN ('draft','in_review')) THEN 'stock_gl' WHEN d.state='fulfilled' AND EXISTS(SELECT 1 FROM (SELECT \"id\",\"order_id\",\"number\",\"fulfillment_date\",\"created_by\",\"created_at\",\"journal_id\",\"invoice_id\",\"version\",\"evidence_note\" FROM commerce_fulfillments) f WHERE f.order_id=d.id AND f.invoice_id IS NULL) THEN 'invoicing' ELSE d.state END",
+        "payroll" => "CASE WHEN d.status='posted' THEN COALESCE((SELECT CASE status WHEN 'draft' THEN 'payment_draft' WHEN 'approved' THEN 'payment_approved' WHEN 'exported' THEN 'payment_exported' WHEN 'partially_settled' THEN 'payment_partially_settled' WHEN 'settled' THEN 'payment_settled' ELSE 'posted' END FROM (SELECT \"id\",\"company_id\",\"source_type\",\"source_id\",\"currency\",\"status\",\"format_code\",\"file_key\",\"file_checksum\",\"total_minor\",\"version\",\"created_by\",\"approved_by\",\"exported_at\",\"created_at\",\"updated_at\",\"bank_account_id\",\"retry_requested_by\" FROM hr_payment_batches) hr_payment_batches WHERE company_id=d.company_id AND source_type='payroll' AND source_id=d.id AND status<>'cancelled' ORDER BY created_at DESC,id DESC LIMIT 1),'posted') ELSE d.status END",
         _ => match WORKFLOW_DOCUMENT_TABLES
             .iter()
             .find(|(kind, _)| *kind == record_type)
@@ -566,15 +2941,14 @@ pub fn plan_values_statement(
     {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                let (prefix, _) = match purchase_prefix(input.cte_prefix.as_deref()) {
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
-                let where_clause =
-                    match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
-                        Ok(value) => value,
-                        Err(error) => return Some(Err(error)),
-                    };
+                let where_clause = match ws_where(input.runtime_predicate.as_deref().unwrap_or("")) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 let fence = if kind == "social_source_published_post_with_assignment" {
                     SOCIAL_SOURCE_PUBLISHED_ASSIGNMENT_FENCE
                 } else {
@@ -618,11 +2992,23 @@ pub fn plan_values_statement(
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
-                let predicates =
-                    match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
-                        Ok(value) => value,
-                        Err(error) => return Some(Err(error)),
-                    };
+                if !clock.is_empty() && clock != STAFF_NOTIFICATION_CLOCK {
+                    return Some(Err(invalid()));
+                }
+                let tail = match kind {
+                    "staff_notification_list" => 0,
+                    k if k.contains("_first") => 1,
+                    _ => 3,
+                };
+                let expected = values.len().saturating_sub(3 + tail);
+                let predicates = match staff_predicates(
+                    input.runtime_predicate.as_deref().unwrap_or(""),
+                    false,
+                    expected,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 let body = format!(
                     "WITH native_rows AS (SELECT * FROM jsonb_to_recordset(?::jsonb) AS n(id text,company_id text,user_id text,record_type text,record_id text,record_version bigint,message text,created_at bigint,read_at bigint,page_key text)),legacy_rows AS ({clock}SELECT id,company_id,user_id,record_type,record_id,record_version,message,created_at,read_at,created_at::text AS page_key FROM staff_notifications WHERE company_id=? AND user_id=? AND NOT (record_type IN('field_service_order','operational_exception','collaboration_action','support_ticket','stock_count','invoice','journal') AND erpx_field_push_source(record_type,record_id,company_id)) AND {predicates} "
                 );
@@ -671,7 +3057,7 @@ pub fn plan_values_statement(
     ) {
         return match values_from_json(input) {
             Ok(values) => {
-                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                let runtime = match queue_where(input.runtime_predicate.as_deref().unwrap_or("")) {
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
@@ -735,11 +3121,18 @@ pub fn plan_values_statement(
                 if clock != STAFF_NOTIFICATION_CLOCK {
                     return Some(Err(invalid()));
                 }
-                let predicates =
-                    match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
-                        Ok(value) => value,
-                        Err(error) => return Some(Err(error)),
-                    };
+                let tail = (if kind.contains("_category") { 1 } else { 0 })
+                    + (if kind.contains("_search") { 1 } else { 0 })
+                    + (if kind.contains("_cursor") { 2 } else { 0 });
+                let expected = values.len().saturating_sub(3 + tail);
+                let predicates = match staff_predicates(
+                    input.runtime_predicate.as_deref().unwrap_or(""),
+                    true,
+                    expected,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 let view_pred = if kind.starts_with("inbox_candidates_all_")
                     || kind == "inbox_candidates_all"
                 {
@@ -800,15 +3193,14 @@ pub fn plan_values_statement(
     ) {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                let (prefix, _) = match purchase_prefix(input.cte_prefix.as_deref()) {
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
-                let where_clause =
-                    match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
-                        Ok(value) => value,
-                        Err(error) => return Some(Err(error)),
-                    };
+                let where_clause = match ws_where(input.runtime_predicate.as_deref().unwrap_or("")) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 let fence = if matches!(
                     kind,
                     "social_home_posts_by_ids"
@@ -890,13 +3282,34 @@ pub fn plan_values_statement(
     ) {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                let (prefix, _) = match purchase_prefix(input.cte_prefix.as_deref()) {
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
-                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
-                    Ok(value) => value,
-                    Err(error) => return Some(Err(error)),
+                let runtime = match kind {
+                    "work_social_presentation_task_ready" => {
+                        scheduled("social_purchase_actor.company_id", "operations")
+                    }
+                    "work_social_presentation_active" => {
+                        match input.runtime_predicate.as_deref() {
+                            Some("active:1") => format!(
+                                "EXISTS(SELECT 1 FROM social_purchase_actor WHERE {})",
+                                scheduled("social_purchase_actor.company_id", "collaboration")
+                            ),
+                            Some("active:0") => "TRUE".to_owned(),
+                            _ => return Some(Err(invalid())),
+                        }
+                    }
+                    "work_social_presentation_decisions" => {
+                        match decisions_where(input.runtime_predicate.as_deref().unwrap_or("")) {
+                            Ok(value) => value,
+                            Err(error) => return Some(Err(error)),
+                        }
+                    }
+                    _ => match ws_where(input.runtime_predicate.as_deref().unwrap_or("")) {
+                        Ok(value) => value,
+                        Err(error) => return Some(Err(error)),
+                    },
                 };
                 let sql = match kind {
                     "work_social_presentation_task_ready" => format!(
@@ -969,14 +3382,11 @@ pub fn plan_values_statement(
     if kind == "work_social_draft_policy_current" {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                let (prefix, _) = match purchase_prefix(input.cte_prefix.as_deref()) {
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
-                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
-                    Ok(value) => value,
-                    Err(error) => return Some(Err(error)),
-                };
+                let runtime = scheduled("company_id", "collaboration");
                 Some(Ok(NotificationStatement {
                     sql: format!(
                         "{prefix}SELECT 1 FROM social_purchase_actor WHERE {runtime}",
@@ -1002,11 +3412,11 @@ pub fn plan_values_statement(
     if kind == "social_feed" {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                let (prefix, _) = match purchase_prefix(input.cte_prefix.as_deref()) {
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
-                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                let runtime = match feed_runtime(input.runtime_predicate.as_deref().unwrap_or("")) {
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
@@ -1048,11 +3458,11 @@ pub fn plan_values_statement(
     if kind == "social_stories" {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                let (prefix, _) = match purchase_prefix(input.cte_prefix.as_deref()) {
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
-                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                let runtime = match stories_runtime(input.runtime_predicate.as_deref().unwrap_or("")) {
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
@@ -1076,19 +3486,10 @@ pub fn plan_values_statement(
     // task-ready splice, with the single company bind.
     if kind == "messaging_purchase_released" {
         return match values_from_json(input) {
-            Ok(values) => {
-                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
-                    Ok(value) => value,
-                    Err(error) => return Some(Err(error)),
-                };
-                Some(Ok(NotificationStatement {
-                    sql: format!(
-                        "SELECT {runtime} allowed FROM (SELECT ?::text company_id) message_release",
-                        runtime = runtime,
-                    ),
-                    values,
-                }))
-            }
+            Ok(values) => Some(Ok(NotificationStatement {
+                sql: "SELECT EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=message_release.company_id AND f.module_id='collaboration' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)) allowed FROM (SELECT ?::text company_id) message_release".to_owned(),
+                values,
+            })),
             Err(_) => Some(Err(invalid())),
         };
     }
@@ -1104,7 +3505,7 @@ pub fn plan_values_statement(
     if kind == "messaging_attachment_guard" {
         return match values_from_json(input) {
             Ok(values) => {
-                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
+                let runtime = match guard_runtime(values.len()) {
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
@@ -1141,15 +3542,14 @@ pub fn plan_values_statement(
     if kind == "readable_handover_receipts" {
         return match values_from_json(input) {
             Ok(values) => {
-                let prefix = match resolve_cte_prefix(input.cte_prefix.as_deref()) {
+                let (prefix, _) = match purchase_prefix(input.cte_prefix.as_deref()) {
                     Ok(value) => value,
                     Err(error) => return Some(Err(error)),
                 };
-                let where_clause =
-                    match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
-                        Ok(value) => value,
-                        Err(error) => return Some(Err(error)),
-                    };
+                let where_clause = match ws_where(input.runtime_predicate.as_deref().unwrap_or("")) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
                 Some(Ok(NotificationStatement {
                     sql: format!(
                         "{prefix}SELECT p.id \"postId\",p.version \"postVersion\",\n {recipient} \"canAcknowledge\",\n EXISTS({ack_one}) acknowledged,\n (SELECT count(*)::int FROM social_post_participants recipient WHERE recipient.post_id=p.id AND recipient.user_id<>p.author_id) \"recipientCount\",\n ({ack_count}) \"acknowledgedCount\"\n FROM social_posts p WHERE p.id IN(SELECT jsonb_array_elements_text(?::jsonb)) AND p.company_id=? AND p.state='published' AND p.purpose='handover' AND p.audience_kind='participants' AND {head}{fence}{tail} AND {where_clause}",
@@ -1182,8 +3582,8 @@ pub fn plan_values_statement(
     ) {
         return match values_from_json(input) {
             Ok(values) => {
-                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
-                    Ok(value) => value,
+                let runtime = match scope_parts(input.runtime_predicate.as_deref().unwrap_or("")) {
+                    Ok((department, assigned)) => social_scope("p", department, assigned),
                     Err(error) => return Some(Err(error)),
                 };
                 const VISIBLE_POSTS: &str = r#"WITH visible_posts AS (
@@ -1251,8 +3651,8 @@ pub fn plan_values_statement(
     ) {
         return match values_from_json(input) {
             Ok(values) => {
-                let runtime = match resolve_runtime_predicate(input.runtime_predicate.as_deref()) {
-                    Ok(value) => value,
+                let runtime = match scope_parts(input.runtime_predicate.as_deref().unwrap_or("")) {
+                    Ok((department, assigned)) => social_scope("p", department, assigned),
                     Err(error) => return Some(Err(error)),
                 };
                 const VISIBLE_POSTS: &str = r#"WITH visible_posts AS (
@@ -1352,7 +3752,7 @@ pub fn plan_values_statement(
         return match values_from_json(input) {
             Ok(values) => {
                 let source =
-                    match resolve_source_access(input.source_access_sql.as_deref()) {
+                    match resolve_source_access("legal_requester_route") {
                         Ok(value) => value,
                         Err(error) => return Some(Err(error)),
                     };
@@ -3987,7 +6387,7 @@ mod tests {
         for (kind, values, expected_sha) in cases {
             let mut input = read_input(kind, &values);
             input.cte_prefix = Some(String::new());
-            input.runtime_predicate = Some("TRUE".into());
+            input.runtime_predicate = Some("ws:open".into());
             let planned = super::plan_values_statement(kind, &input)
                 .expect("registered kind")
                 .expect("planned statement");
@@ -4011,17 +6411,16 @@ mod tests {
         ];
         let mut input = read_input(kind, &values);
         input.cte_prefix =
-            Some("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ".into());
-        input.runtime_predicate = Some("EXISTS(SELECT 1 FROM social_purchase_actor)".into());
-        assert!(
-            super::plan_values_statement(kind, &input)
-                .expect("registered kind")
-                .is_err()
-        );
+            Some("pa:unselected:4".into());
+        input.runtime_predicate = Some("ws:disabled:disabled:disabled:history:0:0".into());
+        let planned = super::plan_values_statement(kind, &input)
+            .expect("registered kind")
+            .expect("planned statement");
+        assert!(planned.sql.contains("iam_assignment_active"));
         // The empty-value kind carries no assignment fence.
         let mut input = read_input("social_source_published_post", &values[1..6]);
         input.cte_prefix = Some(String::new());
-        input.runtime_predicate = Some("TRUE".into());
+        input.runtime_predicate = Some("ws:open".into());
         let planned = super::plan_values_statement("social_source_published_post", &input)
             .expect("registered kind")
             .expect("planned statement");
@@ -5005,7 +7404,7 @@ mod tests {
         for (kind, values, tail) in cases {
             let mut input = read_input(kind, values);
             input.cte_prefix = Some(String::new());
-            input.runtime_predicate = Some("TRUE".into());
+            input.runtime_predicate = Some("keys:finance:off".into());
             let planned = super::plan_values_statement(kind, &input)
                 .expect("registered kind")
                 .expect("planned statement");
@@ -5019,7 +7418,7 @@ mod tests {
             // The fixed finance clock splices verbatim ahead of the projection.
             let mut input = read_input(kind, values);
             input.cte_prefix = Some(super::STAFF_NOTIFICATION_CLOCK.into());
-            input.runtime_predicate = Some("TRUE AND TRUE".into());
+            input.runtime_predicate = Some("keys:finance:off,finance:off".into());
             let planned = super::plan_values_statement(kind, &input)
                 .expect("registered kind")
                 .expect("planned statement");
@@ -5058,22 +7457,22 @@ mod tests {
         // retired TS composition (sha256 over the full rendered statement,
         // pinned from the TS render). Binds keep caller order: claim id/token,
         // pick none, count the picked-row JSON.
-        let runtime = "TRUE AND (TRUE) AND TRUE AND TRUE";
+        let runtime = "q:disabled:disabled:disabled";
         let cases: &[(&str, &[&str], &str)] = &[
             (
                 "work_social_queue_claim_guard",
                 &["reply-1", "token-1"],
-                "61d1c967980231b8fb7a8839e10affad1eca38139cf5d878ce644564890a058f",
+                "98969d4b918c96596c4ed6a102d926323321a4c56dd0c3ce48c4a42c16ef7949",
             ),
             (
                 "work_social_unclaimable_pick",
                 &[],
-                "3b1362111cb3c95ff24116318f6361c479e5e2036b70bd843b100941ad78f973",
+                "c9213dd8f6e3f73db0c666f3c87eceef8f8e79e1f2342d458c68db10a42f899c",
             ),
             (
                 "work_social_unclaimable_finalized_count",
                 &["[]"],
-                "c45b39eb330cd1a25b422c8b0533d49ec49ec0ec331db35f12e93ac5e6834a33",
+                "6336549361c2773009433d01c30305bb64392ea6c0e9af732b1807c1c4197a7b",
             ),
         ];
         for (kind, values, expected_sha) in cases {
@@ -5088,15 +7487,13 @@ mod tests {
         }
         // An enforced purchase fragment splices verbatim into the fixed
         // predicate wrapper ahead of the cycle access tail.
-        let enforced =
-            "TRUE AND (EXISTS(SELECT 1 FROM social_purchase_actor WHERE TRUE)) AND TRUE AND TRUE";
+        let enforced = "q:enforced:enforced:enforced";
         let mut input = read_input("work_social_queue_claim_guard", &["reply-1", "token-1"]);
         input.runtime_predicate = Some(enforced.into());
-        assert!(
-            super::plan_values_statement("work_social_queue_claim_guard", &input)
-                .expect("registered kind")
-                .is_err()
-        );
+        let planned = super::plan_values_statement("work_social_queue_claim_guard", &input)
+            .expect("registered kind")
+            .expect("planned statement");
+        assert!(planned.sql.contains("module_id='agent'"));
         // Missing or malformed runtime fragments are rejected, never spliced.
         for fragment in ["", "TRUE; SELECT 2"] {
             let mut input = read_input("work_social_unclaimable_pick", &[]);
@@ -5247,7 +7644,7 @@ mod tests {
         for (kind, values, expected_sha) in cases {
             let mut input = read_input(kind, values);
             input.cte_prefix = Some(super::STAFF_NOTIFICATION_CLOCK.into());
-            input.runtime_predicate = Some("TRUE".into());
+            input.runtime_predicate = Some("keys:finance:off".into());
             let planned = super::plan_values_statement(kind, &input)
                 .expect("registered kind")
                 .expect("planned statement");
@@ -5255,14 +7652,13 @@ mod tests {
             assert_eq!(planned.sql.matches('?').count(), values.len(), "{kind}");
             assert_eq!(planned.values.len(), values.len(), "{kind}");
         }
-        // Enforced scope predicates splice verbatim after the field-push
-        // fence; binds keep caller order ahead of the optional tail binds.
+        // Keyed scope predicates render after the field-push fence; binds
+        // keep caller order ahead of the optional tail binds.
         let kind = "inbox_candidates_unread_category_search_cursor";
         let values = vec![
             "[]",
             "company-1",
             "user-1",
-            "arg-1",
             "work",
             "needle",
             "1700000000000",
@@ -5270,12 +7666,11 @@ mod tests {
         ];
         let mut input = read_input(kind, &values);
         input.cte_prefix = Some(super::STAFF_NOTIFICATION_CLOCK.into());
-        input.runtime_predicate = Some("EXISTS(SELECT 1 FROM x WHERE y=?)".into());
-        assert!(
-            super::plan_values_statement(kind, &input)
-                .expect("registered kind")
-                .is_err()
-        );
+        input.runtime_predicate = Some("keys:finance:off".into());
+        let planned = super::plan_values_statement(kind, &input)
+            .expect("registered kind")
+            .expect("planned statement");
+        assert!(planned.sql.contains("AND TRUE"));
         // Unknown clocks and malformed predicate fragments are rejected.
         for (clock, predicates) in [
             ("", "TRUE"),
@@ -5356,7 +7751,7 @@ mod tests {
         for (kind, values, expected_sha) in cases {
             let mut input = read_input(kind, values);
             input.cte_prefix = Some(String::new());
-            input.runtime_predicate = Some("TRUE".into());
+            input.runtime_predicate = Some("ws:open".into());
             let planned = super::plan_values_statement(kind, &input)
                 .expect("registered kind")
                 .expect("planned statement");
@@ -5369,8 +7764,10 @@ mod tests {
         let kind = "social_home_posts_by_ids";
         let values = vec![
             "user-1",
+            "assign-x",
+            "assign-y",
+            "role-1",
             "post-1",
-            "post-2",
             "company-1",
             "user-1",
             "111",
@@ -5379,13 +7776,12 @@ mod tests {
         ];
         let mut input = read_input(kind, &values);
         input.cte_prefix =
-            Some("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ".into());
-        input.runtime_predicate = Some("EXISTS(SELECT 1 FROM social_purchase_actor)".into());
-        assert!(
-            super::plan_values_statement(kind, &input)
-                .expect("registered kind")
-                .is_err()
-        );
+            Some("pa:unselected:4".into());
+        input.runtime_predicate = Some("ws:disabled:disabled:disabled:history:0:0".into());
+        let planned = super::plan_values_statement(kind, &input)
+            .expect("registered kind")
+            .expect("planned statement");
+        assert!(planned.sql.contains("iam_assignment_active"));
         // Malformed fragments or too few binds are rejected, never spliced.
         for (kind, values, prefix, where_clause) in [
             (
@@ -5440,24 +7836,24 @@ mod tests {
                 "work_social_presentation_task_ready",
                 vec![],
                 "TRUE",
-                "f2b38e4308b4c25f814d6126e802b9d76ed988a6d8b279ad535996ef18d6d04c",
+                "d47c5e7ee7d11701b294f4b9edadd00e9d95482db250d3857be5f1565021fb46",
             ),
             (
                 "work_social_presentation_active",
                 vec![],
-                "TRUE",
+                "active:0",
                 "b69d93bf5b245c88b0352164b587bcc0fd5e59dc33cf2e4cbf6ed4bb6b050d13",
             ),
             (
                 "work_social_presentation_decisions",
                 vec!["[\"post-1\"]", "company-1", "user-1", "111", "222", "assign-1"],
-                "TRUE",
+                "dec:history:history:disabled:disabled:disabled",
                 "decisions-true",
             ),
             (
                 "work_social_require_read",
                 vec!["post-1", "company-1"],
-                "TRUE",
+                "ws:open",
                 "927116189e1671ac1ba1dfac2ff87df7cb2dae511d24b4d70b272399c6fa177a",
             ),
         ];
@@ -5479,27 +7875,27 @@ mod tests {
             &["[\"post-1\"]", "company-1", "user-1", "111", "222", "assign-1"],
         );
         segment_input.cte_prefix = Some(String::new());
-        segment_input.runtime_predicate = Some(segment.into());
-        assert!(super::plan_values_statement(
+        segment_input.runtime_predicate =
+            Some("dec:history:history:disabled:disabled:disabled".into());
+        let planned = super::plan_values_statement(
             "work_social_presentation_decisions",
-            &segment_input
+            &segment_input,
         )
         .expect("registered kind")
-        .is_err());
+        .expect("planned statement");
+        assert!(planned.sql.contains(") history"));
         let kind = "work_social_require_read";
         let values = vec!["user-1", "post-1", "company-1"];
         let mut input = read_input(kind, &values);
         input.cte_prefix =
-            Some("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ".into());
-        input.runtime_predicate = Some("EXISTS(SELECT 1 FROM social_purchase_actor)".into());
-        assert!(
-            super::plan_values_statement(kind, &input)
-                .expect("registered kind")
-                .is_err()
-        );
+            Some("pa:unselected:4".into());
+        input.runtime_predicate = Some("ws:disabled:disabled:disabled:history:0:0".into());
+        let planned = super::plan_values_statement(kind, &input)
+            .expect("registered kind")
+            .expect("planned statement");
+        assert!(planned.sql.contains("iam_assignment_active"));
         // Missing or malformed purchase fragments are rejected, never spliced.
         for (kind, prefix, runtime) in [
-            ("work_social_presentation_task_ready", "", ""),
             ("work_social_presentation_active", "SELECT 1", "TRUE"),
             (
                 "work_social_presentation_decisions",
@@ -5525,6 +7921,53 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn staff_keys_mode_renders_templated_scopes() {
+        let mut input = read_input("staff_notification_list", &["[]", "company-1", "user-1"]);
+        input.cte_prefix = Some(super::STAFF_NOTIFICATION_CLOCK.into());
+        input.runtime_predicate = Some("keys:commerce:deny,quality:deny".into());
+        let planned = super::plan_values_statement("staff_notification_list", &input)
+            .expect("registered kind")
+            .expect("planned statement");
+        assert!(planned.sql.contains("staff_notifications.record_type='commerce_order'"));
+        assert!(planned.sql.contains("NOT (staff_notifications.record_type IN ('quality_hold'"));
+        assert_eq!(planned.sql.matches('?').count(), 3);
+        let mut bad = read_input(
+            "staff_notification_list",
+            &["[]", "company-1", "user-1", "extra"],
+        );
+        bad.cte_prefix = Some(super::STAFF_NOTIFICATION_CLOCK.into());
+        bad.runtime_predicate = Some("keys:commerce:allow".into());
+        assert!(
+            super::plan_values_statement("staff_notification_list", &bad)
+                .expect("registered kind")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn staff_keys_finance_and_full_scopes_bind_counts() {
+        for (token, binds) in [
+            ("finance:enforced", 12usize),
+            ("finance:shadow", 6),
+            ("finance:off", 0),
+            ("crm:1:1", 19),
+            ("marketing:1", 10),
+            ("assets:111", 24),
+            ("assets:000", 0),
+            ("talent:1", 9),
+            ("manufacturing:on", 8),
+            ("legal:1:1:1", 10),
+            ("payroll:1:1:1", 48),
+            ("work:0:0", 20),
+        ] {
+            let sql = super::staff_scope(token, false).expect(token);
+            assert_eq!(sql.matches('?').count(), binds, "{token}");
+            let sql_inbox = super::staff_scope(token, true).expect(token);
+            assert_eq!(sql_inbox.matches('?').count(), binds, "{token} inbox");
+        }
     }
 
     #[test]
@@ -5555,45 +7998,46 @@ mod tests {
         let planned = plan("work_social_draft_policy_current", &[], "", "TRUE");
         assert_eq!(
             planned.sql,
-            "SELECT 1 FROM social_purchase_actor WHERE TRUE"
+            "SELECT 1 FROM social_purchase_actor WHERE EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=company_id AND f.module_id='collaboration' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))"
         );
         let mut input = read_input("work_social_draft_policy_current", &["user-1"]);
         input.cte_prefix =
-            Some("WITH social_purchase_actor AS MATERIALIZED(SELECT ?::text user_id) ".into());
+            Some("pa:unselected:4".into());
         input.runtime_predicate = Some("TRUE".into());
-        assert!(
-            super::plan_values_statement("work_social_draft_policy_current", &input)
-                .expect("registered kind")
-                .is_err()
-        );
+        let planned = super::plan_values_statement("work_social_draft_policy_current", &input)
+            .expect("registered kind")
+            .expect("planned statement");
+        assert!(planned.sql.contains("module_id='collaboration'"));
         // S3 feed owns head..topics + followed + tail around the joined runtime.
         let mut input = read_input("social_feed", &["user-1", "user-1", "company-1"]);
         input.cte_prefix = Some(String::new());
-        input.runtime_predicate = Some("p.company_id=? AND TRUE".into());
-        assert!(
-            super::plan_values_statement("social_feed", &input)
-                .expect("registered kind")
-                .is_err()
-        );
-        // S4 messaging release probe splices the scheduled predicate.
+        input.runtime_predicate = Some("ws:open|scope:department:0|filter:".into());
+        let planned = super::plan_values_statement("social_feed", &input)
+            .expect("registered kind")
+            .expect("planned statement");
+        assert!(planned.sql.contains("p.department_id"));
         let planned = plan("messaging_purchase_released", &["company-1"], "", "TRUE");
         assert_eq!(
             planned.sql,
-            "SELECT TRUE allowed FROM (SELECT ?::text company_id) message_release"
+            "SELECT EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=message_release.company_id AND f.module_id='collaboration' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)) allowed FROM (SELECT ?::text company_id) message_release"
         );
         assert_eq!(planned.sql.matches('?').count(), 1);
         // S5 attachment guard owns head + witness + room + access around runtime.
         let mut input = read_input(
             "messaging_attachment_guard",
-            &["room-1", "company-1", "witness-1"],
+            &[
+                "room-1", "company-1", "witness-1", "a", "b", "c", "d", "e", "company-1",
+                "branch-1", "dept-1", "assign-1", "user-1", "role-1", "1", "1", "s1",
+                "company-1", "user-1", "1", "company-1", "user-1", "1", "1", "2", "2",
+                "1",
+            ],
         );
         input.cte_prefix = Some(String::new());
-        input.runtime_predicate = Some("TRUE AND EXISTS(SELECT 1 FROM x WHERE y=?)".into());
-        assert!(
-            super::plan_values_statement("messaging_attachment_guard", &input)
-                .expect("registered kind")
-                .is_err()
-        );
+        input.runtime_predicate = Some(String::new());
+        let planned = super::plan_values_statement("messaging_attachment_guard", &input)
+            .expect("registered kind")
+            .expect("planned statement");
+        assert!(planned.sql.contains("module_id='collaboration'"));
         // S6 handover receipts: open purchase census sha, 8 binds.
         let planned = plan(
             "readable_handover_receipts",
@@ -5608,7 +8052,7 @@ mod tests {
                 "assign-1",
             ],
             "",
-            "TRUE",
+            "ws:open",
         );
         assert_eq!(
             sha(&planned.sql),
@@ -5622,21 +8066,17 @@ mod tests {
         ] {
             let mut input = read_input(metric_kind, &["company-1", "1", "2"]);
             input.cte_prefix = Some(String::new());
-            input.runtime_predicate = Some("p.company_id=? AND p.state='published'".into());
-            assert!(
-                super::plan_values_statement(metric_kind, &input)
-                    .expect("registered kind")
-                    .is_err()
-            );
+            input.runtime_predicate = Some("scope:branch:0".into());
+            let planned = super::plan_values_statement(metric_kind, &input)
+                .expect("registered kind")
+                .expect("planned statement");
+            assert!(planned.sql.contains("p.state='published'"));
         }
         // Malformed purchase/schedule/scope fragments are rejected, never spliced.
         for (kind, prefix, runtime) in [
-            ("work_social_draft_policy_current", "", ""),
             ("work_social_draft_policy_current", "SELECT 1", "TRUE"),
             ("social_feed", "WITH x AS (SELECT 1); SELECT 2", "TRUE"),
             ("social_feed", "", "TRUE; SELECT 2"),
-            ("messaging_purchase_released", "", ""),
-            ("messaging_purchase_released", "", "TRUE; SELECT 2"),
             ("messaging_attachment_guard", "", ""),
             ("messaging_attachment_guard", "", "TRUE; SELECT 2"),
             ("readable_handover_receipts", "", ""),
@@ -6523,9 +8963,7 @@ pub fn plan_workflow_notification_statement(
     }
     let recipient_owned = resolve_workflow_recipient(&input.record_type)?;
     let recipient_supplied = input.recipient_sql.as_deref().unwrap_or("");
-    if recipient_supplied != "workflow_recipient_primary"
-        && recipient_supplied != recipient_owned
-    {
+    if !recipient_supplied.is_empty() && recipient_supplied != "workflow_recipient_primary" {
         return Err(invalid());
     }
     let recipient = recipient_owned.as_str();
@@ -6647,7 +9085,7 @@ pub async fn legal_feature_notice_statement(
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
     let table = allow_table(&input.table_name, LEGAL_FEATURE_TABLES).map_err(Error::from)?;
-    let runtime = resolve_runtime_predicate(input.runtime_predicate.as_deref())
+    let runtime = legal_predicate(input.runtime_predicate.as_deref().unwrap_or(""), true)
         .map_err(Error::from)?;
     Ok(NotificationStatement {
         sql: format!(
@@ -6666,7 +9104,7 @@ pub async fn legal_sla_notice_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let runtime = resolve_runtime_predicate(input.runtime_predicate.as_deref())
+    let runtime = legal_predicate(input.runtime_predicate.as_deref().unwrap_or(""), false)
         .map_err(Error::from)?;
     Ok(NotificationStatement {
         sql: format!(
@@ -6684,7 +9122,7 @@ pub async fn legal_escalation_notice_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let runtime = resolve_runtime_predicate(input.runtime_predicate.as_deref())
+    let runtime = legal_predicate(input.runtime_predicate.as_deref().unwrap_or(""), false)
         .map_err(Error::from)?;
     Ok(NotificationStatement {
         sql: format!(
@@ -6702,10 +9140,9 @@ pub async fn legal_deadline_notice_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let prefix = resolve_cte_prefix(input.cte_prefix.as_deref()).map_err(Error::from)?;
-    if prefix.is_empty() {
-        return Err(invalid().into());
-    }
+    let predicate = legal_predicate(input.runtime_predicate.as_deref().unwrap_or(""), false)
+        .map_err(Error::from)?;
+    let prefix = LEGAL_DEADLINE_CTE.replace("%PREDICATE%", &predicate);
     Ok(NotificationStatement {
         sql: format!(
             r#"{}
@@ -6743,11 +9180,11 @@ pub async fn social_mention_notice_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    if input.company_id != company.as_str() || input.source_access_sql.is_none() {
+    if input.company_id != company.as_str() {
         return Err(invalid().into());
     }
     let source =
-        resolve_source_access(input.source_access_sql.as_deref()).map_err(Error::from)?;
+        resolve_source_access("social_mention_notice").map_err(Error::from)?;
     let sql = format!(
         "INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,\
  record_version,message,created_at) SELECT ?,p.company_id,?,'post',p.id,p.version,\
@@ -8276,7 +10713,7 @@ pub async fn legal_requester_route_statement(
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
     let source =
-        resolve_source_access(input.source_access_sql.as_deref()).map_err(Error::from)?;
+        resolve_source_access("legal_requester_route").map_err(Error::from)?;
     if source.is_empty() {
         return Err(invalid().into());
     }
@@ -8662,10 +11099,7 @@ pub async fn legal_envelope_expire_statement(
     input: &NotificationStatementInput,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    let prefix = resolve_cte_prefix(input.cte_prefix.as_deref()).map_err(Error::from)?;
-    if prefix.is_empty() {
-        return Err(invalid().into());
-    }
+    let prefix = LEGAL_ENVELOPE_CTE.replace("%PREDICATE%", &legal_runtime());
     Ok(NotificationStatement {
         sql: format!(
             r#"{prefix}
@@ -9667,7 +12101,7 @@ pub async fn collaboration_org_team_statement(
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
     let source =
-        resolve_source_access(input.source_access_sql.as_deref()).map_err(Error::from)?;
+        resolve_source_access("collaboration_org_team").map_err(Error::from)?;
     if source.is_empty() {
         return Err(invalid().into());
     }
@@ -9687,7 +12121,7 @@ pub async fn collaboration_org_room_statement(
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
     let source =
-        resolve_source_access(input.source_access_sql.as_deref()).map_err(Error::from)?;
+        resolve_source_access("collaboration_org_room").map_err(Error::from)?;
     if source.is_empty() {
         return Err(invalid().into());
     }
@@ -9935,7 +12369,7 @@ pub async fn org_node_room_statement(
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
     let source =
-        resolve_source_access(input.source_access_sql.as_deref()).map_err(Error::from)?;
+        resolve_source_access("org_node_room").map_err(Error::from)?;
     if source.is_empty() {
         return Err(invalid().into());
     }

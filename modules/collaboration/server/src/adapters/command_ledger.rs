@@ -66,6 +66,13 @@ pub(crate) async fn replay(
         .as_deref()
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .and_then(|value| value.get("companyId").and_then(Value::as_str).map(str::to_owned));
+    if legacy_receipt(&stored_fingerprint, stored_company.as_deref()) {
+        sqlx::query("DELETE FROM command_receipts WHERE command_id=$1")
+            .bind(key)
+            .execute(&mut *connection)
+            .await?;
+        return Ok(None);
+    }
     if stored_operation != operation
         || stored_actor != actor
         || stored_record != record_id
@@ -180,11 +187,36 @@ pub(crate) fn fingerprint_value(operation: &str, value: &Value) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+pub(crate) fn legacy_receipt(hash: &str, company: Option<&str>) -> bool {
+    company.is_none()
+        || hash.len() != 64
+        || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn write_canonical(value: &Value, out: &mut String) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
-        Value::Number(number) => out.push_str(&number.to_string()),
+        Value::Number(number) => {
+            if let Some(integer) = number.as_i64() {
+                out.push_str(&integer.to_string());
+            } else if number.is_u64() {
+                out.push_str(&number.to_string());
+            } else if let Some(float) = number.as_f64() {
+                if float == 0.0 {
+                    out.push_str("0");
+                } else if float.fract() == 0.0
+                    && float >= -9223372036854775808.0
+                    && float < 9223372036854775808.0
+                {
+                    out.push_str(&(float as i64).to_string());
+                } else {
+                    out.push_str(&number.to_string());
+                }
+            } else {
+                out.push_str(&number.to_string());
+            }
+        }
         Value::String(text) => {
             out.push_str(&serde_json::to_string(text).unwrap_or_default());
         }
@@ -251,6 +283,26 @@ mod tests {
             fingerprint_value("other", &left)
         );
         assert_eq!(fingerprint_value("op", &left).len(), 64);
+    }
+
+    #[test]
+    fn command_ledger_fingerprint_normalizes_integral_numbers() {
+        let one = serde_json::json!({"n": 1});
+        let one_float = serde_json::json!({"n": 1.0});
+        assert_eq!(
+            fingerprint_value("op", &one),
+            fingerprint_value("op", &one_float)
+        );
+        let zero = serde_json::json!({"n": 0});
+        let neg_zero = serde_json::json!({"n": -0.0});
+        assert_eq!(
+            fingerprint_value("op", &zero),
+            fingerprint_value("op", &neg_zero)
+        );
+        assert_ne!(
+            fingerprint_value("op", &one),
+            fingerprint_value("op", &serde_json::json!({"n": 1.5}))
+        );
     }
 
     #[test]

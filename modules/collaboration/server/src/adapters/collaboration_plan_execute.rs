@@ -374,6 +374,17 @@ async fn replay_plan_receipt(
         .as_deref()
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
         .and_then(|value| value.get("companyId").and_then(Value::as_str).map(str::to_owned));
+    if crate::adapters::command_ledger::legacy_receipt(
+        &stored_hash,
+        stored_company.as_deref(),
+    ) {
+        sqlx::query("DELETE FROM command_receipts WHERE command_id=$1")
+            .bind(&receipt.key)
+            .execute(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?;
+        return Ok(None);
+    }
     if stored_operation != receipt.operation
         || stored_actor != receipt.actor
         || stored_hash != receipt.hash
@@ -390,10 +401,10 @@ async fn write_plan_receipt(
     connection: &mut PgConnection,
     receipt: &PlanReceipt,
     result: &Value,
-) -> Result<(), BusinessError> {
+) -> Result<Option<Value>, BusinessError> {
     let raw = serde_json::to_string(result).map_err(|_| unavailable())?;
     let authority = serde_json::json!({"companyId": receipt.company}).to_string();
-    sqlx::query(
+    let written = sqlx::query(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING",
     )
     .bind(&receipt.key)
@@ -407,7 +418,13 @@ async fn write_plan_receipt(
     .execute(&mut *connection)
     .await
     .map_err(|_| unavailable())?;
-    Ok(())
+    if written.rows_affected() > 0 {
+        return Ok(None);
+    }
+    match replay_plan_receipt(connection, receipt).await? {
+        Some(stored) => Ok(Some(stored)),
+        None => Err(idempotency_conflict()),
+    }
 }
 
 async fn build_owner_write(
@@ -609,13 +626,11 @@ impl OwnerWriteBackend for PgCollaborationPlanExecutor {
                     "values": request.command.values,
                     "target": request.command.target,
                     "predicate": request.command.predicate,
-                    "now": request.command.now,
                 });
                 Some(PlanReceipt {
                     key: request.key.to_owned(),
                     operation: request.command.kind.clone(),
-                    actor: user_from_headers(request.headers)
-                        .unwrap_or_else(|| company.clone()),
+                    actor: user_from_headers(request.headers).ok_or_else(invalid)?,
                     record_id: request.key.to_owned(),
                     hash: crate::adapters::command_ledger::fingerprint_value(
                         &request.command.kind,
@@ -638,6 +653,7 @@ impl OwnerWriteBackend for PgCollaborationPlanExecutor {
                     let kind = kind.clone();
                     let receipt = receipt.clone();
                     Box::pin(async move {
+                        CompanyId::new(&company).map_err(|_| invalid())?;
                         if let Some(receipt) = &receipt {
                             if let Some(stored) =
                                 replay_plan_receipt(connection, receipt).await?
@@ -653,7 +669,11 @@ impl OwnerWriteBackend for PgCollaborationPlanExecutor {
                             .map_err(PgTransactionError::Business)?;
                         let value = executed_value(Some(&kind), &statement, outcome);
                         if let Some(receipt) = &receipt {
-                            write_plan_receipt(connection, receipt, &value).await?;
+                            if let Some(stored) =
+                                write_plan_receipt(connection, receipt, &value).await?
+                            {
+                                return Ok(stored);
+                            }
                         }
                         Ok(value)
                     })
@@ -705,24 +725,28 @@ impl StatementBackend for PgCollaborationPlanExecutor {
                 let operation = kind
                     .clone()
                     .unwrap_or_else(|| "notification_statement".to_owned());
-                let canonical =
-                    serde_json::to_value(&input).unwrap_or(Value::Null);
+                let record_id = if input.record_id.is_empty() {
+                    input.idempotency_key.clone()
+                } else {
+                    input.record_id.clone()
+                };
+                let values: Value = input
+                    .values_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .unwrap_or(Value::Null);
+                let canonical = serde_json::json!({
+                    "kind": input.kind.clone(),
+                    "operation": operation.clone(),
+                    "recordId": record_id.clone(),
+                    "values": values,
+                    "targetKind": input.target_kind.clone(),
+                    "targetId": input.target_id.clone(),
+                });
                 Some(PlanReceipt {
                     key: input.idempotency_key.clone(),
-                    actor: user_from_headers(request.headers)
-                        .or_else(|| {
-                            if input.user_id.is_empty() {
-                                None
-                            } else {
-                                Some(input.user_id.clone())
-                            }
-                        })
-                        .unwrap_or_else(|| company.clone()),
-                    record_id: if input.record_id.is_empty() {
-                        input.idempotency_key.clone()
-                    } else {
-                        input.record_id.clone()
-                    },
+                    actor: user_from_headers(request.headers).ok_or_else(invalid)?,
+                    record_id,
                     hash: crate::adapters::command_ledger::fingerprint_value(
                         &operation,
                         &canonical,
@@ -739,6 +763,14 @@ impl StatementBackend for PgCollaborationPlanExecutor {
                     let kind = kind.clone();
                     let receipt = receipt.clone();
                     Box::pin(async move {
+                        let company_id =
+                            CompanyId::new(&input.company_id).map_err(|_| invalid())?;
+                        crate::adapters::notification_statement::ready(
+                            connection,
+                            &company_id,
+                        )
+                        .await
+                        .map_err(business)?;
                         if let Some(receipt) = &receipt {
                             if let Some(stored) =
                                 replay_plan_receipt(connection, receipt).await?
@@ -759,7 +791,11 @@ impl StatementBackend for PgCollaborationPlanExecutor {
                         let value =
                             executed_value(kind.as_deref(), &statement, outcome);
                         if let Some(receipt) = &receipt {
-                            write_plan_receipt(connection, receipt, &value).await?;
+                            if let Some(stored) =
+                                write_plan_receipt(connection, receipt, &value).await?
+                            {
+                                return Ok(Some(stored));
+                            }
                         }
                         Ok(Some(value))
                     })

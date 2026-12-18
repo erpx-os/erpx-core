@@ -5,6 +5,7 @@ pub(crate) mod native_command_http;
 pub(crate) mod native_command_postgres;
 pub(crate) mod notification_statement;
 pub(crate) mod notification_statement_http;
+pub(crate) mod notification_templates;
 pub(crate) mod social_source_policy;
 pub(crate) mod task_source_origin;
 pub(crate) mod web_push_preferences;
