@@ -312,6 +312,56 @@ pub struct LawSourceReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LawReceipt {
+    pub id: String,
+    pub evidence_id: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LawChunk {
+    pub page: i64,
+    pub page_mapping: bool,
+    pub section: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LawRevisionImport {
+    pub source_id: String,
+    pub document_id: String,
+    pub extraction_method: String,
+    pub inspection_id: Option<String>,
+    pub revision_label: String,
+    pub published_on: String,
+    pub effective_from: String,
+    pub effective_until: Option<String>,
+    pub chunks: Vec<LawChunk>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnowledgeImport {
+    pub document_id: String,
+    pub extraction_method: String,
+    pub inspection_id: Option<String>,
+    pub chunks: Vec<LawChunk>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextReview {
+    pub id: String,
+    pub item_id: String,
+    pub document_id: String,
+    pub extraction_method: String,
+    pub state: String,
+    pub version: i64,
+    pub record_title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThailandPreviewError {
     pub row: i64,
     pub message: String,
@@ -1388,6 +1438,333 @@ pub fn law_source_key(
     ))
 }
 
+pub fn checked_revision_label(label: &str) -> Option<String> {
+    let label = js_trim(label);
+    if (1..=200).contains(&label.chars().count()) && !label.chars().any(char::is_control) {
+        Some(label.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn checked_basis(basis: &str) -> Option<String> {
+    let basis = js_trim(basis);
+    if (10..=12_000).contains(&basis.chars().count()) && !basis.chars().any(char::is_control) {
+        Some(basis.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn checked_law_chunks(chunks: &[LawChunk]) -> Option<Vec<LawChunk>> {
+    if !(1..=300).contains(&chunks.len()) {
+        return None;
+    }
+    let mut total = 0usize;
+    let mut out = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        let section = js_trim(&chunk.section);
+        let text = js_trim(&chunk.text);
+        if !(1..=10_000).contains(&chunk.page)
+            || section.chars().count() > 200
+            || section.chars().any(char::is_control)
+            || !(1..=12_000).contains(&text.chars().count())
+            || text.chars().any(char::is_control)
+        {
+            return None;
+        }
+        total += text.chars().count();
+        if total > 200_000 {
+            return None;
+        }
+        out.push(LawChunk {
+            page: chunk.page,
+            page_mapping: chunk.page_mapping,
+            section: section.to_owned(),
+            text: text.to_owned(),
+        });
+    }
+    Some(out)
+}
+
+pub fn checked_law_import(import: &LawRevisionImport) -> Option<LawRevisionImport> {
+    let source_id = checked_rule_id(&import.source_id)?;
+    let document_id = checked_rule_id(&import.document_id)?;
+    let method = js_trim(&import.extraction_method);
+    if method != "manual" && method != "ocr" {
+        return None;
+    }
+    let inspection_id = match &import.inspection_id {
+        Some(value) => Some(checked_rule_id(value)?),
+        None => None,
+    };
+    if method == "ocr" && inspection_id.is_none() {
+        return None;
+    }
+    let revision_label = checked_revision_label(&import.revision_label)?;
+    let published_on = js_trim(&import.published_on);
+    let effective_from = js_trim(&import.effective_from);
+    if !valid_citation_date(published_on) || !valid_citation_date(effective_from) {
+        return None;
+    }
+    let effective_until = match &import.effective_until {
+        Some(value) => {
+            let value = js_trim(value);
+            if value.is_empty() {
+                None
+            } else if valid_citation_date(value) && value > effective_from {
+                Some(value.to_owned())
+            } else {
+                return None;
+            }
+        }
+        None => None,
+    };
+    let chunks = checked_law_chunks(&import.chunks)?;
+    let reason = checked_reason(&import.reason)?;
+    Some(LawRevisionImport {
+        source_id,
+        document_id,
+        extraction_method: method.to_owned(),
+        inspection_id,
+        revision_label,
+        published_on: published_on.to_owned(),
+        effective_from: effective_from.to_owned(),
+        effective_until,
+        chunks,
+        reason,
+    })
+}
+
+fn law_chunks_text(chunks: &[LawChunk]) -> String {
+    chunks
+        .iter()
+        .map(|chunk| {
+            format!(
+                "{}|{}|{}|{}",
+                chunk.page, chunk.page_mapping, chunk.section, chunk.text
+            )
+        })
+        .collect::<Vec<String>>()
+        .join("\n")
+}
+
+pub fn law_revision_import_key(
+    id: &str,
+    expected_version: i64,
+    import: &LawRevisionImport,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let chunks = law_chunks_text(&import.chunks);
+    let until = import.effective_until.as_deref().unwrap_or_default();
+    let inspection = import.inspection_id.as_deref().unwrap_or_default();
+    Some(command_key(
+        "legal-law-revision-import",
+        &[
+            nonce,
+            id,
+            &version,
+            js_trim(&import.source_id),
+            js_trim(&import.document_id),
+            js_trim(&import.extraction_method),
+            inspection,
+            js_trim(&import.revision_label),
+            js_trim(&import.published_on),
+            js_trim(&import.effective_from),
+            until,
+            &chunks,
+            js_trim(&import.reason),
+        ],
+    ))
+}
+
+pub fn law_revision_approve_key(
+    id: &str,
+    expected_version: i64,
+    revision_id: &str,
+    revision_version: i64,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) || revision_version < 1 {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let seen = revision_version.to_string();
+    Some(command_key(
+        "legal-law-revision-approve",
+        &[
+            nonce,
+            id,
+            &version,
+            js_trim(revision_id),
+            &seen,
+            js_trim(reason),
+        ],
+    ))
+}
+
+pub fn law_revision_retire_key(
+    id: &str,
+    expected_version: i64,
+    revision_id: &str,
+    revision_version: i64,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) || revision_version < 1 {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let seen = revision_version.to_string();
+    Some(command_key(
+        "legal-law-revision-retire",
+        &[
+            nonce,
+            id,
+            &version,
+            js_trim(revision_id),
+            &seen,
+            js_trim(reason),
+        ],
+    ))
+}
+
+pub fn law_applicability_propose_key(
+    id: &str,
+    expected_version: i64,
+    revision_id: &str,
+    applies: bool,
+    basis: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let applies_text = if applies { "true" } else { "false" };
+    Some(command_key(
+        "legal-law-applicability-propose",
+        &[
+            nonce,
+            id,
+            &version,
+            js_trim(revision_id),
+            applies_text,
+            js_trim(basis),
+            js_trim(reason),
+        ],
+    ))
+}
+
+pub fn law_applicability_approve_key(
+    id: &str,
+    expected_version: i64,
+    applicability_id: &str,
+    applicability_version: i64,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) || applicability_version < 1 {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let seen = applicability_version.to_string();
+    Some(command_key(
+        "legal-law-applicability-approve",
+        &[
+            nonce,
+            id,
+            &version,
+            js_trim(applicability_id),
+            &seen,
+            js_trim(reason),
+        ],
+    ))
+}
+
+pub fn checked_knowledge_import(import: &KnowledgeImport) -> Option<KnowledgeImport> {
+    let document_id = checked_rule_id(&import.document_id)?;
+    let method = js_trim(&import.extraction_method);
+    if method != "manual" && method != "ocr" {
+        return None;
+    }
+    let inspection_id = match &import.inspection_id {
+        Some(value) => Some(checked_rule_id(value)?),
+        None => None,
+    };
+    if method == "ocr" && inspection_id.is_none() {
+        return None;
+    }
+    let chunks = checked_law_chunks(&import.chunks)?;
+    let reason = checked_reason(&import.reason)?;
+    Some(KnowledgeImport {
+        document_id,
+        extraction_method: method.to_owned(),
+        inspection_id,
+        chunks,
+        reason,
+    })
+}
+
+pub fn knowledge_import_key(
+    id: &str,
+    expected_version: i64,
+    import: &KnowledgeImport,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let chunks = law_chunks_text(&import.chunks);
+    let inspection = import.inspection_id.as_deref().unwrap_or_default();
+    Some(command_key(
+        "legal-knowledge-import",
+        &[
+            nonce,
+            id,
+            &version,
+            js_trim(&import.document_id),
+            js_trim(&import.extraction_method),
+            inspection,
+            &chunks,
+            js_trim(&import.reason),
+        ],
+    ))
+}
+
+pub fn text_review_approve_key(
+    id: &str,
+    expected_version: i64,
+    text_review_id: &str,
+    text_review_version: i64,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) || text_review_version < 1 {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let seen = text_review_version.to_string();
+    Some(command_key(
+        "legal-knowledge-approve",
+        &[
+            nonce,
+            id,
+            &version,
+            js_trim(text_review_id),
+            &seen,
+            js_trim(reason),
+        ],
+    ))
+}
+
 pub fn checked_source(source: &str) -> Option<String> {
     let source = js_trim(source);
     if !source.is_empty() && source.chars().count() <= 200 && !source.chars().any(char::is_control) {
@@ -2105,6 +2482,213 @@ pub trait LegalPort: Send + Sync {
     ) -> Fut<'a, LawSourceReceipt> {
         let _ = (expected_version, expected_state, key);
         self.register_law_source_kind(rule_id, title, source_url, reason)
+    }
+
+    fn import_law_revision_kind<'a>(
+        &'a self,
+        rule_id: &'a str,
+        import: &'a LawRevisionImport,
+    ) -> Fut<'a, LawReceipt> {
+        let _ = (rule_id, import);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "legal law revision import is unavailable".into(),
+            ))
+        })
+    }
+
+    fn import_law_revision_exact<'a>(
+        &'a self,
+        rule_id: &'a str,
+        import: &'a LawRevisionImport,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.import_law_revision_kind(rule_id, import)
+    }
+
+    fn approve_law_revision_kind<'a>(
+        &'a self,
+        rule_id: &'a str,
+        revision_id: &'a str,
+        revision_version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        let _ = (rule_id, revision_id, revision_version, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "legal law revision approval is unavailable".into(),
+            ))
+        })
+    }
+
+    fn approve_law_revision_exact<'a>(
+        &'a self,
+        rule_id: &'a str,
+        revision_id: &'a str,
+        revision_version: i64,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.approve_law_revision_kind(rule_id, revision_id, revision_version, reason)
+    }
+
+    fn retire_law_revision_kind<'a>(
+        &'a self,
+        rule_id: &'a str,
+        revision_id: &'a str,
+        revision_version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        let _ = (rule_id, revision_id, revision_version, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "legal law revision retirement is unavailable".into(),
+            ))
+        })
+    }
+
+    fn retire_law_revision_exact<'a>(
+        &'a self,
+        rule_id: &'a str,
+        revision_id: &'a str,
+        revision_version: i64,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.retire_law_revision_kind(rule_id, revision_id, revision_version, reason)
+    }
+
+    fn propose_applicability_kind<'a>(
+        &'a self,
+        rule_id: &'a str,
+        revision_id: &'a str,
+        applies: bool,
+        basis: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        let _ = (rule_id, revision_id, applies, basis, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "legal law applicability proposals are unavailable".into(),
+            ))
+        })
+    }
+
+    fn propose_applicability_exact<'a>(
+        &'a self,
+        rule_id: &'a str,
+        revision_id: &'a str,
+        applies: bool,
+        basis: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.propose_applicability_kind(rule_id, revision_id, applies, basis, reason)
+    }
+
+    fn approve_applicability_kind<'a>(
+        &'a self,
+        rule_id: &'a str,
+        applicability_id: &'a str,
+        applicability_version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        let _ = (rule_id, applicability_id, applicability_version, reason);
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "legal law applicability approval is unavailable".into(),
+            ))
+        })
+    }
+
+    fn approve_applicability_exact<'a>(
+        &'a self,
+        rule_id: &'a str,
+        applicability_id: &'a str,
+        applicability_version: i64,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.approve_applicability_kind(rule_id, applicability_id, applicability_version, reason)
+    }
+
+    fn reviews_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Vec<TextReview>> {
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "legal document text reviews are unavailable".into(),
+            ))
+        })
+    }
+
+    fn import_knowledge_kind<'a>(
+        &'a self,
+        _kind: &'a str,
+        _id: &'a str,
+        _import: &'a KnowledgeImport,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "legal knowledge document import is unavailable".into(),
+            ))
+        })
+    }
+
+    fn import_knowledge_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        import: &'a KnowledgeImport,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.import_knowledge_kind(kind, id, import)
+    }
+
+    fn approve_text_review_kind<'a>(
+        &'a self,
+        _kind: &'a str,
+        _id: &'a str,
+        _text_review_id: &'a str,
+        _text_review_version: i64,
+        _reason: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "legal document text review approval is unavailable".into(),
+            ))
+        })
+    }
+
+    fn approve_text_review_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        text_review_id: &'a str,
+        text_review_version: i64,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        let _ = (expected_version, expected_state, key);
+        self.approve_text_review_kind(kind, id, text_review_id, text_review_version, reason)
     }
 
     fn list_reports<'a>(&'a self) -> Fut<'a, LegalReports> {
@@ -3405,6 +3989,768 @@ impl<T: Transport> HttpLegalPort<T> {
 
     fn post_law_corpus(&self, body: &str, key: &str) -> Result<TransportResponse, LegalError> {
         self.post_to(&self.url("/law-corpus/commands"), body, key)
+    }
+
+    fn law_expected(
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<i64, LegalError> {
+        if !valid_command_key(key) {
+            return Err(LegalError::Unavailable(KEY_UNAVAILABLE.into()));
+        }
+        if expected_version < 1
+            || expected_state.is_empty()
+            || expected_state.chars().count() > 40
+            || expected_state.chars().any(char::is_control)
+        {
+            return Err(LegalError::Invalid(
+                "check this record before trying again".into(),
+            ));
+        }
+        expected_version.checked_add(1).ok_or_else(|| {
+            LegalError::Unavailable("record version overflow in Legal response".into())
+        })
+    }
+
+    fn post_law_receipt(
+        &self,
+        payload: Value,
+        rule_id: &str,
+        next_version: i64,
+        want_state: &str,
+        want_evidence: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let reply = self.post_law_corpus(&payload.to_string(), key)?;
+        let data = data_of(&reply.body)?;
+        let seen_id = data.get("id").and_then(Value::as_str);
+        let seen_version = data.get("version").and_then(Value::as_i64);
+        let seen_state = data.get("state").and_then(Value::as_str);
+        let seen_evidence = data.get("evidenceId").and_then(Value::as_str);
+        if seen_id != Some(rule_id)
+            || seen_version != Some(next_version)
+            || seen_state != Some(want_state)
+            || seen_evidence != Some(want_evidence)
+        {
+            return Err(LegalError::Unavailable(
+                "unexpected Legal law response".into(),
+            ));
+        }
+        Ok(LawReceipt {
+            id: rule_id.to_owned(),
+            evidence_id: want_evidence.to_owned(),
+            version: next_version,
+            state: want_state.to_owned(),
+        })
+    }
+
+    fn law_decide_inputs(
+        &self,
+        rule_id: &str,
+        entry_id: &str,
+        entry_version: i64,
+        reason: &str,
+        label: &str,
+    ) -> Result<(String, String, String), LegalError> {
+        let rule_id = checked_rule_id(rule_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current Legal law rule".into())
+        })?;
+        let entry_id = checked_rule_id(entry_id).ok_or_else(|| {
+            LegalError::Invalid(format!("choose a current Legal {label}"))
+        })?;
+        if entry_version < 1 {
+            return Err(LegalError::Invalid(format!(
+                "check this Legal {label} before trying again"
+            )));
+        }
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        Ok((rule_id, entry_id, reason))
+    }
+
+    fn fetch_law_import(
+        &self,
+        rule_id: &str,
+        import: &LawRevisionImport,
+    ) -> Result<LawReceipt, LegalError> {
+        let rule_id = checked_rule_id(rule_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current Legal law rule".into())
+        })?;
+        let import = checked_law_import(import).ok_or_else(|| {
+            LegalError::Invalid("check the official source, original and passages".into())
+        })?;
+        let facts = self.fetch_facts("rule", &rule_id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot import a law revision for this rule".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| law_revision_import_key(&rule_id, facts.version, &import, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_law_import(
+            &rule_id,
+            &import,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_law_import_exact(
+        &self,
+        rule_id: &str,
+        import: &LawRevisionImport,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let rule_id = checked_rule_id(rule_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current Legal law rule".into())
+        })?;
+        let import = checked_law_import(import).ok_or_else(|| {
+            LegalError::Invalid("check the official source, original and passages".into())
+        })?;
+        let _ = Self::law_expected(expected_version, expected_state, key)?;
+        self.post_law_import(&rule_id, &import, expected_version, expected_state, key)
+    }
+
+    fn post_law_import(
+        &self,
+        rule_id: &str,
+        import: &LawRevisionImport,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let next_version = Self::law_expected(expected_version, expected_state, key)?;
+        let chunks: Vec<Value> = import
+            .chunks
+            .iter()
+            .map(|chunk| {
+                serde_json::json!({
+                    "page": chunk.page,
+                    "pageMapping": chunk.page_mapping,
+                    "section": chunk.section,
+                    "text": chunk.text,
+                })
+            })
+            .collect();
+        let mut payload = serde_json::json!({
+            "action": "law.revision.import",
+            "id": rule_id,
+            "expectedVersion": expected_version,
+            "reason": import.reason,
+            "sourceId": import.source_id,
+            "documentId": import.document_id,
+            "extractionMethod": import.extraction_method,
+            "revisionLabel": import.revision_label,
+            "publishedOn": import.published_on,
+            "effectiveFrom": import.effective_from,
+            "chunks": chunks,
+        });
+        if let Some(until) = &import.effective_until {
+            payload["effectiveUntil"] = Value::String(until.clone());
+        }
+        if let Some(inspection) = &import.inspection_id {
+            payload["inspectionId"] = Value::String(inspection.clone());
+        }
+        self.post_law_receipt(payload, rule_id, next_version, "pending", key, key)
+    }
+
+    fn fetch_law_approve(
+        &self,
+        rule_id: &str,
+        revision_id: &str,
+        revision_version: i64,
+        reason: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let (rule_id, revision_id, reason) =
+            self.law_decide_inputs(rule_id, revision_id, revision_version, reason, "revision")?;
+        let facts = self.fetch_facts("rule", &rule_id)?.ok_or(LegalError::NotFound)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                law_revision_approve_key(
+                    &rule_id,
+                    facts.version,
+                    &revision_id,
+                    revision_version,
+                    &reason,
+                    &nonce,
+                )
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_law_approve(
+            &rule_id,
+            &revision_id,
+            revision_version,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_law_approve_exact(
+        &self,
+        rule_id: &str,
+        revision_id: &str,
+        revision_version: i64,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let (rule_id, revision_id, reason) =
+            self.law_decide_inputs(rule_id, revision_id, revision_version, reason, "revision")?;
+        let _ = Self::law_expected(expected_version, expected_state, key)?;
+        self.post_law_approve(
+            &rule_id,
+            &revision_id,
+            revision_version,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_law_approve(
+        &self,
+        rule_id: &str,
+        revision_id: &str,
+        revision_version: i64,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let next_version = Self::law_expected(expected_version, expected_state, key)?;
+        let payload = serde_json::json!({
+            "action": "law.revision.approve",
+            "id": rule_id,
+            "expectedVersion": expected_version,
+            "reason": reason,
+            "revisionId": revision_id,
+            "revisionVersion": revision_version,
+            "originalVerified": true,
+            "datesVerified": true,
+            "textVerified": true,
+        });
+        self.post_law_receipt(payload, rule_id, next_version, "approved", revision_id, key)
+    }
+
+    fn fetch_law_retire(
+        &self,
+        rule_id: &str,
+        revision_id: &str,
+        revision_version: i64,
+        reason: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let (rule_id, revision_id, reason) =
+            self.law_decide_inputs(rule_id, revision_id, revision_version, reason, "revision")?;
+        let facts = self.fetch_facts("rule", &rule_id)?.ok_or(LegalError::NotFound)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                law_revision_retire_key(
+                    &rule_id,
+                    facts.version,
+                    &revision_id,
+                    revision_version,
+                    &reason,
+                    &nonce,
+                )
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_law_retire(
+            &rule_id,
+            &revision_id,
+            revision_version,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_law_retire_exact(
+        &self,
+        rule_id: &str,
+        revision_id: &str,
+        revision_version: i64,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let (rule_id, revision_id, reason) =
+            self.law_decide_inputs(rule_id, revision_id, revision_version, reason, "revision")?;
+        let _ = Self::law_expected(expected_version, expected_state, key)?;
+        self.post_law_retire(
+            &rule_id,
+            &revision_id,
+            revision_version,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_law_retire(
+        &self,
+        rule_id: &str,
+        revision_id: &str,
+        revision_version: i64,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let next_version = Self::law_expected(expected_version, expected_state, key)?;
+        let payload = serde_json::json!({
+            "action": "law.revision.retire",
+            "id": rule_id,
+            "expectedVersion": expected_version,
+            "reason": reason,
+            "revisionId": revision_id,
+            "revisionVersion": revision_version,
+        });
+        self.post_law_receipt(payload, rule_id, next_version, "retired", revision_id, key)
+    }
+
+    fn fetch_law_propose(
+        &self,
+        rule_id: &str,
+        revision_id: &str,
+        applies: bool,
+        basis: &str,
+        reason: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let rule_id = checked_rule_id(rule_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current Legal law rule".into())
+        })?;
+        let revision_id = checked_rule_id(revision_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current Legal revision".into())
+        })?;
+        let basis = checked_basis(basis).ok_or_else(|| {
+            LegalError::Invalid("explain applicability in 10 to 12000 characters".into())
+        })?;
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        let facts = self.fetch_facts("rule", &rule_id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot propose applicability for this rule".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                law_applicability_propose_key(
+                    &rule_id,
+                    facts.version,
+                    &revision_id,
+                    applies,
+                    &basis,
+                    &reason,
+                    &nonce,
+                )
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_law_propose(
+            &rule_id,
+            &revision_id,
+            applies,
+            &basis,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_law_propose_exact(
+        &self,
+        rule_id: &str,
+        revision_id: &str,
+        applies: bool,
+        basis: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let rule_id = checked_rule_id(rule_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current Legal law rule".into())
+        })?;
+        let revision_id = checked_rule_id(revision_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current Legal revision".into())
+        })?;
+        let basis = checked_basis(basis).ok_or_else(|| {
+            LegalError::Invalid("explain applicability in 10 to 12000 characters".into())
+        })?;
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("record a reason between 3 and 4000 characters".into())
+        })?;
+        let _ = Self::law_expected(expected_version, expected_state, key)?;
+        self.post_law_propose(
+            &rule_id,
+            &revision_id,
+            applies,
+            &basis,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_law_propose(
+        &self,
+        rule_id: &str,
+        revision_id: &str,
+        applies: bool,
+        basis: &str,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let next_version = Self::law_expected(expected_version, expected_state, key)?;
+        let payload = serde_json::json!({
+            "action": "law.applicability.propose",
+            "id": rule_id,
+            "expectedVersion": expected_version,
+            "reason": reason,
+            "revisionId": revision_id,
+            "applies": applies,
+            "basis": basis,
+        });
+        self.post_law_receipt(payload, rule_id, next_version, "pending", key, key)
+    }
+
+    fn fetch_law_applicability_approve(
+        &self,
+        rule_id: &str,
+        applicability_id: &str,
+        applicability_version: i64,
+        reason: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let (rule_id, applicability_id, reason) = self.law_decide_inputs(
+            rule_id,
+            applicability_id,
+            applicability_version,
+            reason,
+            "applicability",
+        )?;
+        let facts = self.fetch_facts("rule", &rule_id)?.ok_or(LegalError::NotFound)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                law_applicability_approve_key(
+                    &rule_id,
+                    facts.version,
+                    &applicability_id,
+                    applicability_version,
+                    &reason,
+                    &nonce,
+                )
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_law_applicability_approve(
+            &rule_id,
+            &applicability_id,
+            applicability_version,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_law_applicability_approve_exact(
+        &self,
+        rule_id: &str,
+        applicability_id: &str,
+        applicability_version: i64,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let (rule_id, applicability_id, reason) = self.law_decide_inputs(
+            rule_id,
+            applicability_id,
+            applicability_version,
+            reason,
+            "applicability",
+        )?;
+        let _ = Self::law_expected(expected_version, expected_state, key)?;
+        self.post_law_applicability_approve(
+            &rule_id,
+            &applicability_id,
+            applicability_version,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_law_applicability_approve(
+        &self,
+        rule_id: &str,
+        applicability_id: &str,
+        applicability_version: i64,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let next_version = Self::law_expected(expected_version, expected_state, key)?;
+        let payload = serde_json::json!({
+            "action": "law.applicability.approve",
+            "id": rule_id,
+            "expectedVersion": expected_version,
+            "reason": reason,
+            "applicabilityId": applicability_id,
+            "applicabilityVersion": applicability_version,
+        });
+        self.post_law_receipt(
+            payload,
+            rule_id,
+            next_version,
+            "approved",
+            applicability_id,
+            key,
+        )
+    }
+
+    fn fetch_text_reviews(&self, kind: &str, id: &str) -> Result<Vec<TextReview>, LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        detail_id(id)?;
+        let id = checked_rule_id(id).ok_or_else(|| {
+            LegalError::Invalid("choose a current Legal record".into())
+        })?;
+        let suffix = format!("/laws?ruleId={}", escape(&id));
+        let reply = self.get(&suffix)?;
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| LegalError::Unavailable(error.to_string()))?;
+        let rows = root
+            .get("textReviews")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                LegalError::Unavailable("malformed text reviews in Legal response".into())
+            })?;
+        let mut reviews = Vec::with_capacity(rows.len());
+        for row in rows {
+            let review = text_review_of(row).ok_or_else(|| {
+                LegalError::Unavailable("malformed text reviews in Legal response".into())
+            })?;
+            if review.item_id != id {
+                return Err(LegalError::Unavailable(
+                    "malformed text reviews in Legal response".into(),
+                ));
+            }
+            reviews.push(review);
+        }
+        Ok(reviews)
+    }
+
+    fn knowledge_item(
+        &self,
+        kind: &str,
+        id: &str,
+    ) -> Result<(String, String), LegalError> {
+        if !valid_kind(kind) {
+            return Err(LegalError::Invalid(format!(
+                "unsupported legal kind: {kind}"
+            )));
+        }
+        if kind == "rule" {
+            return Err(LegalError::Invalid(
+                "use the law corpus for a jurisdiction rule".into(),
+            ));
+        }
+        let id = checked_rule_id(id).ok_or_else(|| {
+            LegalError::Invalid("choose a current Legal record".into())
+        })?;
+        Ok((kind.to_owned(), id))
+    }
+
+    fn fetch_knowledge_import(
+        &self,
+        kind: &str,
+        id: &str,
+        import: &KnowledgeImport,
+    ) -> Result<LawReceipt, LegalError> {
+        let (kind, id) = self.knowledge_item(kind, id)?;
+        let import = checked_knowledge_import(import).ok_or_else(|| {
+            LegalError::Invalid("check the original, extraction and passages".into())
+        })?;
+        let facts = self.fetch_facts(&kind, &id)?.ok_or(LegalError::NotFound)?;
+        if !facts.can_edit {
+            return Err(LegalError::Invalid(
+                "your role cannot import document text for this record".into(),
+            ));
+        }
+        let key = new_intent_nonce()
+            .and_then(|nonce| knowledge_import_key(&id, facts.version, &import, &nonce))
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_knowledge_import(&id, &import, facts.version, &facts.state, &key)
+    }
+
+    fn fetch_knowledge_import_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        import: &KnowledgeImport,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let (_, id) = self.knowledge_item(kind, id)?;
+        let import = checked_knowledge_import(import).ok_or_else(|| {
+            LegalError::Invalid("check the original, extraction and passages".into())
+        })?;
+        let _ = Self::law_expected(expected_version, expected_state, key)?;
+        self.post_knowledge_import(&id, &import, expected_version, expected_state, key)
+    }
+
+    fn post_knowledge_import(
+        &self,
+        id: &str,
+        import: &KnowledgeImport,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let next_version = Self::law_expected(expected_version, expected_state, key)?;
+        let chunks: Vec<Value> = import
+            .chunks
+            .iter()
+            .map(|chunk| {
+                serde_json::json!({
+                    "page": chunk.page,
+                    "pageMapping": chunk.page_mapping,
+                    "section": chunk.section,
+                    "text": chunk.text,
+                })
+            })
+            .collect();
+        let mut payload = serde_json::json!({
+            "action": "knowledge.document.import",
+            "id": id,
+            "expectedVersion": expected_version,
+            "reason": import.reason,
+            "documentId": import.document_id,
+            "extractionMethod": import.extraction_method,
+            "chunks": chunks,
+        });
+        if let Some(inspection) = &import.inspection_id {
+            payload["inspectionId"] = Value::String(inspection.clone());
+        }
+        self.post_law_receipt(payload, id, next_version, "pending", key, key)
+    }
+
+    fn fetch_text_review_approve(
+        &self,
+        kind: &str,
+        id: &str,
+        text_review_id: &str,
+        text_review_version: i64,
+        reason: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let (_, id) = self.knowledge_item(kind, id)?;
+        let (id, text_review_id, reason) = self.law_decide_inputs(
+            &id,
+            text_review_id,
+            text_review_version,
+            reason,
+            "text review",
+        )?;
+        let facts = self.fetch_facts(kind, &id)?.ok_or(LegalError::NotFound)?;
+        let key = new_intent_nonce()
+            .and_then(|nonce| {
+                text_review_approve_key(
+                    &id,
+                    facts.version,
+                    &text_review_id,
+                    text_review_version,
+                    &reason,
+                    &nonce,
+                )
+            })
+            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+        self.post_text_review_approve(
+            &id,
+            &text_review_id,
+            text_review_version,
+            &reason,
+            facts.version,
+            &facts.state,
+            &key,
+        )
+    }
+
+    fn fetch_text_review_approve_exact(
+        &self,
+        kind: &str,
+        id: &str,
+        text_review_id: &str,
+        text_review_version: i64,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let (_, id) = self.knowledge_item(kind, id)?;
+        let (id, text_review_id, reason) = self.law_decide_inputs(
+            &id,
+            text_review_id,
+            text_review_version,
+            reason,
+            "text review",
+        )?;
+        let _ = Self::law_expected(expected_version, expected_state, key)?;
+        self.post_text_review_approve(
+            &id,
+            &text_review_id,
+            text_review_version,
+            &reason,
+            expected_version,
+            expected_state,
+            key,
+        )
+    }
+
+    fn post_text_review_approve(
+        &self,
+        id: &str,
+        text_review_id: &str,
+        text_review_version: i64,
+        reason: &str,
+        expected_version: i64,
+        expected_state: &str,
+        key: &str,
+    ) -> Result<LawReceipt, LegalError> {
+        let next_version = Self::law_expected(expected_version, expected_state, key)?;
+        let payload = serde_json::json!({
+            "action": "knowledge.document.approve",
+            "id": id,
+            "expectedVersion": expected_version,
+            "reason": reason,
+            "textReviewId": text_review_id,
+            "textReviewVersion": text_review_version,
+            "textVerified": true,
+        });
+        self.post_law_receipt(payload, id, next_version, "approved", text_review_id, key)
     }
 
     fn fetch_reports(&self) -> Result<LegalReports, LegalError> {
@@ -6811,6 +8157,29 @@ fn law_applicability_of(row: &Value) -> Option<LawApplicability> {
     })
 }
 
+fn text_review_of(row: &Value) -> Option<TextReview> {
+    if !row.is_object() {
+        return None;
+    }
+    let state = text_of(row, "state")?;
+    if state != "pending" && state != "approved" {
+        return None;
+    }
+    let method = text_of(row, "extraction_method")?;
+    if method != "manual" && method != "ocr" {
+        return None;
+    }
+    Some(TextReview {
+        id: nonempty_text(row, "id")?,
+        item_id: nonempty_text(row, "item_id")?,
+        document_id: nonempty_text(row, "document_id")?,
+        extraction_method: method,
+        state,
+        version: version_of(row)?,
+        record_title: text_of(row, "record_title")?,
+    })
+}
+
 fn law_check_of(row: &Value) -> Option<LawCheck> {
     if !row.is_object() {
         return None;
@@ -7519,6 +8888,240 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
                 rule_id,
                 title,
                 source_url,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn import_law_revision_kind<'a>(
+        &'a self,
+        rule_id: &'a str,
+        import: &'a LawRevisionImport,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move { self.fetch_law_import(rule_id, import) })
+    }
+
+    fn import_law_revision_exact<'a>(
+        &'a self,
+        rule_id: &'a str,
+        import: &'a LawRevisionImport,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            self.fetch_law_import_exact(rule_id, import, expected_version, expected_state, key)
+        })
+    }
+
+    fn approve_law_revision_kind<'a>(
+        &'a self,
+        rule_id: &'a str,
+        revision_id: &'a str,
+        revision_version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            self.fetch_law_approve(rule_id, revision_id, revision_version, reason)
+        })
+    }
+
+    fn approve_law_revision_exact<'a>(
+        &'a self,
+        rule_id: &'a str,
+        revision_id: &'a str,
+        revision_version: i64,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            self.fetch_law_approve_exact(
+                rule_id,
+                revision_id,
+                revision_version,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn retire_law_revision_kind<'a>(
+        &'a self,
+        rule_id: &'a str,
+        revision_id: &'a str,
+        revision_version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            self.fetch_law_retire(rule_id, revision_id, revision_version, reason)
+        })
+    }
+
+    fn retire_law_revision_exact<'a>(
+        &'a self,
+        rule_id: &'a str,
+        revision_id: &'a str,
+        revision_version: i64,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            self.fetch_law_retire_exact(
+                rule_id,
+                revision_id,
+                revision_version,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn propose_applicability_kind<'a>(
+        &'a self,
+        rule_id: &'a str,
+        revision_id: &'a str,
+        applies: bool,
+        basis: &'a str,
+        reason: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            self.fetch_law_propose(rule_id, revision_id, applies, basis, reason)
+        })
+    }
+
+    fn propose_applicability_exact<'a>(
+        &'a self,
+        rule_id: &'a str,
+        revision_id: &'a str,
+        applies: bool,
+        basis: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            self.fetch_law_propose_exact(
+                rule_id,
+                revision_id,
+                applies,
+                basis,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn approve_applicability_kind<'a>(
+        &'a self,
+        rule_id: &'a str,
+        applicability_id: &'a str,
+        applicability_version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            self.fetch_law_applicability_approve(
+                rule_id,
+                applicability_id,
+                applicability_version,
+                reason,
+            )
+        })
+    }
+
+    fn approve_applicability_exact<'a>(
+        &'a self,
+        rule_id: &'a str,
+        applicability_id: &'a str,
+        applicability_version: i64,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            self.fetch_law_applicability_approve_exact(
+                rule_id,
+                applicability_id,
+                applicability_version,
+                reason,
+                expected_version,
+                expected_state,
+                key,
+            )
+        })
+    }
+
+    fn reviews_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Vec<TextReview>> {
+        Box::pin(async move { self.fetch_text_reviews(kind, id) })
+    }
+
+    fn import_knowledge_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        import: &'a KnowledgeImport,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move { self.fetch_knowledge_import(kind, id, import) })
+    }
+
+    fn import_knowledge_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        import: &'a KnowledgeImport,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            self.fetch_knowledge_import_exact(kind, id, import, expected_version, expected_state, key)
+        })
+    }
+
+    fn approve_text_review_kind<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        text_review_id: &'a str,
+        text_review_version: i64,
+        reason: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            self.fetch_text_review_approve(kind, id, text_review_id, text_review_version, reason)
+        })
+    }
+
+    fn approve_text_review_exact<'a>(
+        &'a self,
+        kind: &'a str,
+        id: &'a str,
+        text_review_id: &'a str,
+        text_review_version: i64,
+        reason: &'a str,
+        expected_version: i64,
+        expected_state: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LawReceipt> {
+        Box::pin(async move {
+            self.fetch_text_review_approve_exact(
+                kind,
+                id,
+                text_review_id,
+                text_review_version,
                 reason,
                 expected_version,
                 expected_state,
@@ -10848,6 +12451,299 @@ mod tests {
         assert_eq!(echo.calls().len(), 1);
     }
 
+    fn law_import() -> LawRevisionImport {
+        LawRevisionImport {
+            source_id: "src1".to_owned(),
+            document_id: "doc1".to_owned(),
+            extraction_method: "manual".to_owned(),
+            inspection_id: None,
+            revision_label: "2026 amendment".to_owned(),
+            published_on: "2026-01-15".to_owned(),
+            effective_from: "2026-04-01".to_owned(),
+            effective_until: None,
+            chunks: vec![LawChunk {
+                page: 1,
+                page_mapping: true,
+                section: "Section 1".to_owned(),
+                text: "Official passage text".to_owned(),
+            }],
+            reason: "Transcribed from gazette".to_owned(),
+        }
+    }
+
+    #[test]
+    fn law_decide_keys_and_bounds() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let a = law_revision_approve_key("rule1", 3, "rev1", 2, "Verified original", nonce).unwrap();
+        let b = law_revision_approve_key(
+            "rule1",
+            3,
+            "rev1",
+            2,
+            "Verified original",
+            "fedcba9876543210fedcba9876543210",
+        )
+        .unwrap();
+        assert_ne!(a, b);
+        assert!(law_revision_approve_key("rule1", 3, "rev1", 2, "Verified", "short").is_none());
+        assert!(law_revision_approve_key("rule1", 3, "rev1", 0, "Verified", nonce).is_none());
+        assert!(law_revision_retire_key("rule1", 3, "rev1", 1, "Superseded", nonce).is_some());
+        assert!(law_applicability_approve_key("rule1", 3, "app1", 1, "Confirmed", nonce).is_some());
+        assert!(law_applicability_approve_key("rule1", 3, "app1", 0, "Confirmed", nonce).is_none());
+        assert!(law_applicability_propose_key(
+            "rule1",
+            3,
+            "rev1",
+            true,
+            "Applies because the company operates in Thailand",
+            "Assessed scope",
+            nonce,
+        )
+        .is_some());
+        assert!(checked_basis("short").is_none());
+        assert!(checked_basis("Applies because the company operates in Thailand").is_some());
+        assert!(checked_law_chunks(&[]).is_none());
+        assert!(checked_law_chunks(&law_import().chunks).is_some());
+        let mut bad = law_import();
+        bad.chunks[0].page = 0;
+        assert!(checked_law_chunks(&bad.chunks).is_none());
+        let mut bad = law_import();
+        bad.effective_until = Some("2026-01-01".to_owned());
+        assert!(checked_law_import(&bad).is_none());
+        let mut bad = law_import();
+        bad.extraction_method = "ocr".to_owned();
+        assert!(checked_law_import(&bad).is_none());
+        assert!(checked_law_import(&law_import()).is_some());
+    }
+
+    #[test]
+    fn http_law_exact_requests_and_receipts() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let approve_key =
+            law_revision_approve_key("rule1", 3, "rev1", 2, "Verified original", nonce).unwrap();
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"rule1","version":4,"state":"approved","evidenceId":"rev1"}}"#,
+        );
+        let done = run(port(rec.clone()).approve_law_revision_exact(
+            "rule1",
+            "rev1",
+            2,
+            "Verified original",
+            3,
+            "active",
+            &approve_key,
+        ))
+        .expect("approve exact");
+        assert_eq!(done.state, "approved");
+        assert_eq!(done.evidence_id, "rev1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/legal/law-corpus/commands"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "law.revision.approve");
+        assert_eq!(sent["revisionId"], "rev1");
+        assert_eq!(sent["revisionVersion"], 2);
+        assert_eq!(sent["originalVerified"], true);
+        assert_eq!(sent["datesVerified"], true);
+        assert_eq!(sent["textVerified"], true);
+
+        let retire_key =
+            law_revision_retire_key("rule1", 3, "rev1", 2, "Superseded text", nonce).unwrap();
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"rule1","version":4,"state":"retired","evidenceId":"rev1"}}"#,
+        );
+        let done = run(port(rec.clone()).retire_law_revision_exact(
+            "rule1",
+            "rev1",
+            2,
+            "Superseded text",
+            3,
+            "active",
+            &retire_key,
+        ))
+        .expect("retire exact");
+        assert_eq!(done.state, "retired");
+
+        let propose_key = law_applicability_propose_key(
+            "rule1",
+            3,
+            "rev1",
+            true,
+            "Applies because the company operates in Thailand",
+            "Assessed scope",
+            nonce,
+        )
+        .unwrap();
+        let propose_body = format!(
+            r#"{{"data":{{"id":"rule1","version":4,"state":"pending","evidenceId":"{}"}}}}"#,
+            propose_key
+        );
+        let rec = Rec::new(200, &propose_body);
+        let done = run(port(rec).propose_applicability_exact(
+            "rule1",
+            "rev1",
+            true,
+            "Applies because the company operates in Thailand",
+            "Assessed scope",
+            3,
+            "active",
+            &propose_key,
+        ))
+        .expect("propose exact");
+        assert_eq!(done.evidence_id, propose_key);
+
+        let app_key =
+            law_applicability_approve_key("rule1", 3, "app1", 1, "Confirmed scope", nonce).unwrap();
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"rule1","version":4,"state":"approved","evidenceId":"app1"}}"#,
+        );
+        let done = run(port(rec).approve_applicability_exact(
+            "rule1",
+            "app1",
+            1,
+            "Confirmed scope",
+            3,
+            "active",
+            &app_key,
+        ))
+        .expect("applicability approve exact");
+        assert_eq!(done.evidence_id, "app1");
+
+        let import_key = law_revision_import_key("rule1", 3, &law_import(), nonce).unwrap();
+        let import_body = format!(
+            r#"{{"data":{{"id":"rule1","version":4,"state":"pending","evidenceId":"{}"}}}}"#,
+            import_key
+        );
+        let rec = Rec::new(200, &import_body);
+        let done = run(port(rec.clone()).import_law_revision_exact(
+            "rule1",
+            &law_import(),
+            3,
+            "active",
+            &import_key,
+        ))
+        .expect("import exact");
+        assert_eq!(done.evidence_id, import_key);
+        let calls = rec.calls();
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "law.revision.import");
+        assert_eq!(sent["sourceId"], "src1");
+        assert_eq!(sent["documentId"], "doc1");
+        assert_eq!(sent["chunks"][0]["page"], 1);
+        assert!(sent.get("effectiveUntil").is_none());
+    }
+
+    #[test]
+    fn http_law_exact_validation_and_unexpected_receipt() {
+        let rec = Rec::new(200, "{}");
+        let stale = port(rec.clone());
+        let good_key = law_revision_approve_key(
+            "rule1",
+            3,
+            "rev1",
+            2,
+            "Verified original",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+        assert!(matches!(
+            run(stale.approve_law_revision_exact(
+                "rule1",
+                "rev1",
+                2,
+                "Verified original",
+                0,
+                "active",
+                &good_key,
+            )),
+            Err(LegalError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(stale.approve_law_revision_exact("rule1", "rev1", 2, "x", 3, "active", &good_key)),
+            Err(LegalError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(stale.approve_law_revision_exact(
+                "rule1",
+                "rev1",
+                2,
+                "Verified original",
+                3,
+                "active",
+                "held",
+            )),
+            Err(LegalError::Unavailable(_))
+        ));
+        assert!(rec.calls().is_empty());
+
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let key =
+            law_revision_approve_key("rule1", 3, "rev1", 2, "Verified original", nonce).unwrap();
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"rule1","version":9,"state":"approved","evidenceId":"rev1"}}"#,
+        );
+        assert!(matches!(
+            run(port(rec).approve_law_revision_exact(
+                "rule1",
+                "rev1",
+                2,
+                "Verified original",
+                3,
+                "active",
+                &key,
+            )),
+            Err(LegalError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn mock_default_law_decide_fails_closed() {
+        struct Stub;
+        impl LegalPort for Stub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Unavailable("stub".into())) })
+            }
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = Stub;
+        assert!(matches!(
+            run(stub.approve_law_revision_kind("rule1", "rev1", 2, "Verified original")),
+            Err(LegalError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(stub.retire_law_revision_kind("rule1", "rev1", 2, "Superseded text")),
+            Err(LegalError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(stub.import_law_revision_kind("rule1", &law_import())),
+            Err(LegalError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(stub.propose_applicability_kind(
+                "rule1",
+                "rev1",
+                true,
+                "Applies because the company operates in Thailand",
+                "Assessed scope",
+            )),
+            Err(LegalError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(stub.approve_applicability_kind("rule1", "app1", 1, "Confirmed scope")),
+            Err(LegalError::Invalid(_))
+        ));
+    }
+
     #[test]
     fn mock_default_law_source_registration_fails_closed() {
         struct Stub;
@@ -10889,5 +12785,316 @@ mod tests {
             err,
             LegalError::Invalid("legal law source registration is unavailable".into())
         );
+    }
+
+    fn knowledge_import() -> KnowledgeImport {
+        KnowledgeImport {
+            document_id: "doc1".to_owned(),
+            extraction_method: "manual".to_owned(),
+            inspection_id: None,
+            chunks: vec![LawChunk {
+                page: 2,
+                page_mapping: true,
+                section: "Clause 4".to_owned(),
+                text: "Reviewed passage text".to_owned(),
+            }],
+            reason: "Transcribed from signed original".to_owned(),
+        }
+    }
+
+    #[test]
+    fn knowledge_keys_and_bounds() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let a = knowledge_import_key("c1", 3, &knowledge_import(), nonce).unwrap();
+        let b = knowledge_import_key(
+            "c1",
+            3,
+            &knowledge_import(),
+            "fedcba9876543210fedcba9876543210",
+        )
+        .unwrap();
+        assert_ne!(a, b);
+        assert!(knowledge_import_key("c1", 3, &knowledge_import(), "short").is_none());
+        let mut ocr = knowledge_import();
+        ocr.extraction_method = "ocr".to_owned();
+        assert!(checked_knowledge_import(&ocr).is_none());
+        ocr.inspection_id = Some("insp1".to_owned());
+        assert!(checked_knowledge_import(&ocr).is_some());
+        let mut bad = knowledge_import();
+        bad.document_id = "  ".to_owned();
+        assert!(checked_knowledge_import(&bad).is_none());
+        assert!(checked_knowledge_import(&knowledge_import()).is_some());
+        assert!(text_review_approve_key("c1", 3, "rev1", 1, "Checked text", nonce).is_some());
+        assert!(text_review_approve_key("c1", 3, "rev1", 0, "Checked text", nonce).is_none());
+        assert!(text_review_approve_key("c1", 3, "rev1", 1, "Checked", "short").is_none());
+    }
+
+    #[test]
+    fn http_knowledge_exact_requests_and_receipts() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let import_key = knowledge_import_key("c1", 3, &knowledge_import(), nonce).unwrap();
+        let import_body = format!(
+            r#"{{"data":{{"id":"c1","version":4,"state":"pending","evidenceId":"{}"}}}}"#,
+            import_key
+        );
+        let rec = Rec::new(200, &import_body);
+        let done = run(port(rec.clone()).import_knowledge_exact(
+            "contract",
+            "c1",
+            &knowledge_import(),
+            3,
+            "active",
+            &import_key,
+        ))
+        .expect("import exact");
+        assert_eq!(done.state, "pending");
+        assert_eq!(done.evidence_id, import_key);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/legal/law-corpus/commands"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "knowledge.document.import");
+        assert_eq!(sent["id"], "c1");
+        assert_eq!(sent["documentId"], "doc1");
+        assert_eq!(sent["chunks"][0]["page"], 2);
+        assert!(sent.get("sourceId").is_none());
+        assert!(sent.get("inspectionId").is_none());
+
+        let approve_key =
+            text_review_approve_key("c1", 3, "rev1", 1, "Checked against original", nonce).unwrap();
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"c1","version":4,"state":"approved","evidenceId":"rev1"}}"#,
+        );
+        let done = run(port(rec.clone()).approve_text_review_exact(
+            "contract",
+            "c1",
+            "rev1",
+            1,
+            "Checked against original",
+            3,
+            "active",
+            &approve_key,
+        ))
+        .expect("approve exact");
+        assert_eq!(done.state, "approved");
+        assert_eq!(done.evidence_id, "rev1");
+        let sent: Value = serde_json::from_str(&rec.calls()[0].3).expect("sent json");
+        assert_eq!(sent["action"], "knowledge.document.approve");
+        assert_eq!(sent["textReviewId"], "rev1");
+        assert_eq!(sent["textReviewVersion"], 1);
+        assert_eq!(sent["textVerified"], true);
+        assert!(sent.get("originalVerified").is_none());
+    }
+
+    #[test]
+    fn http_knowledge_validation_rule_gate_and_reviews_parse() {
+        let rec = Rec::new(200, "{}");
+        let stale = port(rec.clone());
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let key = text_review_approve_key("c1", 3, "rev1", 1, "Checked text", nonce).unwrap();
+        assert!(matches!(
+            run(stale.import_knowledge_kind("rule", "rule1", &knowledge_import())),
+            Err(LegalError::Invalid(_))
+        ));
+        assert_eq!(
+            run(stale.approve_text_review_kind("rule", "rule1", "rev1", 1, "Checked text"))
+                .expect_err("rule approve gate"),
+            LegalError::Invalid("use the law corpus for a jurisdiction rule".into())
+        );
+        assert!(matches!(
+            run(stale.approve_text_review_exact(
+                "contract",
+                "c1",
+                "rev1",
+                1,
+                "Checked text",
+                0,
+                "active",
+                &key,
+            )),
+            Err(LegalError::Invalid(_))
+        ));
+        assert_eq!(
+            run(stale.approve_text_review_exact(
+                "contract",
+                "c1",
+                "rev1",
+                1,
+                "Checked text",
+                3,
+                "active",
+                "held",
+            ))
+            .expect_err("bad key"),
+            LegalError::Unavailable(KEY_UNAVAILABLE.into())
+        );
+        assert!(matches!(
+            run(stale.approve_text_review_exact(
+                "contract",
+                "c1",
+                "rev1",
+                1,
+                "no",
+                3,
+                "active",
+                &key,
+            )),
+            Err(LegalError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+
+        let body = r#"{"textReviews":[{"id":"rev1","item_id":"c1","document_id":"doc1","extraction_method":"manual","state":"pending","version":1,"record_title":"MSA Acme"}],"notice":"n","sources":[],"revisions":[],"applicability":[],"checks":[],"chunks":[],"impacts":[]}"#;
+        let echo = LawEcho::new(body);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], echo.clone());
+        let reviews = run(http.reviews_kind("contract", "c1")).expect("reviews");
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0].id, "rev1");
+        assert_eq!(reviews[0].state, "pending");
+        assert_eq!(reviews[0].record_title, "MSA Acme");
+        assert!(echo.calls()[0].1.ends_with("/legal/laws?ruleId=c1"));
+
+        let wrong = LawEcho::new(
+            r#"{"textReviews":[{"id":"rev1","item_id":"other","document_id":"doc1","extraction_method":"manual","state":"pending","version":1,"record_title":"Other"}]}"#,
+        );
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], wrong);
+        assert!(matches!(
+            run(http.reviews_kind("contract", "c1")),
+            Err(LegalError::Unavailable(_))
+        ));
+        let echo = LawEcho::new("{}");
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], echo.clone());
+        assert!(matches!(
+            run(http.reviews_kind("bogus", "c1")),
+            Err(LegalError::Invalid(_))
+        ));
+        assert!(echo.calls().is_empty());
+    }
+
+    #[test]
+    fn http_knowledge_kind_round_trips_and_gates() {
+        #[derive(Clone)]
+        struct Echo {
+            log: Arc<Mutex<Vec<(String, String, String)>>>,
+            can_edit: bool,
+        }
+        impl Transport for Echo {
+            fn get(&self, url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+                self.log.lock().expect("log lock").push((
+                    "GET".to_owned(),
+                    url.to_owned(),
+                    String::new(),
+                ));
+                Ok(TransportResponse {
+                    status: 200,
+                    body: format!(
+                        "{{\"data\":{{\"item\":{{\"id\":\"c1\",\"kind\":\"contract\",\"title\":\"MSA Acme\",\"description\":\"d\",\"classification\":\"confidential\",\"jurisdiction\":\"TH\",\"priority\":\"high\",\"due_date\":\"2026-01-31\",\"owner_id\":\"u1\",\"state\":\"active\",\"version\":3}},\"can_edit\":{},\"can_hold\":false}},\"context\":{{}}}}",
+                        self.can_edit
+                    ),
+                })
+            }
+            fn post(
+                &self,
+                url: &str,
+                headers: &[(String, String)],
+                body: &str,
+            ) -> Result<TransportResponse, String> {
+                self.log.lock().expect("log lock").push((
+                    "POST".to_owned(),
+                    url.to_owned(),
+                    body.to_owned(),
+                ));
+                if body.contains("knowledge.document.approve") {
+                    return Ok(TransportResponse {
+                        status: 200,
+                        body: r#"{"data":{"id":"c1","version":4,"state":"approved","evidenceId":"rev1"}}"#
+                            .to_owned(),
+                    });
+                }
+                let key = headers
+                    .iter()
+                    .find(|(name, _)| name == "idempotency-key")
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_default();
+                Ok(TransportResponse {
+                    status: 200,
+                    body: format!(
+                        "{{\"data\":{{\"id\":\"c1\",\"evidenceId\":\"{key}\",\"version\":4,\"state\":\"pending\"}}}}"
+                    ),
+                })
+            }
+            fn patch(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<TransportResponse, String> {
+                Err("knowledge does not patch".to_owned())
+            }
+        }
+        let echo = Echo {
+            log: Arc::new(Mutex::new(Vec::new())),
+            can_edit: true,
+        };
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], echo.clone());
+        let done = run(http.import_knowledge_kind("contract", "c1", &knowledge_import()))
+            .expect("kind import");
+        assert_eq!(done.state, "pending");
+        let done = run(http.approve_text_review_kind(
+            "contract",
+            "c1",
+            "rev1",
+            1,
+            "Checked against original",
+        ))
+        .expect("kind approve");
+        assert_eq!(done.state, "approved");
+        assert_eq!(done.evidence_id, "rev1");
+        let calls = echo.log.lock().expect("log lock").clone();
+        assert_eq!(calls.len(), 4);
+        assert!(calls[0].1.ends_with("/legal/records/c1"));
+        assert!(calls[1].1.ends_with("/legal/law-corpus/commands"));
+
+        let denied = Echo {
+            log: Arc::new(Mutex::new(Vec::new())),
+            can_edit: false,
+        };
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], denied.clone());
+        assert_eq!(
+            run(http.import_knowledge_kind("contract", "c1", &knowledge_import()))
+                .expect_err("cannot edit gate"),
+            LegalError::Invalid("your role cannot import document text for this record".into())
+        );
+        assert_eq!(denied.log.lock().expect("log lock").len(), 1);
+    }
+
+    #[test]
+    fn mock_default_knowledge_fails_closed() {
+        struct Stub;
+        impl LegalPort for Stub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Unavailable("stub".into())) })
+            }
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = Stub;
+        assert!(matches!(
+            run(stub.reviews_kind("contract", "c1")),
+            Err(LegalError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(stub.import_knowledge_kind("contract", "c1", &knowledge_import())),
+            Err(LegalError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(stub.approve_text_review_kind("contract", "c1", "rev1", 1, "Checked text")),
+            Err(LegalError::Invalid(_))
+        ));
     }
 }
