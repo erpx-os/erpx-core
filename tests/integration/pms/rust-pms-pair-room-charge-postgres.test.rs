@@ -107,7 +107,7 @@ fn cmd_key() -> FieldSharingKey {
 
 async fn migrate(pool: &DatabasePool) {
     let root =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
     let migrations = load_migrations(&root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
