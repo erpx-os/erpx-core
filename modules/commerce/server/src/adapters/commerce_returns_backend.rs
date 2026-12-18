@@ -601,14 +601,15 @@ impl CommerceReturnsTx for PgCommerceReturnsTx {
                             .carrying(&mut *connection, &actor, &return_id)
                             .await
                             .map_err(PgTransactionError::Business)?;
-                        let base: Option<i64> = sqlx::query_scalar(
+                        let base: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
                             "SELECT base_credit_minor FROM commerce_returns \
                              WHERE id=$1 AND company_id=$2",
                         )
                         .bind(&return_id)
                         .bind(&actor.company_id)
                         .fetch_optional(&mut *connection)
-                        .await?;
+                        .await?
+                        .flatten();
                         if facts.0 < 0 || base.is_some_and(|value| value != facts.0) {
                             return Err(BusinessError::new(
                                 FailureKind::Conflict,
@@ -968,6 +969,11 @@ mod tests {
              ('branch','branch','branch','Branch',NULL,'company',NULL,'active',1);\
              INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES('chart-1','company','Chart','THB','creator',0,0);\
              INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,created_at,updated_at) VALUES('debit','chart-1','company','100','Debit','asset',0,0),('credit','chart-1','company','400','Credit','revenue',0,0);\
+             INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES('period-1','company','2026-01','2026-01-01','2026-12-31',0);\
+             INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,status,created_by,created_at,updated_at) VALUES\
+             ('ret-2-stock','company','chart-1','period-1','RET-2-STOCK','2026-11-02','THB','draft','creator',0,0),\
+             ('ret-2-credit','company','chart-1','period-1','RET-2-CREDIT','2026-11-02','THB','draft','creator',0,0),\
+             ('ret-2-goods-fx','company','chart-1','period-1','RET-2-GOODS-FX','2026-11-02','THB','draft','creator',0,0);\
              INSERT INTO finance_parties(id,company_id,kind,code,name,currency,payment_terms_days,credit_limit_minor,status,version,created_at,updated_at) VALUES\
              ('party-1','company','customer','C1','Customer','THB',30,0,'active',1,1,1);\
              INSERT INTO commerce_products(id,company_id,sku,name,price_minor,tracking_mode) VALUES('product','company','P1','Product',1000,'none');\
