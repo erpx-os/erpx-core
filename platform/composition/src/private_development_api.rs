@@ -13899,6 +13899,7 @@ async fn assemble_checked(
                     erpx_commercial_server::public::purchases::CompanyPackageReadHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(crate::commercial::CommercialBackend::new(
                             config.policy.clone(),
