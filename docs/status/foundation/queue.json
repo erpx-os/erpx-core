@@ -540,7 +540,8 @@
    "evidence": "delivery/p05-people.md",
    "resources": [
     "platform/ui/src/foundation.rs"
-   ]
+   ],
+   "integrated": true
   },
   {
    "id": "P05-PEOPLE-04",
