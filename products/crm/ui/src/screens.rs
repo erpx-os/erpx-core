@@ -10,7 +10,7 @@ use crate::port::{
     IdentityContact,
     IdentityContactCreate, IdentityGuestLink, IdentityGuestSharing, IdentityLinkFinance,
     IdentityLinkGuest, Lead, LeadCreate, LeadPage, LeadQualify, LeadReassign, LeadStateChange,
-    LinkedSales,
+    LinkedSales, MarketingReportView, MarketingTouch,
     OpenOpportunitiesQuery, OpenOpportunity, OpportunityCount, OpportunityCountsQuery,
     Opportunity, OpportunityChange, QualifyCustomer, ReportAccess, ReportBreak, ReportFilters,
     ReportMetric, ReportOutcome, ReportValue, ReportView, WorkEntry,
@@ -1898,6 +1898,10 @@ pub fn report_rows(view: &ReportView) -> Vec<Row> {
     view.metrics.iter().map(report_row).collect()
 }
 
+pub fn marketing_report_rows(view: &MarketingReportView) -> Vec<Row> {
+    view.metrics.iter().map(report_row).collect()
+}
+
 pub fn report_break_row(item: &ReportBreak) -> Row {
     Row {
         id: item.name.clone(),
@@ -1922,6 +1926,46 @@ pub fn report_outcome_row(outcome: &ReportOutcome) -> Row {
         } else {
             "Restricted".to_owned()
         },
+    }
+}
+
+pub fn marketing_touch_title(touch: &MarketingTouch) -> String {
+    touch
+        .campaign_id
+        .clone()
+        .unwrap_or_else(|| "No campaign touch".to_owned())
+}
+
+pub fn marketing_touch_row(touch: &MarketingTouch) -> Row {
+    let counts = format!("{} leads · {} won", touch.leads, touch.wins);
+    let cost = touch
+        .cost_minor
+        .map(|minor| format!("Cost {}", money(minor, "THB")));
+    let roi = match touch.roi {
+        Some(value) => format!("ROI {:.1}%", value * 100.0),
+        None => touch.roi_reason.clone().unwrap_or_default(),
+    };
+    Row {
+        id: touch.campaign_id.clone().unwrap_or_default(),
+        title: marketing_touch_title(touch),
+        sub: join_bits(&[
+            &touch.source,
+            &counts,
+            cost.as_deref().unwrap_or(""),
+            &roi,
+        ]),
+        amount: money(touch.recognized_minor, "THB"),
+    }
+}
+
+pub fn marketing_touch_rows(touches: &[MarketingTouch]) -> Vec<Row> {
+    touches.iter().map(marketing_touch_row).collect()
+}
+
+pub fn marketing_unattributed_text(view: &MarketingReportView) -> String {
+    match view.unattributed {
+        Some(count) => format!("{count} unattributed leads"),
+        None => "Unattributed leads unavailable".to_owned(),
     }
 }
 
@@ -4992,6 +5036,243 @@ pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
+pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let f_from = use_signal(String::new);
+    let f_to = use_signal(String::new);
+    let f_branch = use_signal(String::new);
+    let f_property = use_signal(String::new);
+    let f_campaign = use_signal(String::new);
+    let f_owner = use_signal(String::new);
+    let applied = use_signal(ReportFilters::default);
+    let filter_failed = use_signal(|| None::<String>);
+    let first = port.clone();
+    let report = use_resource(move || {
+        let p = first.clone();
+        let filters = applied.read().clone();
+        async move { p.get_marketing_report(&filters).await }
+    });
+    let retry_report = Callback::new(move |_: ()| {
+        let mut r = report;
+        r.restart();
+    });
+    let apply = Callback::new(move |_: ()| {
+        match build_report_filters(
+            &f_from.read().clone(),
+            &f_to.read().clone(),
+            &f_branch.read().clone(),
+            &f_property.read().clone(),
+            &f_campaign.read().clone(),
+            &f_owner.read().clone(),
+        ) {
+            Ok(filters) => {
+                let mut a = applied;
+                a.set(filters);
+                let mut f = filter_failed;
+                f.set(None);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let got = report.read();
+    let ready_view: Option<MarketingReportView> = match (*got).as_ref() {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let waiting = (*got).is_none();
+    let view_error = match (*got).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let from_text = f_from.read().clone();
+    let to_text = f_to.read().clone();
+    let branch_text = f_branch.read().clone();
+    let property_text = f_property.read().clone();
+    let campaign_text = f_campaign.read().clone();
+    let owner_text = f_owner.read().clone();
+    let filter_error = filter_failed.read().clone();
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("Marketing reports", &holding_slug)}
+            section { class: "crm-card", aria_label: "Marketing report filters",
+                h2 { class: "crm-h2", "Marketing attribution report" }
+                p { class: "crm-muted", "Holding-scoped report. Leave dates empty for the default period. Filters your role cannot use are refused by the server." }
+                label { class: "crm-form-label",
+                    "From"
+                    input {
+                        class: "crm-input",
+                        r#type: "date",
+                        value: "{from_text}",
+                        aria_label: "Marketing report from date",
+                        oninput: move |e| {
+                            let mut s = f_from;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "crm-form-label",
+                    "To"
+                    input {
+                        class: "crm-input",
+                        r#type: "date",
+                        value: "{to_text}",
+                        aria_label: "Marketing report to date",
+                        oninput: move |e| {
+                            let mut s = f_to;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "crm-form-label",
+                    "Branch"
+                    input {
+                        class: "crm-input",
+                        value: "{branch_text}",
+                        aria_label: "Marketing report branch",
+                        oninput: move |e| {
+                            let mut s = f_branch;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "crm-form-label",
+                    "Property"
+                    input {
+                        class: "crm-input",
+                        value: "{property_text}",
+                        aria_label: "Marketing report property",
+                        oninput: move |e| {
+                            let mut s = f_property;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "crm-form-label",
+                    "Campaign"
+                    input {
+                        class: "crm-input",
+                        value: "{campaign_text}",
+                        aria_label: "Marketing report campaign",
+                        oninput: move |e| {
+                            let mut s = f_campaign;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                label { class: "crm-form-label",
+                    "Owner"
+                    input {
+                        class: "crm-input",
+                        value: "{owner_text}",
+                        aria_label: "Marketing report owner",
+                        oninput: move |e| {
+                            let mut s = f_owner;
+                            s.set(e.value());
+                        },
+                    }
+                }
+                div { class: "crm-actions",
+                    button {
+                        class: "crm-btn",
+                        aria_label: "Apply marketing report filters",
+                        onclick: move |_| apply.call(()),
+                        "Apply filters"
+                    }
+                }
+                if let Some(message) = &filter_error {
+                    p { class: "crm-error", role: "alert", "{message}" }
+                }
+            }
+            section { class: "crm-card", aria_label: "Marketing report results",
+                if waiting {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_report) }
+                }
+                if let Some(held) = &ready_view {
+                    p { class: "crm-row-title", "{held.from} — {held.to} · Asia/Bangkok" }
+                    if held.metrics.is_empty() {
+                        div { class: "crm-empty",
+                            p { class: "crm-muted", "No marketing metrics for these filters." }
+                        }
+                    }
+                    div { class: "crm-rows",
+                        for row in marketing_report_rows(held).iter() {
+                            div {
+                                key: "metric-{row.id}",
+                                class: "crm-row",
+                                span {
+                                    span { class: "crm-row-title", "{row.title}" }
+                                    span { class: "crm-row-sub", "{row.sub}" }
+                                }
+                                span { class: "crm-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    h2 { class: "crm-h2", "First touch" }
+                    if held.first_touch.is_empty() {
+                        p { class: "crm-muted", "No first-touch attribution for these filters." }
+                    }
+                    div { class: "crm-rows",
+                        for row in marketing_touch_rows(&held.first_touch).iter() {
+                            div {
+                                key: "first-{row.id}-{row.title}",
+                                class: "crm-row",
+                                span {
+                                    span { class: "crm-row-title", "{row.title}" }
+                                    span { class: "crm-row-sub", "{row.sub}" }
+                                }
+                                span { class: "crm-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    h2 { class: "crm-h2", "Last touch" }
+                    if held.last_touch.is_empty() {
+                        p { class: "crm-muted", "No last-touch attribution for these filters." }
+                    }
+                    div { class: "crm-rows",
+                        for row in marketing_touch_rows(&held.last_touch).iter() {
+                            div {
+                                key: "last-{row.id}-{row.title}",
+                                class: "crm-row",
+                                span {
+                                    span { class: "crm-row-title", "{row.title}" }
+                                    span { class: "crm-row-sub", "{row.sub}" }
+                                }
+                                span { class: "crm-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    p { class: "crm-muted", "{marketing_unattributed_text(held)}" }
+                    if !held.unattributed_candidate_ids.is_empty() {
+                        p { class: "crm-muted", "{held.unattributed_candidate_ids.len()} unattributed candidates" }
+                    }
+                    if !held.definitions.is_empty() {
+                        h2 { class: "crm-h2", "Definitions" }
+                        div { class: "crm-rows",
+                            for def in held.definitions.iter() {
+                                div {
+                                    key: "definition-{def.id}",
+                                    class: "crm-row",
+                                    span {
+                                        span { class: "crm-row-title", "{def.id}" }
+                                        span { class: "crm-row-sub", "{def.formula} · {def.source} · {def.unit}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let leads = use_resource(move || {
@@ -6762,7 +7043,9 @@ mod tests {
         calendar_mode_label, calendar_row, calendar_rows, CALENDAR_LIMIT,
         build_open_opportunities_query, build_opportunity_counts_query, open_opportunity_row,
         open_opportunity_rows, opportunity_count_row, opportunity_count_rows,
-        report_rows, reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
+        report_rows, marketing_report_rows, marketing_touch_row, marketing_touch_rows,
+        marketing_touch_title, marketing_unattributed_text, MarketingReportView, MarketingTouch,
+        reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
         definitive_error, forget_intent, held_locked, intent_bound, opp_matches_held,
         remember_intent, restore_intent, stored_intent,
     };
@@ -8206,5 +8489,81 @@ mod tests {
         let rows = open_opportunity_rows(&[open_opportunity(), bare]);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].sub, "custom_stage · 2026-01-15");
+    }
+
+    fn marketing_touch() -> MarketingTouch {
+        MarketingTouch {
+            campaign_id: Some("camp-1".to_owned()),
+            source: "form".to_owned(),
+            leads: 2,
+            wins: 1,
+            cost_minor: Some(100_000),
+            recognized_minor: 150_000,
+            roi: Some(0.5),
+            roi_reason: None,
+            candidate_ids: vec!["cand-1".to_owned(), "cand-2".to_owned()],
+            lead_ids: vec!["lead-1".to_owned(), "lead-2".to_owned()],
+        }
+    }
+
+    fn marketing_view(unattributed: Option<i64>) -> MarketingReportView {
+        MarketingReportView {
+            from: "2026-01-01".to_owned(),
+            to: "2026-01-31".to_owned(),
+            branch_id: None,
+            property_id: None,
+            campaign_id: None,
+            owner_id: None,
+            metrics: Vec::new(),
+            definitions: Vec::new(),
+            first_touch: vec![marketing_touch()],
+            last_touch: Vec::new(),
+            unattributed,
+            unattributed_candidate_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn marketing_touch_rows_show_source_counts_cost_roi_and_money() {
+        let row = marketing_touch_row(&marketing_touch());
+        assert_eq!(row.id, "camp-1");
+        assert_eq!(row.title, "camp-1");
+        assert_eq!(
+            row.sub,
+            "form · 2 leads · 1 won · Cost 1,000.00 THB · ROI 50.0%"
+        );
+        assert_eq!(row.amount, "1,500.00 THB");
+        assert_eq!(marketing_touch_title(&marketing_touch()), "camp-1");
+        let mut bare = marketing_touch();
+        bare.campaign_id = None;
+        bare.source = "No evidence".to_owned();
+        bare.cost_minor = None;
+        bare.roi = None;
+        bare.roi_reason = Some("No campaign touch evidence.".to_owned());
+        bare.recognized_minor = 0;
+        let rows = marketing_touch_rows(&[marketing_touch(), bare]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].id, "");
+        assert_eq!(rows[1].title, "No campaign touch");
+        assert_eq!(
+            rows[1].sub,
+            "No evidence · 2 leads · 1 won · No campaign touch evidence."
+        );
+        assert_eq!(rows[1].amount, "0.00 THB");
+    }
+
+    #[test]
+    fn marketing_unattributed_text_covers_count_and_restricted() {
+        assert_eq!(
+            marketing_unattributed_text(&marketing_view(Some(3))),
+            "3 unattributed leads"
+        );
+        assert_eq!(
+            marketing_unattributed_text(&marketing_view(None)),
+            "Unattributed leads unavailable"
+        );
+        let view = marketing_view(Some(3));
+        assert!(marketing_report_rows(&view).is_empty());
+        assert_eq!(marketing_touch_rows(&view.first_touch).len(), 1);
     }
 }

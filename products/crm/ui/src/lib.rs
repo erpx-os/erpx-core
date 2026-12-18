@@ -13,6 +13,7 @@ pub use port::{
     LeadReassignReceipt, LeadStateChange, LeadStateReceipt, LinkedSales, OpenOpportunitiesQuery,
     OpenOpportunity, Opportunity, OpportunityCount, OpportunityCountsQuery,
     OpportunityChange, OpportunityReceipt,
+    MarketingReportView, MarketingTouch,
     QualifyCustomer, ReportAccess, ReportBreak, ReportDefinition, ReportFilters, ReportMetric,
     WorkEntry,
     ReportOption, ReportOutcome, ReportValue, ReportView, guest_sharing_key, identity_account_key,
@@ -24,7 +25,7 @@ pub use port::{
 };
 pub use screens::{
     ACTIVITY_TYPES, ActivityChangePanel, ActivityList, ActivityRecord, CalendarPanel,
-    CaseHistoryPanel, CrmHome,
+    CaseHistoryPanel, CrmHome, MarketingReportsPanel,
     IdentitiesPanel, LeadCapture, LeadList, LeadRecord, OpportunityPanel, ReportsPanel,
     SalesProjectionPanel, WorkPanel,
     StageAction, account_row, activity_change_actions, activity_type_label, append_leads,
@@ -41,6 +42,8 @@ pub use screens::{
     reviewed_customers, sale_label, unlinked_accounts, valid_close_reference, work_kind_label,
     work_queue_label, work_row, work_rows, calendar_mode_label, calendar_row, calendar_rows,
     CALENDAR_LIMIT, build_open_opportunities_query, build_opportunity_counts_query,
-    guest_history_block, guest_stay_rows, open_opportunity_row, open_opportunity_rows,
+    guest_history_block, guest_stay_rows, marketing_report_rows, marketing_touch_row,
+    marketing_touch_rows, marketing_touch_title, marketing_unattributed_text,
+    open_opportunity_row, open_opportunity_rows,
     opportunity_count_row, opportunity_count_rows, stay_row,
 };

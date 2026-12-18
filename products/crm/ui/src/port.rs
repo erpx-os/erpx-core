@@ -547,6 +547,36 @@ pub struct ReportView {
     pub owners: Vec<ReportOption>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarketingTouch {
+    pub campaign_id: Option<String>,
+    pub source: String,
+    pub leads: i64,
+    pub wins: i64,
+    pub cost_minor: Option<i64>,
+    pub recognized_minor: i64,
+    pub roi: Option<f64>,
+    pub roi_reason: Option<String>,
+    pub candidate_ids: Vec<String>,
+    pub lead_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarketingReportView {
+    pub from: String,
+    pub to: String,
+    pub branch_id: Option<String>,
+    pub property_id: Option<String>,
+    pub campaign_id: Option<String>,
+    pub owner_id: Option<String>,
+    pub metrics: Vec<ReportMetric>,
+    pub definitions: Vec<ReportDefinition>,
+    pub first_touch: Vec<MarketingTouch>,
+    pub last_touch: Vec<MarketingTouch>,
+    pub unattributed: Option<i64>,
+    pub unattributed_candidate_ids: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CrmError {
     Unauthorized,
@@ -770,6 +800,16 @@ pub trait CrmPort: Send + Sync {
         Box::pin(async move {
             Err(CrmError::Unavailable(
                 "CRM reports are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_marketing_report<'a>(
+        &'a self,
+        _filters: &'a ReportFilters,
+    ) -> Fut<'a, MarketingReportView> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "CRM marketing reports are unavailable in this port".into(),
             ))
         })
     }
@@ -1505,7 +1545,7 @@ fn report_normalized(filters: &ReportFilters) -> Result<ReportFilters, CrmError>
     Ok(wanted)
 }
 
-fn report_suffix_of(wanted: &ReportFilters) -> Result<String, CrmError> {
+fn report_query_of(wanted: &ReportFilters) -> Result<String, CrmError> {
     let mut parts: Vec<String> = Vec::new();
     if let Some(value) = &wanted.from {
         parts.push(format!("from={}", escape(value)));
@@ -1531,11 +1571,87 @@ fn report_suffix_of(wanted: &ReportFilters) -> Result<String, CrmError> {
             "Review the report filters and use valid ISO dates.".into(),
         ));
     }
+    Ok(query)
+}
+
+fn report_suffix_of(wanted: &ReportFilters) -> Result<String, CrmError> {
+    let query = report_query_of(wanted)?;
     if query.is_empty() {
         Ok("/reports/sales-crm".to_owned())
     } else {
         Ok(format!("/reports/sales-crm?{query}"))
     }
+}
+
+fn marketing_report_suffix_of(wanted: &ReportFilters) -> Result<String, CrmError> {
+    let query = report_query_of(wanted)?;
+    if query.is_empty() {
+        Ok("/reports/crm-marketing?kind=marketing".to_owned())
+    } else if query.chars().count() + "kind=marketing&".len() > 4096 {
+        Err(CrmError::Invalid(
+            "Review the report filters and use valid ISO dates.".into(),
+        ))
+    } else {
+        Ok(format!("/reports/crm-marketing?kind=marketing&{query}"))
+    }
+}
+
+fn report_echo_of(
+    data: &Value,
+    wanted: &ReportFilters,
+) -> Option<(
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+)> {
+    let filters = data.get("filters")?;
+    let filter_object = filters.as_object()?;
+    if filter_object.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "from" | "to" | "branchId" | "propertyId" | "campaignId" | "ownerId"
+        )
+    }) || !filter_object.contains_key("from")
+        || !filter_object.contains_key("to")
+    {
+        return None;
+    }
+    let from = report_text(filters, "from", 10, false)?;
+    let to = report_text(filters, "to", 10, false)?;
+    if !valid_activity_date(&from) || !valid_activity_date(&to) || from > to {
+        return None;
+    }
+    if let Some(want) = &wanted.from {
+        if *want != from {
+            return None;
+        }
+    }
+    if let Some(want) = &wanted.to {
+        if *want != to {
+            return None;
+        }
+    }
+    let echo_id = |key: &str| -> Option<Option<String>> {
+        if !filter_object.contains_key(key) {
+            return Some(None);
+        }
+        report_text(filters, key, 200, false).map(Some)
+    };
+    let branch_id = echo_id("branchId")?;
+    let property_id = echo_id("propertyId")?;
+    let campaign_id = echo_id("campaignId")?;
+    let owner_id = echo_id("ownerId")?;
+    if branch_id != wanted.branch_id
+        || property_id != wanted.property_id
+        || campaign_id != wanted.campaign_id
+        || owner_id != wanted.owner_id
+    {
+        return None;
+    }
+    Some((from, to, branch_id, property_id, campaign_id, owner_id))
 }
 
 fn report_view_of(root: &Value, wanted: &ReportFilters) -> Result<ReportView, CrmError> {
@@ -1568,50 +1684,8 @@ fn report_view_of(root: &Value, wanted: &ReportFilters) -> Result<ReportView, Cr
     ) {
         return Err(bad());
     }
-    let filters = data.get("filters").ok_or_else(bad)?;
-    let filter_object = filters.as_object().ok_or_else(bad)?;
-    if filter_object.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "from" | "to" | "branchId" | "propertyId" | "campaignId" | "ownerId"
-        )
-    }) || !filter_object.contains_key("from")
-        || !filter_object.contains_key("to")
-    {
-        return Err(bad());
-    }
-    let from = report_text(filters, "from", 10, false).ok_or_else(bad)?;
-    let to = report_text(filters, "to", 10, false).ok_or_else(bad)?;
-    if !valid_activity_date(&from) || !valid_activity_date(&to) || from > to {
-        return Err(bad());
-    }
-    if let Some(want) = &wanted.from {
-        if *want != from {
-            return Err(bad());
-        }
-    }
-    if let Some(want) = &wanted.to {
-        if *want != to {
-            return Err(bad());
-        }
-    }
-    let echo_id = |key: &str| -> Result<Option<String>, CrmError> {
-        if !filter_object.contains_key(key) {
-            return Ok(None);
-        }
-        report_text(filters, key, 200, false).map(Some).ok_or_else(bad)
-    };
-    let branch_id = echo_id("branchId")?;
-    let property_id = echo_id("propertyId")?;
-    let campaign_id = echo_id("campaignId")?;
-    let owner_id = echo_id("ownerId")?;
-    if branch_id != wanted.branch_id
-        || property_id != wanted.property_id
-        || campaign_id != wanted.campaign_id
-        || owner_id != wanted.owner_id
-    {
-        return Err(bad());
-    }
+    let (from, to, branch_id, property_id, campaign_id, owner_id) =
+        report_echo_of(data, wanted).ok_or_else(bad)?;
     let access = report_access_of(data.get("access").ok_or_else(bad)?).ok_or_else(bad)?;
     let metric_rows = data
         .get("metrics")
@@ -1698,6 +1772,166 @@ fn report_view_of(root: &Value, wanted: &ReportFilters) -> Result<ReportView, Cr
         properties: report_options_of(options, "properties").ok_or_else(bad)?,
         campaigns: report_options_of(options, "campaigns").ok_or_else(bad)?,
         owners: report_options_of(options, "owners").ok_or_else(bad)?,
+    })
+}
+
+fn marketing_ids_of(value: &Value) -> Option<Vec<String>> {
+    let rows = value.as_array()?;
+    if rows.len() > 10_000 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    for item in rows {
+        let text = item.as_str()?;
+        if !valid_case_event_id(text) {
+            return None;
+        }
+        out.push(text.to_owned());
+    }
+    Some(out)
+}
+
+fn marketing_touch_of(row: &Value) -> Option<MarketingTouch> {
+    if !exact_keys(
+        row,
+        &[
+            "campaignId",
+            "source",
+            "leads",
+            "wins",
+            "costMinor",
+            "recognizedMinor",
+            "roi",
+            "roiReason",
+            "candidateIds",
+            "leadIds",
+        ],
+    ) {
+        return None;
+    }
+    let campaign_id = if row.get("campaignId")?.is_null() {
+        None
+    } else {
+        Some(report_text(row, "campaignId", 200, false)?)
+    };
+    let cost_minor = if row.get("costMinor")?.is_null() {
+        None
+    } else {
+        Some(row.get("costMinor")?.as_i64()?)
+    };
+    let roi = if row.get("roi")?.is_null() {
+        None
+    } else {
+        Some(row.get("roi")?.as_f64().filter(|value| value.is_finite())?)
+    };
+    let roi_reason = if row.get("roiReason")?.is_null() {
+        None
+    } else {
+        Some(report_text(row, "roiReason", 512, false)?)
+    };
+    Some(MarketingTouch {
+        campaign_id,
+        source: report_text(row, "source", 512, true)?,
+        leads: row.get("leads")?.as_i64().filter(|value| *value >= 0)?,
+        wins: row.get("wins")?.as_i64().filter(|value| *value >= 0)?,
+        cost_minor,
+        recognized_minor: row.get("recognizedMinor")?.as_i64()?,
+        roi,
+        roi_reason,
+        candidate_ids: report_ids_of(row, "candidateIds", 10_000)?,
+        lead_ids: report_ids_of(row, "leadIds", 10_000)?,
+    })
+}
+
+fn marketing_report_view_of(
+    root: &Value,
+    wanted: &ReportFilters,
+) -> Result<MarketingReportView, CrmError> {
+    let bad = || CrmError::Unavailable("malformed CRM marketing report".into());
+    if !exact_keys(
+        root,
+        &[
+            "filters",
+            "metrics",
+            "definitions",
+            "firstTouch",
+            "lastTouch",
+            "unattributed",
+            "unattributedCandidateIds",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let (from, to, branch_id, property_id, campaign_id, owner_id) =
+        report_echo_of(root, wanted).ok_or_else(bad)?;
+    let metric_rows = root
+        .get("metrics")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 100)
+        .ok_or_else(bad)?;
+    let mut metrics = Vec::with_capacity(metric_rows.len());
+    let mut metric_ids: BTreeSet<String> = BTreeSet::new();
+    for row in metric_rows {
+        let metric = report_metric_of(row, &from, &to).ok_or_else(bad)?;
+        if !metric_ids.insert(metric.id.clone()) {
+            return Err(bad());
+        }
+        metrics.push(metric);
+    }
+    let definition_rows = root
+        .get("definitions")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 100)
+        .ok_or_else(bad)?;
+    let mut definitions = Vec::with_capacity(definition_rows.len());
+    let mut definition_ids: BTreeSet<String> = BTreeSet::new();
+    for row in definition_rows {
+        let definition = report_definition_of(row, &from, &to).ok_or_else(bad)?;
+        if !definition_ids.insert(definition.id.clone()) {
+            return Err(bad());
+        }
+        definitions.push(definition);
+    }
+    let touch_rows = |key: &str| -> Result<Vec<MarketingTouch>, CrmError> {
+        let rows = root
+            .get(key)
+            .and_then(Value::as_array)
+            .filter(|rows| rows.len() <= 1000)
+            .ok_or_else(bad)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(marketing_touch_of(row).ok_or_else(bad)?);
+        }
+        Ok(out)
+    };
+    let first_touch = touch_rows("firstTouch")?;
+    let last_touch = touch_rows("lastTouch")?;
+    let unattributed = match root.get("unattributed").ok_or_else(bad)? {
+        Value::Null => None,
+        value => Some(
+            value
+                .as_i64()
+                .filter(|count| *count >= 0)
+                .ok_or_else(bad)?,
+        ),
+    };
+    let unattributed_candidate_ids = marketing_ids_of(
+        root.get("unattributedCandidateIds").ok_or_else(bad)?,
+    )
+    .ok_or_else(bad)?;
+    Ok(MarketingReportView {
+        from,
+        to,
+        branch_id,
+        property_id,
+        campaign_id,
+        owner_id,
+        metrics,
+        definitions,
+        first_touch,
+        last_touch,
+        unattributed,
+        unattributed_candidate_ids,
     })
 }
 
@@ -4133,6 +4367,20 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
         })
     }
 
+    fn get_marketing_report<'a>(
+        &'a self,
+        filters: &'a ReportFilters,
+    ) -> Fut<'a, MarketingReportView> {
+        Box::pin(async move {
+            let wanted = report_normalized(filters)?;
+            let suffix = marketing_report_suffix_of(&wanted)?;
+            let reply = self.get_root(&suffix)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            marketing_report_view_of(&root, &wanted)
+        })
+    }
+
     fn list_case_events<'a>(&'a self, lead_id: &'a str) -> Fut<'a, Vec<CaseEvent>> {
         Box::pin(async move {
             if !valid_case_event_id(lead_id) {
@@ -4215,7 +4463,8 @@ mod tests {
         validate_activity,
         validate_activity_change, validate_change,
         validate_guest_sharing, validate_lead_state,
-        ReportFilters, report_normalized, report_suffix_of, validate_identity_account,
+        ReportFilters, marketing_report_suffix_of, report_normalized, report_suffix_of,
+        validate_identity_account,
         validate_identity_contact, validate_identity_link_finance, validate_identity_link_guest,
         validate_lead_create, validate_lead_list, validate_qualify, validate_reassign,
         valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
@@ -6186,6 +6435,174 @@ mod tests {
         ));
         assert!(matches!(
             run(BarePort.get_open_opportunities(&proj_open_query())),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    const MARKETING_BODY: &str = r##"{"filters":{"from":"2026-01-01","to":"2026-01-31","branchId":"br1","ownerId":"u1"},"metrics":[{"id":"received","unit":"count","formula":"Distinct candidates received from a form in the selected dates","source":"marketing_lead_candidates","from":"2026-01-01","to":"2026-01-31","timezone":"Asia/Bangkok","label":"Form submissions","value":4,"drilldown":["cand-1","cand-2","cand-3","cand-4"]},{"id":"qualified","unit":"count","formula":"Distinct handed-off CRM leads with a qualification event by the end date","source":"crm_case_events","from":"2026-01-01","to":"2026-01-31","timezone":"Asia/Bangkok","label":"Qualified in CRM","value":null,"drilldown":[]}],"definitions":[{"id":"firstTouch","unit":"count / minor THB / ratio","formula":"One distinct handed-off lead assigned to its earliest evidence touch","source":"marketing_touches + crm_opportunities + finance_journals + marketing_campaign_costs","from":"2026-01-01","to":"2026-01-31","timezone":"Asia/Bangkok"}],"firstTouch":[{"campaignId":"camp-1","source":"form","leads":2,"wins":1,"costMinor":1000,"recognizedMinor":1500,"roi":0.5,"roiReason":null,"candidateIds":["cand-1","cand-2"],"leadIds":["lead-1","lead-2"]}],"lastTouch":[{"campaignId":null,"source":"No evidence","leads":1,"wins":0,"costMinor":null,"recognizedMinor":0,"roi":null,"roiReason":"No campaign touch evidence.","candidateIds":["cand-3"],"leadIds":["lead-3"]}],"unattributed":1,"unattributedCandidateIds":["cand-3"]}"##;
+
+    fn mkt_filters() -> ReportFilters {
+        ReportFilters {
+            from: Some("2026-01-01".to_owned()),
+            to: Some("2026-01-31".to_owned()),
+            branch_id: Some("br1".to_owned()),
+            property_id: None,
+            campaign_id: None,
+            owner_id: Some("u1".to_owned()),
+        }
+    }
+
+    #[test]
+    fn http_marketing_report_parse_and_request_shape() {
+        let (port, log) = hist_http(Ok((200, MARKETING_BODY.to_owned())));
+        let view = run(port.get_marketing_report(&mkt_filters())).expect("marketing report");
+        assert_eq!(view.from, "2026-01-01");
+        assert_eq!(view.to, "2026-01-31");
+        assert_eq!(view.branch_id.as_deref(), Some("br1"));
+        assert_eq!(view.property_id, None);
+        assert_eq!(view.campaign_id, None);
+        assert_eq!(view.owner_id.as_deref(), Some("u1"));
+        assert_eq!(view.metrics.len(), 2);
+        assert_eq!(view.metrics[0].id, "received");
+        assert_eq!(view.metrics[0].value, super::ReportValue::Int(4));
+        assert_eq!(view.metrics[1].value, super::ReportValue::None);
+        assert_eq!(view.definitions.len(), 1);
+        assert_eq!(view.definitions[0].id, "firstTouch");
+        assert_eq!(view.first_touch.len(), 1);
+        let first = &view.first_touch[0];
+        assert_eq!(first.campaign_id.as_deref(), Some("camp-1"));
+        assert_eq!(first.source, "form");
+        assert_eq!(first.leads, 2);
+        assert_eq!(first.wins, 1);
+        assert_eq!(first.cost_minor, Some(1000));
+        assert_eq!(first.recognized_minor, 1500);
+        assert_eq!(first.roi, Some(0.5));
+        assert_eq!(first.roi_reason, None);
+        assert_eq!(first.candidate_ids, ["cand-1", "cand-2"]);
+        assert_eq!(first.lead_ids, ["lead-1", "lead-2"]);
+        let last = &view.last_touch[0];
+        assert_eq!(last.campaign_id, None);
+        assert_eq!(last.cost_minor, None);
+        assert_eq!(last.roi, None);
+        assert_eq!(
+            last.roi_reason.as_deref(),
+            Some("No campaign touch evidence.")
+        );
+        assert_eq!(view.unattributed, Some(1));
+        assert_eq!(view.unattributed_candidate_ids, ["cand-3"]);
+        let calls = log.lock().expect("log lock").clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0],
+            "https://host.test/api/v1/holdings/acme/reports/crm-marketing?kind=marketing&from=2026-01-01&to=2026-01-31&branchId=br1&ownerId=u1"
+        );
+    }
+
+    #[test]
+    fn http_marketing_report_malformed_is_unavailable() {
+        let cases = [
+            MARKETING_BODY.replace("\"leads\":2", "\"leads\":-1"),
+            MARKETING_BODY.replace("\"roi\":0.5", "\"roi\":\"0.5\""),
+            MARKETING_BODY.replace("\"unattributed\":1", "\"unattributed\":\"1\""),
+            MARKETING_BODY.replace("\"branchId\":\"br1\"", "\"branchId\":\"br9\""),
+            MARKETING_BODY.replace("\"id\":\"qualified\"", "\"id\":\"received\""),
+            format!("{{\"data\":{MARKETING_BODY}}}"),
+        ];
+        for body in cases.iter() {
+            let (port, _) = hist_http(Ok((200, body.clone())));
+            assert!(matches!(
+                run(port.get_marketing_report(&mkt_filters())),
+                Err(CrmError::Unavailable(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn http_marketing_report_denied_and_unauthorized_map() {
+        let denied = r#"{"error":{"code":"REPORT_ACCESS_REQUIRED","message":"The original current report authority and purchased history are required."}}"#;
+        let (port, _) = hist_http(Ok((403, denied.to_owned())));
+        assert_eq!(
+            run(port.get_marketing_report(&mkt_filters())).expect_err("denied marketing report"),
+            CrmError::Denied(
+                "The original current report authority and purchased history are required."
+                    .to_owned()
+            )
+        );
+        let (port, _) = hist_http(Ok((401, denied.to_owned())));
+        assert!(matches!(
+            run(port.get_marketing_report(&mkt_filters())),
+            Err(CrmError::Unauthorized)
+        ));
+        let (port, _) = hist_http(Err("down".to_owned()));
+        assert!(matches!(
+            run(port.get_marketing_report(&mkt_filters())),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_marketing_report_validation_never_calls_transport() {
+        let (port, log) = hist_http(Ok((200, MARKETING_BODY.to_owned())));
+        let mut reversed = mkt_filters();
+        reversed.from = Some("2026-02-01".to_owned());
+        assert!(matches!(
+            run(port.get_marketing_report(&reversed)),
+            Err(CrmError::Invalid(_))
+        ));
+        let mut long_id = mkt_filters();
+        long_id.campaign_id = Some("x".repeat(201));
+        assert!(matches!(
+            run(port.get_marketing_report(&long_id)),
+            Err(CrmError::Invalid(_))
+        ));
+        assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn http_marketing_report_blank_filters_send_kind_only() {
+        let blank_body = MARKETING_BODY.replace(",\"branchId\":\"br1\",\"ownerId\":\"u1\"", "");
+        let (port, log) = hist_http(Ok((200, blank_body)));
+        let blank = ReportFilters {
+            from: Some("  ".to_owned()),
+            to: None,
+            branch_id: Some(String::new()),
+            property_id: None,
+            campaign_id: None,
+            owner_id: None,
+        };
+        let view = run(port.get_marketing_report(&blank)).expect("blank marketing filters");
+        assert_eq!(view.branch_id, None);
+        assert_eq!(view.owner_id, None);
+        let calls = log.lock().expect("log lock").clone();
+        assert_eq!(
+            calls[0],
+            "https://host.test/api/v1/holdings/acme/reports/crm-marketing?kind=marketing"
+        );
+    }
+
+    #[test]
+    fn marketing_suffix_keeps_server_query_bound() {
+        assert_eq!(
+            marketing_report_suffix_of(&ReportFilters::default()).expect("blank marketing suffix"),
+            "/reports/crm-marketing?kind=marketing"
+        );
+        assert_eq!(
+            marketing_report_suffix_of(&mkt_filters()).expect("marketing suffix"),
+            "/reports/crm-marketing?kind=marketing&from=2026-01-01&to=2026-01-31&branchId=br1&ownerId=u1"
+        );
+        let mut near_limit = ReportFilters::default();
+        near_limit.branch_id = Some("x".repeat(4085));
+        assert!(report_suffix_of(&near_limit).is_ok());
+        assert!(matches!(
+            marketing_report_suffix_of(&near_limit),
+            Err(CrmError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn default_port_marketing_report_is_unavailable() {
+        assert!(matches!(
+            run(BarePort.get_marketing_report(&mkt_filters())),
             Err(CrmError::Unavailable(_))
         ));
     }
