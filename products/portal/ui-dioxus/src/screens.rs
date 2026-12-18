@@ -51,6 +51,17 @@ pub struct TicketAttempt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupportAckAttempt {
+    pub binding_id: String,
+    pub version: i64,
+    pub request_id: String,
+    pub response_id: String,
+    pub response_version: i64,
+    pub note: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UploadAttempt {
     pub binding_id: String,
     pub version: i64,
@@ -152,6 +163,30 @@ pub fn ticket_acked(item: &TicketItem, mark: Option<&TicketAckMark>) -> bool {
     match (mark, &item.response) {
         (Some((item_id, response_id, version)), Some(response)) => {
             item_id == &item.id && response_id == &response.id && *version == response.version
+        }
+        _ => false,
+    }
+}
+
+pub type ThreadAckMark = (String, String, i64);
+
+pub fn support_ack_ready(open: bool, allowed: bool, thread: &Thread) -> bool {
+    open
+        && allowed
+        && thread.response.is_some()
+        && thread.acknowledged_at.is_none()
+        && thread.closed_at.is_none()
+}
+
+pub fn support_acked(thread: &Thread, mark: Option<&ThreadAckMark>) -> bool {
+    if thread.acknowledged_at.is_some() {
+        return true;
+    }
+    match (mark, &thread.response) {
+        (Some((request_id, response_id, version)), Some(response)) => {
+            request_id == &thread.request_id
+                && response_id == &response.id
+                && *version == response.version
         }
         _ => false,
     }
@@ -325,6 +360,13 @@ pub fn ticket_ack_key(
     )
 }
 
+pub fn support_ack_key(request_id: &str, response_id: &str, response_version: i64) -> String {
+    command_key(
+        "customer-portal-support-ack",
+        &[request_id, response_id, &response_version.to_string()],
+    )
+}
+
 pub fn quick_access_key(pinned_ids: Option<&[String]>, expected_version: i64) -> String {
     let mut parts = vec![expected_version.to_string()];
     match pinned_ids {
@@ -394,6 +436,11 @@ pub fn RecordDetail(
     threads: Vec<Thread>,
     threads_loading: bool,
     threads_error: Option<PortalError>,
+    support_attempt: Option<SupportAckAttempt>,
+    support_failed: Option<PortalError>,
+    support_failed_for: Option<String>,
+    support_notice: Option<ThreadAckMark>,
+    on_support_ack: Callback<String>,
     evidence: Vec<EvidenceSet>,
     evidence_loading: bool,
     evidence_error: Option<PortalError>,
@@ -421,7 +468,6 @@ pub fn RecordDetail(
     on_upload: Callback<()>,
     on_retry_upload: Callback<()>,
 ) -> Element {
-    let thread_rows = thread_rows(&threads);
     let scope_line = match &scope {
         Some(scope) => format!("Company {} · version {}", scope.company_id, scope.version),
         None => "This document is not available to your account.".to_owned(),
@@ -685,14 +731,64 @@ pub fn RecordDetail(
                         "Try again"
                     }
                 }
-            } else if thread_rows.is_empty() {
+            } else if threads.is_empty() {
                 p { class: "ptl-muted", "No support threads yet." }
             } else {
-                ul {
-                    for row in thread_rows {
-                        li { key: "{row.id}",
-                            span { "{row.title}" }
-                            span { " · {row.sub}" }
+                for thread in &threads {
+                    {
+                        let acked = support_acked(thread, support_notice.as_ref());
+                        let ready = support_ack_ready(open, allowed, thread) && !acked;
+                        let mine = support_attempt
+                            .as_ref()
+                            .is_some_and(|held_attempt| held_attempt.request_id == thread.request_id);
+                        let held = mine && support_failed_for.as_deref() == Some(thread.request_id.as_str());
+                        let other_busy = support_attempt.is_some() && !mine;
+                        let show_error = support_failed_for.as_deref() == Some(thread.request_id.as_str());
+                        let marked = support_notice.as_ref().is_some_and(|(request_id, response_id, version)| {
+                            request_id == &thread.request_id
+                                && thread.response.as_ref().is_some_and(|response| {
+                                    &response.id == response_id && response.version == *version
+                                })
+                        });
+                        let ack_request_id = thread.request_id.clone();
+                        rsx! {
+                            article { class: "ptl-card", key: "{thread.request_id}", aria_label: "Support request",
+                                p { "{thread.note}" }
+                                match &thread.response {
+                                    Some(response) => rsx! {
+                                        h4 { class: "ptl-h3", "Company response · revision {response.version}" }
+                                        p { class: "ptl-pre", "{response.message}" }
+                                        p { class: "ptl-muted", "Published {response.published_at}" }
+                                        if let Some(at) = thread.closed_at {
+                                            p { class: "ptl-muted", role: "status", "Closed without customer acknowledgement {at}" }
+                                        } else if let Some(at) = thread.acknowledged_at {
+                                            p { class: "ptl-muted", role: "status", "Acknowledged {at}" }
+                                        } else {
+                                            div { class: "ptl-action-row",
+                                                button {
+                                                    class: "ptl-btn",
+                                                    type: "button",
+                                                    disabled: other_busy || (!ready && !held) || (mine && !held),
+                                                    onclick: move |_| on_support_ack.call(ack_request_id.clone()),
+                                                    if acked { "Acknowledged" } else if held { "Retry acknowledgement" } else if mine { "Sending…" } else { "Acknowledge this response" }
+                                                }
+                                            }
+                                        }
+                                    },
+                                    None => rsx! { p { class: "ptl-muted", "The company has not published a response yet." } },
+                                }
+                                if marked {
+                                    p { class: "ptl-notice", role: "status", "Your acknowledgement was recorded." }
+                                }
+                                if show_error {
+                                    if let Some(error) = &support_failed {
+                                        p { class: "ptl-error", role: "alert", "{error_line(error)}" }
+                                    }
+                                    if held {
+                                        p { class: "ptl-muted", "The original acknowledgement has no confirmed result. Retry it exactly as submitted." }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -849,6 +945,10 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
     let quick_attempt = use_signal(|| None::<QuickAttempt>);
     let quick_failed = use_signal(|| None::<PortalError>);
     let quick_notice = use_signal(|| None::<String>);
+    let support_attempt = use_signal(|| None::<SupportAckAttempt>);
+    let support_failed = use_signal(|| None::<PortalError>);
+    let support_failed_for = use_signal(|| None::<String>);
+    let support_notice = use_signal(|| None::<ThreadAckMark>);
     let pins = use_signal(|| None::<Vec<String>>);
     let pick_seen = use_signal(|| None::<String>);
     use_effect(move || {
@@ -892,6 +992,14 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         fu.set(None);
         let mut pe = pick_failed;
         pe.set(None);
+        let mut sta = support_attempt;
+        sta.set(None);
+        let mut stf = support_failed;
+        stf.set(None);
+        let mut stff = support_failed_for;
+        stff.set(None);
+        let mut stn = support_notice;
+        stn.set(None);
     });
     use_effect(move || {
         if pins.read().is_some() {
@@ -1228,6 +1336,71 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let seventh = port.clone();
+    let support_run = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            match support_attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.acknowledge_support(
+                        &a.binding_id,
+                        a.version,
+                        &a.request_id,
+                        &a.response_id,
+                        a.response_version,
+                        &a.note,
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = support_attempt.read().clone() else {
+            return;
+        };
+        let Some(Some((came_key, result))) = (*support_run.read()).clone() else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                let mut a = support_attempt;
+                a.set(None);
+                let mut f = support_failed;
+                f.set(None);
+                let mut ff = support_failed_for;
+                ff.set(None);
+                let mut n = support_notice;
+                n.set(Some((
+                    receipt.request_id.clone(),
+                    receipt.response_id.clone(),
+                    receipt.response_version,
+                )));
+                let mut th = threads;
+                th.restart();
+                let mut sc = scope;
+                sc.restart();
+                let mut lst = list;
+                lst.restart();
+            }
+            Err(error) => {
+                if !retryable(&error) {
+                    let mut a = support_attempt;
+                    a.set(None);
+                }
+                let mut ff = support_failed_for;
+                ff.set(Some(current.request_id.clone()));
+                let mut f = support_failed;
+                f.set(Some(error));
+            }
+        }
+    });
     let page_value = list.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut l = list;
@@ -1375,6 +1548,59 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                 .clone()
                                 .map(PortalError::Invalid)
                                 .or_else(|| upload_failed.read().clone());
+                            let record_ack_thread = record.clone();
+                            let threads_ack: Vec<Thread> = match view(threads_value.as_ref()) {
+                                View::Ready(found) => found.clone().unwrap_or_default(),
+                                _ => Vec::new(),
+                            };
+                            let support_allowed = matches!(scope_value.as_ref(), Some(Ok(Some(_))));
+                            let open_ack = record_open(&record_ack_thread);
+                            let held_support = support_attempt;
+                            let fail_support = support_failed;
+                            let fail_for_support = support_failed_for;
+                            let notice_support = support_notice;
+                            let on_support_ack = Callback::new(move |request_id: String| {
+                                if held_support
+                                    .read()
+                                    .as_ref()
+                                    .is_some_and(|held| held.request_id == request_id)
+                                {
+                                    let mut r = support_run;
+                                    r.restart();
+                                    return;
+                                }
+                                if held_support.read().is_some() {
+                                    return;
+                                }
+                                let Some(thread) = threads_ack
+                                    .iter()
+                                    .find(|candidate| candidate.request_id == request_id)
+                                else {
+                                    return;
+                                };
+                                if !support_ack_ready(open_ack, support_allowed, thread) {
+                                    return;
+                                }
+                                let Some(response) = thread.response.as_ref() else {
+                                    return;
+                                };
+                                let mut a = held_support;
+                                a.set(Some(SupportAckAttempt {
+                                    binding_id: record_ack_thread.binding_id.clone(),
+                                    version: record_ack_thread.binding_version,
+                                    request_id: request_id.clone(),
+                                    response_id: response.id.clone(),
+                                    response_version: response.version,
+                                    note: String::new(),
+                                    key: support_ack_key(&request_id, &response.id, response.version),
+                                }));
+                                let mut f = fail_support;
+                                f.set(None);
+                                let mut ff = fail_for_support;
+                                ff.set(None);
+                                let mut n = notice_support;
+                                n.set(None);
+                            });
                             let (scope_opt, scope_node): (Option<BindingScope>, Element) = match view(scope_value.as_ref()) {
                                 View::Wait => (None, rsx! { p { class: "ptl-muted", "Opening document…" } }),
                                 View::Fail(error) => (None, fail_block(error, retry_scope)),
@@ -1395,6 +1621,11 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                         threads: thread_list,
                                         threads_loading,
                                         threads_error,
+                                        support_attempt: support_attempt.read().clone(),
+                                        support_failed: support_failed.read().clone(),
+                                        support_failed_for: support_failed_for.read().clone(),
+                                        support_notice: support_notice.read().clone(),
+                                        on_support_ack,
                                         evidence: evidence_sets,
                                         evidence_loading,
                                         evidence_error,

@@ -5,15 +5,16 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Transport, TransportResponse};
 use erpx_portal_product_ui::port::{
     BytesTransport, EvidenceLink, EvidenceReservation, EvidenceSet, HttpPortalPort, PortalError,
-    PortalPage, PortalPort, PortalRecord, PurchaseControls, QuickAccess, TicketItem,
-    TicketProjection, TicketResponse, UploadFile, upload_media_type,
+    PortalPage, PortalPort, PortalRecord, PurchaseControls, QuickAccess, Thread, ThreadResponse,
+    TicketItem, TicketProjection, TicketResponse, UploadFile, upload_media_type,
 };
 use erpx_portal_product_ui::screens::{
     action_done, error_line, evidence_attach, evidence_create_key, evidence_pending,
     evidence_refresh_ids, evidence_refresh_key, evidence_reserve_key, evidence_set_for_upload,
     find_ticket, name_ok, note_ok,
     password_ok, quick_access_key, record_action_key, record_open, record_rows, retryable,
-    signup_ok, thread_rows, ticket_ack_key, ticket_ack_ready, ticket_acked, ticket_rows,
+    signup_ok, support_ack_key, support_ack_ready, support_acked, thread_rows, ticket_ack_key,
+    ticket_ack_ready, ticket_acked, ticket_rows,
     upload_file_ok, verification_delivery_failed, withdraw_key, withdraw_ok,
 };
 
@@ -1546,4 +1547,183 @@ fn bare_port_upload_defaults_are_unavailable() {
     assert!(matches!(reserved, Err(PortalError::Unavailable(_))), "{reserved:?}");
     let uploaded = run(port.upload_evidence_file(&sample_reservation(), "image/jpeg", &file.bytes));
     assert!(matches!(uploaded, Err(PortalError::Unavailable(_))), "{uploaded:?}");
+    let acked = run(port.acknowledge_support("binding-1", 3, "req-1", "resp-1", 1, "", "support-ack-key-01"));
+    assert!(matches!(acked, Err(PortalError::Unavailable(_))), "{acked:?}");
+}
+
+const SUPPORT_ACK_BODY: &str = r#"{"data":{"id":"portal-support-ack-1","requestId":"req-1","bindingId":"binding-1","responseId":"resp-1","responseVersion":1,"status":"acknowledged","createdAt":130},"context":{}}"#;
+
+#[test]
+fn http_acknowledge_support_posts_and_verifies_receipt() {
+    let rec = Rec::posting(200, SUPPORT_ACK_BODY);
+    let port = http(rec.clone());
+    let receipt = run(port.acknowledge_support(
+        "binding-1",
+        3,
+        "req-1",
+        "resp-1",
+        1,
+        "",
+        "support-ack-key-01",
+    ))
+    .expect("receipt");
+    assert_eq!(receipt.id, "portal-support-ack-1");
+    assert_eq!(receipt.request_id, "req-1");
+    assert_eq!(receipt.binding_id, "binding-1");
+    assert_eq!(receipt.response_id, "resp-1");
+    assert_eq!(receipt.response_version, 1);
+    assert_eq!(receipt.status, "acknowledged");
+    assert_eq!(receipt.created_at, 130);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/portals/acme/customer-access/support/req-1/acknowledge"
+    );
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("support-ack-key-01"));
+    assert!(calls[0].3.contains(r#""action":"acknowledge_support""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""requestId":"req-1""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""bindingId":"binding-1""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""expectedBindingVersion":3"#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""responseId":"resp-1""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""responseVersion":1"#), "{}", calls[0].3);
+}
+
+#[test]
+fn http_acknowledge_support_rejects_bad_inputs_without_call() {
+    let rec = Rec::posting(200, SUPPORT_ACK_BODY);
+    let port = http(rec.clone());
+    let long_note = "x".repeat(501);
+    for result in [
+        run(port.acknowledge_support("", 3, "req-1", "resp-1", 1, "", "support-ack-key-01")),
+        run(port.acknowledge_support("binding-1", 3, "", "resp-1", 1, "", "support-ack-key-01")),
+        run(port.acknowledge_support("binding-1", 3, "req-1", "", 1, "", "support-ack-key-01")),
+        run(port.acknowledge_support("binding-1", 0, "req-1", "resp-1", 1, "", "support-ack-key-01")),
+        run(port.acknowledge_support("binding-1", 3, "req-1", "resp-1", 0, "", "support-ack-key-01")),
+        run(port.acknowledge_support("binding-1", 3, "req-1", "resp-1", 1, "", "short")),
+        run(port.acknowledge_support("binding-1", 3, "req-1", "resp-1", 1, &long_note, "support-ack-key-01")),
+    ] {
+        assert!(matches!(result, Err(PortalError::Invalid(_))), "{result:?}");
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_acknowledge_support_forbidden_conflict_and_not_found() {
+    for status in [401u16, 403] {
+        let port = http(Rec::posting(
+            status,
+            r#"{"error":{"code":"CUSTOMER_PORTAL_BINDING_UNAVAILABLE","message":"denied"}}"#,
+        ));
+        assert_eq!(
+            run(port.acknowledge_support("binding-1", 3, "req-1", "resp-1", 1, "", "support-ack-key-01"))
+                .expect_err("denied"),
+            PortalError::Unauthorized
+        );
+    }
+    let port = http(Rec::posting(
+        409,
+        r#"{"error":{"code":"PORTAL_SUPPORT_RESPONSE_CHANGED","message":"Reload this response."}}"#,
+    ));
+    assert_eq!(
+        run(port.acknowledge_support("binding-1", 3, "req-1", "resp-1", 1, "", "support-ack-key-01"))
+            .expect_err("conflict"),
+        PortalError::Conflict("Reload this response.".to_owned())
+    );
+    let port = http(Rec::posting(
+        404,
+        r#"{"error":{"code":"PORTAL_SUPPORT_REQUEST_NOT_FOUND","message":"unavailable"}}"#,
+    ));
+    assert_eq!(
+        run(port.acknowledge_support("binding-1", 3, "req-1", "resp-1", 1, "", "support-ack-key-01"))
+            .expect_err("missing"),
+        PortalError::NotFound
+    );
+}
+
+#[test]
+fn http_acknowledge_support_replay_reuses_exact_key_and_receipt() {
+    let rec = Rec::posting(200, SUPPORT_ACK_BODY);
+    let port = http(rec.clone());
+    let first = run(port.acknowledge_support(
+        "binding-1",
+        3,
+        "req-1",
+        "resp-1",
+        1,
+        "",
+        "support-ack-key-01",
+    ))
+    .expect("first receipt");
+    let second = run(port.acknowledge_support(
+        "binding-1",
+        3,
+        "req-1",
+        "resp-1",
+        1,
+        "",
+        "support-ack-key-01",
+    ))
+    .expect("replayed receipt");
+    assert_eq!(first, second);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+}
+
+#[test]
+fn http_acknowledge_support_malformed_receipt_is_unavailable() {
+    for body in [
+        r#"{"data":{"id":"portal-support-ack-1","requestId":"req-2","bindingId":"binding-1","responseId":"resp-1","responseVersion":1,"status":"acknowledged","createdAt":130}}"#,
+        r#"{"data":{"id":"portal-support-ack-1","requestId":"req-1","bindingId":"binding-1","responseId":"resp-1","responseVersion":1,"status":"published","createdAt":130}}"#,
+        r#"{"data":{"id":"","requestId":"req-1","bindingId":"binding-1","responseId":"resp-1","responseVersion":1,"status":"acknowledged","createdAt":130}}"#,
+        r#"{"data":{"id":"portal-support-ack-1","requestId":"req-1","bindingId":"binding-1","responseId":"resp-1","responseVersion":1,"status":"acknowledged","createdAt":9007199254740992}}"#,
+    ] {
+        let port = http(Rec::posting(200, body));
+        let err = run(port.acknowledge_support("binding-1", 3, "req-1", "resp-1", 1, "", "support-ack-key-01"))
+            .expect_err("malformed receipt");
+        assert!(matches!(err, PortalError::Unavailable(_)), "body {body} gave {err:?}");
+    }
+}
+
+#[test]
+fn support_ack_gate_and_mark_bind_exact_response() {
+    let pending = Thread {
+        request_id: "req-1".to_owned(),
+        requested_at: 100,
+        note: "help".to_owned(),
+        response: Some(ThreadResponse {
+            id: "resp-1".to_owned(),
+            version: 1,
+            message: "on it".to_owned(),
+            published_at: 110,
+        }),
+        acknowledged_at: None,
+        closed_at: None,
+    };
+    assert!(support_ack_ready(true, true, &pending));
+    assert!(!support_ack_ready(false, true, &pending));
+    assert!(!support_ack_ready(true, false, &pending));
+    let mut unanswered = pending.clone();
+    unanswered.response = None;
+    assert!(!support_ack_ready(true, true, &unanswered));
+    let mut acked = pending.clone();
+    acked.acknowledged_at = Some(120);
+    assert!(!support_ack_ready(true, true, &acked));
+    let mut closed = pending.clone();
+    closed.closed_at = Some(121);
+    assert!(!support_ack_ready(true, true, &closed));
+    assert!(support_acked(&acked, None));
+    assert!(!support_acked(&pending, None));
+    let mark = ("req-1".to_owned(), "resp-1".to_owned(), 1);
+    assert!(support_acked(&pending, Some(&mark)));
+    let other = ("req-1".to_owned(), "resp-1".to_owned(), 2);
+    assert!(!support_acked(&pending, Some(&other)));
+    let key = support_ack_key("req-1", "resp-1", 1);
+    assert_eq!(key, support_ack_key("req-1", "resp-1", 1));
+    assert_ne!(key, support_ack_key("req-1", "resp-1", 2));
+    assert_ne!(key, support_ack_key("req-2", "resp-1", 1));
+    assert!(erpx_client::wire::valid_command_key(&key));
 }

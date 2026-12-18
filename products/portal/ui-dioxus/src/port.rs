@@ -65,6 +65,17 @@ pub struct TicketAckReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupportAckReceipt {
+    pub id: String,
+    pub request_id: String,
+    pub binding_id: String,
+    pub response_id: String,
+    pub response_version: i64,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortalRecord {
     pub binding_id: String,
     pub binding_version: i64,
@@ -376,6 +387,23 @@ pub trait PortalPort: Send + Sync {
         Box::pin(async move {
             Err(PortalError::Unavailable(
                 "Ticket acknowledgements are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn acknowledge_support<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+        _request_id: &'a str,
+        _response_id: &'a str,
+        _response_version: i64,
+        _note: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, SupportAckReceipt> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support acknowledgements are not available in this workspace.".into(),
             ))
         })
     }
@@ -697,6 +725,15 @@ impl<T: Transport> HttpPortalPort<T> {
             self.base,
             escape(&self.slug),
             escape(binding_id)
+        )
+    }
+
+    fn support_ack_url(&self, request_id: &str) -> String {
+        format!(
+            "{}/api/v1/portals/{}/customer-access/support/{}/acknowledge",
+            self.base,
+            escape(&self.slug),
+            escape(request_id)
         )
     }
 }
@@ -1340,6 +1377,36 @@ fn ticket_ack_of(
     Ok(receipt)
 }
 
+fn support_ack_of(
+    data: &Value,
+    request_id: &str,
+    binding_id: &str,
+    response_id: &str,
+    response_version: i64,
+) -> Result<SupportAckReceipt, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed support acknowledgement".into());
+    let receipt = SupportAckReceipt {
+        id: req_text(data, "id").filter(|value| valid_id(value)).ok_or_else(malformed)?,
+        request_id: req_text(data, "requestId").ok_or_else(malformed)?,
+        binding_id: req_text(data, "bindingId").ok_or_else(malformed)?,
+        response_id: req_text(data, "responseId").ok_or_else(malformed)?,
+        response_version: req_int(data, "responseVersion").ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        created_at: req_int(data, "createdAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))
+            .ok_or_else(malformed)?,
+    };
+    if receipt.request_id != request_id
+        || receipt.binding_id != binding_id
+        || receipt.response_id != response_id
+        || receipt.response_version != response_version
+        || receipt.status != "acknowledged"
+    {
+        return Err(malformed());
+    }
+    Ok(receipt)
+}
+
 fn enroll_token(token: &str) -> Result<(), PortalError> {
     if token.is_empty() || token.chars().count() > 2048 {
         return Err(PortalError::Invalid(
@@ -1505,6 +1572,53 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
             );
             let reply = self.post(&url, &body.to_string(), &command_headers(key))?;
             ticket_ack_of(&data_of(&reply.body)?, binding_id, response_id, response_version, key)
+        })
+    }
+
+    fn acknowledge_support<'a>(
+        &'a self,
+        binding_id: &'a str,
+        expected_version: i64,
+        request_id: &'a str,
+        response_id: &'a str,
+        response_version: i64,
+        note: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SupportAckReceipt> {
+        Box::pin(async move {
+            self.check_slug()?;
+            self.check_record(binding_id)?;
+            if !valid_id(request_id) || !valid_id(response_id) {
+                return Err(PortalError::Invalid("Choose a valid response.".into()));
+            }
+            if !version_ok(expected_version, 1) || !version_ok(response_version, 1) {
+                return Err(PortalError::Invalid(
+                    "Reload the document before acknowledging this response.".into(),
+                ));
+            }
+            key_ok(key)?;
+            let note = trimmed_note(note)?;
+            let body = serde_json::json!({
+                "action": "acknowledge_support",
+                "requestId": request_id,
+                "bindingId": binding_id,
+                "expectedBindingVersion": expected_version,
+                "responseId": response_id,
+                "responseVersion": response_version,
+                "note": note,
+            });
+            let reply = self.post(
+                &self.support_ack_url(request_id),
+                &body.to_string(),
+                &command_headers(key),
+            )?;
+            support_ack_of(
+                &data_of(&reply.body)?,
+                request_id,
+                binding_id,
+                response_id,
+                response_version,
+            )
         })
     }
 
