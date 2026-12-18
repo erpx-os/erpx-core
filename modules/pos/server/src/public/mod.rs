@@ -7,6 +7,7 @@ pub mod read;
 pub mod read_http;
 pub mod record_source;
 
+pub mod actor_context;
 pub mod attachment_policy_reads;
 pub mod attachment_read_sources;
 pub mod audit_reads;

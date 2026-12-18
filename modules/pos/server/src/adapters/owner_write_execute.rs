@@ -1,3 +1,4 @@
+use crate::adapters::actor_context::{PosActorContext, require_company_header};
 use crate::adapters::owner_writes::{PosOwnerStatement, owner_write_statement};
 use crate::adapters::owner_writes_http::{
     PosOwnerWriteBackend, PosOwnerWriteExecuteFuture, PosOwnerWriteFuture, PosOwnerWriteRequest,
@@ -346,16 +347,16 @@ fn company_invalid() -> BusinessError {
     )
 }
 
-fn resolve_company(headers: &HeaderMap) -> Result<CompanyId, BusinessError> {
-    let mut values = headers.get_all("x-erpx-context-company").iter();
-    let first = values
-        .next()
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(company_invalid)?;
-    if values.next().is_some() || first.is_empty() || first.chars().count() > 200 {
-        return Err(company_invalid());
-    }
-    CompanyId::new(first).map_err(|_| company_invalid())
+fn resolve_company(actor: &PosActorContext, headers: &HeaderMap) -> Result<CompanyId, BusinessError> {
+    require_company_header(actor, headers).map_err(|error| {
+        if matches!(error.kind, FailureKind::Forbidden) {
+            error
+        } else {
+            company_invalid()
+        }
+    })?;
+    actor.validate().map_err(|_| company_invalid())?;
+    CompanyId::new(actor.company_id.clone()).map_err(|_| company_invalid())
 }
 
 pub struct PgPosOwnerWriteBackend {
@@ -371,7 +372,7 @@ impl PgPosOwnerWriteBackend {
 impl PosOwnerWriteBackend for PgPosOwnerWriteBackend {
     fn statement<'a>(&'a self, request: PosOwnerWriteRequest<'a>) -> PosOwnerWriteFuture<'a> {
         Box::pin(async move {
-            let company = resolve_company(request.headers)?;
+            let company = resolve_company(&request.actor, request.headers)?;
             let kind = request.kind.to_owned();
             let values = request.values.to_vec();
             PgUnitOfWork::new(self.pool.clone())
@@ -393,7 +394,7 @@ impl PosOwnerWriteBackend for PgPosOwnerWriteBackend {
         request: PosOwnerWriteRequest<'a>,
     ) -> PosOwnerWriteExecuteFuture<'a> {
         Box::pin(async move {
-            let company = resolve_company(request.headers)?;
+            let company = resolve_company(&request.actor, request.headers)?;
             let value = PgPosOwnerWriteExecutor::new(self.pool.clone())
                 .execute(&company, request.kind, request.values.to_vec())
                 .await?;
@@ -461,28 +462,47 @@ mod tests {
         assert!(bind_batch(query, &[json!([])]).is_err());
     }
 
+    fn actor(company: &str) -> PosActorContext {
+        PosActorContext::new(
+            "user-1",
+            "assignment-1",
+            company,
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+            false,
+            false,
+            false,
+        )
+    }
+
     #[test]
-    fn resolve_company_requires_one_bounded_context_header() {
+    fn resolve_company_takes_company_from_actor_and_compares_header() {
         let mut headers = HeaderMap::new();
-        assert_eq!(resolve_company(&headers).unwrap_err().code, "POS_OWNER_WRITE_INVALID");
+        assert_eq!(
+            resolve_company(&actor("acme-co"), &headers).unwrap().as_str(),
+            "acme-co"
+        );
         headers.insert("x-erpx-context-company", "acme-co".parse().unwrap());
-        assert!(resolve_company(&headers).is_ok());
-        headers.append("x-erpx-context-company", "other-co".parse().unwrap());
-        assert_eq!(resolve_company(&headers).unwrap_err().code, "POS_OWNER_WRITE_INVALID");
+        assert!(resolve_company(&actor("acme-co"), &headers).is_ok());
+        headers.insert("x-erpx-context-company", "other-co".parse().unwrap());
+        assert_eq!(
+            resolve_company(&actor("acme-co"), &headers).unwrap_err().code,
+            "POS_ACTOR_SCOPE_MISMATCH"
+        );
         let mut headers = HeaderMap::new();
         headers.insert("x-erpx-context-company", "a".repeat(200).parse().unwrap());
-        assert!(resolve_company(&headers).is_ok());
+        assert!(resolve_company(&actor(&"a".repeat(200)), &headers).is_ok());
         let mut headers = HeaderMap::new();
-        headers.insert("x-erpx-context-company", "a".repeat(201).parse().unwrap());
-        assert_eq!(resolve_company(&headers).unwrap_err().code, "POS_OWNER_WRITE_INVALID");
-        let mut headers = HeaderMap::new();
-        headers.insert("x-erpx-context-company", "é".repeat(200).parse().unwrap());
-        assert_eq!(resolve_company(&headers).unwrap_err().code, "POS_OWNER_WRITE_INVALID");
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-erpx-context-company",
-            erpx_platform_runtime_server::public::http_support::header::HeaderValue::from_static(""),
+        assert_eq!(
+            resolve_company(&actor(&"é".repeat(200)), &headers).unwrap_err().code,
+            "POS_OWNER_WRITE_INVALID"
         );
-        assert_eq!(resolve_company(&headers).unwrap_err().code, "POS_OWNER_WRITE_INVALID");
+        let bad = actor("bad/company");
+        assert_eq!(
+            resolve_company(&bad, &headers).unwrap_err().code,
+            "POS_OWNER_WRITE_INVALID"
+        );
     }
 }

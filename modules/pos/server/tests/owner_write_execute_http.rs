@@ -2,11 +2,30 @@ use erpx_platform_runtime_server::public::http_support::{
     Request, StatusCode, body::to_bytes, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_pos_server::public::actor_context::{
+    PosActorContext, PosActorContextPort, StaticPosActorContext,
+};
 use erpx_pos_server::public::owner_writes_http::{
     PosOwnerWriteBackend, PosOwnerWriteExecuteFuture, PosOwnerWriteFuture, PosOwnerWriteRequest,
     PosOwnerWriteTarget, PosOwnerStatement, pos_owner_write_company_router,
-    pos_owner_write_router,
+    pos_owner_write_company_router_with_actor, pos_owner_write_router,
+    pos_owner_write_router_with_actor,
 };
+
+fn actor_port() -> Arc<dyn PosActorContextPort> {
+    Arc::new(StaticPosActorContext(PosActorContext::new(
+        "user-1",
+        "assignment-1",
+        "acme-co",
+        None,
+        None,
+        Vec::new(),
+        Vec::new(),
+        false,
+        false,
+        false,
+    )))
+}
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
@@ -101,9 +120,10 @@ async fn reply(response: erpx_platform_runtime_server::public::http_support::Res
 #[tokio::test]
 async fn owner_write_executes_with_full_payload_before_planning() {
     let fake = Arc::new(Fake::new("execute"));
-    let router = pos_owner_write_router(vec![target(
-        fake.clone() as Arc<dyn PosOwnerWriteBackend>
-    )])
+    let router = pos_owner_write_router_with_actor(
+        vec![target(fake.clone() as Arc<dyn PosOwnerWriteBackend>)],
+        actor_port(),
+    )
     .unwrap();
     let response = router
         .clone()
@@ -149,9 +169,10 @@ async fn owner_write_executes_with_full_payload_before_planning() {
 #[tokio::test]
 async fn owner_write_defers_to_plan_and_denial_fails_closed() {
     let deferring = Arc::new(Fake::new("defer"));
-    let router = pos_owner_write_router(vec![target(
-        deferring.clone() as Arc<dyn PosOwnerWriteBackend>
-    )])
+    let router = pos_owner_write_router_with_actor(
+        vec![target(deferring.clone() as Arc<dyn PosOwnerWriteBackend>)],
+        actor_port(),
+    )
     .unwrap();
     let response = router
         .clone()
@@ -163,17 +184,16 @@ async fn owner_write_defers_to_plan_and_denial_fails_closed() {
         .await
         .unwrap();
     let (status, payload) = reply(response).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        payload["data"]["sql"],
-        json!("SELECT id FROM pos_product_images WHERE id=? AND company_id=?")
-    );
-    assert_eq!(*deferring.statements.lock().unwrap(), 1);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(payload["error"]["code"], json!("POS_OWNER_WRITE_EXECUTE_UNAVAILABLE"));
+    assert!(payload.get("data").is_none(), "deferred plans must never leak SQL");
+    assert_eq!(*deferring.statements.lock().unwrap(), 0);
 
     let denying = Arc::new(Fake::new("deny"));
-    let router = pos_owner_write_router(vec![target(
-        denying.clone() as Arc<dyn PosOwnerWriteBackend>
-    )])
+    let router = pos_owner_write_router_with_actor(
+        vec![target(denying.clone() as Arc<dyn PosOwnerWriteBackend>)],
+        actor_port(),
+    )
     .unwrap();
     let response = router
         .oneshot(request(
@@ -192,10 +212,13 @@ async fn owner_write_defers_to_plan_and_denial_fails_closed() {
 #[tokio::test]
 async fn company_owner_write_executes_and_unknown_company_is_not_found() {
     let fake = Arc::new(Fake::new("execute"));
-    let router = pos_owner_write_company_router(vec![(
-        "acme-co".into(),
-        fake.clone() as Arc<dyn PosOwnerWriteBackend>,
-    )])
+    let router = pos_owner_write_company_router_with_actor(
+        vec![(
+            "acme-co".into(),
+            fake.clone() as Arc<dyn PosOwnerWriteBackend>,
+        )],
+        actor_port(),
+    )
     .unwrap();
     let response = router
         .clone()
@@ -224,6 +247,28 @@ async fn company_owner_write_executes_and_unknown_company_is_not_found() {
         .unwrap();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert_eq!(fake.seen.lock().unwrap().len(), 1);
+    assert_eq!(*fake.statements.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn owner_write_without_actor_port_denies_before_backend() {
+    let fake = Arc::new(Fake::new("execute"));
+    let router = pos_owner_write_router(vec![target(
+        fake.clone() as Arc<dyn PosOwnerWriteBackend>
+    )])
+    .unwrap();
+    let response = router
+        .oneshot(request(
+            "/api/v1/holdings/acme/pos/owner-write",
+            "https://acme.example.test",
+            BODY,
+        ))
+        .await
+        .unwrap();
+    let (status, payload) = reply(response).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(payload["error"]["code"], json!("POS_ACTOR_SESSION_REQUIRED"));
+    assert!(fake.seen.lock().unwrap().is_empty());
     assert_eq!(*fake.statements.lock().unwrap(), 0);
 }
 

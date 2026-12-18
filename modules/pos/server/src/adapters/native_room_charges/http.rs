@@ -5,9 +5,12 @@
 //! strict query and business-error mapping. The pool-backed owner reader owns
 //! the SQL, the projection and the complete response payload.
 
+use crate::adapters::actor_context::{
+    PosActorContextPort, deny_actor, require_branch_header, require_company_header, resolve_actor,
+};
 use crate::adapters::native_room_charges::application::{read, PosRoomChargeReader};
 use crate::adapters::native_room_charges::domain::{
-    ActorDecision, PackageDecision, RoomChargeQuery, invalid,
+    PackageDecision, RoomChargeQuery, derive_actor_decision, invalid,
 };
 use crate::adapters::native_room_charges::postgres::PgRoomChargeReader;
 use erpx_platform_runtime_server::public::http_support::{
@@ -16,47 +19,18 @@ use erpx_platform_runtime_server::public::http_support::{
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId};
-use serde::Deserialize;
 use std::{collections::BTreeMap, sync::Arc};
 
-const CONTEXT_COMPANY: &str = "x-erpx-context-company";
-const WORKSPACE_BRANCH: &str = "x-erpx-workspace-branch";
-const ACTOR_DECISION: &str = "x-erpx-pos-room-actor";
-const PACKAGE_DECISION: &str = "x-erpx-pos-room-package";
 const MAX_QUERY_BYTES: usize = 1024;
-const MAX_DECISION_BYTES: usize = 4096;
 
 pub struct RoomChargeTarget {
     pub host: String,
     pub holding_slug: String,
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ActorHeader {
-    #[serde(default, rename = "posApprove")]
-    pos_approve: bool,
-    #[serde(default, rename = "pmsApprove")]
-    pms_approve: bool,
-    #[serde(default)]
-    department: bool,
-    #[serde(default, rename = "selfIds")]
-    self_ids: Vec<String>,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PackageHeader {
-    #[serde(default)]
-    enforced: bool,
-    #[serde(default)]
-    history: bool,
-    #[serde(default, rename = "settleExisting")]
-    settle_existing: bool,
-}
-
 struct RoomChargeState {
     targets: BTreeMap<(String, String), Arc<dyn PosRoomChargeReader>>,
+    actor: Arc<dyn PosActorContextPort>,
 }
 
 fn missing() -> BusinessError {
@@ -169,19 +143,6 @@ fn parse_property(query: Option<&str>) -> Result<Option<String>, BusinessError> 
     Ok(None)
 }
 
-fn decision<T: for<'de> Deserialize<'de>>(
-    headers: &HeaderMap,
-    name: &str,
-) -> Result<T, BusinessError> {
-    let raw = unique_header(headers, name)?
-        .filter(|value| !value.is_empty())
-        .ok_or_else(invalid)?;
-    if raw.chars().count() > MAX_DECISION_BYTES {
-        return Err(invalid());
-    }
-    serde_json::from_str(raw).map_err(|_| invalid())
-}
-
 fn status(kind: FailureKind) -> StatusCode {
     match kind {
         FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
@@ -216,8 +177,9 @@ fn bounded(value: serde_json::Value) -> Response {
 }
 
 impl RoomChargeState {
-    fn with_readers(
+    fn with_readers_and_actor(
         entries: Vec<(RoomChargeTarget, Arc<dyn PosRoomChargeReader>)>,
+        actor: Arc<dyn PosActorContextPort>,
     ) -> Result<Self, BusinessError> {
         let mut configured = BTreeMap::new();
         for (target, reader) in entries {
@@ -238,6 +200,7 @@ impl RoomChargeState {
         }
         Ok(Self {
             targets: configured,
+            actor,
         })
     }
 
@@ -261,28 +224,24 @@ impl RoomChargeState {
             .targets
             .get(&(host.to_owned(), slug.to_owned()))
             .ok_or_else(missing)?;
-        let company = unique_header(headers, CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(invalid)?;
-        let branch = unique_header(headers, WORKSPACE_BRANCH)?
-            .filter(|value| !value.is_empty() && valid_id(value))
-            .map(str::to_owned);
-        let actor_header: ActorHeader = decision(headers, ACTOR_DECISION)?;
-        let package_header: PackageHeader = decision(headers, PACKAGE_DECISION)?;
+        let actor = resolve_actor(self.actor.as_ref(), host, slug, headers).await?;
+        require_company_header(&actor, headers)?;
+        require_branch_header(&actor, headers)?;
         let query = RoomChargeQuery {
-            company: company.to_owned(),
-            branch,
+            company: actor.company_id.clone(),
+            branch: actor.branch_id.clone(),
             property: parse_property(query)?,
-            actor: ActorDecision {
-                pos_approve: actor_header.pos_approve,
-                pms_approve: actor_header.pms_approve,
-                department: actor_header.department,
-                self_ids: actor_header.self_ids,
-            },
+            actor: derive_actor_decision(
+                &actor.user_id,
+                &actor.person_user_ids,
+                actor.has_permission("pos.approve"),
+                actor.has_permission("pms.approve"),
+                actor.department(),
+            ),
             package: PackageDecision {
-                enforced: package_header.enforced,
-                history: package_header.history,
-                settle_existing: package_header.settle_existing,
+                enforced: actor.package_enforced,
+                history: actor.package_history,
+                settle_existing: actor.package_settle_existing,
             },
         };
         read(reader.as_ref(), &query)
@@ -307,14 +266,18 @@ async fn queue(
     state.queue(&headers, &slug, query.as_deref()).await
 }
 
-/// Build the native queue router with one pool shared by every target.
-/// The lead mounts it; no composition edit is needed and no SQL or business
-/// rule is added to TypeScript.
 pub fn router(pool: DatabasePool, targets: Vec<RoomChargeTarget>) -> Result<Router, BusinessError> {
     router_with_reader(Arc::new(PgRoomChargeReader::new(pool)), targets)
 }
 
-/// Router over one injected owner reader, kept for single-reader tests.
+pub fn router_with_actor(
+    pool: DatabasePool,
+    targets: Vec<RoomChargeTarget>,
+    actor: Arc<dyn PosActorContextPort>,
+) -> Result<Router, BusinessError> {
+    router_with_reader_and_actor(Arc::new(PgRoomChargeReader::new(pool)), targets, actor)
+}
+
 pub fn router_with_reader(
     reader: Arc<dyn PosRoomChargeReader>,
     targets: Vec<RoomChargeTarget>,
@@ -327,9 +290,20 @@ pub fn router_with_reader(
     )
 }
 
-/// Router over one owner reader per registered Holding target. Composition
-/// supplies a distinct `DatabasePool` for each Holding; each entry becomes its
-/// own `PgRoomChargeReader`, keyed by `(host, holding_slug)` in the state map.
+pub fn router_with_reader_and_actor(
+    reader: Arc<dyn PosRoomChargeReader>,
+    targets: Vec<RoomChargeTarget>,
+    actor: Arc<dyn PosActorContextPort>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(
+        targets
+            .into_iter()
+            .map(|target| (target, reader.clone()))
+            .collect(),
+        actor,
+    )
+}
+
 pub fn router_for_holdings(
     targets: Vec<(RoomChargeTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
@@ -346,15 +320,40 @@ pub fn router_for_holdings(
     )
 }
 
-/// Injection path for the per-target map, used by `router_for_holdings` and by
-/// the two-target isolation test. No pool or SQL is created here.
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(RoomChargeTarget, DatabasePool)>,
+    actor: Arc<dyn PosActorContextPort>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(
+        targets
+            .into_iter()
+            .map(|(target, pool)| {
+                (
+                    target,
+                    Arc::new(PgRoomChargeReader::new(pool)) as Arc<dyn PosRoomChargeReader>,
+                )
+            })
+            .collect(),
+        actor,
+    )
+}
+
 pub fn router_with_readers(
     entries: Vec<(RoomChargeTarget, Arc<dyn PosRoomChargeReader>)>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(entries, deny_actor())
+}
+
+pub fn router_with_readers_and_actor(
+    entries: Vec<(RoomChargeTarget, Arc<dyn PosRoomChargeReader>)>,
+    actor: Arc<dyn PosActorContextPort>,
 ) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/pos/room-charge-reversals",
             get(queue),
         )
-        .with_state(Arc::new(RoomChargeState::with_readers(entries)?)))
+        .with_state(Arc::new(RoomChargeState::with_readers_and_actor(
+            entries, actor,
+        )?)))
 }

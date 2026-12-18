@@ -5,6 +5,10 @@
 //! bounded body. The router never mints a session or authority; composition
 //! resolves the current Company and opens the serializable owner unit. The
 //! returned owner statement is executed there together with receipt/audit/outbox.
+use crate::adapters::actor_context::{
+    PosActorContext, PosActorContextPort, deny_actor, require_company_header, resolve_actor,
+    scope_mismatch,
+};
 use crate::adapters::owner_writes::{expected_arity, supported, PosOwnerStatement};
 use erpx_platform_runtime_server::public::http_support::{
     header, routing::post, HeaderMap, IntoResponse, Json, Path, Request, Response, Router,
@@ -59,6 +63,7 @@ pub struct PosOwnerWriteRequest<'a> {
     pub kind: &'a str,
     pub values: &'a [Value],
     pub key: &'a str,
+    pub actor: PosActorContext,
 }
 
 /// Composition-owned session, Company and serializable-unit adapter.
@@ -83,6 +88,7 @@ pub struct PosOwnerWriteTarget {
 
 struct AppState {
     targets: BTreeMap<(String, String), PosOwnerWriteTarget>,
+    actor: Arc<dyn PosActorContextPort>,
     company_backends: BTreeMap<String, Arc<dyn PosOwnerWriteBackend>>,
     /// Test-profile fallback for unregistered fixture companies; the
     /// executor already routes pool selection per company with a holding
@@ -193,7 +199,11 @@ fn execute_unavailable() -> BusinessError {
 }
 
 fn bounded_executed(value: Value) -> Result<Response, BusinessError> {
-    if !value.is_object() {
+    if !value.is_object()
+        || value
+            .as_object()
+            .is_some_and(|object| object.contains_key("sql") || object.contains_key("values"))
+    {
         return Err(execute_unavailable());
     }
     let body = serde_json::json!({ "data": value });
@@ -208,21 +218,6 @@ fn bounded_executed(value: Value) -> Result<Response, BusinessError> {
             .insert(name, header::HeaderValue::from_static(value));
     }
     Ok(response)
-}
-
-fn bounded(value: PosOwnerStatement) -> Response {
-    let body = serde_json::json!({ "data": { "sql": value.sql, "values": value.values } });
-    let mut response = (StatusCode::OK, Json(body)).into_response();
-    for (name, value) in [
-        (header::CACHE_CONTROL, "private, no-store"),
-        (header::REFERRER_POLICY, "no-referrer"),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-    ] {
-        response
-            .headers_mut()
-            .insert(name, header::HeaderValue::from_static(value));
-    }
-    response
 }
 
 struct Parsed {
@@ -255,34 +250,28 @@ async fn write(State(state): State<Arc<AppState>>, Path(slug): Path<String>, req
     let result = async {
         let parsed = parse(request).await?;
         let target = target(&state, &parsed.headers, &slug)?;
+        let actor = resolve_actor(state.actor.as_ref(), &target.host, &target.holding_slug, &parsed.headers).await?;
+        require_company_header(&actor, &parsed.headers)?;
+        if parsed.command.company != actor.company_id {
+            return Err(scope_mismatch());
+        }
         let executed = target
             .backend
             .execute_plan(PosOwnerWriteRequest {
                 host: &target.host,
                 holding_slug: &target.holding_slug,
-                company: &parsed.command.company,
+                company: &actor.company_id,
                 headers: &parsed.headers,
                 kind: &parsed.command.kind,
                 values: &parsed.command.values,
                 key: parsed.key.as_str(),
+                actor: actor.clone(),
             })
             .await?;
-        if let Some(value) = executed {
-            return bounded_executed(value);
+        match executed {
+            Some(value) => bounded_executed(value),
+            None => Err(execute_unavailable()),
         }
-        let statement = target
-            .backend
-            .statement(PosOwnerWriteRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                company: &parsed.command.company,
-                headers: &parsed.headers,
-                kind: &parsed.command.kind,
-                values: &parsed.command.values,
-                key: parsed.key.as_str(),
-            })
-            .await?;
-        Ok(bounded(statement))
     }
     .await;
     match result {
@@ -300,32 +289,27 @@ async fn company_write(State(state): State<Arc<AppState>>, Path(company): Path<S
             .or(state.default_company.as_ref())
             .ok_or_else(missing)?
             .clone();
+        let actor = resolve_actor(state.actor.as_ref(), "", "", &parsed.headers).await?;
+        require_company_header(&actor, &parsed.headers)?;
+        if company != actor.company_id || parsed.command.company != actor.company_id {
+            return Err(scope_mismatch());
+        }
         let executed = backend
             .execute_plan(PosOwnerWriteRequest {
                 host: "",
                 holding_slug: "",
-                company: &company,
+                company: &actor.company_id,
                 headers: &parsed.headers,
                 kind: &parsed.command.kind,
                 values: &parsed.command.values,
                 key: parsed.key.as_str(),
+                actor: actor.clone(),
             })
             .await?;
-        if let Some(value) = executed {
-            return bounded_executed(value);
+        match executed {
+            Some(value) => bounded_executed(value),
+            None => Err(execute_unavailable()),
         }
-        let statement = backend
-            .statement(PosOwnerWriteRequest {
-                host: "",
-                holding_slug: "",
-                company: &company,
-                headers: &parsed.headers,
-                kind: &parsed.command.kind,
-                values: &parsed.command.values,
-                key: parsed.key.as_str(),
-            })
-            .await?;
-        Ok(bounded(statement))
     }
     .await;
     match result {
@@ -334,8 +318,14 @@ async fn company_write(State(state): State<Arc<AppState>>, Path(company): Path<S
     }
 }
 
-/// Browser-facing router: exact registered Holding host/origin + one key.
 pub fn pos_owner_write_router(targets: Vec<PosOwnerWriteTarget>) -> Result<Router, BusinessError> {
+    pos_owner_write_router_with_actor(targets, deny_actor())
+}
+
+pub fn pos_owner_write_router_with_actor(
+    targets: Vec<PosOwnerWriteTarget>,
+    actor: Arc<dyn PosActorContextPort>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         let host = target.host.split(':').next().unwrap_or_default().to_owned();
@@ -363,24 +353,36 @@ pub fn pos_owner_write_router(targets: Vec<PosOwnerWriteTarget>) -> Result<Route
         )
         .with_state(Arc::new(AppState {
             targets: configured,
+            actor,
             company_backends: BTreeMap::new(),
             default_company: None,
         })))
 }
 
-/// System router keyed by exact Company id (private native API only).
 pub fn pos_owner_write_company_router(
     pairs: Vec<(String, Arc<dyn PosOwnerWriteBackend>)>,
 ) -> Result<Router, BusinessError> {
     pos_owner_write_company_router_with_default(pairs, None)
 }
 
-/// Company-keyed router with an optional default backend for unregistered
-/// companies (Test-profile fixture companies; executor pool selection still
-/// applies per company).
+pub fn pos_owner_write_company_router_with_actor(
+    pairs: Vec<(String, Arc<dyn PosOwnerWriteBackend>)>,
+    actor: Arc<dyn PosActorContextPort>,
+) -> Result<Router, BusinessError> {
+    pos_owner_write_company_router_with_default_and_actor(pairs, None, actor)
+}
+
 pub fn pos_owner_write_company_router_with_default(
     pairs: Vec<(String, Arc<dyn PosOwnerWriteBackend>)>,
     default_company: Option<Arc<dyn PosOwnerWriteBackend>>,
+) -> Result<Router, BusinessError> {
+    pos_owner_write_company_router_with_default_and_actor(pairs, default_company, deny_actor())
+}
+
+pub fn pos_owner_write_company_router_with_default_and_actor(
+    pairs: Vec<(String, Arc<dyn PosOwnerWriteBackend>)>,
+    default_company: Option<Arc<dyn PosOwnerWriteBackend>>,
+    actor: Arc<dyn PosActorContextPort>,
 ) -> Result<Router, BusinessError> {
     let mut company_backends = BTreeMap::new();
     for (company, backend) in pairs {
@@ -401,6 +403,7 @@ pub fn pos_owner_write_company_router_with_default(
         )
         .with_state(Arc::new(AppState {
             targets: BTreeMap::new(),
+            actor,
             company_backends,
             default_company,
         })))

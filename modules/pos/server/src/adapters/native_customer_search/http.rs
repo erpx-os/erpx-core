@@ -5,6 +5,9 @@
 //! parser. The pool-backed owner reader owns the SQL, the projection and the
 //! complete response payload.
 
+use crate::adapters::actor_context::{
+    PosActorContextPort, deny_actor, require_company_header, resolve_actor,
+};
 use crate::adapters::native_customer_search::application::{search, PosCustomerReader};
 use crate::adapters::native_customer_search::domain::{
     CustomerActorDecision, CustomerPackageDecision, CustomerSearchQuery, invalid,
@@ -15,41 +18,19 @@ use erpx_platform_runtime_server::public::http_support::{
     get, header, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
-use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId};
-use serde::Deserialize;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{collections::BTreeMap, sync::Arc};
 
-const CONTEXT_COMPANY: &str = "x-erpx-context-company";
-const ACTOR_DECISION: &str = "x-erpx-pos-customer-actor";
-const PACKAGE_DECISION: &str = "x-erpx-pos-customer-package";
 const MAX_QUERY_BYTES: usize = 1024;
-const MAX_DECISION_BYTES: usize = 4096;
 
 pub struct CustomerSearchTarget {
     pub host: String,
     pub holding_slug: String,
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ActorHeader {
-    #[serde(default)]
-    read: bool,
-    #[serde(default)]
-    department: bool,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PackageHeader {
-    #[serde(default)]
-    enforced: bool,
-    #[serde(default)]
-    history: bool,
-}
-
 struct CustomerSearchState {
     targets: BTreeMap<(String, String), Arc<dyn PosCustomerReader>>,
+    actor: Arc<dyn PosActorContextPort>,
 }
 
 fn missing() -> BusinessError {
@@ -77,15 +58,6 @@ fn valid_slug(slug: &str) -> bool {
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
-}
-
-fn valid_id(value: &str) -> bool {
-    RecordId::new(value).is_ok()
-        && !value.is_empty()
-        && value.chars().count() <= 200
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
 fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
@@ -155,19 +127,6 @@ fn parse_query(query: Option<&str>) -> Result<String, BusinessError> {
     Ok(String::new())
 }
 
-fn decision<T: for<'de> Deserialize<'de>>(
-    headers: &HeaderMap,
-    name: &str,
-) -> Result<T, BusinessError> {
-    let raw = unique_header(headers, name)?
-        .filter(|value| !value.is_empty())
-        .ok_or_else(invalid)?;
-    if raw.chars().count() > MAX_DECISION_BYTES {
-        return Err(invalid());
-    }
-    serde_json::from_str(raw).map_err(|_| invalid())
-}
-
 fn status(kind: FailureKind) -> StatusCode {
     match kind {
         FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
@@ -202,8 +161,9 @@ fn bounded(value: serde_json::Value) -> Response {
 }
 
 impl CustomerSearchState {
-    fn with_readers(
+    fn with_readers_and_actor(
         entries: Vec<(CustomerSearchTarget, Arc<dyn PosCustomerReader>)>,
+        actor: Arc<dyn PosActorContextPort>,
     ) -> Result<Self, BusinessError> {
         let mut configured = BTreeMap::new();
         for (target, reader) in entries {
@@ -224,6 +184,7 @@ impl CustomerSearchState {
         }
         Ok(Self {
             targets: configured,
+            actor,
         })
     }
 
@@ -247,21 +208,18 @@ impl CustomerSearchState {
             .targets
             .get(&(host.to_owned(), slug.to_owned()))
             .ok_or_else(missing)?;
-        let company = unique_header(headers, CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(invalid)?;
-        let actor_header: ActorHeader = decision(headers, ACTOR_DECISION)?;
-        let package_header: PackageHeader = decision(headers, PACKAGE_DECISION)?;
+        let actor = resolve_actor(self.actor.as_ref(), host, slug, headers).await?;
+        require_company_header(&actor, headers)?;
         let query = CustomerSearchQuery {
-            company: company.to_owned(),
+            company: actor.company_id.clone(),
             q: parse_query(query)?,
             actor: CustomerActorDecision {
-                read: actor_header.read,
-                department: actor_header.department,
+                read: actor.has_permission("pos.read"),
+                department: actor.department(),
             },
             package: CustomerPackageDecision {
-                enforced: package_header.enforced,
-                history: package_header.history,
+                enforced: actor.package_enforced,
+                history: actor.package_history,
             },
         };
         search(reader.as_ref(), &query)
@@ -286,8 +244,6 @@ async fn customers(
     state.customers(&headers, &slug, query.as_deref()).await
 }
 
-/// Build the native customer-search router with one pool shared by every
-/// target. The lead mounts it; no SQL or business rule is added to TypeScript.
 pub fn router(
     pool: DatabasePool,
     targets: Vec<CustomerSearchTarget>,
@@ -295,7 +251,14 @@ pub fn router(
     router_with_reader(Arc::new(PgCustomerSearchReader::new(pool)), targets)
 }
 
-/// Router over one injected owner reader, kept for single-reader tests.
+pub fn router_with_actor(
+    pool: DatabasePool,
+    targets: Vec<CustomerSearchTarget>,
+    actor: Arc<dyn PosActorContextPort>,
+) -> Result<Router, BusinessError> {
+    router_with_reader_and_actor(Arc::new(PgCustomerSearchReader::new(pool)), targets, actor)
+}
+
 pub fn router_with_reader(
     reader: Arc<dyn PosCustomerReader>,
     targets: Vec<CustomerSearchTarget>,
@@ -308,8 +271,20 @@ pub fn router_with_reader(
     )
 }
 
-/// Router over one owner reader per registered Holding target. Composition
-/// supplies a distinct `DatabasePool` for each Holding.
+pub fn router_with_reader_and_actor(
+    reader: Arc<dyn PosCustomerReader>,
+    targets: Vec<CustomerSearchTarget>,
+    actor: Arc<dyn PosActorContextPort>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(
+        targets
+            .into_iter()
+            .map(|target| (target, reader.clone()))
+            .collect(),
+        actor,
+    )
+}
+
 pub fn router_for_holdings(
     targets: Vec<(CustomerSearchTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
@@ -326,14 +301,40 @@ pub fn router_for_holdings(
     )
 }
 
-/// Injection path for the per-target map. No pool or SQL is created here.
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(CustomerSearchTarget, DatabasePool)>,
+    actor: Arc<dyn PosActorContextPort>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(
+        targets
+            .into_iter()
+            .map(|(target, pool)| {
+                (
+                    target,
+                    Arc::new(PgCustomerSearchReader::new(pool)) as Arc<dyn PosCustomerReader>,
+                )
+            })
+            .collect(),
+        actor,
+    )
+}
+
 pub fn router_with_readers(
     entries: Vec<(CustomerSearchTarget, Arc<dyn PosCustomerReader>)>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(entries, deny_actor())
+}
+
+pub fn router_with_readers_and_actor(
+    entries: Vec<(CustomerSearchTarget, Arc<dyn PosCustomerReader>)>,
+    actor: Arc<dyn PosActorContextPort>,
 ) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/pos/customers/search",
             get(customers),
         )
-        .with_state(Arc::new(CustomerSearchState::with_readers(entries)?)))
+        .with_state(Arc::new(CustomerSearchState::with_readers_and_actor(
+            entries, actor,
+        )?)))
 }

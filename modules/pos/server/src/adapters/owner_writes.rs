@@ -871,6 +871,250 @@ fn sql(kind: &str) -> Option<&'static str> {
     })
 }
 
+const COMPANY_TABLES: [&str; 28] = [
+    "pos_audit",
+    "pos_catalog",
+    "pos_connections",
+    "pos_connection_history",
+    "pos_day_closes",
+    "pos_fulfillments",
+    "pos_jobs",
+    "pos_oauth_states",
+    "pos_payments",
+    "pos_postings",
+    "pos_product_images",
+    "pos_receipts",
+    "pos_refunds",
+    "pos_refund_charges",
+    "pos_registers",
+    "pos_room_charge_reversal_requests",
+    "pos_room_charge_reversals",
+    "pos_sales",
+    "pos_sale_charges",
+    "pos_sale_documents",
+    "pos_settings",
+    "pos_settlements",
+    "pos_shifts",
+    "pos_stock_moves",
+    "pos_stripe_events",
+    "pos_stripe_provider_requests",
+    "pos_stripe_provider_results",
+    "pos_stripe_routes",
+];
+
+fn scan_top_level(sql: &str) -> (Vec<i32>, Vec<bool>) {
+    let bytes = sql.as_bytes();
+    let mut depth_before = vec![0_i32; bytes.len() + 1];
+    let mut quoted_before = vec![false; bytes.len() + 1];
+    let mut depth = 0_i32;
+    let mut quote = 0_u8;
+    let mut index = 0_usize;
+    while index < bytes.len() {
+        depth_before[index] = depth;
+        quoted_before[index] = quote != 0;
+        let byte = bytes[index];
+        if quote != 0 {
+            if byte == quote {
+                if bytes.get(index + 1) == Some(&quote) {
+                    if index + 1 < bytes.len() {
+                        depth_before[index + 1] = depth;
+                        quoted_before[index + 1] = true;
+                    }
+                    index += 2;
+                    continue;
+                }
+                quote = 0;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'\'' | b'"' => quote = byte,
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    depth_before[bytes.len()] = depth;
+    quoted_before[bytes.len()] = quote != 0;
+    (depth_before, quoted_before)
+}
+
+fn find_top_level(
+    sql: &str,
+    upper: &str,
+    depth: &[i32],
+    quoted: &[bool],
+    needle: &str,
+    from: usize,
+) -> Option<usize> {
+    let mut index = from;
+    while index + needle.len() <= upper.len() {
+        if depth[index] == 0 && !quoted[index] && upper[index..].starts_with(needle) {
+            return Some(index);
+        }
+        index += 1;
+    }
+    let _ = sql;
+    None
+}
+
+fn identifier_at(sql: &str, mut index: usize) -> (String, usize) {
+    let bytes = sql.as_bytes();
+    while index < bytes.len() && bytes[index] == b' ' {
+        index += 1;
+    }
+    let start = index;
+    while index < bytes.len()
+        && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+    {
+        index += 1;
+    }
+    (sql[start..index].to_ascii_lowercase(), index)
+}
+
+fn has_top_level_id_predicate(
+    upper: &str,
+    depth: &[i32],
+    quoted: &[bool],
+    from: usize,
+    alias: &str,
+    table: &str,
+) -> bool {
+    let mut index = from;
+    while index + 4 <= upper.len() {
+        if depth[index] == 0 && !quoted[index] && upper[index..].starts_with("ID=?") {
+            let before = &upper[..index];
+            if before.ends_with('.') {
+                let ident: String = before[..before.len() - 1]
+                    .chars()
+                    .rev()
+                    .take_while(|value| value.is_ascii_alphanumeric() || *value == '_')
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                if ident == alias || ident == table {
+                    return true;
+                }
+            } else if before
+                .chars()
+                .next_back()
+                .is_some_and(|value| value.is_whitespace() || value == '(')
+            {
+                return true;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+fn bind_index_before(sql: &str, position: usize) -> usize {
+    let (_, quoted) = scan_top_level(sql);
+    sql[..position]
+        .bytes()
+        .enumerate()
+        .filter(|(index, byte)| *byte == b'?' && !quoted[*index])
+        .count()
+}
+
+pub fn scoped_statement(sql: &str, values: Vec<Value>, company: &str) -> (String, Vec<Value>) {
+    let unchanged = || (sql.to_owned(), values.clone());
+    let upper = sql.to_ascii_uppercase();
+    if upper.contains("COMPANY_ID=?") || upper.contains("COMPANY_ID = ?") || upper.contains(" JOIN ")
+    {
+        return unchanged();
+    }
+    let trimmed = upper.trim_start();
+    let keyword_at = |needle: &str| trimmed.starts_with(needle);
+    let (depth, quoted) = scan_top_level(sql);
+    let lead = sql.len() - sql.trim_start().len();
+    let table_start = if keyword_at("SELECT") {
+        match find_top_level(sql, &upper, &depth, &quoted, " FROM ", lead) {
+            Some(position) => position + 6,
+            None => return unchanged(),
+        }
+    } else if keyword_at("UPDATE") {
+        lead + 6
+    } else if keyword_at("DELETE") {
+        match find_top_level(sql, &upper, &depth, &quoted, " FROM ", lead) {
+            Some(position) => position + 6,
+            None => return unchanged(),
+        }
+    } else {
+        return unchanged();
+    };
+    let (table, after_table) = identifier_at(sql, table_start);
+    if table.is_empty() || !COMPANY_TABLES.contains(&table.as_str()) {
+        return unchanged();
+    }
+    let (next, _) = identifier_at(sql, after_table);
+    let alias = if next.is_empty()
+        || matches!(
+            next.as_str(),
+            "where"
+                | "set"
+                | "order"
+                | "limit"
+                | "offset"
+                | "for"
+                | "returning"
+                | "group"
+                | "union"
+                | "left"
+                | "right"
+                | "inner"
+                | "outer"
+                | "cross"
+                | "join"
+                | "on"
+                | "using"
+        ) {
+        table.clone()
+    } else {
+        next
+    };
+    let where_position = match find_top_level(sql, &upper, &depth, &quoted, " WHERE ", after_table)
+    {
+        Some(position) => position,
+        None => return unchanged(),
+    };
+    if !has_top_level_id_predicate(&upper, &depth, &quoted, where_position + 7, &alias, &table) {
+        return unchanged();
+    }
+    let mut insert_at = sql.len();
+    for needle in [
+        " FOR UPDATE",
+        " FOR SHARE",
+        " RETURNING",
+        " ORDER BY",
+        " GROUP BY",
+        " LIMIT",
+        " OFFSET",
+    ] {
+        if let Some(position) =
+            find_top_level(sql, &upper, &depth, &quoted, needle, where_position + 7)
+            && position < insert_at
+        {
+            insert_at = position;
+        }
+    }
+    let bind = bind_index_before(sql, insert_at);
+    if bind > values.len() {
+        return unchanged();
+    }
+    let mut scoped = String::with_capacity(sql.len() + 18);
+    scoped.push_str(&sql[..insert_at]);
+    scoped.push_str(" AND company_id=?");
+    scoped.push_str(&sql[insert_at..]);
+    let mut scoped_values = values;
+    scoped_values.insert(bind, Value::String(company.to_owned()));
+    (scoped, scoped_values)
+}
+
 async fn ready(connection: &mut PgConnection) -> Result<(), Error> {
     if !connection.is_in_transaction()
         || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
@@ -891,7 +1135,7 @@ async fn ready(connection: &mut PgConnection) -> Result<(), Error> {
 /// values come from the caller. Placeholder count is derived from owner SQL.
 pub async fn owner_write_statement(
     connection: &mut PgConnection,
-    _company: &CompanyId,
+    company: &CompanyId,
     kind: &str,
     values: Vec<Value>,
 ) -> Result<PosOwnerStatement, Error> {
@@ -899,19 +1143,18 @@ pub async fn owner_write_statement(
     if !supported(kind) {
         return Err(invalid().into());
     }
-    // Dynamic startup-entry kinds (built/eng production shapes) are planned
-    // from the validated fragment/release stamp in the r34 registry; all
-    // other kinds keep the fixed static statement below.
     if let Some((sql, values)) =
         crate::adapters::read_tail_r34_reads::dynamic_statement(kind, &values)
     {
+        let (sql, values) = scoped_statement(&sql, values, company.as_str());
         return Ok(PosOwnerStatement { sql, values });
     }
     let statement = sql(kind).ok_or_else(invalid)?;
     if values.len() != statement.matches('?').count() {
         return Err(invalid().into());
     }
-    Ok(PosOwnerStatement { sql: statement.to_owned(), values })
+    let (sql, values) = scoped_statement(statement, values, company.as_str());
+    Ok(PosOwnerStatement { sql, values })
 }
 
 #[cfg(test)]
@@ -951,6 +1194,93 @@ mod tests {
     fn unknown_kind_fails_closed() {
         assert!(!supported("not_a_pos_owner_write"));
         assert!(sql("not_a_pos_owner_write").is_none());
+    }
+    #[test]
+    fn scoped_statement_adds_company_predicate_to_by_id_statements() {
+        use serde_json::json;
+        let (sql, values) = scoped_statement(
+            "SELECT * FROM pos_sales WHERE id=? FOR UPDATE",
+            vec![json!("sale-1")],
+            "co-1",
+        );
+        assert_eq!(sql, "SELECT * FROM pos_sales WHERE id=? AND company_id=? FOR UPDATE");
+        assert_eq!(values, vec![json!("sale-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "UPDATE pos_payments SET payer_email=?,updated_at=? WHERE id=?",
+            vec![json!("a@example.test"), json!(7), json!("pay-1")],
+            "co-1",
+        );
+        assert_eq!(
+            sql,
+            "UPDATE pos_payments SET payer_email=?,updated_at=? WHERE id=? AND company_id=?"
+        );
+        assert_eq!(values[3], json!("co-1"));
+
+        let (sql, values) = scoped_statement(
+            "UPDATE pos_payments SET provider_id=?,state='pending' WHERE id=? AND provider_id IS NULL RETURNING id",
+            vec![json!("prov-1"), json!("pay-1")],
+            "co-1",
+        );
+        assert_eq!(
+            sql,
+            "UPDATE pos_payments SET provider_id=?,state='pending' WHERE id=? AND provider_id IS NULL AND company_id=? RETURNING id"
+        );
+        assert_eq!(values, vec![json!("prov-1"), json!("pay-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "DELETE FROM pos_registers WHERE id=?",
+            vec![json!("reg-1")],
+            "co-1",
+        );
+        assert_eq!(sql, "DELETE FROM pos_registers WHERE id=? AND company_id=?");
+        assert_eq!(values, vec![json!("reg-1"), json!("co-1")]);
+
+        for unchanged in [
+            "SELECT * FROM pos_payments WHERE id=? AND company_id=?",
+            "SELECT * FROM pos_refund_payments WHERE id=? FOR UPDATE",
+            "SELECT s.id FROM pos_sales s WHERE s.id=? AND s.company_id=?",
+            "INSERT INTO pos_sales(id,company_id) VALUES(?,?)",
+            "SELECT * FROM pos_sales s JOIN pos_lines l ON l.sale_id=s.id WHERE s.id=?",
+            "SELECT * FROM pos_jobs WHERE record_id=? AND kind='checkout' FOR UPDATE",
+            "SELECT * FROM pos_postings WHERE source_key=?",
+        ] {
+            let binds = unchanged.matches('?').count();
+            let typed: Vec<Value> = (0..binds).map(|index| json!(format!("v{index}"))).collect();
+            let (out_sql, out_values) = scoped_statement(unchanged, typed.clone(), "co-1");
+            assert_eq!(out_sql, unchanged, "must stay unchanged: {unchanged}");
+            assert_eq!(out_values, typed);
+        }
+    }
+    #[test]
+    fn scoped_statement_keeps_placeholder_alignment_for_every_kind() {
+        use serde_json::json;
+        let mut transformed = 0_usize;
+        for kind in KINDS {
+            let Some(template) = sql(kind) else {
+                continue;
+            };
+            let values: Vec<Value> = template
+                .matches('?')
+                .enumerate()
+                .map(|(index, _)| json!(format!("v{index}")))
+                .collect();
+            let (out_sql, out_values) = scoped_statement(template, values, "co-1");
+            assert_eq!(
+                out_values.len(),
+                out_sql.matches('?').count(),
+                "bind alignment drifted for {kind}"
+            );
+            if out_sql != template {
+                transformed += 1;
+                assert!(
+                    out_sql.contains("company_id='?'") || out_sql.contains("company_id=?"),
+                    "transformed kind lacks company predicate: {kind}"
+                );
+                assert_eq!(out_values.len(), template.matches('?').count() + 1, "{kind}");
+            }
+        }
+        assert!(transformed >= 20, "expected by-id kinds to be scoped, got {transformed}");
     }
     #[test]
     fn expected_arity_matches_owner_sql_placeholder_counts() {
