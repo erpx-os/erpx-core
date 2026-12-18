@@ -11995,6 +11995,8 @@ enum ServiceScreen {
     InitialCount,
     Collaboration,
     Inbox,
+    Evidence,
+    Reports,
 }
 
 fn service_id(text: &str) -> Option<String> {
@@ -12083,6 +12085,16 @@ fn CollaborationListView(port: ServicePort, slug: String) -> Element {
 #[component]
 fn InboxListView(port: ServicePort, slug: String) -> Element {
     erpx_service_product_ui::InboxList(port.0, slug)
+}
+
+#[component]
+fn ExecutiveEvidenceView(port: ServicePort, slug: String) -> Element {
+    erpx_service_product_ui::ExecutiveEvidenceScreen(port.0, slug)
+}
+
+#[component]
+fn ExecutiveReportView(port: ServicePort, slug: String) -> Element {
+    erpx_service_product_ui::ExecutiveScreen(port.0, slug)
 }
 
 #[component]
@@ -12228,6 +12240,22 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     span { class: "fx-tile-label", "Inbox" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
                 }
+                button {
+                    class: if now == ServiceScreen::Evidence { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ServiceScreen::Evidence { "true" } else { "false" },
+                    aria_label: "Open field visit evidence",
+                    onclick: move |_| screen.set(ServiceScreen::Evidence),
+                    span { class: "fx-tile-label", "Field visit evidence" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
+                button {
+                    class: if now == ServiceScreen::Reports { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ServiceScreen::Reports { "true" } else { "false" },
+                    aria_label: "Open field reports",
+                    onclick: move |_| screen.set(ServiceScreen::Reports),
+                    span { class: "fx-tile-label", "Field reports" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                }
             }
             match now {
                 ServiceScreen::Home => rsx! {
@@ -12366,6 +12394,12 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                 },
                 ServiceScreen::Inbox => rsx! {
                     InboxListView { port: port.clone(), slug: slug.clone() }
+                },
+                ServiceScreen::Evidence => rsx! {
+                    ExecutiveEvidenceView { port: port.clone(), slug: slug.clone() }
+                },
+                ServiceScreen::Reports => rsx! {
+                    ExecutiveReportView { port: port.clone(), slug: slug.clone() }
                 },
             }
         }
