@@ -1412,12 +1412,23 @@ pub fn RoomManageForm(
     let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
     let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let mut seeded = use_signal(|| (room.id.clone(), stamp_now.clone()));
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
     }
     let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
     if *key_stamp.read() != current_stamp {
         key_stamp.set(current_stamp.clone());
+    }
+    if seeded.read().0 != room.id || seeded.read().1 != current_stamp {
+        seeded.set((room.id.clone(), current_stamp.clone()));
+        name.set(room.name.clone());
+        members_text.set(room.members.join(", "));
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
     }
     let save = use_resource(move || async move {
         let p = live_port.read().clone();
@@ -1677,12 +1688,23 @@ pub fn TeamManageForm(
     let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
     let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let mut seeded = use_signal(|| (team.id.clone(), stamp_now.clone()));
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
     }
     let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
     if *key_stamp.read() != current_stamp {
         key_stamp.set(current_stamp.clone());
+    }
+    if seeded.read().0 != team.id || seeded.read().1 != current_stamp {
+        seeded.set((team.id.clone(), current_stamp.clone()));
+        name.set(team.name.clone());
+        members_text.set(team.members.join(", "));
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
     }
     let save = use_resource(move || async move {
         let p = live_port.read().clone();
@@ -2504,29 +2526,35 @@ pub fn Conversation(
     let mut read_latched = use_signal(|| false);
     let mut read_line = use_signal(String::new);
     let mut read_applied = use_signal(|| None::<(String, String, i64)>);
-    let first_room = room_id.clone();
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
     let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
-    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_key = use_signal(|| (room_id.clone(), stamp_now.clone()));
+    let mut seen_key = use_signal(|| (room_id.clone(), stamp_now.clone()));
+    let mut room_now = use_signal(|| room_id.clone());
     let mut seen_rev = use_signal(|| shared_msg_revision(&stamp_now));
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
     }
+    if *room_now.read() != room_id {
+        room_now.set(room_id.clone());
+    }
     let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let current_key = (room_id.clone(), current_stamp.clone());
     if *key_stamp.read() != current_stamp {
         key_stamp.set(current_stamp.clone());
     }
-    let history_room = first_room.clone();
+    if *applied_key.read() != current_key {
+        applied_key.set(current_key.clone());
+    }
     let history = use_resource(move || {
         let p = live_port.read().clone();
-        let want = history_room.clone();
+        let want = room_now.read().clone();
         async move { p.list_room_messages(&want, None, None).await }
     });
-    let older_room = room_id.clone();
     let older = use_resource(move || {
         let p = live_port.read().clone();
-        let want = older_room.clone();
+        let want = room_now.read().clone();
         async move {
             match older_req.read().clone() {
                 Some(seq) => p.list_room_messages(&want, Some(seq), None).await,
@@ -2534,10 +2562,9 @@ pub fn Conversation(
             }
         }
     });
-    let members_room = room_id.clone();
     let members = use_resource(move || {
         let p = live_port.read().clone();
-        let want = members_room.clone();
+        let want = room_now.read().clone();
         async move { p.list_room_members(&want).await }
     });
     let mark = use_resource(move || async move {
@@ -2553,11 +2580,11 @@ pub fn Conversation(
         }
     });
     use_effect(move || {
-        let current = key_stamp.read().clone();
-        if *applied_stamp.read() == current {
+        let current = applied_key.read().clone();
+        if *seen_key.read() == current {
             return;
         }
-        applied_stamp.set(current.clone());
+        seen_key.set(current.clone());
         shown.set(None);
         older_req.set(None);
         older_done.set(None);
@@ -2567,19 +2594,20 @@ pub fn Conversation(
         read_latched.set(false);
         read_line.set(String::new());
         read_applied.set(None);
-        seen_rev.set(shared_msg_revision(&current));
+        seen_rev.set(shared_msg_revision(&current.1));
         let mut next = history;
         next.restart();
         let mut again = members;
         again.restart();
+        let mut older_next = older;
+        older_next.restart();
         let mut mark_next = mark;
         mark_next.restart();
     });
-    let shown_room = first_room.clone();
     use_effect(move || {
         let got = history.read();
         if let Some(Ok(Some(page))) = (*got).as_ref() {
-            let key = (key_stamp.read().clone(), shown_room.clone());
+            let key = (key_stamp.read().clone(), room_now.read().clone());
             shown.set(Some((key, page.clone())));
         }
     });
@@ -2664,7 +2692,7 @@ pub fn Conversation(
         if seq < 1 {
             return;
         }
-        let applied_now = (key_stamp.read().clone(), first_room.clone(), seq);
+        let applied_now = (key_stamp.read().clone(), room_now.read().clone(), seq);
         if *read_applied.read() == Some(applied_now.clone()) {
             return;
         }
@@ -2677,7 +2705,7 @@ pub fn Conversation(
                 read_key.set(key);
                 read_line.set(String::new());
                 read_intent.set(Some(ReadIntent {
-                    room_id: first_room.clone(),
+                    room_id: room_now.read().clone(),
                     seq,
                 }));
                 let mut next = mark;
@@ -2960,41 +2988,47 @@ pub fn TeamScreen(
     team_id: String,
 ) -> Element {
     let mut picked = use_signal(|| None::<String>);
-    let first_team = team_id.clone();
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
     let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
-    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_key = use_signal(|| (team_id.clone(), stamp_now.clone()));
+    let mut seen_key = use_signal(|| (team_id.clone(), stamp_now.clone()));
+    let mut team_now = use_signal(|| team_id.clone());
     let mut seen_rev = use_signal(|| shared_msg_revision(&stamp_now));
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
     }
+    if *team_now.read() != team_id {
+        team_now.set(team_id.clone());
+    }
     let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let current_key = (team_id.clone(), current_stamp.clone());
     if *key_stamp.read() != current_stamp {
         key_stamp.set(current_stamp.clone());
     }
-    let channels_team = first_team.clone();
+    if *applied_key.read() != current_key {
+        applied_key.set(current_key.clone());
+    }
     let channels = use_resource(move || {
         let p = live_port.read().clone();
-        let want = channels_team.clone();
+        let want = team_now.read().clone();
         async move { p.list_team_channels(&want).await }
     });
-    let members_team = team_id.clone();
     let members = use_resource(move || {
         let p = live_port.read().clone();
-        let want = members_team.clone();
+        let want = team_now.read().clone();
         async move { p.list_team_members(&want).await }
     });
     use_effect(move || {
-        let current = key_stamp.read().clone();
-        if *applied_stamp.read() == current {
+        let current = applied_key.read().clone();
+        if *seen_key.read() == current {
             return;
         }
-        applied_stamp.set(current.clone());
+        seen_key.set(current.clone());
         if picked.read().is_some() {
             picked.set(None);
         }
-        seen_rev.set(shared_msg_revision(&current));
+        seen_rev.set(shared_msg_revision(&current.1));
         let mut next = channels;
         next.restart();
         let mut again = members;

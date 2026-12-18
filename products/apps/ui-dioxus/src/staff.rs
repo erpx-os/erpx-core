@@ -8,8 +8,7 @@ use crate::port::{
     staff_time_ok,
 };
 use crate::screens::{
-    Row, View, browse_cleared, fail_block, latch_after, list_cleared, menu_stamp, showing_line,
-    view,
+    Row, browse_cleared, fail_block, latch_after, list_cleared, menu_stamp, showing_line,
 };
 
 const CSS: &str = include_str!("apps.css");
@@ -25,6 +24,16 @@ pub const STAFF_TRANSITIONS: [&str; 7] = [
     "reject",
     "cancel",
 ];
+
+pub type StaffRecordKey = (String, String);
+
+pub fn staff_record_key(stamp: &str, id: &str) -> StaffRecordKey {
+    (stamp.to_owned(), id.to_owned())
+}
+
+pub fn staff_record_current(shown: Option<&StaffRecordKey>, want: &StaffRecordKey) -> bool {
+    shown == Some(want)
+}
 
 pub fn staff_state_label(state: &str) -> &'static str {
     match state {
@@ -915,18 +924,46 @@ pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn StaffTaskRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_staff_task(&want).await }
-    });
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
-    let stamp_key = stamp_now.clone();
-    let mut seen_rev = use_signal(move || shared_staff_revision(&stamp_now));
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut seeded = use_signal(|| staff_record_key(&stamp_now, &id));
+    let mut applied_key = use_signal(|| staff_record_key(&stamp_now, &id));
+    let mut seen_key = use_signal(|| staff_record_key(&stamp_now, &id));
+    let mut seen_rev = use_signal(|| shared_staff_revision(&stamp_now));
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let current_key = staff_record_key(&current_stamp, &id);
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    if *seeded.read() != current_key {
+        seeded.set(current_key.clone());
+    }
+    if *applied_key.read() != current_key {
+        applied_key.set(current_key.clone());
+    }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let key = seeded.read().clone();
+        let want = key.1.clone();
+        let got = p.get_staff_task(&want).await;
+        (key, got)
+    });
     use_effect(move || {
-        let current = shared_staff_revision(&stamp_key);
+        let current = applied_key.read().clone();
+        if *seen_key.read() == current {
+            return;
+        }
+        seen_key.set(current.clone());
+        seen_rev.set(shared_staff_revision(&current.0));
+        let mut next = record;
+        next.restart();
+    });
+    use_effect(move || {
+        let current = shared_staff_revision(&key_stamp.read().clone());
         if *seen_rev.read() == current {
             return;
         }
@@ -934,7 +971,13 @@ pub fn StaffTaskRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String
         let mut next = record;
         next.restart();
     });
-    let got = record.read();
+    let got = record.read().clone();
+    let shown_key = got.as_ref().map(|(key, _)| key.clone());
+    let record_now = if staff_record_current(shown_key.as_ref(), &current_key) {
+        got.as_ref().map(|(_, result)| result.clone())
+    } else {
+        None
+    };
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -945,15 +988,15 @@ pub fn StaffTaskRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String
             {head("Staff task", &holding_slug)}
             section { class: "app-card", aria_label: "Staff task",
                 h2 { class: "app-h2", "Staff task" }
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "app-muted", "Loading\u{2026}" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
+                match record_now.as_ref() {
+                    None => rsx! { p { class: "app-muted", "Loading\u{2026}" } },
+                    Some(Err(error)) => fail_block(error, retry),
+                    Some(Ok(Some(detail))) => rsx! {
                         {staff_detail_fields(detail)}
                         {StaffTaskUpdateForm(port.clone(), holding_slug.clone(), detail.clone())}
                         {StaffTaskActions(port.clone(), holding_slug.clone(), detail.clone())}
                     },
-                    View::Ready(None) => not_found("Task not found"),
+                    Some(Ok(None)) => not_found("Task not found"),
                 }
             }
         }
@@ -977,14 +1020,14 @@ pub fn StaffTaskUpdateForm(
     let init_project = detail.task.project_id.clone().unwrap_or_default();
     let init_start = detail.task.start_approvers.join(", ");
     let init_completion = detail.task.completion_approvers.join(", ");
-    let title = use_signal(move || init_title.clone());
+    let mut title = use_signal(move || init_title.clone());
     let mut description = use_signal(move || init_description.clone());
-    let assignee = use_signal(move || init_assignee.clone());
-    let project = use_signal(move || init_project.clone());
-    let start_approvers = use_signal(move || init_start.clone());
-    let completion_approvers = use_signal(move || init_completion.clone());
-    let due = use_signal(String::new);
-    let reason = use_signal(String::new);
+    let mut assignee = use_signal(move || init_assignee.clone());
+    let mut project = use_signal(move || init_project.clone());
+    let mut start_approvers = use_signal(move || init_start.clone());
+    let mut completion_approvers = use_signal(move || init_completion.clone());
+    let mut due = use_signal(String::new);
+    let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<StaffSaveIntent>);
     let mut held_key = use_signal(String::new);
     let mut validation = use_signal(String::new);
@@ -994,12 +1037,29 @@ pub fn StaffTaskUpdateForm(
     let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
     let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let mut seeded = use_signal(|| (detail.task.id.clone(), stamp_now.clone()));
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
     }
     let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
     if *key_stamp.read() != current_stamp {
         key_stamp.set(current_stamp.clone());
+    }
+    if seeded.read().0 != detail.task.id || seeded.read().1 != current_stamp {
+        seeded.set((detail.task.id.clone(), current_stamp.clone()));
+        title.set(detail.task.title.clone());
+        description.set(detail.task.description.clone());
+        assignee.set(detail.task.assignee_user_id.clone());
+        project.set(detail.task.project_id.clone().unwrap_or_default());
+        start_approvers.set(detail.task.start_approvers.join(", "));
+        completion_approvers.set(detail.task.completion_approvers.join(", "));
+        due.set(String::new());
+        reason.set(String::new());
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
     }
     let save = use_resource(move || async move {
         let p = live_port.read().clone();
@@ -2376,6 +2436,21 @@ mod tests {
         assert!(calls[0].3.contains(r#""attachmentSetIds":[]"#));
         assert!(calls[1].1.ends_with("/staff-tasks/task-1/delegate"));
         assert!(calls[1].3.contains(r#""delegateUserId":"delegate""#));
+    }
+
+    #[test]
+    fn staff_record_key_separates_task_and_scope() {
+        let first = staff_record_key("acme|co1", "task1");
+        assert!(staff_record_current(Some(&first), &first));
+        assert!(!staff_record_current(
+            Some(&first),
+            &staff_record_key("acme|co1", "task2")
+        ));
+        assert!(!staff_record_current(
+            Some(&first),
+            &staff_record_key("acme|co2", "task1")
+        ));
+        assert!(!staff_record_current(None, &first));
     }
 
     #[test]

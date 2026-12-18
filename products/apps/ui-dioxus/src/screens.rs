@@ -58,7 +58,10 @@ pub fn error_line(error: &AppsError) -> String {
 }
 
 pub fn retryable(error: &AppsError) -> bool {
-    matches!(error, AppsError::Unauthorized | AppsError::Unavailable(_))
+    matches!(
+        error,
+        AppsError::Unauthorized | AppsError::Forbidden(_) | AppsError::Unavailable(_)
+    )
 }
 
 pub fn field_text(field: &MenuFieldDef) -> String {
@@ -3613,7 +3616,10 @@ pub fn restore_entry(list: &[MenuEntry], stamp: &str, id: &str) -> Option<MenuEn
 }
 
 pub fn browse_cleared(error: Option<&AppsError>) -> bool {
-    matches!(error, Some(AppsError::Unauthorized))
+    matches!(
+        error,
+        Some(AppsError::Unauthorized | AppsError::Forbidden(_))
+    )
 }
 
 pub fn list_cleared(error: Option<&AppsError>) -> bool {
@@ -4837,7 +4843,7 @@ mod menu_form_tests {
         assert_ne!(menu_stamp("acme", "a"), menu_stamp("acme", "b"));
         assert_ne!(menu_stamp("acme", "a"), menu_stamp("northstar", "a"));
         assert!(browse_cleared(Some(&AppsError::Unauthorized)));
-        assert!(!browse_cleared(Some(&AppsError::Forbidden("x".to_owned()))));
+        assert!(browse_cleared(Some(&AppsError::Forbidden("x".to_owned()))));
         assert!(list_cleared(Some(&AppsError::Unauthorized)));
         assert!(list_cleared(Some(&AppsError::Forbidden("x".to_owned()))));
         assert!(!list_cleared(Some(&AppsError::NotFound)));

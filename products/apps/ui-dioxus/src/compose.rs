@@ -867,7 +867,7 @@ mod compose_tests {
         assert_eq!(error_line(&error), "Your current role cannot share here.");
         assert!(!latch_after(false, Some(&error), false));
         assert!(!latch_after(true, Some(&error), false));
-        assert!(!browse_cleared(Some(&error)));
+        assert!(browse_cleared(Some(&error)));
     }
 
     #[test]

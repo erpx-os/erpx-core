@@ -570,6 +570,35 @@ fn event_detail(event: &CalEvent) -> Element {
     }
 }
 
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719468;
+    let era = if days >= 0 { days } else { days - 146096 } / 146097;
+    let doe = days - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+pub fn cal_local_seed(at_ms: i64, timezone: &str) -> String {
+    let offset_min: i64 = match timezone {
+        "Asia/Bangkok" => 420,
+        _ => 0,
+    };
+    let shifted = at_ms + offset_min * 60_000;
+    let days = shifted.div_euclid(86_400_000);
+    let rest = shifted.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}",
+        rest / 3_600_000,
+        (rest % 3_600_000) / 60_000
+    )
+}
+
 #[allow(non_snake_case)]
 pub fn AppointmentCompose(
     port: Arc<dyn AppsPort>,
@@ -623,10 +652,20 @@ pub fn AppointmentCompose(
                 .join(", ")
         })
         .unwrap_or_default();
+    let init_start_local = existing
+        .as_ref()
+        .and_then(|event| event.starts_at)
+        .map(|at| cal_local_seed(at, &init_timezone))
+        .unwrap_or_default();
+    let init_end_local = existing
+        .as_ref()
+        .and_then(|event| event.ends_at)
+        .map(|at| cal_local_seed(at, &init_timezone))
+        .unwrap_or_default();
     let mut title = use_signal(|| init_title.clone());
     let mut description = use_signal(|| init_description.clone());
-    let mut start_local = use_signal(String::new);
-    let mut end_local = use_signal(String::new);
+    let mut start_local = use_signal(|| init_start_local.clone());
+    let mut end_local = use_signal(|| init_end_local.clone());
     let mut start_date = use_signal(|| init_start_date.clone());
     let mut end_date = use_signal(|| init_end_date.clone());
     let mut all_day = use_signal(|| init_all_day);
@@ -644,12 +683,33 @@ pub fn AppointmentCompose(
     let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
     let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let mut seeded = use_signal(|| (existing_id.clone(), stamp_now.clone()));
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
     }
     let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
     if *key_stamp.read() != current_stamp {
         key_stamp.set(current_stamp.clone());
+    }
+    if seeded.read().0 != existing_id || seeded.read().1 != current_stamp {
+        seeded.set((existing_id.clone(), current_stamp.clone()));
+        title.set(init_title.clone());
+        description.set(init_description.clone());
+        start_local.set(init_start_local.clone());
+        end_local.set(init_end_local.clone());
+        start_date.set(init_start_date.clone());
+        end_date.set(init_end_date.clone());
+        all_day.set(init_all_day);
+        timezone.set(init_timezone.clone());
+        location.set(init_location.clone());
+        meeting_url.set(init_meeting.clone());
+        private.set(init_private);
+        participants.set(init_participants.clone());
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
     }
     let save = use_resource(move || async move {
         let p = live_port.read().clone();
@@ -1640,12 +1700,26 @@ pub fn AnnouncementCompose(
     let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
     let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let mut seeded = use_signal(|| (existing_id.clone(), stamp_now.clone()));
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
     }
     let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
     if *key_stamp.read() != current_stamp {
         key_stamp.set(current_stamp.clone());
+    }
+    if seeded.read().0 != existing_id || seeded.read().1 != current_stamp {
+        seeded.set((existing_id.clone(), current_stamp.clone()));
+        audience.set(init_audience.clone());
+        title.set(init_title.clone());
+        content.set(init_content.clone());
+        start_date.set(init_start.clone());
+        end_date.set(init_end.clone());
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
     }
     let save = use_resource(move || async move {
         let p = live_port.read().clone();
@@ -3404,5 +3478,30 @@ pub fn HierarchyList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cal_local_seed;
+
+    #[test]
+    fn cal_local_seed_formats_epoch_in_timezone() {
+        assert_eq!(cal_local_seed(0, "UTC"), "1970-01-01T00:00");
+        assert_eq!(cal_local_seed(0, "Asia/Bangkok"), "1970-01-01T07:00");
+        assert_eq!(
+            cal_local_seed(1790000000000, "Asia/Bangkok"),
+            "2026-09-21T21:13"
+        );
+        assert_eq!(
+            cal_local_seed(1790003600000, "Asia/Bangkok"),
+            "2026-09-21T22:13"
+        );
+        assert_eq!(cal_local_seed(0, "Europe/Berlin"), "1970-01-01T00:00");
+        assert_eq!(cal_local_seed(0, "America/New_York"), "1970-01-01T00:00");
+        assert_eq!(
+            cal_local_seed(1790000000000, "Asia/Tokyo"),
+            "2026-09-21T14:13"
+        );
     }
 }

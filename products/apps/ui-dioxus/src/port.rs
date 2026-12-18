@@ -2032,7 +2032,9 @@ impl<T: Transport> HttpAppsPort<T> {
             }
         }
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
-        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        if !key.is_empty() {
+            headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        }
         let reply = self
             .transport
             .post(&self.url(suffix), &headers, body)
@@ -2134,13 +2136,17 @@ impl FetchError {
                         code.as_deref(),
                         Some(
                             "CALENDAR_FORBIDDEN"
+                            | "CALENDAR_COMPANY_FORBIDDEN"
                             | "PERMISSION_REQUIRED"
                             | "PLAN_ITEM_UNAVAILABLE"
                             | "COMMENT_AUTHOR_REQUIRED"
+                            | "POST_AUTHOR_REQUIRED"
+                            | "POST_MODERATOR_REQUIRED"
                             | "TASK_CREATOR_REQUIRED"
                             | "TASK_DELEGATION_REQUIRED"
                             | "TASK_SCOPE_REQUIRED"
                             | "MODULE_FORBIDDEN"
+                            | "STAFF_LINK_REQUIRED"
                             | "ORIGIN_FORBIDDEN",
                         )
                     ) =>
@@ -8393,6 +8399,34 @@ mod menu_tests {
     }
 
     #[test]
+    fn forbidden_codes_map_to_forbidden_not_unauthorized() {
+        for code in [
+            "POST_AUTHOR_REQUIRED",
+            "POST_MODERATOR_REQUIRED",
+            "CALENDAR_COMPANY_FORBIDDEN",
+        ] {
+            assert_eq!(
+                FetchError::Http {
+                    status: 403,
+                    code: Some(code.into()),
+                    message: "denied".into(),
+                }
+                .into_error(),
+                AppsError::Forbidden("denied".into())
+            );
+        }
+        assert_eq!(
+            FetchError::Http {
+                status: 403,
+                code: Some("UNKNOWN_CODE".into()),
+                message: "denied".into(),
+            }
+            .into_error(),
+            AppsError::Unauthorized
+        );
+    }
+
+    #[test]
     fn publish_post_rejects_draft_receipt() {
         let stub = Stub::new(vec![reply(
             200,
@@ -11197,4 +11231,5 @@ mod executive_port_tests {
             Err(AppsError::Unavailable(_))
         ));
     }
+
 }

@@ -247,6 +247,27 @@ fn bump_shared_handbook_revision(key: &str) {
     bump_handbook_revision(&mut store, key);
 }
 
+pub type HandbookRecordKey = (String, String);
+
+pub fn handbook_record_key(stamp: &str, id: &str) -> HandbookRecordKey {
+    (stamp.to_owned(), id.to_owned())
+}
+
+pub fn handbook_record_current(
+    shown: Option<&HandbookRecordKey>,
+    want: &HandbookRecordKey,
+) -> bool {
+    shown == Some(want)
+}
+
+pub fn handbook_detail_seed(detail: &HandbookDetail) -> (String, String, HandbookCategory) {
+    (
+        detail.revision.title.clone(),
+        detail.revision.body.clone(),
+        detail.revision.category,
+    )
+}
+
 fn head(title: &str, slug: &str) -> Element {
     rsx! {
         div { class: "app-head",
@@ -605,12 +626,20 @@ pub fn HandbookArticleActions(
     let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
     let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let mut seeded = use_signal(|| (detail.id.clone(), stamp_now.clone()));
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
     }
     let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
     if *key_stamp.read() != current_stamp {
         key_stamp.set(current_stamp.clone());
+    }
+    if seeded.read().0 != detail.id || seeded.read().1 != current_stamp {
+        seeded.set((detail.id.clone(), current_stamp.clone()));
+        intent.set(None);
+        held_key.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
     }
     let apply = use_resource(move || async move {
         let p = live_port.read().clone();
@@ -788,11 +817,10 @@ pub fn HandbookUpdateForm(
     holding_slug: String,
     detail: HandbookDetail,
 ) -> Element {
-    let first_title = detail.revision.title.clone();
-    let first_body = detail.revision.body.clone();
+    let (first_title, first_body, first_category) = handbook_detail_seed(&detail);
     let mut title = use_signal(move || first_title.clone());
     let mut body = use_signal(move || first_body.clone());
-    let mut category = use_signal(|| detail.revision.category);
+    let mut category = use_signal(move || first_category);
     let mut intent = use_signal(|| None::<HandbookUpdateIntent>);
     let mut held_key = use_signal(String::new);
     let mut validation = use_signal(String::new);
@@ -802,12 +830,25 @@ pub fn HandbookUpdateForm(
     let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
     let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let mut seeded = use_signal(|| (detail.id.clone(), stamp_now.clone()));
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
     }
     let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
     if *key_stamp.read() != current_stamp {
         key_stamp.set(current_stamp.clone());
+    }
+    if seeded.read().0 != detail.id || seeded.read().1 != current_stamp {
+        seeded.set((detail.id.clone(), current_stamp.clone()));
+        let (seed_title, seed_body, seed_category) = handbook_detail_seed(&detail);
+        title.set(seed_title);
+        body.set(seed_body);
+        category.set(seed_category);
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
     }
     let apply = use_resource(move || async move {
         let p = live_port.read().clone();
@@ -1054,25 +1095,51 @@ pub fn HandbookUpdateForm(
 
 #[allow(non_snake_case)]
 pub fn HandbookRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move {
-            match p.get_handbook_article(&want, true, None).await {
-                Err(AppsError::Forbidden(_)) => {
-                    p.get_handbook_article(&want, false, None).await
-                }
-                other => other,
-            }
-        }
-    });
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
-    let stamp_key = stamp_now.clone();
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut seeded = use_signal(|| handbook_record_key(&stamp_now, &id));
+    let mut applied_key = use_signal(|| handbook_record_key(&stamp_now, &id));
+    let mut seen_key = use_signal(|| handbook_record_key(&stamp_now, &id));
     let mut seen_rev = use_signal(move || shared_handbook_revision(&stamp_now));
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let current_key = handbook_record_key(&current_stamp, &id);
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    if *seeded.read() != current_key {
+        seeded.set(current_key.clone());
+    }
+    if *applied_key.read() != current_key {
+        applied_key.set(current_key.clone());
+    }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let key = seeded.read().clone();
+        let want = key.1.clone();
+        let got = match p.get_handbook_article(&want, true, None).await {
+            Err(AppsError::Forbidden(_)) => {
+                p.get_handbook_article(&want, false, None).await
+            }
+            other => other,
+        };
+        (key, got)
+    });
     use_effect(move || {
-        let current = shared_handbook_revision(&stamp_key);
+        let current = applied_key.read().clone();
+        if *seen_key.read() == current {
+            return;
+        }
+        seen_key.set(current.clone());
+        seen_rev.set(shared_handbook_revision(&current.0));
+        let mut next = record;
+        next.restart();
+    });
+    use_effect(move || {
+        let current = shared_handbook_revision(&key_stamp.read().clone());
         if *seen_rev.read() == current {
             return;
         }
@@ -1080,7 +1147,13 @@ pub fn HandbookRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String)
         let mut next = record;
         next.restart();
     });
-    let got = record.read();
+    let got = record.read().clone();
+    let shown_key = got.as_ref().map(|(key, _)| key.clone());
+    let record_now = if handbook_record_current(shown_key.as_ref(), &current_key) {
+        got.as_ref().map(|(_, result)| result.clone())
+    } else {
+        None
+    };
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -1091,15 +1164,15 @@ pub fn HandbookRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String)
             {head("Handbook article", &holding_slug)}
             section { class: "app-card", aria_label: "Handbook article",
                 h2 { class: "app-h2", "Article {id}" }
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "app-muted", "Loading\u{2026}" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
+                match record_now.as_ref() {
+                    None => rsx! { p { class: "app-muted", "Loading\u{2026}" } },
+                    Some(Err(error)) => fail_block(error, retry),
+                    Some(Ok(Some(detail))) => rsx! {
                         {handbook_detail(detail)}
                         {HandbookUpdateForm(port.clone(), holding_slug.clone(), detail.clone())}
                         {HandbookArticleActions(port.clone(), holding_slug.clone(), detail.clone())}
                     },
-                    View::Ready(None) => not_found("Article not found"),
+                    Some(Ok(None)) => not_found("Article not found"),
                 }
             }
         }
@@ -1155,9 +1228,8 @@ pub fn HandbookList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         joined.next_cursor = cursor;
         (key, Ok(joined))
     });
-    let record_port = port.clone();
     let record = use_resource(move || {
-        let p = record_port.clone();
+        let p = live_port.read().clone();
         async move {
             let want = picked.read().clone();
             let edit_now = *editing.read();
@@ -1901,6 +1973,81 @@ mod handbook_screen_tests {
         assert_eq!(handbook_action_line(HandbookAction::Archive), "Article archived.");
         assert_eq!(handbook_action_line(HandbookAction::Restore), "Article restored.");
         assert_eq!(category_label(HandbookCategory::ServiceGuide), "Service guide");
+    }
+
+    fn detail(
+        id: &str,
+        title: &str,
+        body: &str,
+        category: HandbookCategory,
+    ) -> HandbookDetail {
+        HandbookDetail {
+            id: id.to_owned(),
+            version: 2,
+            draft_revision: Some(1),
+            published_revision: Some(1),
+            archived: 0,
+            editor: true,
+            owner: false,
+            revision: crate::port::HandbookRevision {
+                revision: 1,
+                title: title.to_owned(),
+                category,
+                body: body.to_owned(),
+                created_by: "editor1".to_owned(),
+                created_at: 100,
+                published_by: None,
+                published_at: Some(100),
+            },
+            history: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn handbook_seed_follows_the_current_detail() {
+        let first = detail(
+            "hb1",
+            "Leave policy",
+            "Leave body",
+            HandbookCategory::Policy,
+        );
+        let second = detail(
+            "hb2",
+            "Travel guide",
+            "Travel body",
+            HandbookCategory::ServiceGuide,
+        );
+        assert_eq!(
+            handbook_detail_seed(&first),
+            (
+                "Leave policy".to_owned(),
+                "Leave body".to_owned(),
+                HandbookCategory::Policy
+            )
+        );
+        assert_eq!(
+            handbook_detail_seed(&second),
+            (
+                "Travel guide".to_owned(),
+                "Travel body".to_owned(),
+                HandbookCategory::ServiceGuide
+            )
+        );
+    }
+
+    #[test]
+    fn handbook_record_key_separates_article_and_scope() {
+        let first = handbook_record_key("acme|co1", "hb1");
+        assert!(handbook_record_current(Some(&first), &first));
+        assert!(!handbook_record_current(
+            Some(&first),
+            &handbook_record_key("acme|co1", "hb2")
+        ));
+        assert!(!handbook_record_current(
+            Some(&first),
+            &handbook_record_key("acme|co2", "hb1")
+        ));
+        assert!(!handbook_record_current(None, &first));
     }
 
     #[test]

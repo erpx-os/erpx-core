@@ -61,7 +61,7 @@ use erpx_apps_product_ui::screens::{
     ACTION_UNCERTAIN_LINE, COMMENT_UNCERTAIN_LINE, CommentIntent, FIELD_BLOCKED, MenuIntent,
     NOTICE_UNCERTAIN_LINE, NOTIFICATION_UNCERTAIN_LINE, NoticeIntent, NotificationStateIntent,
     PostActionIntent, PostActionKind, UNCERTAIN_LINE, action_locked, action_notice,
-    build_values, bump_notice_revision, comment_draft, comment_locked, count_after,
+    browse_cleared, build_values, bump_notice_revision, comment_draft, comment_locked, count_after,
     default_notice_audience, error_line, field_errors, follow_label, held_uncertain,
     join_notifications, latch_after, notice_audience_label, notice_draft, notice_locked,
     notice_revision_of, notice_rows, notification_rows, notification_state_line,
@@ -2117,6 +2117,14 @@ fn error_lines_and_retry_flags() {
     );
     assert!(retryable(&AppsError::Unavailable("down".to_owned())));
     assert!(!retryable(&AppsError::Invalid("bad".to_owned())));
+    assert!(retryable(&AppsError::Forbidden("denied".to_owned())));
+    assert!(browse_cleared(Some(&AppsError::Unauthorized)));
+    assert!(browse_cleared(Some(&AppsError::Forbidden("denied".to_owned()))));
+    assert!(!browse_cleared(Some(&AppsError::Unavailable("down".to_owned()))));
+    assert_eq!(
+        error_line(&AppsError::Forbidden("role denied".to_owned())),
+        "role denied"
+    );
 }
 
 #[test]
