@@ -11,7 +11,8 @@ use crate::ai_admin::{
     AiSaveReceipt, AiSelectionInput, AiTestReceipt, AiVersionReceipt, HttpAiAdminPort,
 };
 use crate::approvals::{
-    ApprovalEvidence, ApprovalQueue, evidence_query_ok, parse_evidence, parse_queue,
+    ApprovalEvidence, ApprovalPort, ApprovalQueue, HttpApprovalPort, RerouteInput,
+    RerouteReceipt, evidence_query_ok, parse_evidence, parse_queue,
 };
 use crate::executive::{
     ExecutiveFut, ExecutiveLibrary, ExecutivePort, HttpExecutivePort, PreviewContextChoice,
@@ -453,6 +454,19 @@ pub trait ItPort: Send + Sync {
         Box::pin(async {
             Err(ItError::Invalid(
                 "approvals are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn reroute_approval<'a>(
+        &'a self,
+        input: &'a RerouteInput,
+        key: &'a str,
+    ) -> Fut<'a, RerouteReceipt> {
+        let _ = (input, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "approval reroute is not available on this access path".to_owned(),
             ))
         })
     }
@@ -1195,6 +1209,19 @@ impl<T: Transport> HttpItPort<T> {
 
     fn usage_adapter<'a>(&'a self) -> HttpUsagePort<SharedTransport<'a, T>> {
         let port = HttpUsagePort::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            SharedTransport { inner: self },
+        );
+        match &self.context {
+            Some(context) => port.with_context(context.clone()),
+            None => port,
+        }
+    }
+
+    fn approval_adapter<'a>(&'a self) -> HttpApprovalPort<SharedTransport<'a, T>> {
+        let port = HttpApprovalPort::new(
             self.base.clone(),
             self.slug.clone(),
             self.headers.clone(),
@@ -2484,6 +2511,17 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         })
     }
 
+    fn reroute_approval<'a>(
+        &'a self,
+        input: &'a RerouteInput,
+        key: &'a str,
+    ) -> Fut<'a, RerouteReceipt> {
+        Box::pin(async move {
+            let port = self.approval_adapter();
+            port.reroute_approval(input, key).await
+        })
+    }
+
     fn approval_scope_stamp(&self) -> String {
         self.scope_stamp()
     }
@@ -2949,6 +2987,14 @@ impl<T: Transport + Send + Sync> crate::approvals::ApprovalPort for HttpItPort<T
         record_id: &'a str,
     ) -> crate::approvals::ApprovalFut<'a, ApprovalEvidence> {
         self.get_approval_evidence(kind, record_id)
+    }
+
+    fn reroute_approval<'a>(
+        &'a self,
+        input: &'a RerouteInput,
+        key: &'a str,
+    ) -> crate::approvals::ApprovalFut<'a, RerouteReceipt> {
+        <Self as ItPort>::reroute_approval(self, input, key)
     }
 
     fn scope_stamp(&self) -> String {

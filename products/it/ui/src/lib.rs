@@ -16,8 +16,9 @@ pub use ai_admin::ai_admin as AiAdmin;
 pub use approvals::{
     APPROVAL_KINDS, ApprovalEvidence, ApprovalFut, ApprovalList, ApprovalPort, ApprovalQueue,
     ApprovalRecord, AuditEvent, CommandReceipt, EvidenceDecision, EvidenceInstance, EvidenceStep,
-    HttpApprovalPort, OutboxEvent, QueueRow, blocked_count, evidence_query_ok, find_row,
-    kind_label, parse_evidence, parse_queue, visible_rows,
+    HttpApprovalPort, OutboxEvent, QueueRow, RerouteInput, RerouteReceipt, blocked_count,
+    evidence_query_ok, find_row, kind_label, new_reroute_input, parse_evidence, parse_queue,
+    parse_reroute_receipt, reroute_key, visible_rows,
 };
 pub use directory::{
     DIR_ACTION_KINDS, DIR_PROVIDERS, DirCase, DirChange, DirCompany, DirConnection,

@@ -3,11 +3,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use erpx_client::wire::{error_message, escape};
+use erpx_client::wire::{command_key, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport};
 use serde_json::Value;
 
-use crate::port::{ItError, format_millis};
+use crate::port::{ItError, format_millis, people_text_ok};
 
 pub(crate) const CSS: &str = concat!(include_str!("it.css"), include_str!("administration.css"));
 const SIGN_IN_TEXT: &str = "Sign-in required — your session has expired, or this area is not open to your access. Sign in again, then try again. Approval administration also requires the organization.manage permission in a holding-wide Company context.";
@@ -129,6 +129,23 @@ pub struct ApprovalEvidence {
     pub outbox: Vec<OutboxEvent>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RerouteInput {
+    pub instance_id: String,
+    pub record_id: String,
+    pub expected_version: i64,
+    pub instance_version: i64,
+    pub approver_user_id: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RerouteReceipt {
+    pub id: String,
+    pub instance_id: String,
+    pub version: i64,
+}
+
 pub type ApprovalFut<'a, T> = Pin<Box<dyn Future<Output = Result<T, ItError>> + Send + 'a>>;
 
 pub trait ApprovalPort: Send + Sync {
@@ -138,6 +155,18 @@ pub trait ApprovalPort: Send + Sync {
         kind: &'a str,
         record_id: &'a str,
     ) -> ApprovalFut<'a, ApprovalEvidence>;
+    fn reroute_approval<'a>(
+        &'a self,
+        input: &'a RerouteInput,
+        key: &'a str,
+    ) -> ApprovalFut<'a, RerouteReceipt> {
+        let _ = (input, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "approval reroute is not available on this access path".to_owned(),
+            ))
+        })
+    }
     fn scope_stamp(&self) -> String {
         String::new()
     }
@@ -203,6 +232,15 @@ impl<T: Transport> HttpApprovalPort<T> {
         )
     }
 
+    fn reroute_url(&self, instance_id: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/approvals/{}/reroute",
+            self.base,
+            escape(&self.slug),
+            escape(instance_id)
+        )
+    }
+
     fn check_slug(&self) -> Result<(), ItError> {
         if self.slug.is_empty() {
             return Err(ItError::Invalid("holding slug is required".into()));
@@ -248,6 +286,47 @@ impl<T: Transport + Send + Sync> ApprovalPort for HttpApprovalPort<T> {
                 .map_err(ItError::Unavailable)?;
             if (200..300).contains(&reply.status) {
                 return parse_evidence(&reply.body, kind, record_id, self.company().as_deref());
+            }
+            Err(map_status(reply.status, &reply.body))
+        })
+    }
+
+    fn reroute_approval<'a>(
+        &'a self,
+        input: &'a RerouteInput,
+        key: &'a str,
+    ) -> ApprovalFut<'a, RerouteReceipt> {
+        Box::pin(async move {
+            self.check_slug()?;
+            check_reroute_input(input)?;
+            if !valid_command_key(key) {
+                return Err(ItError::Invalid("idempotency key is invalid".into()));
+            }
+            let body = serde_json::json!({
+                "approverUserId": input.approver_user_id,
+                "expectedVersion": input.expected_version,
+                "instanceVersion": input.instance_version,
+                "reason": input.reason.trim(),
+            })
+            .to_string();
+            let mut headers = ctx_headers(&self.headers, self.context.as_ref());
+            headers.retain(|(name, _)| {
+                !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("idempotency-key")
+            });
+            headers.push(("content-type".to_owned(), "application/json".to_owned()));
+            headers.push(("idempotency-key".to_owned(), key.to_owned()));
+            let reply = self
+                .transport
+                .post(&self.reroute_url(&input.instance_id), &headers, &body)
+                .map_err(ItError::Uncertain)?;
+            if (200..300).contains(&reply.status) {
+                return parse_reroute_receipt(
+                    &reply.body,
+                    &input.instance_id,
+                    &input.record_id,
+                    input.expected_version,
+                );
             }
             Err(map_status(reply.status, &reply.body))
         })
@@ -652,6 +731,122 @@ pub fn parse_evidence(
     })
 }
 
+pub fn new_reroute_input(
+    row: &QueueRow,
+    evidence: &ApprovalEvidence,
+    approver_user_id: &str,
+    reason: &str,
+) -> Option<RerouteInput> {
+    let instance = &evidence.instance;
+    if row.record_type != instance.record_type || row.record_id != instance.record_id {
+        return None;
+    }
+    if !APPROVAL_KINDS.contains(&instance.record_type.as_str()) {
+        return None;
+    }
+    if instance.state != "pending" {
+        return None;
+    }
+    if row.version != instance.version
+        || !(1..=MAX_SAFE).contains(&instance.version)
+        || !ident(&instance.id)
+    {
+        return None;
+    }
+    let current = evidence
+        .steps
+        .iter()
+        .find(|step| step.ordinal == instance.current_step)?;
+    if !ident(approver_user_id) || approver_user_id == current.approver_user_id {
+        return None;
+    }
+    if matches!(
+        instance.record_type.as_str(),
+        "leave" | "leave_cancellation" | "overtime"
+    ) && evidence
+        .steps
+        .iter()
+        .any(|step| step.id != current.id && step.approver_user_id == approver_user_id)
+    {
+        return None;
+    }
+    if !people_text_ok(reason, 3, 1000) {
+        return None;
+    }
+    Some(RerouteInput {
+        instance_id: instance.id.clone(),
+        record_id: instance.record_id.clone(),
+        expected_version: row.version,
+        instance_version: instance.version,
+        approver_user_id: approver_user_id.to_owned(),
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn reroute_key(input: &RerouteInput) -> String {
+    let expected = input.expected_version.to_string();
+    let instance = input.instance_version.to_string();
+    command_key(
+        "it-approval-reroute",
+        &[
+            &input.instance_id,
+            &expected,
+            &instance,
+            &input.approver_user_id,
+            &input.reason,
+        ],
+    )
+}
+
+fn check_reroute_input(input: &RerouteInput) -> Result<(), ItError> {
+    let invalid = |text: &str| ItError::Invalid(text.to_owned());
+    if !ident(&input.instance_id) {
+        return Err(invalid("approval instance is invalid"));
+    }
+    if !ident(&input.record_id) {
+        return Err(invalid("approval record is invalid"));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version)
+        || !(1..=MAX_SAFE).contains(&input.instance_version)
+    {
+        return Err(invalid("approval version is out of range; reload the approval"));
+    }
+    if !ident(&input.approver_user_id) {
+        return Err(invalid("replacement approver is invalid"));
+    }
+    if !people_text_ok(&input.reason, 3, 1000) {
+        return Err(invalid("reroute reason needs 3 to 1,000 characters"));
+    }
+    Ok(())
+}
+
+fn reroute_uncertain() -> ItError {
+    ItError::Uncertain(
+        "reroute result could not be read; reload the approval before trying again".into(),
+    )
+}
+
+pub fn parse_reroute_receipt(
+    body: &str,
+    instance_id: &str,
+    record_id: &str,
+    expected_version: i64,
+) -> Result<RerouteReceipt, ItError> {
+    let data = data_of(body).map_err(|_| reroute_uncertain())?;
+    let id = ident_of(&data, "id").ok_or_else(reroute_uncertain)?;
+    let found_instance = ident_of(&data, "instanceId").ok_or_else(reroute_uncertain)?;
+    let version = num_of(&data, "version", 1).ok_or_else(reroute_uncertain)?;
+    let want_version = expected_version.checked_add(1).ok_or_else(reroute_uncertain)?;
+    if id != record_id || found_instance != instance_id || version != want_version {
+        return Err(reroute_uncertain());
+    }
+    Ok(RerouteReceipt {
+        id,
+        instance_id: found_instance,
+        version,
+    })
+}
+
 pub fn error_line(error: &ItError) -> String {
     error_line_with(error, SIGN_IN_TEXT, "That approval record was not found.")
 }
@@ -784,6 +979,12 @@ pub fn ApprovalRecord(
     ApprovalOversight(port, holding_slug, Some((kind, record_id)))
 }
 
+#[derive(Clone, PartialEq)]
+struct RerouteAttempt {
+    input: RerouteInput,
+    key: String,
+}
+
 #[allow(non_snake_case)]
 fn ApprovalOversight(
     port: Arc<dyn ApprovalPort>,
@@ -848,6 +1049,83 @@ fn ApprovalOversight(
         let mut r = evidence;
         r.restart();
     });
+    let attempt = use_signal(|| None::<RerouteAttempt>);
+    let notice = use_signal(|| None::<String>);
+    let failed = use_signal(|| None::<ItError>);
+    let third = port.clone();
+    let trans = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let stamp = p.scope_stamp();
+            let current = attempt.read().clone();
+            match current {
+                Some(RerouteAttempt { input, key }) => {
+                    let outcome = p.reroute_approval(&input, &key).await;
+                    if stamp != p.scope_stamp() {
+                        Some((key, Err(stale())))
+                    } else {
+                        Some((key, outcome))
+                    }
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*trans.read()).clone();
+        let Some(Some((came_key, result))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        let mut a = attempt;
+        a.set(None);
+        match result {
+            Ok(receipt) => {
+                let mut m = notice;
+                m.set(Some(format!(
+                    "Approval rerouted to {} · {} · version {}",
+                    current.input.approver_user_id,
+                    receipt.id,
+                    receipt.version
+                )));
+                let mut f = failed;
+                f.set(None);
+                let mut l = list;
+                l.restart();
+                let mut e = evidence;
+                e.restart();
+            }
+            Err(error) => {
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    let reload_both = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut e = evidence;
+        e.restart();
+    });
+    let replacement = use_signal(String::new);
+    let reroute_reason = use_signal(String::new);
+    let touch = Callback::new(move |_: ()| {
+        let mut m = notice;
+        m.set(None);
+        let mut f = failed;
+        f.set(None);
+    });
+    let reroute_busy = attempt.read().is_some();
+    let notice_now = notice.read().clone();
+    let failed_now = failed.read().clone();
+    let replacement_now = replacement.read().clone();
+    let reroute_reason_now = reroute_reason.read().clone();
     let got_evidence = evidence.read();
     let evidence_error = (*got_evidence)
         .as_ref()
@@ -863,6 +1141,16 @@ fn ApprovalOversight(
             })
         });
     let evidence_waiting = want.is_some() && (*got_evidence).is_none();
+    let queue_row = queue.as_ref().and_then(|page| {
+        want.as_ref()
+            .and_then(|(kind, record_id)| find_row(page, kind, record_id))
+            .cloned()
+    });
+    let reroute_built = evidence_data.as_ref().and_then(|found| {
+        queue_row.as_ref().and_then(|row| {
+            new_reroute_input(row, found, &replacement_now, &reroute_reason_now)
+        })
+    });
     rsx! {
         div { class: "it-root",
             style { "{CSS}" }
@@ -923,6 +1211,10 @@ fn ApprovalOversight(
                                         aria_pressed: if active { "true" } else { "false" },
                                         onclick: move |_| {
                                             picked.set(Some((pick_kind.clone(), pick_id.clone())));
+                                            let mut f = failed;
+                                            f.set(None);
+                                            let mut m = notice;
+                                            m.set(None);
                                             let mut r = evidence;
                                             r.restart();
                                         },
@@ -964,8 +1256,112 @@ fn ApprovalOversight(
                     }
                     if let Some(found) = &evidence_data {
                         {evidence_view(found)}
+                        if let Some(notice_text) = &notice_now {
+                            p { class: "it-muted", role: "status", "{notice_text}" }
+                        }
+                        if let Some(error) = &failed_now {
+                            if matches!(error, ItError::Uncertain(_) | ItError::Unavailable(_)) {
+                                div { class: "it-load-error",
+                                    p { class: "it-error", role: "alert", "{error_line(error)}" }
+                                    p { class: "it-muted", "Reload the approval before trying again; a repeated reroute with the same details replays safely instead of applying twice." }
+                                    button {
+                                        class: "it-btn it-btn-ghost",
+                                        onclick: move |_| reload_both.call(()),
+                                        "Reload approval"
+                                    }
+                                }
+                            } else {
+                                {fail_block(error, reload_both, SIGN_IN_TEXT, "That approval record was not found.")}
+                            }
+                        }
+                        {reroute_panel(found, queue_row.as_ref(), replacement, reroute_reason, attempt, touch, reroute_busy, reroute_built.clone())}
                     }
                 }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reroute_panel(
+    found: &ApprovalEvidence,
+    row: Option<&QueueRow>,
+    replacement: Signal<String>,
+    reason: Signal<String>,
+    attempt: Signal<Option<RerouteAttempt>>,
+    touch: Callback<()>,
+    busy: bool,
+    built: Option<RerouteInput>,
+) -> Element {
+    let instance = &found.instance;
+    if instance.state != "pending" {
+        return rsx! {
+            p { class: "it-muted", "Only a pending approval can be rerouted. This approval is {instance.state}." }
+        };
+    }
+    if row.is_none() {
+        return rsx! {
+            p { class: "it-muted", "Reload the queue to reroute this approval." }
+        };
+    }
+    let current = found
+        .steps
+        .iter()
+        .find(|step| step.ordinal == instance.current_step);
+    let current_text = current.map(|step| step.approver_user_id.clone()).unwrap_or_default();
+    let replacement_text = replacement.read().clone();
+    let reason_text = reason.read().clone();
+    let can_submit = built.is_some();
+    rsx! {
+        p { class: "it-related-title", "Replace the current approver" }
+        p { class: "it-muted",
+            "Current approver {current_text}. The replacement must be an active staff member other than the current approver; the server checks eligibility, independence and the current route before applying. The reroute changes who decides next and records your reason with it."
+        }
+        label { class: "it-form-label",
+            "Replacement approver user ID"
+            input {
+                class: "it-search-input",
+                value: "{replacement_text}",
+                placeholder: "User ID of the new approver",
+                aria_label: "Replacement approver user ID",
+                disabled: busy,
+                oninput: move |event| {
+                    touch.call(());
+                    let mut r = replacement;
+                    r.set(event.value());
+                },
+            }
+        }
+        label { class: "it-form-label",
+            "Rerouting reason"
+            textarea {
+                class: "it-search-input",
+                rows: "3",
+                value: "{reason_text}",
+                placeholder: "Why is the current approver being replaced?",
+                aria_label: "Rerouting reason",
+                disabled: busy,
+                oninput: move |event| {
+                    touch.call(());
+                    let mut r = reason;
+                    r.set(event.value());
+                },
+            }
+        }
+        p { class: "it-muted", "A reason of 3 to 1,000 characters is required." }
+        div { class: "it-action-row",
+            button {
+                class: "it-btn",
+                disabled: busy || !can_submit,
+                onclick: move |_| {
+                    let Some(input) = built.clone() else {
+                        return;
+                    };
+                    let key = reroute_key(&input);
+                    let mut a = attempt;
+                    a.set(Some(RerouteAttempt { input, key }));
+                },
+                "Reroute approval"
             }
         }
     }
@@ -1090,5 +1486,479 @@ fn evidence_view(found: &ApprovalEvidence) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_client::TransportResponse;
+    use std::future::Future;
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        log: Arc<std::sync::Mutex<Vec<(String, String, String, String)>>>,
+        status: u16,
+        body: String,
+        fail: bool,
+    }
+
+    impl Rec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(std::sync::Mutex::new(Vec::new())),
+                status,
+                body: body.to_owned(),
+                fail: false,
+            }
+        }
+
+        fn down() -> Self {
+            Self {
+                log: Arc::new(std::sync::Mutex::new(Vec::new())),
+                status: 0,
+                body: String::new(),
+                fail: true,
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, String, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(&self, url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                String::new(),
+                String::new(),
+            ));
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            let key = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, value)| format!("{value}|{}", headers.len()))
+                .unwrap_or_default();
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                body.to_owned(),
+                key,
+            ));
+            if self.fail {
+                return Err("transport down".to_owned());
+            }
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used".to_owned())
+        }
+    }
+
+    fn sample_row(kind: &str) -> QueueRow {
+        QueueRow {
+            id: "inst-1".to_owned(),
+            company_id: "co1".to_owned(),
+            branch_id: None,
+            department_id: None,
+            record_type: kind.to_owned(),
+            record_id: "rec-1".to_owned(),
+            state: "pending".to_owned(),
+            blocked_reason: None,
+            version: 3,
+            created_at: 1000,
+        }
+    }
+
+    fn sample_evidence(kind: &str, state: &str, version: i64) -> ApprovalEvidence {
+        ApprovalEvidence {
+            evaluated_at: 2000,
+            instance: EvidenceInstance {
+                id: "inst-1".to_owned(),
+                company_id: "co1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                record_type: kind.to_owned(),
+                record_id: "rec-1".to_owned(),
+                phase: "request".to_owned(),
+                cycle: 0,
+                requester_user_id: "requester-1".to_owned(),
+                assignee_user_id: None,
+                state: state.to_owned(),
+                current_step: 0,
+                blocked_reason: None,
+                version,
+                created_at: 1000,
+                updated_at: 1500,
+            },
+            steps: vec![
+                EvidenceStep {
+                    id: "step-0".to_owned(),
+                    ordinal: 0,
+                    approver_user_id: "current-1".to_owned(),
+                    authority: "department".to_owned(),
+                    state: "pending".to_owned(),
+                    stage: None,
+                },
+                EvidenceStep {
+                    id: "step-1".to_owned(),
+                    ordinal: 1,
+                    approver_user_id: "hr-1".to_owned(),
+                    authority: "hr_admin".to_owned(),
+                    state: "pending".to_owned(),
+                    stage: None,
+                },
+            ],
+            history: Vec::new(),
+            receipts: Vec::new(),
+            audit: Vec::new(),
+            outbox: Vec::new(),
+        }
+    }
+
+    fn sample_input() -> RerouteInput {
+        RerouteInput {
+            instance_id: "inst-1".to_owned(),
+            record_id: "rec-1".to_owned(),
+            expected_version: 3,
+            instance_version: 3,
+            approver_user_id: "new-1".to_owned(),
+            reason: "Approver unavailable".to_owned(),
+        }
+    }
+
+    fn http(rec: Rec) -> HttpApprovalPort<Rec> {
+        HttpApprovalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("authorization".to_owned(), "Bearer test".to_owned())],
+            rec,
+        )
+    }
+
+    fn receipt_body(id: &str, instance: &str, version: i64) -> String {
+        serde_json::json!({"data": {"id": id, "instanceId": instance, "version": version}})
+            .to_string()
+    }
+
+    #[test]
+    fn builder_accepts_pending_with_current_step() {
+        let row = sample_row("expense");
+        let found = sample_evidence("expense", "pending", 3);
+        let built = new_reroute_input(&row, &found, "new-1", "  Approver unavailable  ");
+        assert_eq!(built, Some(sample_input()));
+    }
+
+    #[test]
+    fn builder_rejects_non_pending_and_mismatched_row() {
+        let row = sample_row("expense");
+        let blocked = sample_evidence("expense", "blocked", 3);
+        assert_eq!(new_reroute_input(&row, &blocked, "new-1", "Approver unavailable"), None);
+        let found = sample_evidence("expense", "pending", 3);
+        let other = sample_row("leave");
+        assert_eq!(new_reroute_input(&other, &found, "new-1", "Approver unavailable"), None);
+        let mut moved = sample_evidence("expense", "pending", 4);
+        moved.instance.record_id = "rec-2".to_owned();
+        assert_eq!(new_reroute_input(&row, &moved, "new-1", "Approver unavailable"), None);
+    }
+
+    #[test]
+    fn builder_rejects_stale_version_and_missing_step() {
+        let row = sample_row("expense");
+        let stale = sample_evidence("expense", "pending", 4);
+        assert_eq!(new_reroute_input(&row, &stale, "new-1", "Approver unavailable"), None);
+        let mut missing = sample_evidence("expense", "pending", 3);
+        missing.instance.current_step = 9;
+        assert_eq!(new_reroute_input(&row, &missing, "new-1", "Approver unavailable"), None);
+    }
+
+    #[test]
+    fn builder_rejects_current_and_independent_approvers() {
+        let row = sample_row("leave");
+        let found = sample_evidence("leave", "pending", 3);
+        assert_eq!(new_reroute_input(&row, &found, "current-1", "Approver unavailable"), None);
+        assert_eq!(new_reroute_input(&row, &found, "hr-1", "Approver unavailable"), None);
+        let expense_row = sample_row("expense");
+        let expense = sample_evidence("expense", "pending", 3);
+        assert!(new_reroute_input(&expense_row, &expense, "hr-1", "Approver unavailable").is_some());
+    }
+
+    #[test]
+    fn builder_rejects_bad_approver_and_reason() {
+        let row = sample_row("expense");
+        let found = sample_evidence("expense", "pending", 3);
+        for approver in ["", "has space", "new-1\n"] {
+            assert_eq!(new_reroute_input(&row, &found, approver, "Approver unavailable"), None);
+        }
+        for reason in ["ab", "  ab  ", "has\ncontrol"] {
+            assert_eq!(new_reroute_input(&row, &found, "new-1", reason), None);
+        }
+        let long = "x".repeat(1001);
+        assert_eq!(new_reroute_input(&row, &found, "new-1", &long), None);
+        let widest = "x".repeat(1000);
+        assert!(new_reroute_input(&row, &found, "new-1", &widest).is_some());
+    }
+
+    #[test]
+    fn reroute_key_is_deterministic_and_sensitive() {
+        let input = sample_input();
+        let key = reroute_key(&input);
+        assert!(valid_command_key(&key));
+        assert_eq!(reroute_key(&input), key);
+        let mut changed = sample_input();
+        changed.reason = "Approved manager left".to_owned();
+        assert_ne!(reroute_key(&changed), key);
+        let mut other = sample_input();
+        other.approver_user_id = "new-2".to_owned();
+        assert_ne!(reroute_key(&other), key);
+    }
+
+    #[test]
+    fn parse_receipt_accepts_unified_shape() {
+        let body = receipt_body("rec-1", "inst-1", 4);
+        let receipt = parse_reroute_receipt(&body, "inst-1", "rec-1", 3).expect("receipt");
+        assert_eq!(
+            receipt,
+            RerouteReceipt {
+                id: "rec-1".to_owned(),
+                instance_id: "inst-1".to_owned(),
+                version: 4,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_receipt_mismatch_is_uncertain() {
+        for body in [
+            receipt_body("rec-2", "inst-1", 4),
+            receipt_body("rec-1", "inst-2", 4),
+            receipt_body("rec-1", "inst-1", 5),
+            "{}".to_owned(),
+            "not json".to_owned(),
+            serde_json::json!({"data": {"id": "rec-1", "instanceId": "inst-1"}}).to_string(),
+        ] {
+            let outcome = parse_reroute_receipt(&body, "inst-1", "rec-1", 3);
+            assert!(
+                matches!(outcome, Err(ItError::Uncertain(_))),
+                "{body} -> {outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_reroute_sends_exact_shape_and_key() {
+        let rec = Rec::new(200, &receipt_body("rec-1", "inst-1", 4));
+        let seen = rec.clone();
+        let port = http(rec).with_context(
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context"),
+        );
+        let input = sample_input();
+        let key = reroute_key(&input);
+        let receipt = run(port.reroute_approval(&input, &key)).expect("reroute");
+        assert_eq!(receipt.version, 4);
+        let calls = seen.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/approvals/inst-1/reroute"
+        );
+        let body: Value = serde_json::from_str(&calls[0].2).expect("body");
+        assert_eq!(body["approverUserId"], "new-1");
+        assert_eq!(body["expectedVersion"], 3);
+        assert_eq!(body["instanceVersion"], 3);
+        assert_eq!(body["reason"], "Approver unavailable");
+        assert_eq!(body.as_object().expect("object").len(), 4);
+        assert!(calls[0].3.starts_with(&format!("{key}|")));
+    }
+
+    #[test]
+    fn http_reroute_validation_never_sends() {
+        let rec = Rec::new(200, &receipt_body("rec-1", "inst-1", 4));
+        let seen = rec.clone();
+        let port = http(rec);
+        let mut bad = sample_input();
+        bad.reason = "ab".to_owned();
+        let outcome = run(port.reroute_approval(&bad, &reroute_key(&bad)));
+        assert!(matches!(outcome, Err(ItError::Invalid(_))), "{outcome:?}");
+        let bad_key = run(port.reroute_approval(&sample_input(), "short"));
+        assert!(matches!(bad_key, Err(ItError::Invalid(_))), "{bad_key:?}");
+        assert!(seen.calls().is_empty());
+    }
+
+    #[test]
+    fn http_reroute_empty_slug_never_sends() {
+        let rec = Rec::new(200, &receipt_body("rec-1", "inst-1", 4));
+        let seen = rec.clone();
+        let port = HttpApprovalPort::new(
+            "http://127.0.0.1:4100",
+            "",
+            Vec::new(),
+            rec,
+        );
+        let input = sample_input();
+        let outcome = run(port.reroute_approval(&input, &reroute_key(&input)));
+        assert!(matches!(outcome, Err(ItError::Invalid(_))), "{outcome:?}");
+        assert!(seen.calls().is_empty());
+    }
+
+    #[test]
+    fn http_reroute_status_mapping() {
+        let input = sample_input();
+        let key = reroute_key(&input);
+        let err = |message: &str| {
+            serde_json::json!({"error": {"code": "X", "message": message}}).to_string()
+        };
+        let cases = [
+            (401, ItError::Unauthorized),
+            (403, ItError::Unauthorized),
+            (404, ItError::NotFound),
+            (409, ItError::Conflict("changed".to_owned())),
+            (422, ItError::Invalid("ineligible".to_owned())),
+            (503, ItError::Unavailable("down".to_owned())),
+        ];
+        for (status, want) in cases {
+            let message = match &want {
+                ItError::Conflict(text) | ItError::Invalid(text) | ItError::Unavailable(text) => {
+                    text.clone()
+                }
+                _ => "denied".to_owned(),
+            };
+            let port = http(Rec::new(status, &err(&message)));
+            let outcome = run(port.reroute_approval(&input, &key));
+            assert_eq!(outcome.unwrap_err(), want, "status {status}");
+        }
+    }
+
+    #[test]
+    fn http_reroute_transport_failure_is_uncertain() {
+        let port = http(Rec::down());
+        let input = sample_input();
+        let outcome = run(port.reroute_approval(&input, &reroute_key(&input)));
+        assert!(
+            matches!(outcome, Err(ItError::Uncertain(_))),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn http_reroute_receipt_mismatch_is_uncertain() {
+        let port = http(Rec::new(200, &receipt_body("rec-1", "inst-1", 9)));
+        let input = sample_input();
+        let outcome = run(port.reroute_approval(&input, &reroute_key(&input)));
+        assert!(
+            matches!(outcome, Err(ItError::Uncertain(_))),
+            "{outcome:?}"
+        );
+    }
+
+    struct Bare;
+
+    impl ApprovalPort for Bare {
+        fn list_queue<'a>(&'a self) -> ApprovalFut<'a, ApprovalQueue> {
+            Box::pin(async { Err(ItError::Unavailable("unused".into())) })
+        }
+
+        fn get_evidence<'a>(
+            &'a self,
+            _kind: &'a str,
+            _record_id: &'a str,
+        ) -> ApprovalFut<'a, ApprovalEvidence> {
+            Box::pin(async { Err(ItError::Unavailable("unused".into())) })
+        }
+    }
+
+    #[test]
+    fn default_reroute_path_is_invalid_without_sending() {
+        let input = sample_input();
+        let outcome = run(Bare.reroute_approval(&input, &reroute_key(&input)));
+        assert!(matches!(outcome, Err(ItError::Invalid(_))), "{outcome:?}");
+    }
+
+    struct Fake {
+        seen: Arc<std::sync::Mutex<Vec<(RerouteInput, String)>>>,
+    }
+
+    impl ApprovalPort for Fake {
+        fn list_queue<'a>(&'a self) -> ApprovalFut<'a, ApprovalQueue> {
+            Box::pin(async { Err(ItError::Unavailable("unused".into())) })
+        }
+
+        fn get_evidence<'a>(
+            &'a self,
+            _kind: &'a str,
+            _record_id: &'a str,
+        ) -> ApprovalFut<'a, ApprovalEvidence> {
+            Box::pin(async { Err(ItError::Unavailable("unused".into())) })
+        }
+
+        fn reroute_approval<'a>(
+            &'a self,
+            input: &'a RerouteInput,
+            key: &'a str,
+        ) -> ApprovalFut<'a, RerouteReceipt> {
+            self.seen
+                .lock()
+                .expect("seen lock")
+                .push((input.clone(), key.to_owned()));
+            Box::pin(async {
+                Ok(RerouteReceipt {
+                    id: "rec-1".to_owned(),
+                    instance_id: "inst-1".to_owned(),
+                    version: 4,
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn fake_round_trip_records_builder_output() {
+        let row = sample_row("task");
+        let found = sample_evidence("task", "pending", 3);
+        let built = new_reroute_input(&row, &found, "new-1", "Approver unavailable").expect("built");
+        let fake = Fake {
+            seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        let seen = fake.seen.clone();
+        let key = reroute_key(&built);
+        let receipt = run(fake.reroute_approval(&built, &key)).expect("receipt");
+        assert_eq!(receipt.version, 4);
+        let recorded = seen.lock().expect("seen lock").clone();
+        assert_eq!(recorded, vec![(built, key)]);
     }
 }

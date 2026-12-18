@@ -19,7 +19,8 @@ use crate::ai_admin::{
     AiSaveReceipt, AiSelectionInput, AiTestReceipt, AiVersionReceipt,
 };
 use crate::approvals::{
-    ApprovalEvidence, ApprovalFut, ApprovalList, ApprovalPort, ApprovalQueue, blocked_count,
+    ApprovalEvidence, ApprovalFut, ApprovalList, ApprovalPort, ApprovalQueue, RerouteInput,
+    RerouteReceipt, blocked_count,
 };
 use crate::executive::{
     ExecutiveFut, ExecutiveLibrary, ExecutiveList, ExecutivePort, PreviewContextChoice, Recipient,
@@ -1454,6 +1455,14 @@ impl ApprovalPort for ApprovalBridge {
         record_id: &'a str,
     ) -> ApprovalFut<'a, ApprovalEvidence> {
         self.0.get_approval_evidence(kind, record_id)
+    }
+
+    fn reroute_approval<'a>(
+        &'a self,
+        input: &'a RerouteInput,
+        key: &'a str,
+    ) -> ApprovalFut<'a, RerouteReceipt> {
+        self.0.reroute_approval(input, key)
     }
 
     fn scope_stamp(&self) -> String {
