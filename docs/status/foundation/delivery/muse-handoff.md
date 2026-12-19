@@ -1,5 +1,44 @@
 # Muse Code handoff for ERPX Foundation 1.5
 
+## Active takeover — 2026-12-19 — Codex to Muse Ember 1.1
+
+Take over the existing checkout as the sole lead. This section supersedes the historical execution instructions below. The owner paused Codex for handoff. Resume from local WIP on `codex/erpx-dioxus-foundation`. The last code milestone is `f9e13cbbf6`, verified on origin. This handoff is a subsequent docs commit. Use English for code, tasks and docs, Thai for owner updates. Do not add code comments.
+
+### Goal and source of truth
+
+Drive the original 82 tasks through implementation, integration, independent verification and evidence-backed closure. Continue eligible work until completion or a genuine external blocker. Use the [Community Roadmap](https://github.com/orgs/erpx-os/projects/1) exclusively for current task status and updates. Refresh with `python3 scripts/community/board.py`. Do not sync stale queue.json back into GitHub. The last read found 60 Verification, 22 Blocked and zero Done in this cohort. This is a snapshot, not a percentage. Count Done only after re-reading the board. Never count passing checks, commits or worker exits as acceptance.
+
+The cohort consists of P05-{family}-{02,03,04,05} for APPS, ASSETS, CRM, CUSTOMER, FINANCE, IT, LEARN, LEGAL, MANUFACTURING, PEOPLE, PMS, POS, PROJECTS, RECRUIT, SALES, SERVICE, SUPPLY, SUPPORT, plus P03-RENDER, P04-LOCAL, P04-READY, P04-SHELL, P06-RETRY, P07-BILL, P07-ENT, P07-MENU, P08-MATRIX and P08-NOTES. Blocked at handoff were all 18 submissions (-05), P04-LOCAL, P04-READY, P07-ENT and P08-NOTES. Reconcile the actual criteria individually. Do not infer product certification from submission readiness.
+
+### First actions on this Mac
+
+1. Inspect branch, remote, status, staged diff, untracked files and live jobs. Codex stopped worker dispatch and the automatic fixture switch. No delegated Muse writer was left running. Both final Cargo jobs exited. The isolated server binary built successfully. The POS library test compile failed. Start by fixing the two E0599 errors in products/pos/ui/src/screens.rs at lines 9730–9731. The reply and status values are already single-layer Options, so remove the redundant flatten calls after verifying the types. See `$f/roomnative.log` below. Do not start a second lead or reset, clean, stash or overwrite WIP.
+2. Set `d=.scratch/dev/codex-resume/native` and `f=$d/finish82`. The nine WIP paths below are already in place. A local-only safety copy at `$f/handoff-wip.patch` includes the untracked file. Its SHA-256 is `7b20889d5737fd1d90f12f8e3fedf7c7fc5bf270d3b271d3e9faa7d244bfbaaf`. Reverse check passed. Do not reapply it on this checkout. Preserve the 11 unrelated apps/*/globals.css edits and exclude them from commits.
+3. Use `git diff --check`, inspect the affected implementations, then continue the three disjoint scopes below. Split shared composition edits by hunk or integrate together after tests. Keep evidence local under the ignored scratch directory. Never publish credentials, raw logs or private fixture data.
+
+### Open code and next checks
+
+- Customer and ticket routing: apps/launcher/src/{customer,select}.rs and platform/composition/src/private_development_api.rs. Customer portal-only navigation now checks the scoped session and hides staff panels. The home fix showed the order in Chrome. Before the direct ticket fix, bound checks were 14 passed, 6 skipped and one 404. Denial checks were 23 passed and 3 skipped. Four bundle checks and 15 native Customer tests passed. The release Web build succeeded. Recheck the final selection changes alongside the POS fixes before claiming integration. Verify them together in Chrome. Native tests use default features. The web-only feature set on a macOS host failed inside dioxus-web, so build Web via dx for WASM.
+- Check `$f/deepserver.log` and `$f/bin/server-ticket`. Rebuild if necessary with `cargo build --locked -p erpx-platform-composition --bin erpx-server --features production-api` and copy the resulting target/debug/erpx-server to that ignored path. This binary is for a disposable loopback fixture only. The original portalstrict server was left intact. Review `$f/drive-ticket`, confirm its exact isolated PID, paths, migrations, ports and fresh DOM build before running `bash "$f/drive-ticket"`. It replaces only the synthetic fixture server and DOM. Do not use it on shared development. Recheck bound, denied and wrong-holding navigation, staff-only access and direct ticket URLs. Inspect screenshots. Confirm no unexpected page errors.
+- POS to PMS: products/pos/ui/src/{lib,port,screens}.rs. See `$d/roomclient/result`, `$d/poschargeui/result` and `$d/poschargeui/mount.patch`. The client and panel exist, but export and mount are pending in launcher and Shell. Guard same-tick duplicate submits and prevent automatic repost after unknown outcomes. Recheck routes, headers, response decoding and branch scope independently. The wire review was interrupted. Inspect `$f/roomnative.log`, then run `cargo test --locked -p erpx-pos-product-ui --lib` after mounting. Exercise submit, lost reply, restart and status lookup against two isolated installations.
+- Inbox: platform/composition/src/{lib,pair_pos_verify,private_development_api,pair_pos_inbox}.rs. The last file is untracked and must be included. Status and submit now use the original caller. Joint tests passed 162 cases before the separate ticket change. Prove the live case opens and resolves once, including a failed Inbox write without replaying a settled charge. Review `$d/inboxmount/result`. Re-run affected checks after any merge conflict.
+
+### Pushed evidence and boundaries
+
+- eae1807119 fixed WebAssembly time access. Chrome rendered Customer standalone and Shell. f22edee7a2 proved sandbox cost plus fee with no invoice. Production pricing remains undefined. Never bill real users.
+- e6a34d4933 added migrations 1120–1122 for caller, deployment edition and signed room target. 160 composition, 54 IAM and 7 isolated PostgreSQL checks passed. 6d71b3e77b updated the public beta manual and links.
+- f9e13cbbf6 added automation.cross_company.manage. Nine catalog and three PostgreSQL tests passed, including immediate and queued denial, Enterprise admission and downgrade. Keep immutable IAM evidence intact. Verify app, module and field restrictions and actual management UI before closing P07-ENT.
+- Board evidence was posted and read back on affected cards. Same-host helpers are `$f/post.py` and `.scratch/dev/board/transition.py`. Inspect before use, verify expected prior state and read back every change. P07-BILL moved to Verification only.
+- P04 requires a clean Mac install, native save/relaunch, native/Web round trip, schema refusal and a real second LAN device. Restart interrupted localschema and localcross work only where needed. P08 still needs the release matrix, independent reviews and clean-candidate checks. Keep Next.js consumers until their replacement passes real cutover checks. No release approval, production changes or staging access.
+
+### Execution rules
+
+Use native macOS and the shared default Cargo target. Keep existing ERPX Docker PostgreSQL, MinIO and tunnel infrastructure. Do not prune or resize, touch other profiles or use reserved ports. Serialize heavy Cargo and isolated database jobs. Protect disk and memory. Use adaptive, direct `muse exec --model muse-ember-1.1` workers, one task per lane, up to 64, at least 85% implementation when eligible. No nested delegation. Refill on exit. Queue overlapping writers, separate review from authorship, and give each worker explicit files and resources. Scratch workers must never run git apply from inside the repository. The lead alone stages, integrates, pushes and edits GitHub. Run targeted compile, security, integrity and conflict checks during development. Defer broad regression, E2E, TypeScript parity and CI until near P08 unless necessary for safe cutover. Push milestones with [skip ci] to the current foundation branch, verify the remote SHA and update the board with specific evidence. Preserve a truthful list of unmet external gates.
+
+## Historical instructions and receipts
+
+The following material is retained for provenance. Use the active takeover above for execution.
+
 On every resume, apply [Dev Container first](../../../../GOAL.md#dev-container-first) to all grants. Continue the [P03 infrastructure checklist](p03.md#container-first-rollout) from evidence. No private data belongs in this handoff. For current Foundation execution follow the [parallel work and final CI policy](../../../../GOAL.md#parallel-work-and-final-ci-policy). The lead pushes each reviewed milestone with `[skip ci]` and verifies its remote SHA. Use focused checks until the integrated P08 candidate, then push the final verified candidate without the skip marker. Earlier CI and push procedures are historical.
 
 
