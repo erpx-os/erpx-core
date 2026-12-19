@@ -376,6 +376,89 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
+fn stamp_values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+    headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+        .collect()
+}
+
+const STAMP_NAMES: [&str; 11] = [
+    "x-erpx-context-company",
+    "x-erpx-context-assignment",
+    "x-erpx-context-revision",
+    "x-erpx-context-assignment-version",
+    "x-erpx-workspace-branch",
+    "x-erpx-workspace-department",
+    "x-erpx-context-branch",
+    "x-erpx-context-department",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+];
+
+fn forged_headers() -> Vec<(String, String)> {
+    vec![
+        ("x-erpx-context-company".to_owned(), "null".to_owned()),
+        ("x-erpx-context-assignment".to_owned(), "null".to_owned()),
+        ("x-erpx-context-revision".to_owned(), "null".to_owned()),
+        (
+            "x-erpx-context-assignment-version".to_owned(),
+            "null".to_owned(),
+        ),
+        ("x-erpx-workspace-branch".to_owned(), "branch-evil".to_owned()),
+        (
+            "x-erpx-workspace-department".to_owned(),
+            "department-evil".to_owned(),
+        ),
+        ("x-erpx-context-branch".to_owned(), "branch-evil".to_owned()),
+        (
+            "x-erpx-context-department".to_owned(),
+            "department-evil".to_owned(),
+        ),
+        ("x-erpx-context-module".to_owned(), "crm".to_owned()),
+        ("x-erpx-context-destination".to_owned(), "evil".to_owned()),
+        ("x-erpx-context-proof".to_owned(), "forged".to_owned()),
+    ]
+}
+
+fn assert_no_stamps(headers: &[(String, String)]) {
+    for name in STAMP_NAMES {
+        assert!(stamp_values(headers, name).is_empty(), "{name}");
+    }
+}
+
+fn assert_signed_in_stamps(headers: &[(String, String)]) {
+    for (name, want) in [
+        ("x-erpx-context-company", "co1"),
+        ("x-erpx-context-assignment", "asg1"),
+        ("x-erpx-context-revision", "7"),
+        ("x-erpx-context-assignment-version", "3"),
+        ("x-erpx-workspace-branch", "bkk"),
+    ] {
+        assert_eq!(stamp_values(headers, name), vec![want], "{name}");
+    }
+    for name in [
+        "x-erpx-workspace-department",
+        "x-erpx-context-branch",
+        "x-erpx-context-department",
+        "x-erpx-context-module",
+        "x-erpx-context-destination",
+        "x-erpx-context-proof",
+    ] {
+        assert!(stamp_values(headers, name).is_empty(), "{name}");
+    }
+    for (name, value) in headers {
+        if STAMP_NAMES
+            .iter()
+            .any(|seen| seen.eq_ignore_ascii_case(name))
+        {
+            assert!(!value.is_empty() && value != "null", "{name}");
+        }
+    }
+}
+
 const WS_BODY: &str = r#"{"data":{"courses":[{"id":"c1","company_id":"co1","title":"Safety basics","description":"Shop floor safety","provider":"Acme Learn","duration_minutes":45,"required_for":"All staff","status":"published","created_by":"u1","reviewed_by":"u2","reviewed_at":1,"version":1,"created_at":1,"updated_at":1,"can_read_documents":true,"can_manage_documents":true},{"id":"c2","company_id":"co1","title":"Privacy","description":"Data handling","provider":"Northstar","duration_minutes":30,"required_for":null,"status":"draft","created_by":"u1","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1,"updated_at":1,"can_read_documents":true,"can_manage_documents":true}],"assignments":[{"id":"a1","company_id":"co1","branch_id":"b1","department_id":null,"course_id":"c1","course_version":1,"learner_id":"p1","due_date":"2026-01-15","status":"in_progress","attendance":null,"score_bps":9000,"result_evidence":null,"completion_reason":null,"created_by":"u2","version":2,"created_at":1,"updated_at":2,"course_title":"Safety basics","required_for":"All staff","learner_name":"Niran","learner_eligible":1}],"people":[],"canWrite":true,"canReview":false,"actorId":"u1"},"context":{}}"#;
 
 const COURSE_BODY: &str = r#"{"data":{"id":"c2","company_id":"co1","title":"Privacy","description":"Data handling","provider":"Northstar","duration_minutes":30,"required_for":null,"status":"draft","created_by":"u1","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1,"updated_at":1,"can_read_documents":true,"can_manage_documents":true},"context":{}}"#;
@@ -425,6 +508,74 @@ fn http_list_courses_parse_page() {
     assert_eq!(first.state, "published");
     assert_eq!(page.items[1].required_for, "");
     assert_eq!(page.items[1].state, "draft");
+}
+
+#[test]
+fn signed_in_stamps_present_once_on_read_and_write() {
+    let read_rec = Rec::new(200, WS_BODY);
+    let read_port = http(read_rec.clone());
+    run(read_port.list_courses()).expect("page");
+    let read_calls = read_rec.calls();
+    assert_eq!(read_calls.len(), 1);
+    for (_, _, headers) in &read_calls {
+        assert_signed_in_stamps(headers);
+    }
+    let body = created_course_body();
+    let write_rec = Rec::split(200, &body, 201, COURSE_RECEIPT);
+    let write_port = http(write_rec.clone());
+    run(write_port.create_course(&new_course_request(), "learn-course-key-1"))
+        .expect("created course");
+    let write_calls = write_rec.calls();
+    assert_eq!(write_calls.len(), 2);
+    for (_, _, headers) in &write_calls {
+        assert_signed_in_stamps(headers);
+    }
+}
+
+#[test]
+fn forged_and_null_stamps_never_reach_transport_without_context() {
+    let rec = Rec::new(200, WS_BODY);
+    let port = HttpLearnPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        forged_headers(),
+        rec.clone(),
+    );
+    let page = run(port.list_courses()).expect("page");
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].id, "c1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_no_stamps(&calls[0].2);
+}
+
+#[test]
+fn forged_company_stamp_is_replaced_by_signed_in_context() {
+    let rec = Rec::new(200, WS_BODY);
+    let mut headers = forged_headers();
+    headers.push(("x-erpx-context-company".to_owned(), "co-evil".to_owned()));
+    let port = HttpLearnPort::new("http://127.0.0.1:4100", "acme", headers, rec.clone())
+        .with_context(ctx());
+    let page = run(port.list_courses()).expect("page");
+    assert_eq!(page.items[0].id, "c1");
+    assert_eq!(page.items[0].title, "Safety basics");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_signed_in_stamps(&calls[0].2);
+}
+
+#[test]
+fn unstamped_port_sends_no_stamps_and_401_maps_to_unauthorized() {
+    let rec = Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    );
+    let port = HttpLearnPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+    let err = run(port.list_courses()).expect_err("signed out read must fail");
+    assert_eq!(err, LearnError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_no_stamps(&calls[0].2);
 }
 
 #[test]

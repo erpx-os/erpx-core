@@ -1107,7 +1107,7 @@ pub trait LearnPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 8] = [
+const CTX_HEADERS: [&str; 11] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
@@ -1116,6 +1116,9 @@ const CTX_HEADERS: [&str; 8] = [
     "x-erpx-workspace-department",
     "x-erpx-context-branch",
     "x-erpx-context-department",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
 ];
 
 pub struct HttpLearnPort<T: Transport> {
