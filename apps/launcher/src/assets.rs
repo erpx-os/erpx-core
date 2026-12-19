@@ -154,6 +154,50 @@ fn raw_route(slug: &str) -> Option<String> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Gate {
+    Open(erpx_client::Context),
+    SignInRequired,
+}
+
+fn gate(context: Option<erpx_client::Context>) -> Gate {
+    match context {
+        Some(context) => Gate::Open(context),
+        None => Gate::SignInRequired,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn company_selector() -> Option<String> {
+    crate::select::stored_company_selector()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn company_selector() -> Option<String> {
+    None
+}
+
+fn live_context(
+    base: &str,
+    slug: &str,
+    headers: &[(String, String)],
+    fallback: Option<erpx_client::Context>,
+) -> Option<erpx_client::Context> {
+    let mut inbox = erpx_client::HttpInbox::new(
+        base.to_owned(),
+        slug.to_owned(),
+        headers.to_vec(),
+        erpx_ui::live_transport(),
+    )
+    .with_requested_company(company_selector());
+    let _ = inbox.bootstrap();
+    inbox.context().cloned().or(fallback)
+}
+
+fn stamp(context: erpx_client::Context) -> erpx_client::Context {
+    context.with_module("assets").with_destination("assets")
+}
+
 fn synthesized_route(slug: &str) -> Option<String> {
     if slug.is_empty() {
         return None;
@@ -268,17 +312,25 @@ fn FinancialAssetView(port: Port, slug: String, id: String) -> Element {
 #[component]
 pub fn AssetsStandalone() -> Element {
     let stand = crate::select::stand("ASSETS");
-    let mut http = HttpAssetsPort::new(
+    let fallback = crate::select::context("ASSETS");
+    let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
+    let Gate::Open(context) = gate(held.read().clone()) else {
+        return rsx! {
+            div { class: "ast-root",
+                section { class: "ast-card", aria_label: "Assets sign in required",
+                    h2 { class: "ast-h2", "Sign in required" }
+                    p { class: "ast-muted", "Sign in and choose a company workspace to open Assets." }
+                }
+            }
+        };
+    };
+    let http = HttpAssetsPort::new(
         stand.base,
         stand.slug.clone(),
         stand.headers,
         erpx_ui::live_transport(),
-    );
-    let context = crate::select::context("ASSETS")
-        .map(|context| context.with_module("assets").with_destination("assets"));
-    if let Some(context) = context {
-        http = http.with_context(context);
-    }
+    )
+    .with_context(stamp(context));
     let port: Arc<dyn AssetsPort> = Arc::new(http);
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
@@ -408,7 +460,7 @@ pub fn AssetsStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Link, Screen, clean_id, entry_for, id_ok};
+    use super::{Entry, Gate, Link, Screen, clean_id, entry_for, gate, id_ok, stamp};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -510,5 +562,38 @@ mod tests {
             ),
             Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn gate_requires_a_live_context_and_open_carries_the_four_stamps() {
+        assert_eq!(gate(None), Gate::SignInRequired);
+        let context =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let Gate::Open(open) = gate(Some(context)) else {
+            panic!("held context must open the gate");
+        };
+        assert_eq!(open.company(), "co-acme");
+        assert_eq!(open.assignment(), "as-7");
+        assert_eq!(open.revision(), 4);
+        assert_eq!(open.assignment_version(), 2);
+        let stamped = stamp(open);
+        assert_eq!(stamped.module(), Some("assets"));
+        assert_eq!(stamped.destination(), Some("assets"));
+    }
+
+    #[test]
+    fn standalone_mount_bootstraps_and_gates_before_any_assets_fetch() {
+        let source = include_str!("assets.rs");
+        let start = source.find("pub fn AssetsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let boot = mount.find("live_context").expect("bootstrap");
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpAssetsPort::new").expect("port");
+        let view = mount.find("HomeView").expect("view");
+        assert!(boot < gate_at && gate_at < port && port < view);
+        assert!(mount.contains(".with_context(stamp(context))"));
+        assert!(mount.contains("Sign in required"));
     }
 }
