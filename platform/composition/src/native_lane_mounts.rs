@@ -6,6 +6,10 @@
 
 use crate::private_development_api::DevelopmentApiConfiguration;
 use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::get;
 use erpx_identity_access_server::public::{
     SystemAccountClock, effective_authority::HoldingWorkAuthorizer,
 };
@@ -17,7 +21,10 @@ use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, RecordId,
     TimestampMillis, UserId,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Routine-template visibility scope operand: the canonical retained
 /// visibility head (published, creator, or holding-owner assignment)
@@ -328,6 +335,134 @@ fn operations_read_exec_router(
 ) -> Result<Router, &'static str> {
     erpx_operations_server::public::native_operations_read_exec::router_for_holdings(targets)
         .map_err(|_| "PRIVATE_API_OPERATIONS_READ_EXECUTE_INVALID")
+}
+
+pub struct LearnerPageTarget {
+    pub host: String,
+    pub holding_slug: String,
+}
+
+struct LearnerPageState {
+    targets: BTreeSet<(String, String)>,
+}
+
+fn learner_page_valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.chars().count() <= 128
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn learner_page_valid_id(id: &str) -> bool {
+    id.trim() == id
+        && !id.is_empty()
+        && id.chars().count() <= 200
+        && !id.chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '/' || ch == '?' || ch == '#')
+}
+
+fn learner_page_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({"error": {"code": "NOT_FOUND", "message": "Not found."}})),
+    )
+        .into_response()
+}
+
+fn learner_page_ok(state: &LearnerPageState, headers: &HeaderMap, slug: &str) -> bool {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let Some(host) = hosts.next() else {
+        return false;
+    };
+    if hosts.next().is_some() {
+        return false;
+    }
+    let Ok(host) = host.to_str() else {
+        return false;
+    };
+    state
+        .targets
+        .contains(&(host.to_owned(), slug.to_owned()))
+}
+
+fn learner_page_descriptor(slug: &str, screen: &str, person_id: Option<&str>) -> Response {
+    let mut response = (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "holding_slug": slug,
+            "screen": screen,
+            "person_id": person_id,
+        })),
+    )
+        .into_response();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+async fn learning_learner_list(
+    State(state): State<Arc<LearnerPageState>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if learner_page_ok(&state, &headers, &slug) {
+        learner_page_descriptor(&slug, "LearnerSettings", None)
+    } else {
+        learner_page_not_found()
+    }
+}
+
+async fn learning_learner_detail(
+    State(state): State<Arc<LearnerPageState>>,
+    Path((slug, person_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if learner_page_ok(&state, &headers, &slug) && learner_page_valid_id(&person_id) {
+        learner_page_descriptor(&slug, "LearnerRecord", Some(person_id.as_str()))
+    } else {
+        learner_page_not_found()
+    }
+}
+
+fn learning_learner_pages_router(
+    targets: Vec<LearnerPageTarget>,
+) -> Result<Router, &'static str> {
+    let mut configured = BTreeSet::new();
+    for target in targets {
+        if target.host.is_empty()
+            || !learner_page_valid_slug(&target.holding_slug)
+            || !configured.insert((target.host, target.holding_slug))
+        {
+            return Err("PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID");
+        }
+    }
+    if configured.is_empty() {
+        return Err("PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID");
+    }
+    Ok(Router::new()
+        .route(
+            "/holdings/{holding_slug}/knowledge/learning/settings/learners",
+            get(learning_learner_list),
+        )
+        .route(
+            "/holdings/{holding_slug}/knowledge/learning/settings",
+            get(learning_learner_list),
+        )
+        .route(
+            "/holdings/{holding_slug}/knowledge/learning/settings/learners/{person_id}",
+            get(learning_learner_detail),
+        )
+        .with_state(Arc::new(LearnerPageState {
+            targets: configured,
+        })))
 }
 
 /// Merge every ready native lane router into the private API router.
@@ -889,6 +1024,17 @@ pub fn mount(
         )
         .map_err(|_| "PRIVATE_API_LEARNING_LANE31_INVALID")?,
     );
+
+    router = router.merge(learning_learner_pages_router(
+        config
+            .holdings
+            .iter()
+            .map(|holding| LearnerPageTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+            })
+            .collect(),
+    )?);
 
     // Benefits lane 32: released payroll inputs.
     router = router.merge(
@@ -4625,7 +4771,7 @@ pub fn mount_people_org_readiness(
 
 #[cfg(test)]
 mod tests {
-    use super::operations_read_exec_router;
+    use super::{LearnerPageTarget, learning_learner_pages_router, operations_read_exec_router};
     use axum::Router;
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
@@ -4731,5 +4877,167 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body["error"]["code"], "OPERATIONS_REQUEST_INVALID");
+    }
+
+    fn page_target() -> LearnerPageTarget {
+        LearnerPageTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+        }
+    }
+
+    fn page_router() -> Router {
+        learning_learner_pages_router(vec![page_target()]).expect("router")
+    }
+
+    async fn get_page(
+        router: Router,
+        uri: &str,
+        host: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header("host", host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[test]
+    fn learning_learner_pages_rejects_empty_duplicate_and_invalid_targets() {
+        assert_eq!(
+            learning_learner_pages_router(vec![]).map(|_| ()).unwrap_err(),
+            "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID"
+        );
+        assert_eq!(
+            learning_learner_pages_router(vec![page_target(), page_target()])
+                .map(|_| ())
+                .unwrap_err(),
+            "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID"
+        );
+        assert_eq!(
+            learning_learner_pages_router(vec![LearnerPageTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "ACME".into(),
+            }])
+            .map(|_| ())
+            .unwrap_err(),
+            "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID"
+        );
+        assert_eq!(
+            learning_learner_pages_router(vec![LearnerPageTarget {
+                host: String::new(),
+                holding_slug: "acme".into(),
+            }])
+            .map(|_| ())
+            .unwrap_err(),
+            "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID"
+        );
+    }
+
+    #[tokio::test]
+    async fn learning_learner_list_page_resolves_to_learner_settings() {
+        let (status, body) = get_page(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings/learners",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["holding_slug"], "acme");
+        assert_eq!(body["screen"], "LearnerSettings");
+        assert_eq!(body["person_id"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn learning_settings_alias_resolves_to_learner_settings() {
+        let (status, body) = get_page(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["screen"], "LearnerSettings");
+        assert_eq!(body["person_id"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn learning_learner_detail_page_extracts_person_id() {
+        let (status, body) = get_page(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings/learners/person-1",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["screen"], "LearnerRecord");
+        assert_eq!(body["person_id"], "person-1");
+    }
+
+    #[tokio::test]
+    async fn learning_learner_detail_unknown_person_still_resolves() {
+        let (status, body) = get_page(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings/learners/no-such-person",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["screen"], "LearnerRecord");
+        assert_eq!(body["person_id"], "no-such-person");
+    }
+
+    #[tokio::test]
+    async fn learning_learner_pages_deny_unknown_holding_and_host() {
+        let (status, body) = get_page(
+            page_router(),
+            "/holdings/northstar/knowledge/learning/settings/learners",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        let (status, body) = get_page(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings/learners",
+            "northstar.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn learning_learner_detail_rejects_extra_segment_and_overlong_id() {
+        let (status, _) = get_page(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings/learners/person-1/extra",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let long_id = "x".repeat(201);
+        let (status, body) = get_page(
+            page_router(),
+            &format!(
+                "/holdings/acme/knowledge/learning/settings/learners/{long_id}"
+            ),
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
     }
 }
