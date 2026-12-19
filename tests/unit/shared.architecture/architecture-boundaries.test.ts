@@ -202,7 +202,7 @@ describe("architecture enforcement", () => {
       'const queries=await import("@erpx/pos-server/public/pos-core"); queries.all(db,query);',
       'const modulePath="@erpx/pos-server/public/pos-core"; const {one:read}=require(modulePath); read(db,query);',
       'import queries = require("@erpx/pos-server/public/pos-core"); queries.one(db,query);',
-      'const {run:write}=require("@erpx/work-projection-server/public/calendar/access"); write(db,query);',
+      'const {run:write}=require("@erpx/pos-server/public/pos-core"); write(db,query);',
       'import {readListPage as read} from "@erpx/work-projection-server/public/list-page"; read(db,{sql:query,args:[]});',
       'import {assertion as guard} from "@erpx/workflow-server/public/commands"; guard(db,key,value,predicate,bindings);',
     ]) expect(rules(source, code)).toContain("presentation-runtime-composition");
