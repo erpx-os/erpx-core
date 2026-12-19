@@ -1260,3 +1260,148 @@ The §8.2 `likely_false_positive` 14 were re-adjudicated file by file at HEAD `9
 ### §30 remaining candidate sets re-adjudicated (lane 221, 2026-12-19): 0 of 154 deletable
 
 The §8.3–§8.5 candidate sets (154 files) were re-adjudicated file by file at HEAD `cb5170238a` with per-file importer proof, corroborated by a full-corpus scan (21,440 tracked files × 154 targets): 152 of 154 have at least one external import/use-line hit; the 2 scanner misses are explained and covered by targeted proof — `native_r3_learning_worker_startup/directory_lifecycle.rs` (glob re-export in the public barrel + `mod.rs:28/:47`; compiled and tested via `rust-worker-startups.test.rs`) and `platform/composition/src/records_request_ai_worker.rs` (`#[path]` include at `records_request_ai.rs:50`; called from `jobs.rs:360`, `main.rs:497,515`). Three more (`directory_operation_worker`, `pos_stripe_worker`, `user_management_worker`) show only their `lib.rs pub mod` line under that filter because call sites are fully-qualified paths on non-import lines. Verdict: deletable remains **0 of 154**. Every remaining set item is REGISTER-ONLY, MIGRATE-FIRST (named live consumers), or RETIREMENT-RULING (serves live routes/UX with no proven replacement). Consequence: there are no further file-deletion batches in EXIT-NEXT; the remaining work in these sets is register correction through the stored columns plus `foundation-trace.py` regeneration, consumer migration where a retirement ruling is taken, and the standing `test_id` population owed by owners. Any future deletion claim must arrive with the same per-file importer proof class as lanes 209/221.
+
+## 31. test_id register population from read test bodies (P05-EXIT-NEXT-MAP lane, 2026-12-19): 112 routes + 13 background filled
+
+Premise correction against §29/§30: at task base `4d9d5a36e9` the route register `test_id` was not empty — lane 240 (`148c38b085`) had already filled 850 of 1513 routes (823 `shared.ui.uat-route-matrix.uat`, 15 `identity_access.product-hosts.e2e`, 4 `pms.demo-hospitality-setup.e2e`, 3 `pms.thai-hotel-v1-hotel.journeys`, 2 `legal.legal.integration`, 1 each `identity_access.product-workspace.unit`, `identity_access.admin-workspace-smoke.e2e`, `pos.thai-hotel-v1-pos.journeys`); background remained 0 of 168. Scope correction against the lane brief: the stored `test_id` columns the generator copies (`foundation-trace.py` lines 435/499) live in [routes.csv](../inventory/routes.csv) and [background-candidates.csv](../inventory/background-candidates.csv); `tests/catalogue/**` holds no `test_id` column (zero hits), so the edits are those two stored columns only, plus generator output. `foundation-inventory.py` was not run. Between `4d9d5a36e9` and append-time HEAD `3adf0f2fad` no register or trace file changed (`git diff 4d9d5a36e9..HEAD` over those paths is empty), so before-counts hold at both heads.
+
+Batch A — 112 routes → `shared.ui.uat-route-matrix.uat`. Each case's `source_path` has an exact-source entry in [uat-route-inventory.json](../../../../tests/catalogue/uat-route-inventory.json) (935 entries) and exists on disk (0 missing). The executed test body [uat-route-matrix.spec.ts](../../../../tests/uat/shared.ui/uat-route-matrix.spec.ts) reads that inventory (line 47) and generates one Playwright test per entry: signed-out for every regular entry (lines 305–331), signed-in Front per app for `/front/` private entries (lines 386–396), signed-in grouped profiles for the remaining private entries (lines 398–435), each navigating (`page.goto`), waiting for the page heading and asserting landmarks/errors/overflow in `capture` (lines 208–280). Split: 107 Front signed-in entries plus 5 regular entries (`/`, `/product-entry`, `/legal-portal/enroll`, `/login`, `/choose-work-role`). Caveats kept visible: lane 240 left exactly these 112 out of its 823 for a reason this lane could not recover from the commit (subject only), so this fill asserts test association from the body, not a recorded pass — the same association-not-proof status the other 823 carry; and the spec's own source-fingerprint test (lines 290–300) is not re-verified here (inventory dated 2026-12-12, page files changed since in `eeb257b85c`/`c0602f41b8`), although every filled `source_path` still exists. No UAT browser simulation was run.
+
+Batch B — 13 background rows, each verified by reading the test body (exact-path read/import plus assertions or execution, not a bare mention):
+
+| Case | Source | test_id | Body evidence |
+| --- | --- | --- | --- |
+| `T-cbed81024cd3` | `modules/billing/server/src/adapters/retry_job_http.rs` | `billing.billing-gateway-template.unit` | [billing-gateway-template.test.ts:37](../../../../tests/unit/billing/billing-gateway-template.test.ts) pins `POST billing/jobs/retry` → `retry_handler` in that file and asserts the route text in-file and the composition mount (line 63) |
+| `T-82d9caa10116` | `modules/learning/ui/src/components/worker-startup.tsx` | `learning.talent-services.unit` | [learning-talent-services.test.ts:322](../../../../tests/unit/learning/learning-talent-services.test.ts) imports and SSR-renders the component; line 363 transpiles and executes the file's actual `submit` |
+| `T-ae7b7e5bbc32` | `modules/legal/server/src/adapters/legal/jobs.ts` | `legal.package-obligations-native.unit` | [package-obligations-native.test.ts:2832](../../../../tests/unit/legal/package-obligations-native.test.ts) reads the file and asserts its `legal_rd_*`/`legal_guard_*` kinds (also [legal-ai-history-authority.test.ts:15](../../../../tests/unit/legal/legal-ai-history-authority.test.ts)) |
+| `T-0b2e18e42267` | `modules/legal/server/src/adapters/legal/law-source-worker.ts` | `legal.package-obligations-native.unit` | same read at [package-obligations-native.test.ts:2833](../../../../tests/unit/legal/package-obligations-native.test.ts), asserts `legal_rd_law_source` kinds |
+| `T-f5a5e6d2702f` | `modules/operations/server/src/public/field_outbox.rs` | `operations.native-operations-package-obligations.unit` | [native-operations-package-obligations.test.ts:149](../../../../tests/unit/operations/native-operations-package-obligations.test.ts) extracts the file's `QUARANTINE` SQL and hash-compares it with the jobs literal |
+| `T-8a335b59636c` | `modules/organization/server/src/adapters/people-lifecycle-worker-effects.ts` | `organization.native-read-tail.unit` | [native-read-tail.test.ts:632](../../../../tests/unit/organization/native-read-tail.test.ts) reads the file, then imports and calls `lifecycleOrganizationFacts` against a mocked native read (line 636) |
+| `T-9c5f77c54855` | `modules/people-payroll/server/src/adapters/project-worker-startup-state.ts` | `people_payroll.native-lane-9.unit` | [native-lane-9.test.ts:150](../../../../tests/unit/people_payroll/native-lane-9.test.ts) reads the file and asserts no SQL literal remains and `native-lane-9/client` is used |
+| `T-7a46ad04efd1` | `modules/projects/ui/src/components/worker-startup.tsx` | `projects.semantic-services.unit` | [project-services.test.ts:144](../../../../tests/unit/projects/project-services.test.ts) imports and SSR-renders the component; line 187 transpiles and executes the file's actual `submit` |
+| `T-509ead4266d9` | `modules/talent/server/src/adapters/talent_dispatcher_http.rs` | `talent.native-talent-requisition-transport.unit` | [talent-dispatcher.test.ts:15](../../../../tests/unit/talent/talent-dispatcher.test.ts) reads the file and asserts the exact POST registration and every dispatched command (line 19) |
+| `T-f74747cc998f` | `modules/talent/server/src/public/talent_dispatcher_http.rs` | `talent.native-talent-requisition-transport.unit` | same test reads the public re-export file and asserts `talent_dispatcher_http_router` (line 16, asserted at line 23) |
+| `T-95e766e6434f` | `modules/workflow/server/src/adapters/project-worker-startup-evidence.ts` | `workflow.native-workflow-evidence-transport.unit` | [native-workflow-evidence-transport.test.ts:733](../../../../tests/unit/workflow/native-workflow-evidence-transport.test.ts) reads the file (no retired SQL), then imports and calls `projectWorkerCommandEvidenceImage` (line 752) |
+| `T-c101043f78d5` | `platform/runtime/server/src/adapters/runtime/jobs.ts` | `shared.runtime.jobs-entrypoint.unit` | [rust-jobs-entrypoint.test.rs:135](../../../../tests/unit/shared.runtime/rust-jobs-entrypoint.test.rs) reads the file repeatedly and asserts its drain/isolation contract |
+| `T-1130007833aa` | `platform/runtime/server/src/domain/outbox-families.ts` | `shared.runtime.jobs-entrypoint.unit` | same test reads the file at [rust-jobs-entrypoint.test.rs:77](../../../../tests/unit/shared.runtime/rust-jobs-entrypoint.test.rs) |
+
+Rejected after reading: `J-90fe5483e8fd93` (`platform/composition/src/legal_runtime_worker.rs`, case `T-c7c09713cdce`) — its only exact-path test hit is a comment in [legal-queued-completion-writers.test.ts:32](../../../../tests/integration/legal/legal-queued-completion-writers.test.ts); the helper reproduces the worker's effects in TypeScript and never imports or calls the Rust file, so no fill. Suffix/stem grep hits without an exact-path read/import (generic names such as `page.tsx`/`workers`) were likewise not filled.
+
+Batch A per-case list (case_id | source_id | UAT template; test_id `shared.ui.uat-route-matrix.uat` for every row):
+
+| Case | Source | Template |
+| --- | --- | --- |
+| `T-916d45f91855` | `L-6cc29c4442fcf8` | `/` |
+| `T-e8e07121d931` | `L-48528f6635056d` | `/product-entry` |
+| `T-9492ea13edb9` | `L-4d9c9b057f85c9` | `/legal-portal/enroll` |
+| `T-1b796968c4de` | `L-33cda604750c88` | `/login` |
+| `T-259e712c5503` | `L-c1c54b5c27a4a2` | `/choose-work-role` |
+| `T-d08acf1d195e` | `L-e1d5fa453c1d4c` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/cashier` |
+| `T-a13c8d81e9c4` | `L-41a112730bee28` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/cashier/records/[recordKind]/[id]/[recordSection]` |
+| `T-dce523b4d48e` | `L-3d6382c820c722` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/cashier` |
+| `T-99e94a39873d` | `L-29c68a38e81b2a` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/cashier/records/[recordKind]/[id]/[recordSection]` |
+| `T-239cf986b580` | `L-c5b69c312656a9` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/front-desk` |
+| `T-60f8b218494f` | `L-f40932c47b29f0` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/front-desk/records/[recordKind]/[id]/[recordSection]` |
+| `T-77213589ccd0` | `L-e20129beb8cfdb` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/guest-accounts` |
+| `T-99d9bfd4b14d` | `L-e5478214734750` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/guest-accounts/records/[recordKind]/[id]/[recordSection]` |
+| `T-cb42bbad209b` | `L-8899471a9f8897` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/history` |
+| `T-b30d2e67ebfd` | `L-fcf8d65e5df8d4` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/history/receipts/[id]/[recordSection]` |
+| `T-034898fc9204` | `L-cd2fbc02c28c28` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/housekeeping` |
+| `T-084da84ea54a` | `L-9ea185718d1d93` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/housekeeping/records/[recordKind]/[id]/[recordSection]` |
+| `T-cca62068e387` | `L-c5221ad49e4a1a` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/kitchen` |
+| `T-ab0dec79b837` | `L-6f1493a462f1f6` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/night-audit` |
+| `T-c6f14e5b3f46` | `L-1955b2f028fd17` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/night-audit/records/[recordKind]/[id]/[recordSection]` |
+| `T-3cd749ae9014` | `L-be041f65d6dcc0` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/notifications` |
+| `T-232aaddbcbcd` | `L-791aea768c0a36` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]` |
+| `T-ec17ad3ee361` | `L-019f73eed2a397` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/reservations` |
+| `T-66dfcc2f6c41` | `L-328636228634df` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/reservations/records/[recordKind]/[id]/[recordSection]` |
+| `T-caa77004480b` | `L-61022cd66245cd` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/rooms` |
+| `T-7a84242a0fd4` | `L-b3e2bd3c4d012d` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/rooms/records/[recordKind]/[id]/[recordSection]` |
+| `T-5a16b1d76fc3` | `L-5c3c873bed69e7` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/sale` |
+| `T-715ca5ed24d6` | `L-9bb9d3a14b68f4` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/sale/receipts/[id]/[recordSection]` |
+| `T-d96ba08862fb` | `L-ad18a22acfbe35` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/shifts` |
+| `T-a98d91533cf8` | `L-e0b2bf8aa69819` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/shifts/receipts/[id]/[recordSection]` |
+| `T-b41302a433aa` | `L-c701be575ba011` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/today` |
+| `T-9f92b668cbcf` | `L-11f5c8572340f8` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/departments/[departmentSlug]/today/records/[recordKind]/[id]/[recordSection]` |
+| `T-efbeae32577b` | `L-444737735444c7` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/front-desk` |
+| `T-521c396584a3` | `L-78e05614a9c90a` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/front-desk/records/[recordKind]/[id]/[recordSection]` |
+| `T-321afcbaf2cb` | `L-a4100949cb1e03` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/guest-accounts` |
+| `T-9470c8681c4d` | `L-a7cee70a46c79e` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/guest-accounts/records/[recordKind]/[id]/[recordSection]` |
+| `T-38c31c681335` | `L-f81be249b604db` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/history` |
+| `T-d0ec76702792` | `L-748f644c5f0c8d` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/history/receipts/[id]/[recordSection]` |
+| `T-e368df0ec652` | `L-dc227fcd8cc6ee` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/housekeeping` |
+| `T-72e86070f890` | `L-a3c0e23902567b` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/housekeeping/records/[recordKind]/[id]/[recordSection]` |
+| `T-6c0a9b5ef75c` | `L-7012ae854302b3` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/kitchen` |
+| `T-f597cf979484` | `L-0d47a1b972175f` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/night-audit` |
+| `T-a5178d2be373` | `L-95b0dfdc5d3e7d` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/night-audit/records/[recordKind]/[id]/[recordSection]` |
+| `T-15030710d747` | `L-3f41bea2ac91d6` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/notifications` |
+| `T-0ca18bf01ff2` | `L-1c025c2eae2f58` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]` |
+| `T-aea8e754d011` | `L-f5f1d7067f2d38` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/reservations` |
+| `T-9784931e6a0b` | `L-047c262dc3c4f1` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/reservations/records/[recordKind]/[id]/[recordSection]` |
+| `T-0c4cb88a5fc5` | `L-70518eb4f46080` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/rooms` |
+| `T-d65537734a4d` | `L-ebaefab9cf3b13` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/rooms/records/[recordKind]/[id]/[recordSection]` |
+| `T-0162fb5d1d96` | `L-28421fbc00562d` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/sale` |
+| `T-e1b3c78267ef` | `L-9c2483a75df943` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/sale/receipts/[id]/[recordSection]` |
+| `T-3aa528e9653c` | `L-17bb07a85a11da` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/shifts` |
+| `T-7cf8d2bda2c3` | `L-9968f4e0984cc7` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/shifts/receipts/[id]/[recordSection]` |
+| `T-14e0802d0441` | `L-d7777252100da5` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/today` |
+| `T-378e8d9e977f` | `L-1f62b106a46326` | `/front/[holdingSlug]/[companySlug]/[app]/branches/[branchSlug]/today/records/[recordKind]/[id]/[recordSection]` |
+| `T-bd1745bd983a` | `L-4dca13d1f42f6f` | `/front/[holdingSlug]/[companySlug]/[app]/cashier` |
+| `T-a9dc79aa5ee5` | `L-dc95332b51381b` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/cashier` |
+| `T-c8810c3c9e3b` | `L-038a416d3ca358` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/cashier/records/[recordKind]/[id]/[recordSection]` |
+| `T-ac3731f87574` | `L-8d5fe5a8ff54db` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/front-desk` |
+| `T-921595a43f83` | `L-e515d27c8bc31a` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/front-desk/records/[recordKind]/[id]/[recordSection]` |
+| `T-4046388d1e55` | `L-5be830bf503976` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/guest-accounts` |
+| `T-bedb98de6d0d` | `L-86ca0f0e8c63df` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/guest-accounts/records/[recordKind]/[id]/[recordSection]` |
+| `T-ccf4c977a94d` | `L-19b6071c22560d` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/history` |
+| `T-fd154b697460` | `L-694457999c7fe0` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/history/receipts/[id]/[recordSection]` |
+| `T-18e18763b23e` | `L-f9c4791624d232` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/housekeeping` |
+| `T-7a2c41f3ebd5` | `L-ba654f930f1647` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/housekeeping/records/[recordKind]/[id]/[recordSection]` |
+| `T-c194674d4727` | `L-0640a43a9c2a5e` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/kitchen` |
+| `T-8bb395ca933f` | `L-0586cadfec973b` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/night-audit` |
+| `T-9ec81448c9fe` | `L-fd34b074a0c7f1` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/night-audit/records/[recordKind]/[id]/[recordSection]` |
+| `T-40807865fe8a` | `L-59aa67536767d4` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/notifications` |
+| `T-25f7c9105523` | `L-57fbf17e1c6904` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]` |
+| `T-e1ca90a9c786` | `L-b41a147297d500` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/reservations` |
+| `T-d15bceb6edfb` | `L-c79a05cfb17e04` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/reservations/records/[recordKind]/[id]/[recordSection]` |
+| `T-c184b726b0b4` | `L-1ba43742dfb806` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/rooms` |
+| `T-9327316cb62b` | `L-04b96325447e86` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/rooms/records/[recordKind]/[id]/[recordSection]` |
+| `T-ac35dfdb3680` | `L-4e22ae6c683c97` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/sale` |
+| `T-5c729b923744` | `L-3e09049380cdb8` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/sale/receipts/[id]/[recordSection]` |
+| `T-a23875ba54e5` | `L-0b766bc6cc47f8` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/shifts` |
+| `T-478fec47052f` | `L-a56bd60658e037` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/shifts/receipts/[id]/[recordSection]` |
+| `T-49a1ee41e18b` | `L-015bf083cb5108` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/today` |
+| `T-e03eb22d6720` | `L-9ea6d94f8cba73` | `/front/[holdingSlug]/[companySlug]/[app]/departments/[departmentSlug]/today/records/[recordKind]/[id]/[recordSection]` |
+| `T-35f707210f39` | `L-11b1513cf4a4c9` | `/front/[holdingSlug]/[companySlug]/[app]/front-desk` |
+| `T-ee64c38f7224` | `L-cb354c889c454a` | `/front/[holdingSlug]/[companySlug]/[app]/guest-accounts` |
+| `T-0679a32900f2` | `L-2e8116d7d7395a` | `/front/[holdingSlug]/[companySlug]/[app]/history` |
+| `T-4d0a6ff271f8` | `L-cbe4976247a9bf` | `/front/[holdingSlug]/[companySlug]/[app]/holding/cashier/records/[recordKind]/[id]/[recordSection]` |
+| `T-3b1b69b03bc7` | `L-35133451bf995c` | `/front/[holdingSlug]/[companySlug]/[app]/holding/front-desk/records/[recordKind]/[id]/[recordSection]` |
+| `T-9e69c393176b` | `L-12ec6a3b3927fd` | `/front/[holdingSlug]/[companySlug]/[app]/holding/guest-accounts/records/[recordKind]/[id]/[recordSection]` |
+| `T-345cadcd0924` | `L-6a85f2fb940924` | `/front/[holdingSlug]/[companySlug]/[app]/holding/history` |
+| `T-7527147934e1` | `L-44e18b249044cb` | `/front/[holdingSlug]/[companySlug]/[app]/holding/history/receipts/[id]/[recordSection]` |
+| `T-7e1673e68e49` | `L-0402db99656d1b` | `/front/[holdingSlug]/[companySlug]/[app]/holding/housekeeping/records/[recordKind]/[id]/[recordSection]` |
+| `T-fb54fef6d728` | `L-61dc1cdace5a6b` | `/front/[holdingSlug]/[companySlug]/[app]/holding/kitchen` |
+| `T-304884d0b428` | `L-1b111da03fc5d4` | `/front/[holdingSlug]/[companySlug]/[app]/holding/night-audit/records/[recordKind]/[id]/[recordSection]` |
+| `T-706f6b45dc1e` | `L-1f3f113f5bf0a7` | `/front/[holdingSlug]/[companySlug]/[app]/holding/notifications` |
+| `T-72257c1f3906` | `L-20e7b1e68de786` | `/front/[holdingSlug]/[companySlug]/[app]/holding/reservations/records/[recordKind]/[id]/[recordSection]` |
+| `T-66f19feacc7b` | `L-58fe1edbe484a6` | `/front/[holdingSlug]/[companySlug]/[app]/holding/rooms` |
+| `T-3e700ec48d86` | `L-dc9478217c85b5` | `/front/[holdingSlug]/[companySlug]/[app]/holding/rooms/records/[recordKind]/[id]/[recordSection]` |
+| `T-eb136ba1801c` | `L-0597953111bcb8` | `/front/[holdingSlug]/[companySlug]/[app]/holding/sale` |
+| `T-3aa0bdc1fc70` | `L-ac040a6fde1967` | `/front/[holdingSlug]/[companySlug]/[app]/holding/sale/receipts/[id]/[recordSection]` |
+| `T-a1fa87c3c3fb` | `L-47f8bdf1317088` | `/front/[holdingSlug]/[companySlug]/[app]/holding/shifts` |
+| `T-6addc503d21f` | `L-e5a8cbe18fb84f` | `/front/[holdingSlug]/[companySlug]/[app]/holding/shifts/receipts/[id]/[recordSection]` |
+| `T-70d4f04f36c0` | `L-663adfd792e28d` | `/front/[holdingSlug]/[companySlug]/[app]/holding/today` |
+| `T-7388c4b0cac1` | `L-bfc31f27782044` | `/front/[holdingSlug]/[companySlug]/[app]/holding/today/records/[recordKind]/[id]/[recordSection]` |
+| `T-64fc788f9342` | `L-e60f4b48d2a2cb` | `/front/[holdingSlug]/[companySlug]/[app]/housekeeping` |
+| `T-1de3cf7396b5` | `L-b646a9b46a7c96` | `/front/[holdingSlug]/[companySlug]/[app]/kitchen` |
+| `T-3c737e841434` | `L-1fcd0918cef4d2` | `/front/[holdingSlug]/[companySlug]/[app]/night-audit` |
+| `T-3c4a96bf228b` | `L-0110b0aff8c825` | `/front/[holdingSlug]/[companySlug]/[app]/notifications` |
+| `T-146ce1c6f7c0` | `L-9e02b1b76f999e` | `/front/[holdingSlug]/[companySlug]/[app]` |
+| `T-954dd54784f1` | `L-82d1679f8a9533` | `/front/[holdingSlug]/[companySlug]/[app]/reservations` |
+| `T-4d0d6fec0dd4` | `L-8dde1a71105a5f` | `/front/[holdingSlug]/[companySlug]/[app]/rooms` |
+| `T-cd2522cddd02` | `L-36c62419ef86c5` | `/front/[holdingSlug]/[companySlug]/[app]/sale` |
+| `T-efadfe14302d` | `L-4601de37429ecd` | `/front/[holdingSlug]/[companySlug]/[app]/shifts` |
+| `T-9abd8878d8eb` | `L-addf22648f7a92` | `/front/[holdingSlug]/[companySlug]/[app]/today` |
+
+Counts after: routes `test_id` filled 850 → 962 of 1513, background 0 → 13 of 168, [cases.csv](../trace/cases.csv) 850 → 975 of 1681. Diff proof, cell-scoped against HEAD: [routes.csv](../inventory/routes.csv) exactly 112 changed cells, all `test_id`; [background-candidates.csv](../inventory/background-candidates.csv) exactly 13, all `test_id`; [cases.csv](../trace/cases.csv) exactly 125 rows changed, `test_id` only; [summary.json](../trace/summary.json) changed only in the two input digests; `aliases.csv` and the trace `README.md` byte-unchanged. No verification or signoff changed: `not_verified`/`pending_owner_review` still hold on 1681 of 1681. Verification, verbatim in the Foundation container (`erpx-foundation-checkout-arch-rust1991-workspace-1`): `python3 scripts/docs/foundation-trace.py` reported `wrote 4 files, 1681 cases to /workspace/erpx/docs/status/foundation/trace`; `--check` reported `trace check ok: 1681 cases, 427 alias groups`; `bun run docs:check` reported `Documentation checked: 431 Markdown files inventoried; 5880 local references, 102 historical source objects, 213 ledger files, scenario sources and generated artifacts checked.` (re-run after this append). Remaining unfilled: 551 routes (478 `page.tsx`, 41 `layout.tsx`, 32 `route.ts` — layouts and handlers have no UAT inventory entry) and 155 background rows. Next action for owners/the lead: continue per-case fills under the same read-the-body standard — the §17–§20 exit-read-proof case lists are not filled here because their test bodies exercise adapters without naming case_ids or URLs (the mapping lives in this document's prose, so wiring them is a lead adjudication, not a body read) — and rule whether lane 240's 112-case UAT exclusion was execution-based before treating Batch A as executed rather than associated.
