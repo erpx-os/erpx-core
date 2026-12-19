@@ -866,12 +866,12 @@ fn http_get_assignment_detail_missing_fields_are_unavailable_not_fabricated() {
             LearnError::Unavailable("missing canWrite in Learning detail".to_owned()),
         ),
         (
-            DETAIL_FULL_BODY.replace(r#""canReadDocuments":true,"#, ""),
-            LearnError::Unavailable("missing canReadDocuments in Learning detail".to_owned()),
+            DETAIL_FULL_BODY.replace(r#""canReadDocuments":true,"#, r#""canReadDocuments":"yes","#),
+            LearnError::Unavailable("malformed document flags in Learning detail".to_owned()),
         ),
         (
-            DETAIL_FULL_BODY.replace(r#""canManageDocuments":true,"#, ""),
-            LearnError::Unavailable("missing canManageDocuments in Learning detail".to_owned()),
+            DETAIL_FULL_BODY.replace(r#""canManageDocuments":true,"#, r#""canManageDocuments":1,"#),
+            LearnError::Unavailable("malformed document flags in Learning detail".to_owned()),
         ),
         (
             DETAIL_FULL_BODY.replace(r#""reason":"done","#, ""),

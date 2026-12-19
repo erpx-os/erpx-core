@@ -2493,12 +2493,28 @@ fn req_nullable_int(row: &Value, key: &str) -> Option<Option<i64>> {
     }
 }
 
+fn doc_flags(row: &Value, read_key: &str, manage_key: &str) -> Option<(bool, bool)> {
+    let manage = match row.get(manage_key) {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return None,
+    };
+    let read = match row.get(read_key) {
+        None | Some(Value::Null) => manage,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return None,
+    };
+    Some((read, manage))
+}
+
 fn course_of(row: &Value) -> Option<Course> {
     let id = req_text(row, "id")?;
     let title = req_text(row, "title")?;
     if id.is_empty() || title.is_empty() {
         return None;
     }
+    let (can_read_documents, can_manage_documents) =
+        doc_flags(row, "can_read_documents", "can_manage_documents")?;
     Some(Course {
         id,
         title,
@@ -2515,8 +2531,8 @@ fn course_of(row: &Value) -> Option<Course> {
             .and_then(Value::as_i64)
             .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))?,
         created_by: req_text(row, "created_by").filter(|value| !value.is_empty())?,
-        can_read_documents: row.get("can_read_documents").and_then(Value::as_bool)?,
-        can_manage_documents: row.get("can_manage_documents").and_then(Value::as_bool)?,
+        can_read_documents,
+        can_manage_documents,
     })
 }
 
@@ -3605,17 +3621,9 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                 .ok_or_else(|| {
                     LearnError::Unavailable("missing canReview in Learning detail".into())
                 })?;
-            let can_read_documents = data
-                .get("canReadDocuments")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| {
-                    LearnError::Unavailable("missing canReadDocuments in Learning detail".into())
-                })?;
-            let can_manage_documents = data
-                .get("canManageDocuments")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| {
-                    LearnError::Unavailable("missing canManageDocuments in Learning detail".into())
+            let (can_read_documents, can_manage_documents) =
+                doc_flags(&data, "canReadDocuments", "canManageDocuments").ok_or_else(|| {
+                    LearnError::Unavailable("malformed document flags in Learning detail".into())
                 })?;
             let actor_id = req_text(&data, "actorId")
                 .filter(|value| !value.is_empty())
@@ -4787,6 +4795,129 @@ mod tests {
         };
         assert!(consumption_of(&consumption(over)).is_none());
         assert!(consumption_of(&consumption(at_max)).is_some());
+    }
+
+    #[test]
+    fn course_of_accepts_server_row_without_document_flags() {
+        let row: Value = serde_json::from_str(
+            r#"{"id":"learning-course-lane276-course-1","company_id":"local-co","title":"Lane276 safety basics","description":"Practical operating and emergency-stop procedure.","provider":"Internal academy","duration_minutes":60,"required_for":"all_staff","status":"draft","created_by":"usr_first_admin_772a7ed6-703a-45d0-9172-ed2f0b856136","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1797651593023,"updated_at":1797651593023}"#,
+        )
+        .expect("server course row");
+        let parsed = course_of(&row).expect("server course row accepted");
+        assert_eq!(parsed.id, "learning-course-lane276-course-1");
+        assert_eq!(parsed.title, "Lane276 safety basics");
+        assert_eq!(parsed.duration_min, 60);
+        assert_eq!(parsed.required_for, "all_staff");
+        assert_eq!(parsed.state, "draft");
+        assert!(!parsed.can_read_documents);
+        assert!(!parsed.can_manage_documents);
+    }
+
+    #[test]
+    fn doc_flags_derive_absent_read_from_manage_and_reject_wrong_types() {
+        let base = |extra: Value| {
+            let mut row = serde_json::json!({
+                "id": "course-1",
+                "title": "Safety basics",
+                "description": "Work safely",
+                "provider": "Internal",
+                "duration_minutes": 60,
+                "required_for": null,
+                "status": "draft",
+                "version": 1,
+                "created_by": "user-1",
+            });
+            for (key, value) in extra.as_object().expect("extra object") {
+                row.as_object_mut()
+                    .expect("row object")
+                    .insert(key.clone(), value.clone());
+            }
+            row
+        };
+        let both = course_of(&base(serde_json::json!({}))).expect("absent flags accepted");
+        assert!(!both.can_read_documents && !both.can_manage_documents);
+        let manage_only =
+            course_of(&base(serde_json::json!({"can_manage_documents": true})))
+                .expect("manage-only accepted");
+        assert!(manage_only.can_read_documents && manage_only.can_manage_documents);
+        let explicit = course_of(&base(serde_json::json!({
+            "can_read_documents": true,
+            "can_manage_documents": false,
+        })))
+        .expect("explicit flags accepted");
+        assert!(explicit.can_read_documents && !explicit.can_manage_documents);
+        let nulls = course_of(&base(serde_json::json!({
+            "can_read_documents": null,
+            "can_manage_documents": null,
+        })))
+        .expect("null flags accepted");
+        assert!(!nulls.can_read_documents && !nulls.can_manage_documents);
+        assert!(course_of(&base(serde_json::json!({"can_read_documents": "yes"}))).is_none());
+        assert!(course_of(&base(serde_json::json!({"can_manage_documents": 1}))).is_none());
+        assert_eq!(
+            doc_flags(
+                &serde_json::json!({}),
+                "canReadDocuments",
+                "canManageDocuments"
+            ),
+            Some((false, false))
+        );
+        assert_eq!(
+            doc_flags(
+                &serde_json::json!({"canManageDocuments": true}),
+                "canReadDocuments",
+                "canManageDocuments"
+            ),
+            Some((true, true))
+        );
+        assert_eq!(
+            doc_flags(
+                &serde_json::json!({"canReadDocuments": "yes"}),
+                "canReadDocuments",
+                "canManageDocuments"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn http_course_reads_accept_server_payload_without_document_flags() {
+        let course = r#"{"id":"learning-course-lane276-course-1","company_id":"local-co","title":"Lane276 safety basics","description":"Practical operating and emergency-stop procedure.","provider":"Internal academy","duration_minutes":60,"required_for":"all_staff","status":"draft","created_by":"usr_first_admin_772a7ed6-703a-45d0-9172-ed2f0b856136","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1797651593023,"updated_at":1797651593023}"#;
+        let workspace = format!(
+            r#"{{"data":{{"courses":[{course}],"assignments":[],"people":[],"canWrite":true,"canReview":true,"actorId":"user-1"}},"context":{{}}}}"#
+        );
+        let detail_body = format!(r#"{{"data":{course},"context":{{}}}}"#);
+        let rec = DocRec::new(
+            vec![doc_reply(200, &workspace), doc_reply(200, &detail_body)],
+            Vec::new(),
+            200,
+            "{}",
+        );
+        let port = doc_port(rec);
+        let page = ev_run(port.list_courses()).expect("workspace accepted");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "learning-course-lane276-course-1");
+        assert!(!page.items[0].can_read_documents && !page.items[0].can_manage_documents);
+        let detail = ev_run(port.get_course("learning-course-lane276-course-1"))
+            .expect("course detail accepted")
+            .expect("course present");
+        assert_eq!(detail.title, "Lane276 safety basics");
+        assert!(!detail.can_read_documents && !detail.can_manage_documents);
+    }
+
+    #[test]
+    fn http_assignment_detail_accepts_server_envelope_without_document_flags() {
+        let assignment = r#"{"id":"a1","company_id":"local-co","branch_id":"branch-276","department_id":"dept-276","course_id":"learning-course-lane276-course-1","course_version":1,"learner_id":"p1","due_date":"2026-01-15","status":"in_progress","attendance":null,"score_bps":9000,"result_evidence":null,"completion_reason":null,"created_by":"user-1","version":2,"created_at":1,"updated_at":2,"course_title":"Lane276 safety basics","required_for":"all_staff","learner_name":"Niran","learner_eligible":true}"#;
+        let body = format!(
+            r#"{{"data":{{"courses":[],"assignments":[],"people":[],"canWrite":true,"canReview":false,"actorId":"user-1","assignment":{assignment},"history":[],"handoff":null,"certificate":null,"benefitContinuation":null}},"context":{{}}}}"#
+        );
+        let rec = DocRec::new(vec![doc_reply(200, &body)], Vec::new(), 200, "{}");
+        let port = doc_port(rec);
+        let detail = ev_run(port.get_assignment_detail("a1"))
+            .expect("detail accepted")
+            .expect("detail present");
+        assert!(detail.can_write && !detail.can_review);
+        assert!(!detail.can_read_documents && !detail.can_manage_documents);
     }
 
     #[test]
