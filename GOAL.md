@@ -1,75 +1,69 @@
-# ERPX Master Goal v3.1 for Muse Ember 1.1
+# ERPX Master Goal v3.2 for Muse Ember 1.1
 
 ## Owner command for Muse Code
 
-Act as the sole `muse-ember-1.1` lead in this existing checkout on `codex/erpx-dioxus-foundation`. Recover the local WIP below and start fixing the POS build immediately. Run direct native Ember 1.1 children adaptively, up to 64. Complete the original 82 tasks and all other outstanding P01–P08 requirements, including migration exceptions, verified Next.js retirement, integration, release evidence and final CI. Keep working across phase boundaries. Report to the owner in Thai. Use English for engineering artifacts.
+Lead this checkout as the sole `muse-ember-1.1` coordinator on `codex/erpx-dioxus-foundation`. Finish **141/141 unique Foundation tasks** from M00 through P08. The restart baseline is **44 Done and 97 remaining**. Read the [live task list](#count-and-dispatch-the-full-141) before dispatch. Give each remaining ID one logical lane, including blocked tasks and unfinished reviews. Keep refilling eligible work with adaptive direct Ember 1.1 children up to 64. Continue through implementation, integration, independent review, verified Next.js retirement and final P08 checks. Report to the owner in Thai. Use English for engineering artifacts.
 
-This is the combined execution goal and restart record for the owner-invoked lead. A child reads it as context and executes only its assignment. The [Foundation plan](docs/production-plan.md#foundation) defines the product scope. The [Community Roadmap](https://github.com/orgs/erpx-os/projects/1) is the sole live tracker. This file supersedes older instructions to run a Dev Container, an external worker fleet, a local progress queue or a second coordinator on this Mac. Keep contributor settings unchanged.
+Use the [Foundation plan](docs/production-plan.md#foundation) for scope and [GitHub Project #1](https://github.com/orgs/erpx-os/projects/1) for current work and progress. This file combines the goal and restart record. It supersedes the previous review-only cohort, local queue, Dev Container and external worker instructions on this Mac. Children execute only their grants. Keep contributor settings unchanged.
+
+### Restart baseline on 2026-12-20, Bangkok time
+
+Project #1 returned 170 items. The 29 linked roadmap summaries are excluded. The 141 task cards contained **44 Done (31.21%), 51 Verification, 20 Blocked, 14 In Progress, 6 In Review and 6 Backlog**. The last five groups total **97**. These counts describe the observation, never a quota. Recompute on resume and after each accepted change. Never reopen a valid Done task to match the snapshot.
+
+| Task group | Total | Done | Remaining |
+| --- | ---: | ---: | ---: |
+| M00 | 6 | 5 | 1 |
+| P00 | 4 | 4 | 0 |
+| P01 | 6 | 6 | 0 |
+| P02 | 8 | 8 | 0 |
+| P03 | 5 | 2 | 3 |
+| P04 | 4 | 1 | 3 |
+| P05 products, 18 families | 90 | 18 | 72 |
+| P05 Next.js retirement | 5 | 0 | 5 |
+| P06 | 5 | 0 | 5 |
+| P07 | 4 | 0 | 4 |
+| P08 | 4 | 0 | 4 |
+| **All tasks** | **141** | **44** | **97** |
+
+All 18 product families still had steps 02–05 open. The other 25 open tasks were `M00-CHECK`, `P03-DEV`, `P03-QUALITY`, `P03-RENDER`, `P04-LOCAL`, `P04-READY`, `P04-SHELL` and every Next.js retirement, P06, P07 and P08 task. Preserve closed prerequisites. Revisit a closed scope only for a proven regression or invalid evidence.
 
 ## Resume the local WIP
 
-The 2026-12-19 [handoff](docs/status/foundation/delivery/muse-handoff.md) was committed at `31b5d4fcd7` after code milestone `f9e13cbbf6`. The outgoing lead stopped dispatch and cancelled the automatic fixture switch. Verify the live state again. Start from the same checkout. The nine unfinished files exist only on this Mac. A fresh clone lacks those edits and the ignored receipts.
+The 2026-12-20 01:10 ICT inspection found one Muse session in this checkout and active native checks. **Continue the existing lead or wait for its explicit handoff before taking ownership in a fresh session.** Never interrupt running workers, steal a lease or start a competing lead. If this is the current lead, adopt its existing children and claims in place. After an authorized handoff, confirm the previous lead has stopped dispatch and reconcile any surviving work before replacement.
 
-Run these read-only checks first. Compare new work against the handoff before editing. Check existing Muse sessions and active writers, compiler processes, ports and fixture owners. Leave unrelated activity alone.
+At inspection, local HEAD and the remote branch both pointed to `1e5b5ef48c`. The initial 20 modified tracked paths grew to 22 as the POS test work continued. One additional integration test was untracked. The index was empty at inspection. This is a moving checkout. Compare against the [previous checkpoint](docs/status/foundation/delivery/muse-handoff.md) at `ee566ae13c` and any later commits. The old POS compile fix and panel (`449fff1ea1`), Customer routing (`fb5c635cf9`) and Inbox wiring (`e397374395`) already landed. Do not reapply earlier patches. Newer milestones include the P08 matrix (`36228d915a`), identity version bindings (`60001a8d80`) and embedded migration inventory (`1e5b5ef48c`). Code landing alone does not certify a card.
+
+Run these read-only checks in the existing checkout, then run the [live task query](#count-and-dispatch-the-full-141). A fresh clone will lack uncommitted work and local receipts. Preserve this owner-requested GOAL.md revision if it is still unstaged. The sole lead should review and checkpoint it separately from product changes with `[skip ci]`.
 
 ```sh
 d=.scratch/dev/codex-resume/native
-f="$d/finish82"
-git status --short --branch
+muse sessions --json
+git status --short --branch --untracked-files=all
 git rev-parse HEAD
-git log -5 --oneline
+git log -12 --oneline
 git diff --cached --name-only
+git diff --stat
 git diff --check
 git ls-remote origin refs/heads/codex/erpx-dioxus-foundation
-if test -f "$f/handoff-wip.patch"; then
-  shasum -a 256 "$f/handoff-wip.patch"
-  git apply --reverse --check "$f/handoff-wip.patch"
-fi
-python3 scripts/community/board.py
 docker --context colima-erpx-foundation ps -a --format '{{.Names}} {{.Status}}'
 ```
 
-The ignored safety copy has SHA-256 `7b20889d5737fd1d90f12f8e3fedf7c7fc5bf270d3b271d3e9faa7d244bfbaaf`. The reverse check succeeded at handoff. It only checks whether the patch is present. Never apply it over existing edits or actually reverse it. If the check fails, reconcile the affected paths against current Git, local evidence and the backup. Protect newer edits. Never reset, clean or stash the tree. Exclude all 11 unrelated `apps/*/src/app/globals.css` edits from delivery. Do not stage the scratch directory, logs, credentials or fixtures.
+Inspect owners of running commands, the shared Cargo target, `$d/cargo.lease`, ports, browser sessions and database fixtures. Inspect untracked files separately. Compare the latest diff and receipts with their tested base before editing. Never reset, clean, stash, blindly replay patches, stage the whole tree or publish scratch files. Keep credentials, local database details and raw logs private. For each path below preserve newer edits and retire instructions superseded by verified commits. If a report conflicts with a newer test log, reconcile the exact source, command, time and verdict.
 
 ### Dispatch first
 
-Claim each matching stable ID once on GitHub. If multiple lanes contribute to one task, the lead holds its single claim and splits disjoint scopes privately. Reuse already verified results for completed IDs. Begin all independent work immediately. Split shared changes into isolated drafts for the lead to integrate. Avoid a global wait for infrastructure, P04 sign-off or test capacity. Preserve actual dependency and acceptance gates.
+Reserve the matching open IDs on GitHub. Resume existing work before allocating a replacement. Start these repairs and unrelated eligible product work concurrently. Receipt names below are relative to `$d`. Use them to locate evidence and verify acceptance separately.
 
-| Lane | WIP already on disk | Next outcome |
+| Scope at inspection | Local changes and receipts | Next action |
 | --- | --- | --- |
-| POS → PMS, P05-POS-02 through -04 and P06-RETRY | `products/pos/ui/src/lib.rs`, `products/pos/ui/src/port.rs`, `products/pos/ui/src/screens.rs` | Fix E0599, finish exports and mount the panel in standalone and Shell. Prove one charge per command even after lost replies. |
-| Customer, P05-CUSTOMER-02 through -04 and P04-SHELL | `apps/launcher/src/customer.rs`, `apps/launcher/src/select.rs` | Verify scoped portal-only Home and direct ticket navigation with a matching Web bundle and server. Keep staff surfaces inaccessible to portal-only users. |
-| Inbox and shared routing, P06-RETRY and P04-LOCAL | `platform/composition/src/lib.rs`, `platform/composition/src/pair_pos_verify.rs`, `platform/composition/src/private_development_api.rs`, `platform/composition/src/pair_pos_inbox.rs` | The last file is untracked. Include it in the reviewed change. The lead alone integrates both Customer routing and Inbox handlers in the shared API file. |
-| Native infrastructure, P03-DEV | Read the [four-service policy](#four-service-policy) and check the existing services | Keep Nginx and cloudflared together in Docker. Verify the route to the native gateway without interrupting product work. |
-| Independent verification and remaining products | Recheck interrupted `poswireverify`, `localschema` and `localcross` work under `$d` | Resume missing checks. Prioritize tasks that unlock multiple products and the earliest unresolved release criteria. |
+| P06-EXIT, P06-LINK | `modules/identity-access/server/Cargo.toml`, three modified `tests/integration/identity_access/rust-field-sharing*.test.rs` files and **untracked** `tests/integration/identity_access/rust-field-sharing-exit-postgres.test.rs`. See `exitlive33`. | Keep the new test with its manifest registration. The newer `pg-exit3.log` passed all three cases after two failures in `pg-exit2.log`. Check the tested diff before reusing its detach, migration, field exception and exactly-once drain evidence. Recheck surviving data and access fences. |
+| P06-REVOKE, P06-RETRY, P05-POS and P05-PMS | Modified PostgreSQL tests under `tests/integration/{pos,pms,collaboration}/` plus `tests/unit/pos/{native-pos-work-reads-transport,rust-pos-commands}.test.rs`. See `revokelive33`, `exitlive33/logs`, `posfix34` and `fampos34`. | The filtered revocation check passed. The combined cross-server log showed three failures in four cases, including an unexpected `AwaitingOutcome`. The PMS room-charge test failed. Check `pg-cross3.log`, the latest PMS run and POS transport and refund results before fixing the first remaining divergence. Preserve caller and signed target, revocation after restore, replay protection and one financial effect. Recover unknown outcomes through status and Inbox without blind resubmission. |
+| P07-REVIEW and P07-MENU | Four `supplementary_menu*` source files under `modules/agent/server/src/{adapters,application,public}/` and `tests/integration/agent/rust-supplementary-menu-postgres.test.rs`. See `p07review33`. | Reconcile the failed `publish_initial_pending_and_sent_for_review_persist_nothing` test with required denial audit persistence. Keep denied writes out of business state. Verify actual grant issuance, scoped history reads, mounted UI and menu, record and field denial. |
+| Product SQL and shared fixtures | Changes under `modules/{inventory,learning,organization,quality}/server/src/adapters/` including Learning plan sources, `tests/unit/quality/read-tail-r41-dedupe.test.ts`, `tests/integration/talent/rust-talent-lifecycle-postgres.test.rs` and `tests/support/rust-postgres.rs`. See `workforcecasts34` and `versionscope34`. | Match each diff to a specific consumer. Verify bigint version bindings, generated SQL and pins with focused checks. Separate formatting churn from behavioral changes. Coordinate shared fixture edits centrally. |
+| P03-DEV, P04-LOCAL, P04-READY, P04-SHELL | Four intended containers were running. Both native and public development health returned HTTP 503 with local attachment readiness degraded. Port 3197 had a live listener despite a stale PID file. See `p04ready33`, `embedmig2` and the native gateway diagnostics. | Recheck health, identify the live binary and inspect its current diagnostics before changing anything. Trace dependency readiness, preserve fail-closed checks and avoid duplicate services. Revalidate the embedded migration fix, Web and Blitz flows, clean Mac install, relaunch, schema refusal with zero acknowledged writes and a real second LAN device. Keep outstanding evidence explicit. |
+| All remaining product and release lanes | Reconcile `fam*34` receipts, especially `famcustomer34`, `famsales34`, `famfinance34` and `famsupport34`, with the [P08 matrix](docs/status/foundation/delivery/p08-matrix.md) and [release notes](docs/status/foundation/delivery/p08-notes.md). | Reuse matching green results. Address actual gaps across all 18 families and the five Next.js exit tasks. Finish M00-CHECK and the remaining P03–P08 gates alongside these repairs. Keep release approval separate. |
 
-**POS.** Read `$f/roomnative.log`, `$d/roomclient/result`, `$d/poschargeui/result` and `$d/poschargeui/mount.patch`. At handoff, lines 9730–9731 of `screens.rs` called `flatten()` on single-layer `Option<RoomChargeSubmitReply>` and `Option<PairStatus>`. Check actual types and remove redundant calls. Inspect the mount patch before integrating it. Prevent a second submit even within the same event tick. Preserve the identifiers needed for status lookup across restart. Independently check paths, headers, response decoding, original caller, branch, company, amount and signed room target. On uncertainty check status first. Never blindly resubmit. Prove changed targets conflict, unauthorized actors are denied and a confirmed charge cannot execute twice.
-
-**Inbox.** Read `$d/inboxmount/result`. Verify that a lost reply opens exactly one case for the original actor, that status recovery resolves it, and that an Inbox write failure can be recovered without repeating a settled financial command. Use two isolated installations and temporary test databases on the existing PostgreSQL service. Keep IAM evidence immutable. Use these focused checks as relevant, one Cargo writer at a time.
-
-```sh
-cargo test --locked -p erpx-pos-product-ui --lib
-cargo test --locked -p erpx-platform-composition --lib --features private-development-api -- pair_command pair_pos_verify pair_pos_submit pair_pos_inbox pair_inbox_bridge pair_pms_owner pair_field_masking local_web_bundle
-cargo test --locked -p erpx-launcher customer::screen_tests
-```
-
-Use the existing isolated PostgreSQL fixture procedure for `field_sharing_command_postgres`, `pos_pair_cross_server_postgres`, `pair_bridge_recovery` and `deployment_edition_postgres` when impacted. Never substitute a real business database. Review ignored helpers before reuse. Check the actual test verdict, including the number executed, even when a wrapper exits successfully.
-
-**Customer.** The previous Chrome run confirmed the blank Web render and portal sign-in gate were fixed. The last bound Chrome run before the routing change had 14 passes, six skips and one direct ticket 404. Denial checks had 23 passes and three skips. Four bundle checks and 15 native Customer tests passed. A release Web bundle and the synthetic server binary were built. The combined browser run is pending. Use default native features on macOS. Build the Web target through dx for WASM. A host-only web-feature test previously failed inside dioxus-web.
-
-```sh
-(cd apps/launcher && dx build -r -p erpx-launcher --web --renderer web --no-default-features --features web --base-path /dom/)
-cargo build --locked -p erpx-platform-composition --bin erpx-server --features production-api
-```
-
-Reuse verified matching artifacts or rebuild only what changed. Check `$f/deepserver.log` and `$f/bin/server-ticket`. The server feature name does not authorize production access. Inspect `$f/drive-ticket` before use. Confirm exact disposable portalstrict PID, loopback paths, database ownership, migrations, ports and fresh bundle before `bash "$f/drive-ticket"`. If state changed, adapt the isolated fixture rather than stopping an unrelated process. Check `/dom/customer-portal/<holding>/tickets`, ticket detail, staff-only denial, wrong holding, unknown routes and path traversal. Inspect actual Chrome screenshots and page errors. Check native and Blitz behavior separately.
-
-### Prior evidence and open gates
-
-- `eae1807119` fixed browser-safe time access. `f22edee7a2` proved simulated billing without a real invoice. Production fees remain undefined. Never bill a real account.
-- `e6a34d4933` introduced migrations 1120–1122 for original caller, deployment edition and signed room target. Prior checks passed for composition, IAM and seven isolated PostgreSQL cases. A subsequent Inbox build passed 162 focused checks before the direct ticket change. Revalidate conflicts and changed callers on the final combined code.
-- `6d71b3e77b` updated the beta manual. `f9e13cbbf6` added `automation.cross_company.manage`. Nine catalog and three database tests covered immediate and queued decisions including downgrade. P07-ENT still needs management UI and app, module and field boundary proof.
-- P04 still requires clean Mac installation, native save and relaunch, native/Web round trips, unsupported-schema refusal with zero acknowledged writes and a real second LAN device. P08 needs the product matrix, independent checks, clean candidate and per-product decision records. Distinguish a synthetic probe, a real UI run and an owner approval.
+Use the existing disposable PostgreSQL fixture procedure and leases for `field_sharing_exit_postgres`, `pos_pair_cross_server_postgres` and `pms_pair_room_charge_postgres`. Confirm the target and count executed tests, including filtered and skipped cases. For the menu failure, start with `cargo test --locked -p erpx-agent-server --lib -- publish_initial_pending_and_sent_for_review_persist_nothing` when the shared target is free. Rerun only findings still relevant to the current revision. Do not use real business databases.
 
 <a id="dev-container-first"></a>
 <a id="native-macos-development-and-linux-containers"></a>
@@ -99,8 +93,8 @@ Use one Ember 1.1 lead and up to 64 direct native `muse-ember-1.1` subagents in 
 
 ### Dispatch and resource budgets
 
-- Give every unfinished stable task a logical lane. One worker owns one bounded outcome at a time. Start every eligible lane up to the measured safe target. Queue only operations that require a busy path, build target, fixture, browser session or other exclusive resource. Do not delay unrelated implementation because two proposals may conflict.
-- Keep at least 85% of active children on implementation, repair and integration while eligible coding work exists. Each writer assesses the actual gap, implements it, connects the application and adapters, checks impacted consumers, integrates within its scope and fixes failures through acceptance. Submit exact proposed edits for lead-owned paths. A recommendation or unmounted patch is unfinished work.
+- Give every unfinished stable task a logical lane. At the baseline this means 97 lanes with at most 64 simultaneous children. Compute the live ceiling as the minimum of 64, the runtime cap, eligible independent grants and measured resource capacity. Maintain a ready list for the rest. One worker owns one bounded outcome at a time. Start every eligible lane up to the measured safe target. Queue only operations that require a busy path, build target, fixture, browser session or other exclusive resource. Do not delay unrelated implementation because two proposals may conflict.
+- While enough eligible coding work exists, allocate at least 85% of active children to implementation, repair and integration (55 of 64 at capacity). Use remaining slots for independent review and targeted verification. When coding is exhausted, move available slots to outstanding acceptance work. Each writer assesses the actual gap, implements it, connects the application and adapters, checks impacted consumers, integrates within its scope and fixes failures through acceptance. Submit exact proposed edits for lead-owned paths. A recommendation or unmounted patch is unfinished work.
 - Give each live path one writer. For overlapping paths, prepare independent changes in ignored scratch copies against a known base. Use `diff -u` on copies. Do not use `git apply` from a scratch subdirectory to test patches. It can resolve to the shared repository. Never restore a stale snapshot over another writer's changes.
 - The lead integrates continuously, resolves textual and semantic conflicts and verifies every affected caller on the combined revision. Compare each side to the base. Preserve valid behavior from both and return regressions to the responsible lane. Use dependency analysis and targeted tests for shared contracts, security, tenant boundaries, data integrity, retries and recovery. Do not weaken assertions to obtain a pass.
 - Serialize Git writes, GitHub mutations, shared contracts, root manifests, the lockfile, composition and gateway integration under the lead. Use one Cargo writer per shared target, one mutation lease per database fixture and one migration at a time. Do not provision extra targets to avoid contention. Use bounded compilation, lower build jobs and disable incremental compilation under storage pressure.
@@ -108,7 +102,7 @@ Use one Ember 1.1 lead and up to 64 direct native `muse-ember-1.1` subagents in 
 
 ### Feedback and benchmarks
 
-Measure comparable integrated and independently checked outcomes per hour, cycle time, rework, review age, build waits, memory pressure, swap, disk, I/O, CPU and database headroom. Establish a baseline using real work. Increase concurrency in small steps while useful throughput improves. Reduce by withholding replacements when contention, failures or review age rise. Restrict only the saturated resource. Do not kill productive children to rebalance. Temporarily favor integration when it becomes the bottleneck, then restore the implementation share. Shift to acceptance near P08.
+Measure comparable integrated and independently checked outcomes per hour, cycle time, rework, review age, build waits, memory pressure, swap, disk, I/O, CPU and database headroom. Start from the current productive allocation or a small representative set of eligible tasks when no measurements exist. Compare consecutive windows of real work using accepted outcomes and time spent waiting. Add up to four slots per adjustment when work is ready, throughput improves and resources have headroom. Hold steady on inconclusive samples. Reduce by withholding replacements when contention, failures or review age rise. Restrict only the saturated resource. Under sustained pressure reduce its next grants by about a quarter and reassess after completions. Keep other eligible slots filled. Do not kill productive children to rebalance. Temporarily favor integration when it becomes the bottleneck, then restore the implementation share. Shift to acceptance near P08.
 
 Evaluate on completion and at meaningful resource changes. Keep private resource leases in ignored scratch storage. No synthetic busywork or separate progress registry. Report active implementation, review and testing counts, queued lanes, completed and blocked IDs, verified SHA, throughput, constraints and next work at milestones. Do not stop after a report.
 
@@ -144,16 +138,67 @@ This owner directive supersedes earlier remote claim, milestone push and recurri
 
 Use [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) as the sole live source for task status, ownership, priorities and progress. This supersedes older queue and handoff instructions. The 141 Foundation task cards use Stable Task ID. The 29 linked issues are roadmap summaries. Do not count summaries as tasks. The repository stores implementation, contracts and evidence. Treat queue.json, community.csv, mapping snapshots and generated progress as historical only. Never sync their state back to GitHub.
 
-### Fixed cohort and milestones
+### Count and dispatch the full 141
 
-The original 82 are a fixed subset of the roadmap. Reconstruct them by stable ID even when local scratch files are missing.
+The goal includes all 141 stable IDs. Use this read-only query from the repository root to enumerate the exact outstanding lanes in a fresh session. The fixed membership below identifies scope only. GitHub supplies every status. Match stable IDs even after a draft converts to an issue. Never infer membership from a title, item type, view filter or issue state.
 
-- 72 tasks use `P05-<FAMILY>-<NN>` with suffixes `02`, `03`, `04` and `05` for APPS, ASSETS, CRM, CUSTOMER, FINANCE, IT, LEARN, LEGAL, MANUFACTURING, PEOPLE, PMS, POS, PROJECTS, RECRUIT, SALES, SERVICE, SUPPLY and SUPPORT.
-- The other ten are `P03-RENDER`, `P04-LOCAL`, `P04-READY`, `P04-SHELL`, `P06-RETRY`, `P07-BILL`, `P07-ENT`, `P07-MENU`, `P08-MATRIX` and `P08-NOTES`.
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+import sys
+from collections import Counter, defaultdict
 
-The 2026-12-19 board snapshot showed 60 Verification, 22 Blocked and 0 Done. All 18 family submissions and P04-LOCAL, P04-READY, P07-ENT and P08-NOTES were blocked. Refresh these counts before dispatch. Flag missing or duplicate IDs explicitly. Report verified Done / 82 separately from the full roadmap and the weighted estimate. Do not remove hard tasks, count a parent twice or turn reviewer activity into progress.
+sys.path.insert(0, "scripts/community")
+from board import read_board
 
-The lead reserves each scope on the board before dispatch. Inspect one ID with `python3 scripts/community/board.py P06-RETRY`. Use current and valid status names with `--expect` and `--set-status`, then re-read. On conflict, refresh before retrying. Synchronize existing linked GitHub issues and milestones at reviewed checkpoints using gh. Preserve unrelated fields and avoid duplicate issues. Publish sanitized evidence, exact commit links, outstanding criteria and the next action. Keep private worker identifiers and resource locks out of public cards. Do not publish raw test logs or credentials.
+groups = {
+    "M00": "CANDIDATE CHECK HANDOFF MERGE REFS VERIFY",
+    "P00": "BASE MAP RECOVERY WIP",
+    "P01": "BRANCH INDEX OPEN OWN QUEUE WORDS",
+    "P02": "AI APP AUTH DATA OPS TEST TX UI",
+    "P03": "CAT CUT DEV QUALITY RENDER",
+    "P04": "LOCAL LOGIN READY SHELL",
+    "P05-EXIT-NEXT": "BUILD DEPS MAP RUNTIME VERIFY",
+    "P06": "EXIT LINK OFF RETRY REVOKE",
+    "P07": "BILL ENT MENU REVIEW",
+    "P08": "MATRIX NOTES RELEASE UPGRADE",
+}
+families = (
+    "APPS ASSETS CRM CUSTOMER FINANCE IT LEARN LEGAL MANUFACTURING "
+    "PEOPLE PMS POS PROJECTS RECRUIT SALES SERVICE SUPPLY SUPPORT"
+).split()
+expected = {f"{group}-{part}" for group, parts in groups.items() for part in parts.split()}
+expected.update(f"P05-{family}-{step:02d}" for family in families for step in range(1, 6))
+if len(expected) != 141:
+    raise SystemExit("Invalid Foundation task membership")
+rows = read_board()
+by_id = defaultdict(list)
+for row in rows:
+    key = row.get("stable Task ID")
+    if key in expected:
+        by_id[key].append(row)
+invalid = sorted(key for key in expected if len(by_id[key]) != 1 or not by_id[key][0].get("status"))
+if invalid:
+    raise SystemExit(f"Reconcile missing, duplicate or unclassified cards: {invalid}")
+states = {key: by_id[key][0]["status"] for key in expected}
+counts = Counter(states.values())
+done = counts["Done"]
+print(f"Done {done}/141 ({100 * done / 141:.2f}%) | remaining {141 - done} | excluded {len(rows) - 141}")
+print(dict(sorted(counts.items())))
+for key, status in sorted(states.items()):
+    if status != "Done":
+        print(key, status, sep="\t")
+PY
+```
+
+If the read is incomplete, stale or ambiguous, preserve the last verified facts, resolve the mismatch and retry. Do not fabricate cards, change the denominator, take over an active claim or report new completion from an incomplete read. Continue already authorized independent work. Keep unrelated cards outside this goal.
+
+- **In Progress** — reconcile current owners, latest commits and dirty work. Continue an active lane or hand off a confirmed inactive grant.
+- **In Review and Verification** — match the evidence to the integrated revision, independently check missing criteria and return concrete failures for immediate repair. Do not rerun unchanged proof by default.
+- **Blocked** — assign a specific unblock action, dependency and next check. Implement missing prerequisites immediately. Release the physical slot for other work while an external dependency is pending. Retry when it changes.
+- **Backlog** — begin every safe independent step now. Map consumers before removal, preserve release gates and queue only dependent operations.
+- **Done** — retain existing evidence. If a real regression invalidates acceptance, reopen the same ID with evidence, lower the reported count and reschedule it.
+
+The lead reserves each scope on the board before dispatch. Keep one claim per stable ID across any sequential implementation, review and test grants. Inspect one ID with `python3 scripts/community/board.py P06-RETRY`. Use current and valid status names with `--expect` and `--set-status`, then re-read. On conflict, refresh before retrying. Use one serialized board writer and reuse a fresh read when assigning unrelated lanes. Do not let rate limits stall already claimed work. Synchronize existing linked GitHub issues and milestones at reviewed checkpoints using gh. Verify each write. Close a summary or milestone only when all its mapped tasks and required gates pass. Preserve unrelated fields and avoid duplicate issues. Publish sanitized evidence, exact commit links, outstanding criteria and the next action. Keep private worker identifiers and resource locks out of public cards. Do not publish raw test logs or credentials.
 
 ## Execution loop
 
@@ -161,7 +206,7 @@ The lead reserves each scope on the board before dispatch. Inspect one ID with `
 2. The lead alone owns Git writes, shared contracts, composition, gateway, root Cargo files, CI, GitHub and final integration. Associate each claim privately with its worker and disjoint canonical resources, including databases and build outputs. Verify the claim on the board before dispatch. Use one checkout. Follow the [adaptive native policy](#adaptive-native-parallelism) and serialize incompatible Cargo, database and UI operations.
 3. Dispatch eligible grants to direct native Ember children using the template below. Replace every placeholder. Track each child and collect outcomes before closing its grant. Workers may inspect dependencies but cannot expand their grant, edit coordination files, spawn children, commit or push.
 4. Inspect the diff and reproduce the result. Test affected consumers, failure paths, permissions and compatibility. Have an independent reviewer check lead-authored implementation. Return failures to the responsible lane with the smallest reproduction. Never weaken tests, remove coverage, replace runtime proof with mocks or hide warnings to clear a gate.
-5. Stop the writer before moving a task to review or blocked. Record evidence and clear inactive assignments. Only close reviewed scope with passing criteria. Never self-approve a waiver. Update the board, validate and inspect the diff. Commit only reviewed paths in coherent milestones. Push each reviewed milestone and verify its remote SHA under the policy above.
+5. Stop the writer before moving a task to review or blocked. Record evidence and clear inactive assignments. Never self-approve a waiver. Validate the diff, commit only reviewed paths in coherent milestones, push and verify the remote SHA. Record sanitized evidence and move an ID to Done only after its applicable acceptance criteria pass. Read back its status and refresh the full count.
 6. Repeat until the exit conditions are satisfied. Budgets, context limits, a completed worker, a passing local suite or a progress report do not establish completion. Before interruption, persist the checkpoint below so the next invocation can resume without guessing.
 
 Native child assignment template
@@ -198,11 +243,13 @@ Prioritize the earliest unresolved dependency. While a platform or external perm
 
 ## Next.js exit and progress reporting
 
-Track P05-EXIT-NEXT on Project #1. Report implementation, verification, release readiness, migration and Next.js retirement separately. Break down the evidence by product, Web and macOS. Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement. Verify permissions, links, data integrity, standalone and Shell operation before deletion. Remove active Next.js and React runtimes, legacy TypeScript business runtime dependencies, Next.js build and deployment requirements and stale setup instructions. Preserve immutable evidence. Verify clean Web and macOS builds and installation at the final gate.
+Track the five P05-EXIT-NEXT tasks on Project #1. Report implementation, verification, release readiness, migration and Next.js retirement separately. Break down the evidence by product, Web and macOS. Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement. Verify permissions, links, data integrity, standalone and Shell operation before deletion. Remove active Next.js and React runtimes, legacy TypeScript business runtime dependencies, Next.js build and deployment requirements and stale setup instructions. Preserve immutable evidence. Verify clean Web and macOS builds and installation at the final gate.
 
-Keep two distinct results. Tier 1 requires committed implementation, independent review, focused green checks and security evidence. Record integration evidence on the corresponding board card. Revalidate changed scope. Tier 2 requires every applicable acceptance gate, including live product data, Shell parity and deferred P08 checks. Only then mark done. Never count integrated review a second time or silently convert a waiver.
+Keep two distinct results. Tier 1 requires committed implementation, independent review, focused green checks and security evidence. Record integration evidence on the corresponding board card. Revalidate changed scope. Tier 2 requires every applicable acceptance gate, including live product data, Shell parity and deferred P08 checks. Only then mark Done. Apply late release gates to the IDs that require them. Do not require unrelated tasks to wait for P08. Never count integrated review a second time or silently convert a waiver.
 
-Report reviewed completion across the whole objective. Weight M00 at 5%, P00 at 2%, P01 at 3%, P02 at 5%, P03 at 15%, P04 at 10%, P05 products at 35%, P05-EXIT-NEXT at 5%, P06 at 10%, P07 at 5% and P08 at 5%. Use the fraction of reviewed tasks done within each group. Exclude P05-EXIT-NEXT from the product denominator. Keep waived items visible and record verified remediation separately. Count no credit for dispatch or pending review. Keep final readiness open until candidate checks pass. Show task counts, remaining products, legacy dependencies and deferred CI alongside the weighted estimate.
+Use **Done / 141** for every Muse Goal progress update. Compute the percentage as `100 × unique Done / 141` after a complete Project read. Show two decimals in text. If the tool accepts only whole numbers, round down. Always show remaining as `141 − Done`. Worker counts, subtasks, commits, passing tests, review activity, waived criteria, weighted estimates and parent issues add no credit. Completion measures accepted tasks, not effort or an ETA. Keep release readiness and owner authorization explicit even at 141/141.
+
+At each milestone report `Done D/141 (P%) | remaining R | statuses | implementation I / review V / testing T | active A / adaptive target C (cap 64) | queued Q | blocked B | verified SHA | CI | next actions`. Count distinct tasks separately from worker slots. Surface the oldest blocker and the next unblock action. Do not treat a milestone report as a stopping point.
 
 ## Checkpoint and recovery
 
@@ -217,8 +264,8 @@ Read and update GitHub Project #1 directly. Never touch personal project #3.
 
 ## Exit conditions
 
-- **Ready for owner review** requires every registered deliverable accounted for, evidence for all required gates, remote verification, no outstanding worker writes, a clean integration diff for owned changes, and explicit disclosure of any approved exception. Report results per product and separate development readiness from approval.
-- **Blocked** applies only when no safe independent work can advance. Diagnose failures, try materially different permitted approaches and avoid endless identical retries. For pending CI or active workers, wait and recheck while useful. If external action is necessary, specify the affected IDs, missing resource or decision, last result, minimum unblock action and resume command. Leave incomplete items open.
+- **141/141 complete** requires a fresh read showing exactly 141 distinct in-scope Done cards, zero remaining tasks, evidence for all required gates, remote verification, no outstanding worker writes, a clean integration diff for owned changes, and explicit disclosure of any approved exception. Report results per product and separate development readiness from approval.
+- **Goal blocked** applies only when no safe independent work can advance. An individual blocked card does not stop other lanes. Diagnose failures, try materially different permitted approaches and avoid endless identical retries. For pending CI or active workers, wait and recheck while useful. If external action is necessary, specify the affected IDs, missing resource or decision, last result, minimum unblock action and resume command. Leave incomplete items open.
 - **Owner stop** overrides continuous execution. Stop dispatch, preserve work and checkpoint promptly. A later invocation resumes from Git and current evidence.
 
 Never merge into development, force-push, publish packages, run full production acceptance, touch staging, deploy, change production or Cloudflare routes, or alter unrelated services under this goal. Respect reserved ports and environment rules. Escalate decisions that change user rights, public scope, pricing or irreversible data behavior. Continue unaffected work.
