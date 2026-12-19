@@ -2706,7 +2706,7 @@ mod tests {
         CommandInput, CommandStatus, FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition,
         FieldSharingPolicy, InstallationId, InstallationPair, PairAppGrant, PairAppGrantState,
         PairState, PublicationRegistry, PublishedField, SharingDisposition, SnapshotFreshness,
-        prepare_and_send_pair_command,
+        prepare_and_send_pair_command, verify_pair_command,
     };
     use erpx_identity_access_server::public::field_sharing_replay::{
         CentralCopyRetention, FieldRevocationTombstone,
@@ -3953,6 +3953,7 @@ mod tests {
         HashMismatch,
         NotFound,
         Drop,
+        LostReplyConfirmLookup,
     }
 
     fn receipt_wire_for(body: &str, hash: &str) -> PairCommandReceiptWire {
@@ -4006,6 +4007,8 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let requests: Arc<std::sync::Mutex<Vec<String>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stored: Arc<std::sync::Mutex<Option<String>>> =
+            Arc::new(std::sync::Mutex::new(None));
         let captured = requests.clone();
         tokio::spawn(async move {
             loop {
@@ -4013,9 +4016,44 @@ mod tests {
                     return;
                 };
                 let captured = captured.clone();
+                let stored = stored.clone();
                 tokio::spawn(async move {
                     let (head, body) = read_request(&mut socket).await;
                     captured.lock().unwrap().push(format!("{head}\n{body}"));
+                    if mode == StubMode::LostReplyConfirmLookup {
+                        if head.starts_with("POST ") {
+                            *stored.lock().unwrap() = Some(body.clone());
+                            return;
+                        }
+                        if head.starts_with("GET ") {
+                            let held = stored.lock().unwrap().clone();
+                            let (code, payload) = match held {
+                                Some(saved_body) => {
+                                    let sent: PairCommandEnvelopeWire =
+                                        serde_json::from_str(&saved_body).unwrap();
+                                    (
+                                        200,
+                                        serde_json::to_string(&receipt_wire_for(
+                                            &saved_body,
+                                            &sent.payload_hash.clone(),
+                                        ))
+                                        .unwrap(),
+                                    )
+                                }
+                                None => (
+                                    404,
+                                    "{\"error\":{\"code\":\"PAIR_COMMAND_NOT_FOUND\"}}".to_owned(),
+                                ),
+                            };
+                            let reason = if code == 200 { "OK" } else { "Not Found" };
+                            let response = format!(
+                                "HTTP/1.1 {code} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
+                                payload.len()
+                            );
+                            let _ = socket.write_all(response.as_bytes()).await;
+                            return;
+                        }
+                    }
                     if mode == StubMode::Drop {
                         return;
                     }
@@ -4045,7 +4083,7 @@ mod tests {
                             404,
                             "{\"error\":{\"code\":\"PAIR_COMMAND_NOT_FOUND\"}}".to_owned(),
                         ),
-                        StubMode::Drop => unreachable!(),
+                        StubMode::Drop | StubMode::LostReplyConfirmLookup => unreachable!(),
                     };
                     let reason = if code == 200 { "OK" } else { "Not Found" };
                     let response = format!(
@@ -4451,6 +4489,56 @@ mod tests {
             transport.known.get("cmd-0001").map(String::as_str),
             Some("pair-1")
         );
+    }
+
+    #[tokio::test]
+    async fn pair_command_lost_reply_fresh_seeded_verify_confirms_without_resend() {
+        let (base, requests) = stub_server(StubMode::LostReplyConfirmLookup).await;
+        let mut fake = repo();
+        let mut transport = transport_to(base.clone());
+        let outcome = prepare_and_send_pair_command(&mut fake, &mut transport, &input(), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert!(outcome.receipt.is_none());
+        assert!(fake.receipts.is_empty());
+        assert_eq!(fake.intents[0].sent_at, Some(200));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+
+        let mut fresh = transport_to(base.clone());
+        let held = verify_pair_command(&mut fake, &mut fresh, "cmd-0001", 300)
+            .await
+            .unwrap();
+        assert_eq!(held.status, CommandStatus::AwaitingOutcome);
+        assert!(fake.receipts.is_empty());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+
+        fresh.known.insert("cmd-0001".to_owned(), "pair-1".to_owned());
+        let verified = verify_pair_command(&mut fake, &mut fresh, "cmd-0001", 400)
+            .await
+            .unwrap();
+        assert_eq!(verified.status, CommandStatus::Confirmed);
+        assert_eq!(
+            verified.receipt.as_ref().unwrap().outcome,
+            ReceiptOutcome::Confirmed
+        );
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].checked_at, 400);
+        assert_eq!(fake.intents.len(), 1);
+
+        let mut restarted = transport_to(base);
+        let again = verify_pair_command(&mut fake, &mut restarted, "cmd-0001", 500)
+            .await
+            .unwrap();
+        assert_eq!(again.status, CommandStatus::Confirmed);
+        assert_eq!(fake.receipts.len(), 1);
+
+        let seen = requests.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].contains("POST "));
+        assert!(seen[0].contains("/internal/installation-pairs/pair-1/commands"));
+        assert!(seen[1].contains("GET "));
+        assert!(seen[1].contains("/internal/installation-pairs/pair-1/commands/cmd-0001"));
     }
 
     #[tokio::test]
