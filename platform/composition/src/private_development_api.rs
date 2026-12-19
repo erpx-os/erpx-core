@@ -5701,6 +5701,24 @@ fn fa_optional_slug(
 }
 
 #[cfg(feature = "existing-business")]
+fn fa_financial_read_workspace(
+    company: &str,
+    headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+) -> Result<HoldingWorkspaceRequest, BusinessError> {
+    if fa_header_str(headers, "x-erpx-context-company").is_none()
+        && fa_header_str(headers, "x-erpx-context-assignment").is_none()
+        && fa_header_str(headers, "x-erpx-context-revision").is_none()
+        && fa_header_str(headers, "x-erpx-context-assignment-version").is_none()
+    {
+        return Err(fa_unauthenticated());
+    }
+    let branch_slug = fa_optional_slug(headers, "x-erpx-workspace-branch")?;
+    let department_slug = fa_optional_slug(headers, "x-erpx-workspace-department")?;
+    let target = CompanyId::new(company.to_owned()).map_err(|_| fa_unauthenticated())?;
+    CapturedHoldingMutation::capture(headers, branch_slug, department_slug).resolve_read(target)
+}
+
+#[cfg(feature = "existing-business")]
 #[derive(Clone, Copy)]
 struct PeopleAccessSources;
 
@@ -6705,6 +6723,95 @@ mod people_access_gate_tests {
     }
 }
 
+#[cfg(all(test, feature = "existing-business"))]
+mod financial_read_workspace_tests {
+    use super::*;
+
+    fn stamped(
+        pairs: &[(&str, &str)],
+    ) -> erpx_platform_runtime_server::public::http_support::HeaderMap {
+        let mut headers = erpx_platform_runtime_server::public::http_support::HeaderMap::new();
+        for (name, value) in pairs {
+            headers.append(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                axum::http::HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn complete<'a>(company: &'a str) -> Vec<(&'static str, &'a str)> {
+        vec![
+            ("x-erpx-context-company", company),
+            ("x-erpx-context-assignment", "assign-1"),
+            ("x-erpx-context-revision", "3"),
+            ("x-erpx-context-assignment-version", "2"),
+        ]
+    }
+
+    #[test]
+    fn unstamped_read_stays_unauthenticated() {
+        let error = fa_financial_read_workspace("local-co", &stamped(&[])).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+        assert_eq!(error.code, "UNAUTHENTICATED");
+        let error = fa_financial_read_workspace(
+            "local-co",
+            &stamped(&[("x-erpx-workspace-branch", "main")]),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "UNAUTHENTICATED");
+    }
+
+    #[test]
+    fn complete_stamp_carries_supplied_selection_for_server_contest() {
+        let mut pairs = complete("local-co");
+        pairs.push(("x-erpx-workspace-branch", "main"));
+        let workspace = fa_financial_read_workspace("local-co", &stamped(&pairs)).unwrap();
+        assert_eq!(workspace.company_id.as_str(), "local-co");
+        assert!(!workspace.mutation);
+        assert_eq!(workspace.branch_slug.as_deref(), Some("main"));
+        let expected = workspace.expected.as_ref().unwrap();
+        assert_eq!(expected.revision, 3);
+        assert_eq!(expected.assignment_id.as_str(), "assign-1");
+        assert_eq!(expected.assignment_version, 2);
+    }
+
+    #[test]
+    fn mismatched_or_partial_stamp_is_denied_before_read() {
+        let cases: Vec<Vec<(&str, &str)>> = vec![
+            complete("other-co")
+                .iter()
+                .map(|(name, value)| (*name, *value))
+                .collect(),
+            vec![("x-erpx-context-company", "local-co")],
+            vec![("x-erpx-context-assignment", "assign-1")],
+            vec![
+                ("x-erpx-context-company", "local-co"),
+                ("x-erpx-context-assignment", "assign-1"),
+                ("x-erpx-context-revision", "3"),
+            ],
+            vec![
+                ("x-erpx-context-company", "local-co"),
+                ("x-erpx-context-assignment", "assign-1"),
+                ("x-erpx-context-revision", "007"),
+                ("x-erpx-context-assignment-version", "2"),
+            ],
+            vec![
+                ("x-erpx-context-company", "local-co"),
+                ("x-erpx-context-assignment", "assign-1"),
+                ("x-erpx-context-assignment", "assign-2"),
+                ("x-erpx-context-revision", "3"),
+                ("x-erpx-context-assignment-version", "2"),
+            ],
+        ];
+        for pairs in cases {
+            let error = fa_financial_read_workspace("local-co", &stamped(&pairs)).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Conflict);
+            assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        }
+    }
+}
+
 #[cfg(feature = "existing-business")]
 struct FinancialAssetsSessionSource {
     authorizer: Arc<HoldingWorkAuthorizer>,
@@ -6721,6 +6828,7 @@ impl FinancialAssetsSessionSource {
         &self,
         company: &str,
         headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+        command: bool,
     ) -> Result<
         erpx_assets_server::public::financial_assets_authority::FinancialAssetsSessionActor,
         BusinessError,
@@ -6733,18 +6841,28 @@ impl FinancialAssetsSessionSource {
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(fa_unauthenticated());
         }
-        let header_company =
-            fa_header_str(headers, "x-erpx-context-company").ok_or_else(fa_unauthenticated)?;
-        if header_company != company {
-            return Err(fa_unauthenticated());
-        }
-        let workspace = HoldingWorkspaceRequest {
-            company_id: CompanyId::new(header_company.to_owned())
-                .map_err(|_| fa_unauthenticated())?,
-            branch_slug: fa_optional_slug(headers, "x-erpx-workspace-branch")?,
-            department_slug: fa_optional_slug(headers, "x-erpx-workspace-department")?,
-            expected: None,
-            mutation: false,
+        let workspace = if command
+            && fa_header_str(headers, "x-erpx-context-assignment").is_none()
+            && fa_header_str(headers, "x-erpx-context-revision").is_none()
+            && fa_header_str(headers, "x-erpx-context-assignment-version").is_none()
+        {
+            let header_company =
+                fa_header_str(headers, "x-erpx-context-company").ok_or_else(fa_unauthenticated)?;
+            if header_company != company {
+                return Err(fa_unauthenticated());
+            }
+            HoldingWorkspaceRequest {
+                company_id: CompanyId::new(header_company.to_owned())
+                    .map_err(|_| fa_unauthenticated())?,
+                branch_slug: fa_optional_slug(headers, "x-erpx-workspace-branch")?,
+                department_slug: fa_optional_slug(headers, "x-erpx-workspace-department")?,
+                expected: None,
+                mutation: false,
+            }
+        } else {
+            let mut workspace = fa_financial_read_workspace(company, headers)?;
+            workspace.mutation = command;
+            workspace
         };
         let target_company = company.to_owned();
         self.authorizer
@@ -6821,7 +6939,7 @@ impl erpx_assets_server::public::financial_assets_authority::FinancialAssetsSess
         'a,
         erpx_assets_server::public::financial_assets_authority::FinancialAssetsSessionActor,
     > {
-        Box::pin(async move { self.mint(company, headers).await })
+        Box::pin(async move { self.mint(company, headers, false).await })
     }
 }
 
@@ -6845,7 +6963,7 @@ impl erpx_finance_server::public::asset_accounting::AssetAccountingAuthorityPort
         >,
     > {
         Box::pin(async move {
-            let session = self.mint(company, headers).await?;
+            let session = self.mint(company, headers, true).await?;
             let mut actor =
                 erpx_finance_server::public::asset_accounting::AssetAccountingActor::new(
                     session.user_id,

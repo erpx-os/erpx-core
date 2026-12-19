@@ -944,3 +944,32 @@ async fn wildcard(
         Err(error) => error_response(error),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_segment_parses_as_asset_detail() {
+        assert_eq!(
+            parse_subpath("unknown"),
+            Some(Subpath::Asset("unknown".to_owned()))
+        );
+        assert_eq!(parse_subpath(""), Some(Subpath::Root));
+        assert_eq!(
+            parse_subpath("prerequisites"),
+            Some(Subpath::Prerequisites)
+        );
+        assert_eq!(parse_subpath("charts"), None);
+        assert_eq!(parse_subpath("asset-1/edit"), None);
+    }
+
+    #[test]
+    fn missing_asset_error_is_not_found() {
+        let error = asset_not_found();
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.code, "ASSET_NOT_FOUND");
+        assert_eq!(error.message, "Asset not found.");
+        assert_eq!(status(error.kind), StatusCode::NOT_FOUND);
+    }
+}
