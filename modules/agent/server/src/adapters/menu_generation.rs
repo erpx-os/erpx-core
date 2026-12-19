@@ -1,20 +1,24 @@
 use crate::adapters::credential::CredentialKeys;
 use crate::adapters::guided_intake_ports::{
-    AiProviderEnv, AiProviderFunding, AiProviderKind, AiProviderSnapshot, GuidedIntakeError,
-    ai_snapshot_holds, resolve_ai_endpoint,
+    AiProviderEnv, AiProviderFunding, AiProviderKind, AiProviderSnapshot, AiUsageStatement,
+    AiUsageStatus, GuidedIntakeError, ai_snapshot_holds, ai_usage_statement, resolve_ai_endpoint,
 };
 use crate::application::supplementary_menu::{
-    MenuGenerationFunding, MenuGenerationPorts, MenuProviderSnapshot, MenuResolvedEndpoint,
+    MENU_GENERATION_FEATURE, MenuGenerationFunding, MenuGenerationPorts, MenuProviderSnapshot,
+    MenuResolvedEndpoint,
 };
 use crate::application::transport::GeneratedJson;
 use crate::domain::quota::FundingSource;
-use crate::domain::transport::{AiEndpoint, AiMessage, AiMessageContent, host_of};
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+use crate::domain::transport::{AiEndpoint, AiGatewayScope, AiMessage, AiMessageContent, host_of};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn is_simulation_snapshot(snapshot: &AiProviderSnapshot) -> bool {
     snapshot
@@ -89,6 +93,88 @@ fn company_mismatch() -> BusinessError {
 
 fn bounded(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+}
+
+const MAX_MEASURED_TOKENS: i64 = 9_007_199_254_740_991;
+
+struct MeasuredUsage<'a> {
+    id: &'a str,
+    branch_id: Option<&'a str>,
+}
+
+fn measured_funding_source(snapshot: &AiProviderSnapshot) -> &'static str {
+    match snapshot.funding_source {
+        AiProviderFunding::Unknown => {
+            if is_simulation_snapshot(snapshot) {
+                "simulation"
+            } else if snapshot.connection_id.is_some() {
+                "byok"
+            } else if snapshot.deployment_digest.is_some() {
+                "erpx"
+            } else {
+                "unknown"
+            }
+        }
+        funding => funding.as_str(),
+    }
+}
+
+fn measured_usage<'a>(
+    snapshot: &AiProviderSnapshot,
+    company_id: &str,
+    endpoint: &'a AiEndpoint,
+) -> Option<MeasuredUsage<'a>> {
+    if is_simulation_snapshot(snapshot) || snapshot.company_id != company_id {
+        return None;
+    }
+    let scope: &AiGatewayScope = endpoint.gateway.as_ref()?;
+    if scope.company_id != company_id
+        || scope.feature != MENU_GENERATION_FEATURE
+        || !bounded(&scope.holding_id, 180)
+        || !bounded(scope.usage_id(), 180)
+        || scope
+            .branch_id
+            .as_deref()
+            .is_some_and(|branch| !bounded(branch, 180))
+        || scope.connection_id != snapshot.connection_id
+        || endpoint.model != snapshot.model
+    {
+        return None;
+    }
+    let funding = match menu_provider_snapshot(snapshot, host_of(&endpoint.base_url).to_owned())
+        .funding
+    {
+        MenuGenerationFunding::Erpx => FundingSource::Erpx,
+        MenuGenerationFunding::Byok => FundingSource::Byok,
+        MenuGenerationFunding::Local => FundingSource::Local,
+        MenuGenerationFunding::Simulation => return None,
+    };
+    if scope.funding_source != funding
+        || measured_funding_source(snapshot) != scope.funding_source.as_str()
+    {
+        return None;
+    }
+    Some(MeasuredUsage {
+        id: scope.usage_id(),
+        branch_id: scope.branch_id.as_deref(),
+    })
+}
+
+fn measured_tokens(input_tokens: i64, output_tokens: i64) -> Option<(i64, i64)> {
+    if (0..=MAX_MEASURED_TOKENS).contains(&input_tokens)
+        && (0..=MAX_MEASURED_TOKENS).contains(&output_tokens)
+    {
+        Some((input_tokens, output_tokens))
+    } else {
+        None
+    }
+}
+
+fn now_ms() -> Option<i64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
 }
 
 fn simulation_collection(menu_id: &str) -> String {
@@ -222,6 +308,46 @@ impl PgMenuGeneration {
             snapshot: None,
         }
     }
+
+    async fn record_measured_usage(
+        &self,
+        endpoint: &AiEndpoint,
+        status: AiUsageStatus,
+        tokens: (i64, i64),
+    ) -> Result<(), BusinessError> {
+        let snapshot = self.snapshot.clone().ok_or_else(unavailable)?;
+        let measured =
+            measured_usage(&snapshot, &self.company_id, endpoint).ok_or_else(unavailable)?;
+        let id = measured.id.to_owned();
+        let branch_id = measured.branch_id.map(str::to_owned);
+        let now = now_ms().ok_or_else(unavailable)?;
+        let result: Result<(), PgTransactionError<BusinessError>> =
+            PgUnitOfWork::new(self.pool.clone())
+                .run_once(TransactionOptions::default(), move |connection| {
+                    Box::pin(async move {
+                        if !ai_snapshot_holds(connection, &snapshot).await? {
+                            return Err(unavailable().into());
+                        }
+                        ai_usage_statement(
+                            connection,
+                            AiUsageStatement {
+                                id: &id,
+                                snapshot: &snapshot,
+                                feature: MENU_GENERATION_FEATURE,
+                                status,
+                                input_tokens: tokens.0,
+                                output_tokens: tokens.1,
+                                branch_id: branch_id.as_deref(),
+                                now,
+                            },
+                        )
+                        .await?;
+                        Ok(())
+                    })
+                })
+                .await;
+        result.map_err(into_business)
+    }
 }
 
 impl MenuGenerationPorts for PgMenuGeneration {
@@ -279,7 +405,38 @@ impl MenuGenerationPorts for PgMenuGeneration {
             }
             return simulation_draft(messages, &self.company_id);
         }
-        self.transport.generate(endpoint, messages, 2_000).await
+        if endpoint.gateway.is_some() {
+            let snapshot = self.snapshot.as_ref().ok_or_else(unavailable)?;
+            if measured_usage(snapshot, &self.company_id, endpoint).is_none() {
+                return Err(unavailable());
+            }
+        }
+        let generated = self.transport.generate(endpoint, messages, 2_000).await;
+        match generated {
+            Ok(generated) => {
+                if endpoint.gateway.is_some() {
+                    let tokens =
+                        measured_tokens(generated.input_tokens, generated.output_tokens)
+                            .ok_or_else(|| {
+                                BusinessError::invalid(
+                                    "AI_USAGE_INVALID",
+                                    "The AI provider returned invalid usage counts.",
+                                )
+                            })?;
+                    self.record_measured_usage(endpoint, AiUsageStatus::Succeeded, tokens)
+                        .await?;
+                }
+                Ok(generated)
+            }
+            Err(error) => {
+                if endpoint.gateway.is_some() {
+                    let _ = self
+                        .record_measured_usage(endpoint, AiUsageStatus::Failed, (0, 0))
+                        .await;
+                }
+                Err(error)
+            }
+        }
     }
 }
 
@@ -291,6 +448,7 @@ mod tests {
 
     struct FixtureTransport {
         calls: Arc<Mutex<Vec<(String, usize, i64)>>>,
+        tokens: (i64, i64),
     }
 
     impl MenuGenerationTransport for FixtureTransport {
@@ -305,11 +463,12 @@ mod tests {
                 messages.len(),
                 max_tokens,
             ));
-            Box::pin(async {
+            let tokens = self.tokens;
+            Box::pin(async move {
                 Ok(GeneratedJson {
                     result: json!({"id": "menu-shift-record"}),
-                    input_tokens: 11,
-                    output_tokens: 7,
+                    input_tokens: tokens.0,
+                    output_tokens: tokens.1,
                 })
             })
         }
@@ -352,10 +511,92 @@ mod tests {
             "acme",
             AiProviderEnv::default(),
             None,
-            Arc::new(FixtureTransport { calls }),
+            Arc::new(FixtureTransport {
+                calls,
+                tokens: (11, 7),
+            }),
         );
         value.snapshot = cached;
         value
+    }
+
+    fn generation_with_tokens(
+        calls: Arc<Mutex<Vec<(String, usize, i64)>>>,
+        cached: Option<AiProviderSnapshot>,
+        tokens: (i64, i64),
+    ) -> PgMenuGeneration {
+        let mut value = PgMenuGeneration::new(
+            lazy_pool(),
+            "company",
+            "acme",
+            AiProviderEnv::default(),
+            None,
+            Arc::new(FixtureTransport { calls, tokens }),
+        );
+        value.snapshot = cached;
+        value
+    }
+
+    struct FailingTransport {
+        calls: Arc<Mutex<Vec<(String, usize, i64)>>>,
+    }
+
+    impl MenuGenerationTransport for FailingTransport {
+        fn generate<'a>(
+            &'a self,
+            endpoint: &'a AiEndpoint,
+            messages: &'a [AiMessage],
+            max_tokens: i64,
+        ) -> MenuGenerationTransportFuture<'a> {
+            self.calls.lock().unwrap().push((
+                endpoint.base_url.clone(),
+                messages.len(),
+                max_tokens,
+            ));
+            Box::pin(async {
+                Err(BusinessError::invalid(
+                    "FIXTURE_PROVIDER_FAILED",
+                    "fixture provider failed",
+                ))
+            })
+        }
+    }
+
+    fn failing_generation(
+        calls: Arc<Mutex<Vec<(String, usize, i64)>>>,
+        cached: Option<AiProviderSnapshot>,
+    ) -> PgMenuGeneration {
+        let mut value = PgMenuGeneration::new(
+            lazy_pool(),
+            "company",
+            "acme",
+            AiProviderEnv::default(),
+            None,
+            Arc::new(FailingTransport { calls }),
+        );
+        value.snapshot = cached;
+        value
+    }
+
+    fn gateway_scope(funding: FundingSource, connection_id: Option<&str>) -> AiGatewayScope {
+        AiGatewayScope {
+            holding_id: "holding-1".to_owned(),
+            company_id: "company".to_owned(),
+            branch_id: None,
+            connection_id: connection_id.map(str::to_owned),
+            funding_source: funding,
+            feature: MENU_GENERATION_FEATURE.to_owned(),
+            request_id: "menu-key-1".to_owned(),
+            usage_id: None,
+        }
+    }
+
+    fn scoped_endpoint(scope: AiGatewayScope) -> AiEndpoint {
+        AiEndpoint::new("https://provider.example/v1", "fixture-model").with_gateway(scope)
+    }
+
+    fn byok_snapshot() -> AiProviderSnapshot {
+        snapshot("company", Some("conn-1"), AiProviderFunding::Byok, None)
     }
 
     fn calls() -> Arc<Mutex<Vec<(String, usize, i64)>>> {
@@ -564,5 +805,213 @@ mod tests {
             seen.lock().unwrap().as_slice(),
             &[("https://provider.example/v1".to_owned(), 2, 2_000)]
         );
+    }
+
+    #[test]
+    fn measured_usage_accepts_matching_billable_scopes() {
+        let byok = byok_snapshot();
+        let byok_endpoint = scoped_endpoint(gateway_scope(FundingSource::Byok, Some("conn-1")));
+        let measured = measured_usage(&byok, "company", &byok_endpoint).unwrap();
+        assert_eq!(measured.id, "menu-key-1");
+        assert_eq!(measured.branch_id, None);
+        let erpx = snapshot("company", None, AiProviderFunding::Erpx, Some("digest-1"));
+        let erpx_endpoint = scoped_endpoint(gateway_scope(FundingSource::Erpx, None));
+        assert_eq!(
+            measured_usage(&erpx, "company", &erpx_endpoint).unwrap().id,
+            "menu-key-1"
+        );
+        let legacy_erpx = snapshot(
+            "company",
+            None,
+            AiProviderFunding::Unknown,
+            Some("digest-1"),
+        );
+        assert!(measured_usage(&legacy_erpx, "company", &erpx_endpoint).is_some());
+        let local = snapshot("company", Some("conn-2"), AiProviderFunding::Local, None);
+        let mut local_scope = gateway_scope(FundingSource::Local, Some("conn-2"));
+        local_scope.branch_id = Some("branch-1".to_owned());
+        local_scope.usage_id = Some("usage-9".to_owned());
+        let local_endpoint = scoped_endpoint(local_scope);
+        let measured = measured_usage(&local, "company", &local_endpoint).unwrap();
+        assert_eq!(measured.id, "usage-9");
+        assert_eq!(measured.branch_id, Some("branch-1"));
+    }
+
+    #[test]
+    fn measured_usage_rejects_unverified_scopes() {
+        let byok = byok_snapshot();
+        let endpoint = scoped_endpoint(gateway_scope(FundingSource::Byok, Some("conn-1")));
+        assert!(measured_usage(&byok, "other-company", &endpoint).is_none());
+        let mut foreign = gateway_scope(FundingSource::Byok, Some("conn-1"));
+        foreign.company_id = "other-company".to_owned();
+        assert!(
+            measured_usage(&byok, "company", &scoped_endpoint(foreign)).is_none()
+        );
+        let mut wrong_feature = gateway_scope(FundingSource::Byok, Some("conn-1"));
+        wrong_feature.feature = "social".to_owned();
+        assert!(measured_usage(&byok, "company", &scoped_endpoint(wrong_feature)).is_none());
+        assert!(
+            measured_usage(
+                &byok,
+                "company",
+                &scoped_endpoint(gateway_scope(FundingSource::Erpx, Some("conn-1"))),
+            )
+            .is_none()
+        );
+        assert!(
+            measured_usage(
+                &byok,
+                "company",
+                &scoped_endpoint(gateway_scope(FundingSource::Byok, Some("conn-x"))),
+            )
+            .is_none()
+        );
+        let wrong_model =
+            AiEndpoint::new("https://provider.example/v1", "other-model")
+                .with_gateway(gateway_scope(FundingSource::Byok, Some("conn-1")));
+        assert!(measured_usage(&byok, "company", &wrong_model).is_none());
+        let mut bad_branch = gateway_scope(FundingSource::Byok, Some("conn-1"));
+        bad_branch.branch_id = Some("bad\tbranch".to_owned());
+        assert!(measured_usage(&byok, "company", &scoped_endpoint(bad_branch)).is_none());
+        let mut empty_holding = gateway_scope(FundingSource::Byok, Some("conn-1"));
+        empty_holding.holding_id = String::new();
+        assert!(measured_usage(&byok, "company", &scoped_endpoint(empty_holding)).is_none());
+        let simulation = snapshot(
+            "company",
+            None,
+            AiProviderFunding::Simulation,
+            Some("simulation:thai-hotel-v1"),
+        );
+        assert!(
+            measured_usage(
+                &simulation,
+                "company",
+                &scoped_endpoint(gateway_scope(FundingSource::Erpx, None)),
+            )
+            .is_none()
+        );
+        let unknown = snapshot("company", None, AiProviderFunding::Unknown, None);
+        assert!(
+            measured_usage(
+                &unknown,
+                "company",
+                &scoped_endpoint(gateway_scope(FundingSource::Erpx, None)),
+            )
+            .is_none()
+        );
+        let unscoped = AiEndpoint::new("https://provider.example/v1", "fixture-model");
+        assert!(measured_usage(&byok, "company", &unscoped).is_none());
+    }
+
+    #[test]
+    fn measured_tokens_accept_only_bounded_actuals() {
+        assert_eq!(measured_tokens(0, 0), Some((0, 0)));
+        assert_eq!(measured_tokens(11, 7), Some((11, 7)));
+        assert_eq!(
+            measured_tokens(MAX_MEASURED_TOKENS, MAX_MEASURED_TOKENS),
+            Some((MAX_MEASURED_TOKENS, MAX_MEASURED_TOKENS))
+        );
+        assert_eq!(measured_tokens(-1, 7), None);
+        assert_eq!(measured_tokens(11, -1), None);
+        assert_eq!(measured_tokens(MAX_MEASURED_TOKENS + 1, 0), None);
+    }
+
+    #[tokio::test]
+    async fn generate_scoped_requires_resolved_snapshot() {
+        let seen = calls();
+        let mut value = generation(seen.clone(), None);
+        let endpoint = scoped_endpoint(gateway_scope(FundingSource::Byok, Some("conn-1")));
+        let error = value
+            .generate(
+                &endpoint,
+                &[AiMessage::system("design"), AiMessage::user("menu")],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SUPPLEMENTARY_MENU_GENERATION_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_scoped_rejects_invalid_actuals() {
+        let seen = calls();
+        let mut value = generation_with_tokens(seen.clone(), Some(byok_snapshot()), (-1, 7));
+        let endpoint = scoped_endpoint(gateway_scope(FundingSource::Byok, Some("conn-1")));
+        let error = value
+            .generate(
+                &endpoint,
+                &[AiMessage::system("design"), AiMessage::user("menu")],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "AI_USAGE_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn generate_scoped_rejects_mismatched_scope() {
+        let seen = calls();
+        let mut value = generation(seen.clone(), Some(byok_snapshot()));
+        let endpoint = AiEndpoint::new("https://provider.example/v1", "other-model")
+            .with_gateway(gateway_scope(FundingSource::Byok, Some("conn-1")));
+        let error = value
+            .generate(
+                &endpoint,
+                &[AiMessage::system("design"), AiMessage::user("menu")],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SUPPLEMENTARY_MENU_GENERATION_UNAVAILABLE");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_failure_keeps_original_error_without_scope() {
+        let seen = calls();
+        let mut value = failing_generation(seen.clone(), Some(byok_snapshot()));
+        let endpoint = AiEndpoint::new("https://provider.example/v1", "fixture-model");
+        let error = value
+            .generate(
+                &endpoint,
+                &[AiMessage::system("design"), AiMessage::user("menu")],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIXTURE_PROVIDER_FAILED");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn generate_mismatched_scope_never_calls_provider() {
+        let seen = calls();
+        let mut value = failing_generation(seen.clone(), Some(byok_snapshot()));
+        let endpoint = AiEndpoint::new("https://provider.example/v1", "other-model")
+            .with_gateway(gateway_scope(FundingSource::Byok, Some("conn-1")));
+        let error = value
+            .generate(
+                &endpoint,
+                &[AiMessage::system("design"), AiMessage::user("menu")],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SUPPLEMENTARY_MENU_GENERATION_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_simulation_with_scope_excludes_transport() {
+        let (mut value, seen) = simulation_generation("company");
+        let endpoint = scoped_endpoint(gateway_scope(FundingSource::Erpx, None));
+        let generated = value
+            .generate(&endpoint, &simulation_messages("company"))
+            .await
+            .unwrap();
+        assert_eq!(generated.input_tokens, 0);
+        assert_eq!(generated.output_tokens, 0);
+        assert_eq!(generated.result["id"], json!("menu-shift-record"));
+        assert!(seen.lock().unwrap().is_empty());
     }
 }

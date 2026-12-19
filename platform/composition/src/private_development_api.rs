@@ -6138,6 +6138,10 @@ struct MenuAccessVerified {
     assignment: String,
     permissions: Vec<String>,
     role: String,
+    branch_id: Option<String>,
+    department_id: Option<String>,
+    revision: i64,
+    assignment_version: i64,
 }
 
 #[cfg(feature = "existing-business")]
@@ -6235,6 +6239,16 @@ impl SupplementaryMenuGate {
                             assignment: assignment.id.as_str().to_owned(),
                             permissions: current.command_iam_metadata().permissions.clone(),
                             role: assignment.role.clone(),
+                            branch_id: workspace
+                                .branch_id
+                                .as_ref()
+                                .map(|id| id.as_str().to_owned()),
+                            department_id: workspace
+                                .department_id
+                                .as_ref()
+                                .map(|id| id.as_str().to_owned()),
+                            revision: selected.revision(),
+                            assignment_version: assignment.version,
                         })
                     })
                 },
@@ -6695,6 +6709,22 @@ const MENU_ACCESS_SCOPE_NODE: axum::http::HeaderName =
     axum::http::HeaderName::from_static("x-erpx-context-scope-node");
 
 #[cfg(feature = "existing-business")]
+const MENU_ACCESS_REVISION: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-revision");
+
+#[cfg(feature = "existing-business")]
+const MENU_ACCESS_ASSIGNMENT_VERSION: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-assignment-version");
+
+#[cfg(feature = "existing-business")]
+const MENU_ACCESS_BRANCH_ID: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-branch-id");
+
+#[cfg(feature = "existing-business")]
+const MENU_ACCESS_DEPARTMENT_ID: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-department-id");
+
+#[cfg(feature = "existing-business")]
 fn supplementary_menu_stamp(
     headers: &mut axum::http::HeaderMap,
     verified: &MenuAccessVerified,
@@ -6717,6 +6747,10 @@ fn supplementary_menu_stamp(
         MENU_ACCESS_AUTHORIZED_FIELDS,
         MENU_ACCESS_SCOPE_KIND,
         MENU_ACCESS_SCOPE_NODE,
+        MENU_ACCESS_REVISION,
+        MENU_ACCESS_ASSIGNMENT_VERSION,
+        MENU_ACCESS_BRANCH_ID,
+        MENU_ACCESS_DEPARTMENT_ID,
     ] {
         headers.remove(name);
     }
@@ -6734,6 +6768,17 @@ fn supplementary_menu_stamp(
         insert(MENU_ACCESS_PERMISSIONS, &verified.permissions.join(","))?;
     }
     insert(MENU_ACCESS_ROLES, &verified.role)?;
+    insert(MENU_ACCESS_REVISION, &verified.revision.to_string())?;
+    insert(
+        MENU_ACCESS_ASSIGNMENT_VERSION,
+        &verified.assignment_version.to_string(),
+    )?;
+    if let Some(branch_id) = &verified.branch_id {
+        insert(MENU_ACCESS_BRANCH_ID, branch_id)?;
+    }
+    if let Some(department_id) = &verified.department_id {
+        insert(MENU_ACCESS_DEPARTMENT_ID, department_id)?;
+    }
     Ok(())
 }
 
@@ -32911,12 +32956,18 @@ mod supplementary_menu_gate_tests {
         headers.insert(MENU_ACCESS_ROLES, HeaderValue::from_static("auditors"));
         headers.insert(MENU_ACCESS_AUTHORIZED_FIELDS, HeaderValue::from_static("audit"));
         headers.insert(MENU_ACCESS_SCOPE_KIND, HeaderValue::from_static("holding"));
+        headers.insert(MENU_ACCESS_REVISION, HeaderValue::from_static("999"));
+        headers.insert(MENU_ACCESS_BRANCH_ID, HeaderValue::from_static("forged-branch"));
         let verified = MenuAccessVerified {
             company: "co-1".to_owned(),
             user: "u-1".to_owned(),
             assignment: "a-1".to_owned(),
             permissions: vec!["agent.menu.publish".to_owned()],
             role: "managers".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: None,
+            revision: 7,
+            assignment_version: 3,
         };
         supplementary_menu_stamp(&mut headers, &verified).unwrap();
         assert_eq!(headers.get(MENU_ACCESS_COMPANY).unwrap().to_str().unwrap(), "co-1");
@@ -32928,6 +32979,20 @@ mod supplementary_menu_gate_tests {
         assert!(headers.get(MENU_ACCESS_SCOPE_KIND).is_none());
         assert_eq!(headers.get_all(MENU_ACCESS_USER).iter().count(), 1);
         assert_eq!(headers.get_all(MENU_ACCESS_ROLES).iter().count(), 1);
+        assert_eq!(headers.get(MENU_ACCESS_REVISION).unwrap().to_str().unwrap(), "7");
+        assert_eq!(
+            headers
+                .get(MENU_ACCESS_ASSIGNMENT_VERSION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "3"
+        );
+        assert_eq!(
+            headers.get(MENU_ACCESS_BRANCH_ID).unwrap().to_str().unwrap(),
+            "branch-1"
+        );
+        assert!(headers.get(MENU_ACCESS_DEPARTMENT_ID).is_none());
     }
 
     #[cfg(feature = "existing-business")]
@@ -32941,6 +33006,10 @@ mod supplementary_menu_gate_tests {
                 assignment: "a-1".to_owned(),
                 permissions: Vec::new(),
                 role: role.to_owned(),
+                branch_id: None,
+                department_id: None,
+                revision: 7,
+                assignment_version: 3,
             };
             assert!(supplementary_menu_stamp(&mut headers, &verified).is_err(), "{role}");
         }

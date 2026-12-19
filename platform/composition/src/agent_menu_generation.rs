@@ -18,7 +18,7 @@ use erpx_agent_server::public::supplementary_menu::{
     PgSupplementaryMenu, SupplementaryMenuError, SupplementaryMenuPorts, parse_menu_definition,
 };
 use erpx_agent_server::public::transport::{AiEndpoint, AiMessage, generate_provider_json};
-use erpx_platform_runtime_server::public::http_support::Router;
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -62,6 +62,70 @@ impl MenuGenerationTransport for MenuTransport {
 
 fn generation_money_read(permissions: &BTreeSet<String>) -> bool {
     permissions.contains(MENU_MONEY_READ_PERMISSION)
+}
+
+const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+const CONTEXT_REVISION: HeaderName = HeaderName::from_static("x-erpx-context-revision");
+const CONTEXT_ASSIGNMENT_VERSION: HeaderName =
+    HeaderName::from_static("x-erpx-context-assignment-version");
+const CONTEXT_BRANCH_ID: HeaderName = HeaderName::from_static("x-erpx-context-branch-id");
+
+fn changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_CONTEXT_CHANGED",
+        "Your work role changed. Reload and review before submitting.",
+    )
+}
+
+fn bounded_id(value: &str) -> bool {
+    !value.is_empty()
+        && !value.trim().is_empty()
+        && value.chars().count() <= 256
+        && !value.chars().any(char::is_control)
+}
+
+fn canonical_stamp(value: &str, minimum: i64) -> Option<i64> {
+    let parsed = value.parse::<i64>().ok()?;
+    ((minimum..=9_007_199_254_740_991).contains(&parsed) && parsed.to_string() == value)
+        .then_some(parsed)
+}
+
+#[derive(Debug)]
+struct VerifiedGenerationScope {
+    actor_id: String,
+    company_id: String,
+    branch_id: Option<String>,
+}
+
+fn verified_generation_scope(headers: &HeaderMap) -> Result<VerifiedGenerationScope, BusinessError> {
+    let required = |name: HeaderName| -> Result<String, BusinessError> {
+        single_header(headers, name)
+            .map_err(|_| changed())?
+            .filter(|value| bounded_id(value))
+            .ok_or_else(changed)
+    };
+    let actor_id = required(CONTEXT_USER)?;
+    let company_id = required(CONTEXT_COMPANY)?;
+    required(CONTEXT_ASSIGNMENT)?;
+    let revision = single_header(headers, CONTEXT_REVISION)
+        .map_err(|_| changed())?
+        .ok_or_else(changed)?;
+    canonical_stamp(&revision, 0).ok_or_else(changed)?;
+    let version = single_header(headers, CONTEXT_ASSIGNMENT_VERSION)
+        .map_err(|_| changed())?
+        .ok_or_else(changed)?;
+    canonical_stamp(&version, 1).ok_or_else(changed)?;
+    let branch_id = match single_header(headers, CONTEXT_BRANCH_ID).map_err(|_| changed())? {
+        Some(value) if bounded_id(&value) => Some(value),
+        Some(_) => return Err(changed()),
+        None => None,
+    };
+    Ok(VerifiedGenerationScope {
+        actor_id,
+        company_id,
+        branch_id,
+    })
 }
 
 fn generation_field_access(
@@ -254,12 +318,13 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
         request: MenuGenerationHttpRequest<'a>,
     ) -> MenuGenerationHttpFuture<'a, MenuGenerationRecord> {
         Box::pin(async move {
+            let verified = verified_generation_scope(request.headers)?;
             let pool = self
                 .holdings
                 .get(request.holding_slug)
                 .ok_or_else(unavailable)?
                 .clone();
-            let company_id = single_header(request.headers, CONTEXT_COMPANY)?.unwrap_or_default();
+            let company_id = verified.company_id.clone();
             let permissions = permission_set(request.headers)?;
             let roles = parse_roles(single_header(request.headers, CONTEXT_ROLES)?)?;
             let approved = approved_for(
@@ -268,12 +333,12 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
                 &company_id,
             );
             let context = MenuGenerationContext {
-                actor_id: single_header(request.headers, CONTEXT_USER)?,
+                actor_id: Some(verified.actor_id.clone()),
                 approved_extension_fields: approved.clone(),
                 company_id: company_id.clone(),
                 holding_id: holding_id(&pool).await?,
                 request_id: request.key.to_owned(),
-                branch_id: None,
+                branch_id: verified.branch_id.clone(),
                 has_publish_permission: permissions.contains(MENU_PUBLISH_PERMISSION),
                 field_access: generation_field_access(
                     &request.input.source,
@@ -318,7 +383,7 @@ pub fn supplementary_menu_generation_router(
 
 #[cfg(test)]
 mod tests {
-    use super::{generation_field_access, generation_money_read};
+    use super::{generation_field_access, generation_money_read, verified_generation_scope};
     use erpx_agent_server::public::supplementary_menu::project_schema;
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
@@ -365,6 +430,103 @@ mod tests {
         executable["fields"][0]["script"] = json!("alert(1)");
         assert!(generation_field_access(&executable, &approved(), "co-1", &set(&["managers"])).is_empty());
         assert!(generation_field_access(&source(), &BTreeSet::new(), "co-1", &set(&["managers"])).is_empty());
+    }
+
+    fn scoped_headers(pairs: &[(&str, &str)]) -> erpx_platform_runtime_server::public::http_support::HeaderMap {
+        use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.append(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn complete_scope() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("x-erpx-context-user", "editor-1"),
+            ("x-erpx-context-company", "company"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment-version", "3"),
+        ]
+    }
+
+    #[test]
+    fn verified_scope_accepts_complete_stamps_with_authoritative_branch() {
+        let mut pairs = complete_scope();
+        pairs.push(("x-erpx-context-branch-id", "branch-9"));
+        pairs.push(("x-erpx-workspace-branch", "forged-slug"));
+        let scope = verified_generation_scope(&scoped_headers(&pairs)).unwrap();
+        assert_eq!(scope.actor_id, "editor-1");
+        assert_eq!(scope.company_id, "company");
+        assert_eq!(scope.branch_id.as_deref(), Some("branch-9"));
+        let without_branch = verified_generation_scope(&scoped_headers(&complete_scope())).unwrap();
+        assert_eq!(without_branch.branch_id, None);
+    }
+
+    #[test]
+    fn verified_scope_rejects_absent_partial_and_malformed_stamps() {
+        let cases: Vec<Vec<(&str, &str)>> = vec![
+            vec![],
+            vec![("x-erpx-context-user", "editor-1")],
+            complete_scope()
+                .into_iter()
+                .filter(|(name, _)| *name != "x-erpx-context-assignment")
+                .collect(),
+            complete_scope()
+                .into_iter()
+                .filter(|(name, _)| *name != "x-erpx-context-revision")
+                .collect(),
+            complete_scope()
+                .into_iter()
+                .map(|(name, value)| {
+                    if name == "x-erpx-context-revision" {
+                        (name, "007")
+                    } else {
+                        (name, value)
+                    }
+                })
+                .collect(),
+            complete_scope()
+                .into_iter()
+                .map(|(name, value)| {
+                    if name == "x-erpx-context-assignment-version" {
+                        (name, "0")
+                    } else {
+                        (name, value)
+                    }
+                })
+                .collect(),
+            complete_scope()
+                .into_iter()
+                .map(|(name, value)| {
+                    if name == "x-erpx-context-company" {
+                        (name, " ")
+                    } else {
+                        (name, value)
+                    }
+                })
+                .collect(),
+        ];
+        for pairs in cases {
+            let error = verified_generation_scope(&scoped_headers(&pairs)).unwrap_err();
+            assert_eq!(error.code, "WORK_CONTEXT_CHANGED", "{pairs:?}");
+            assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Conflict);
+        }
+        let mut duplicate = complete_scope();
+        duplicate.push(("x-erpx-context-user", "editor-2"));
+        assert!(verified_generation_scope(&scoped_headers(&duplicate)).is_err());
+        let mut bad_branch = complete_scope();
+        bad_branch.push(("x-erpx-context-branch-id", "bad\tbranch"));
+        let error = verified_generation_scope(&scoped_headers(&bad_branch)).unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        let mut long_branch = complete_scope();
+        let long = "a".repeat(257);
+        long_branch.push(("x-erpx-context-branch-id", long.as_str()));
+        assert!(verified_generation_scope(&scoped_headers(&long_branch)).is_err());
     }
 
     #[test]
