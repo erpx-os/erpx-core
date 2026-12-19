@@ -14,7 +14,7 @@ pub use aurora::{EmptyState, LoadingState, RetryState};
 pub use front_access::{
     AccessError, FrontAccessPort, FrontPort, HttpFrontAccess, Login, SEND_VERIFICATION_PATH,
     SIGN_IN_PATH, VERIFY_EMAIL_PATH, VerifyEmail, access_error_copy, front_port,
-    live_front_access,
+    live_front_access, valid_return_path,
 };
 pub use foundation::{
     CompanySelector, FoundationScreen, Live, company_selector, live_transport,

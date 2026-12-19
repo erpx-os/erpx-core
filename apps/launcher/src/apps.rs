@@ -306,19 +306,51 @@ fn live_context(
     inbox.context().cloned().or(fallback)
 }
 
+fn return_to() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        Some(format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
+}
+
 #[component]
 pub fn AppsStandalone() -> Element {
     let stand = crate::select::stand("APPS");
     let fallback = crate::select::context("APPS");
     let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
     let Gate::Open(context) = gate(held.read().clone()) else {
-        return rsx! {
-            div { class: "app-root",
-                section { class: "app-card", aria_label: "Apps sign in required",
-                    h2 { class: "app-h2", "Sign in required" }
-                    p { class: "app-muted", "Sign in and choose a company workspace to open Apps." }
+        let front = crate::select::account_origin()
+            .and_then(|origin| erpx_ui::live_front_access(&origin));
+        return match front {
+            Some(port) => rsx! {
+                div { class: "app-root",
+                    erpx_ui::Login {
+                        port: port,
+                        next: return_to(),
+                        forgot_href: None,
+                        verify_href: None,
+                        session_expired: None,
+                    }
                 }
-            }
+            },
+            None => rsx! {
+                div { class: "app-root",
+                    section { class: "app-card", aria_label: "Apps sign in required",
+                        h2 { class: "app-h2", "Sign in required" }
+                        p { class: "app-muted", "Sign in and choose a company workspace to open Apps." }
+                    }
+                }
+            },
         };
     };
     let http = HttpAppsPort::new(
@@ -498,5 +530,24 @@ mod screen_tests {
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains("Sign in required"));
+        let login = mount.find("erpx_ui::Login").expect("login");
+        assert!(gate_at < login && login < port);
+        assert!(mount.contains("live_front_access"));
+        assert!(mount.contains("account_origin()"));
+        assert!(mount.contains("next: return_to()"));
+    }
+
+    #[test]
+    fn return_path_accepts_local_paths_and_rejects_open_redirects() {
+        assert!(erpx_ui::valid_return_path("/"));
+        assert!(erpx_ui::valid_return_path("/applications"));
+        assert!(erpx_ui::valid_return_path("/front-access/login?next=%2Fhome"));
+        assert!(!erpx_ui::valid_return_path("https://evil.example/login"));
+        assert!(!erpx_ui::valid_return_path("//evil.example/login"));
+        assert!(!erpx_ui::valid_return_path("/\\evil.example"));
+        assert!(!erpx_ui::valid_return_path("/%2f%2fevil.example"));
+        assert!(!erpx_ui::valid_return_path("/%5cevil.example"));
+        assert!(!erpx_ui::valid_return_path("relative/path"));
+        assert!(!erpx_ui::valid_return_path("/has space"));
     }
 }

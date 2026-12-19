@@ -120,7 +120,7 @@ fn valid_email(value: &str) -> bool {
     })
 }
 
-fn valid_return_path(value: &str) -> bool {
+pub fn valid_return_path(value: &str) -> bool {
     if value.encode_utf16().count() > 4096 || !value.starts_with('/') || value.starts_with("//") {
         return false;
     }
