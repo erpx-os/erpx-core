@@ -3100,3 +3100,161 @@ fn holding_local_funding_preset_and_draft_persist_and_reject_bogus() {
         );
     });
 }
+
+#[test]
+fn sandbox_simulated_charge_persists_and_audit_roundtrips_without_invoice() {
+    with_database(|pool| async move {
+        setup(&pool).await;
+        let mut command = record("billing-sandbox-0001", 4);
+        if let BillingCostCommand::Record(record) = &mut command {
+            record.reason = "Record the sandbox fixture charge".into();
+            record.category = "provider_ai".into();
+            record.amount_satang = 7_500;
+            record.note = "  Sandbox fixture charge  ".into();
+            record.simulated = true;
+            record.evidence_id = None;
+        }
+        let receipt = PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                let command = command.clone();
+                Box::pin(async move {
+                    let mut repository = PgBillingCostCommand::new(connection);
+                    execute_cost_command(&actor(), &target(), &command, &mut repository, NOW).await
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(receipt.result_json, "{\"ok\":true}");
+        let cost = sqlx::query(
+            "SELECT period_id,category,amount_satang,service_start,service_end,note,simulated,evidence_id,invoice_id,original_invoice_id,created_at FROM billing_costs WHERE id='billing-cost-billing-sandbox-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(cost.get::<String, _>("period_id"), "period-10");
+        assert_eq!(cost.get::<String, _>("category"), "provider_ai");
+        assert_eq!(cost.get::<i64, _>("amount_satang"), 7_500);
+        assert_eq!(cost.get::<i64, _>("service_start"), PERIOD_START);
+        assert_eq!(cost.get::<i64, _>("service_end"), PERIOD_END);
+        assert_eq!(cost.get::<String, _>("note"), "Sandbox fixture charge");
+        assert!(cost.get::<bool, _>("simulated"));
+        assert_eq!(cost.get::<Option<String>, _>("evidence_id"), None);
+        assert_eq!(cost.get::<Option<String>, _>("invoice_id"), None);
+        assert_eq!(cost.get::<Option<String>, _>("original_invoice_id"), None);
+        assert_eq!(cost.get::<i64, _>("created_at"), NOW.get());
+        let audit = sqlx::query(
+            "SELECT holding_id,actor,action,reason,details_json,created_at FROM billing_audit WHERE id='billing-audit-billing-sandbox-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(audit.get::<String, _>("holding_id"), "h001");
+        assert_eq!(audit.get::<String, _>("actor"), "admin");
+        assert_eq!(audit.get::<String, _>("action"), "cost");
+        assert_eq!(
+            audit.get::<String, _>("reason"),
+            "Record the sandbox fixture charge"
+        );
+        assert_eq!(audit.get::<i64, _>("created_at"), NOW.get());
+        let details: serde_json::Value =
+            serde_json::from_str(&audit.get::<String, _>("details_json")).unwrap();
+        assert_eq!(details["version"], 4);
+        assert_eq!(details["reason"], "Record the sandbox fixture charge");
+        assert_eq!(details["periodId"], "period-10");
+        assert_eq!(details["costId"], serde_json::Value::Null);
+        assert_eq!(details["category"], "provider_ai");
+        assert_eq!(details["amountSatang"], 7_500);
+        assert_eq!(details["serviceStart"], PERIOD_START);
+        assert_eq!(details["serviceEnd"], PERIOD_END);
+        assert_eq!(details["note"], "Sandbox fixture charge");
+        assert_eq!(details["simulated"], true);
+        assert_eq!(details["evidenceId"], serde_json::Value::Null);
+        assert_eq!(details["originalInvoiceId"], serde_json::Value::Null);
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=5").await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_receipts", "id='billing-sandbox-0001'").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_periods",
+                "id='period-10' AND costs_complete=FALSE"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_invoices", "holding_id='h001'").await,
+            1
+        );
+        assert_eq!(count(&pool, "billing_jobs", "holding_id='h001'").await, 1);
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                Box::pin(async move {
+                    let mut repository = PgBillingWorkspace::new(connection);
+                    let workspace = billing_workspace(&actor(), &target(), &mut repository, NOW)
+                        .await
+                        .unwrap();
+                    assert!(workspace.sandbox);
+                    let cost = workspace
+                        .costs
+                        .iter()
+                        .find(|cost| cost.id == "billing-cost-billing-sandbox-0001")
+                        .expect("sandbox cost reads back in the workspace");
+                    assert_eq!(cost.period_id, "period-10");
+                    assert_eq!(cost.category, "provider_ai");
+                    assert_eq!(cost.amount_satang, 7_500);
+                    assert_eq!(cost.service_start, PERIOD_START);
+                    assert_eq!(cost.service_end, PERIOD_END);
+                    assert_eq!(cost.note, "Sandbox fixture charge");
+                    assert!(cost.simulated);
+                    assert_eq!(cost.evidence_id, None);
+                    assert_eq!(cost.invoice_id, None);
+                    assert_eq!(cost.original_invoice_id, None);
+                    let audit = workspace
+                        .audit
+                        .iter()
+                        .find(|audit| audit.id == "billing-audit-billing-sandbox-0001")
+                        .expect("sandbox audit reads back in the workspace");
+                    assert_eq!(audit.actor, "admin");
+                    assert_eq!(audit.action, "cost");
+                    assert_eq!(audit.reason, "Record the sandbox fixture charge");
+                    assert_eq!(audit.created_at, NOW.get());
+                    assert_eq!(workspace.invoices.len(), 1);
+                    assert_eq!(workspace.invoices[0].id, "invoice-1");
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+        let replay = PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                let command = command.clone();
+                Box::pin(async move {
+                    let mut repository = PgBillingCostCommand::new(connection);
+                    execute_cost_command(&actor(), &target(), &command, &mut repository, NOW).await
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(replay.result_json, receipt.result_json);
+        assert_eq!(count(&pool, "billing_costs", "holding_id='h001'").await, 2);
+        assert_eq!(
+            count(
+                &pool,
+                "billing_audit",
+                "id='billing-audit-billing-sandbox-0001'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=5").await,
+            1
+        );
+    });
+}
