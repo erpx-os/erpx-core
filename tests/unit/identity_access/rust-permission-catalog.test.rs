@@ -7,7 +7,7 @@ fn current_permission_catalog_matches_legacy_explicit_iam_scope_and_identity_dec
         "../../../fixtures/identity_access/permissions/legacy-explicit-permissions.v1.json"
     ))
     .unwrap();
-    assert_eq!(catalog.definitions().len(), 201);
+    assert_eq!(catalog.definitions().len(), 207);
     assert_eq!(corpus["cases"].as_array().unwrap().len(), 3216);
     for case in corpus["cases"].as_array().unwrap() {
         let permission = case["permission"].as_str().unwrap();
@@ -159,4 +159,27 @@ fn permission_catalog_matches_generated_frontend_catalog() {
         serde_json::to_value(catalog.definitions()).unwrap(),
         generated
     );
+}
+#[test]
+fn agent_menu_permissions_resolve_in_catalog() {
+    let catalog = permission_catalog().unwrap();
+    for id in [
+        "agent.menu.publish",
+        "agent.menu.visible:*",
+        "agent.menu.records.read_all",
+        "agent.menu.money.read",
+        "agent.menu.money.export",
+        "agent.menu.money.write",
+    ] {
+        let definition = catalog.definition(id).unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(definition.module, "agent");
+        assert_eq!(definition.namespace, PermissionNamespace::Customer);
+        assert_eq!(definition.availability, PermissionAvailability::Live);
+        assert!(catalog.allows_current_permissions(
+            id,
+            "holding",
+            true,
+            &BTreeSet::from([id.to_owned()]),
+        ));
+    }
 }
