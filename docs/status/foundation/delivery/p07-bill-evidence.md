@@ -227,3 +227,7 @@ The agent run emitted one pre-existing warning outside the scoped files
 `modules/agent/server/src/adapters/owner_write_http.rs:625`); this lane edited
 nothing. Both oracle tests passed with `ERPX_BUN_BIN` set, matching the
 TypeScript pricing and target-period implementations.
+
+### Lane 325 verdict (2026-12-19): implementation complete, tier-2 acceptance only
+
+STOP-report inventory (no code changed): rating loop at modules/billing/server/src/domain/target.rs:1360 with markup cap at target_pricing.rs:188; six per-funding tests at target.rs:1889-2054; license gate before replay at application/target_rate_command.rs:160 with fail-closed proof at adapters/target.rs:680 (acece5787a). Local persistence gaps already closed by migrations 0023/1117/1110; approve-target license gate is a recorded lead decision not to add. Remaining: acceptance paperwork, contract-undefined production fee, env-blocked PG suites. Focused verify: 10 passed (six P07-BILL + two license + two TS-oracle). Evidence: .scratch/dev/ember-native/lane325/REPORT.md.
