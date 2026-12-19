@@ -397,6 +397,8 @@ pub mod pair_pos_verify;
 pub mod pair_pos_submit;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod pair_inbox_bridge;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_pos_inbox;
 pub mod commercial_wave2;
 pub mod manage_erpx_wave2;
 pub mod platform_administration_wave2;

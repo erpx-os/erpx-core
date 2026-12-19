@@ -3442,6 +3442,22 @@ async fn local_web_bundle_file(
     local_web_bundle_serve(&dir, &path).await
 }
 
+fn local_web_bundle_dom_ticket_entry(dir: &Path, trimmed: &str) -> bool {
+    if dir.file_name().and_then(|name| name.to_str()) != Some("dom") {
+        return false;
+    }
+    let mut parts = trimmed.split('/');
+    let slug = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some("customer-portal"), Some(slug), Some("tickets"), None) => slug,
+        _ => return false,
+    };
+    !slug.is_empty()
+        && slug.len() <= 128
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
+}
+
 async fn local_web_bundle_serve(dir: &Path, raw_path: &str) -> Response {
     let not_found = || (StatusCode::NOT_FOUND, "Not Found").into_response();
     if raw_path.contains('\\') || raw_path.chars().any(char::is_control) {
@@ -3463,6 +3479,12 @@ async fn local_web_bundle_serve(dir: &Path, raw_path: &str) -> Response {
     };
     let resolved = match tokio::fs::canonicalize(&target).await {
         Ok(resolved) if resolved.starts_with(&root) => resolved,
+        _ if local_web_bundle_dom_ticket_entry(dir, trimmed) => {
+            match tokio::fs::canonicalize(root.join("index.html")).await {
+                Ok(index) if index.starts_with(&root) => index,
+                _ => return not_found(),
+            }
+        }
         _ => return not_found(),
     };
     let file = if resolved.is_dir() {
@@ -6683,19 +6705,23 @@ async fn pos_room_charge_submit(
                     if !scoped {
                         return Err(PgTransactionError::Business(pos_pair_scope()));
                     }
-                    Ok(crate::pair_pos_submit::PosPairSubmitAuthority {
-                        company_id: resolved.company_id.clone(),
-                        branch_id,
-                        holding_id: current.holding_id().clone(),
-                        user_id: current.user_id().clone(),
-                        local_installation_id,
-                    })
+                    let assignment_id = assignment.id.clone();
+                    Ok((
+                        crate::pair_pos_submit::PosPairSubmitAuthority {
+                            company_id: resolved.company_id.clone(),
+                            branch_id,
+                            holding_id: current.holding_id().clone(),
+                            user_id: current.user_id().clone(),
+                            local_installation_id,
+                        },
+                        assignment_id,
+                    ))
                 })
             },
         )
         .await;
-    let authority = match authority {
-        Ok(authority) => authority,
+    let (authority, assignment_id) = match authority {
+        Ok(derived) => derived,
         Err(PgTransactionError::Business(error)) => return pos_pair_submit_error(&error),
         Err(PgTransactionError::Persistence(_)) => {
             return pos_pair_submit_error(&pos_pair_unavailable());
@@ -6710,16 +6736,30 @@ async fn pos_room_charge_submit(
     )
     .await
     {
-        Ok(outcome) => Json(serde_json::json!({
-            "command_id": outcome.command_id,
-            "status": outcome.status.as_str(),
-            "payload_hash": outcome.payload_hash,
-            "receipt": outcome
-                .receipt
-                .as_ref()
-                .map(crate::pair_command_transport::receipt_wire),
-        }))
-        .into_response(),
+        Ok(outcome) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0);
+            crate::pair_pos_inbox::sync_submit(
+                state.pool.clone(),
+                &outcome,
+                &authority,
+                &assignment_id,
+                now,
+            )
+            .await;
+            Json(serde_json::json!({
+                "command_id": outcome.command_id,
+                "status": outcome.status.as_str(),
+                "payload_hash": outcome.payload_hash,
+                "receipt": outcome
+                    .receipt
+                    .as_ref()
+                    .map(crate::pair_command_transport::receipt_wire),
+            }))
+            .into_response()
+        }
         Err(error) => pos_pair_submit_error(&error),
     }
 }
@@ -34140,6 +34180,17 @@ mod local_web_bundle_tests {
         let (status, _, body) = get(&router, "/dom").await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("dom index"), "{body}");
+        let (status, content_type, body) =
+            get(&router, "/dom/customer-portal/local/tickets").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/html"), "{content_type}");
+        assert!(body.contains("dom index"), "{body}");
+        let (status, _, body) =
+            get(&router, "/dom/customer-portal/local/tickets?ticket=bind-1").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("dom index"), "{body}");
+        let (status, _, _) = get(&router, "/blitz/customer-portal/local/tickets").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -34153,6 +34204,12 @@ mod local_web_bundle_tests {
             "/blitz/assets/%2e%2e/%2e%2e/secret.txt",
             "/blitz/missing.js",
             "/dom/%2e%2e%2fsecret.txt",
+            "/dom/admin/local",
+            "/dom/customer-portal/local",
+            "/dom/customer-portal/local/unknown",
+            "/dom/customer-portal/local/tickets/extra",
+            "/dom/customer-portal/LOCAL/tickets",
+            "/dom/customer-portal//tickets",
         ] {
             let (status, _, _) = get(&router, uri).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");

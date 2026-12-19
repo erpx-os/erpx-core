@@ -379,7 +379,10 @@ impl PosPairVerifyBackend {
         let pair = pair.ok_or_else(pair_not_found)?;
         let binding = binding.ok_or_else(pair_not_found)?;
         require_pair_status_access(actor, pair_id, &intent, &pair, &binding, stored.as_ref())?;
-        status_from_outcome(&binding, &intent, outcome, now)
+        let sync_outcome = outcome.clone();
+        let status = status_from_outcome(&binding, &intent, outcome, now)?;
+        crate::pair_pos_inbox::sync_status(pool.clone(), &sync_outcome, actor, &binding, now).await;
+        Ok(status)
     }
 }
 
