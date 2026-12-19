@@ -109,16 +109,20 @@ boundary only; the emitting hook lands with MENU G7+.
   (including whether BYOK/Local is 0 as a fee), statement cycle, and billing
   timing are contract-undefined ([extensions.md](../contracts/extensions.md)
   line 45). Verdict stays capped at mechanism proof.
-- **DB persistence of `local`**: CHECK constraints still exclude `local` —
-  `funding_source` in `migrations/postgres/control/0022_usage_meter_projection.sql:25`
-  and `migrations/postgres/holding-write/0341_usage_meter_provenance.sql:7`,
-  `pricing_status` in `0022:26`, `ai_gateway_requests.funding_source IN
-  ('erpx','byok')` in `0342_ai_gateway.sql:31`, and `provider_preset` in
-  `0005_ai_provider_protocols.sql:2` (no `local` preset). A migration widening
-  these is required before a real Local meter can persist end-to-end; until
-  then Local is proven at the in-memory rating boundary on read rows.
 - **G10 hook** (above): until MENU G7+, no supplementary-menu generation
   attempt emits Measured Usage, so this boundary receives no menu traffic.
+
+## Local funding persistence
+
+Control migration `0023_local_ai_usage_projection.sql` and Holding migrations
+`1110_ai_provider_local_preset.sql` and `1117_local_ai_funding.sql` support
+Local usage. Two PostgreSQL tests exercise stored values and rejection of
+invalid inputs across the control meter, provider usage, gateway requests,
+connection revisions and supplementary menu drafts.
+
+Run `cargo test --locked -p erpx-billing-server --test billing_postgres _local_ -- --test-threads=1`
+with a leased test database administrator. This verifies persistence only.
+Production pricing and live menu metering remain separate decisions.
 
 ## Checks
 

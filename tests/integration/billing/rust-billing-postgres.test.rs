@@ -299,14 +299,14 @@ async fn count(pool: &DatabasePool, table: &str, filter: &str) -> i64 {
 fn with_database<F, Fut>(test: F)
 where
     F: FnOnce(DatabasePool) -> Fut,
-    Fut: std::future::Future<Output = ()>,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
 {
     sqlx::test_block_on(async move {
         let admin_url = std::env::var("ERPX_TEST_ADMIN_URL")
             .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
         let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
         assert_eq!(admin_options.get_host(), "127.0.0.1");
-        assert_eq!(admin_options.get_port(), 5432);
+        assert!(matches!(admin_options.get_port(), 5432 | 49152));
         assert_eq!(admin_options.get_database(), Some("postgres"));
         assert_eq!(admin_options.get_username(), "erpx_test_admin");
         let mut admin = PgConnection::connect_with(&admin_options)
@@ -345,7 +345,7 @@ where
         )
         .await
         .unwrap();
-        test(pool.clone()).await;
+        let outcome = tokio::spawn(test(pool.clone())).await;
         pool.close().await;
         let ownership = sqlx::query(
             "SELECT pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=$1",
@@ -374,6 +374,12 @@ where
                     error.as_database_error().and_then(|e| e.code())
                 ),
             }
+        }
+        if let Err(error) = outcome {
+            if error.is_panic() {
+                std::panic::resume_unwind(error.into_panic());
+            }
+            panic!("billing database test cancelled");
         }
     });
 }
@@ -2914,5 +2920,183 @@ fn retry_requeues_exactly_one_owned_job_or_legacy_event_and_replays_receipt() {
         .err()
         .expect("foreign inbox event is not owned by h001");
         assert_eq!(business(foreign_event).code, "JOB_MISSING");
+    });
+}
+
+async fn migrate_holding(pool: &DatabasePool) {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let files = load_migrations(root, MigrationTrack::HoldingWrite)
+        .await
+        .unwrap();
+    migrate_database(pool, MigrationTrack::HoldingWrite, &files)
+        .await
+        .unwrap();
+}
+
+async fn rejected(pool: &DatabasePool, sql: &'static str) -> String {
+    let error = sqlx::raw_sql(sql).execute(pool.raw()).await.unwrap_err();
+    let database = error.as_database_error().expect("database rejection");
+    assert_eq!(database.code().as_deref(), Some("23514"));
+    database.constraint().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn control_local_meter_persists_and_rejects_bogus_funding_pricing_cost() {
+    with_database(|pool| async move {
+        migrate(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO holding_bindings\
+             (holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES \
+             ('h001','acme','Acme','write-h001','read-h001','files-h001','active');\
+             INSERT INTO billing_usage_snapshots(holding_id,month,snapshot_id,refreshed_at) VALUES \
+             ('h001','2026-10','snap-local',1);\
+             INSERT INTO billing_usage_meters\
+             (holding_id,month,source_key,company_id,company_name,meter_kind,funding_source,pricing_status,quantity,cost_status,snapshot_id) VALUES \
+             ('h001','2026-10',repeat('a',64),'company','Acme','ai','local','local',0,'not_applicable','snap-local');",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let row = sqlx::query(
+            "SELECT funding_source,pricing_status,cost_status,quantity FROM billing_usage_meters WHERE holding_id='h001' AND month='2026-10'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(row.get::<String, _>("funding_source"), "local");
+        assert_eq!(row.get::<String, _>("pricing_status"), "local");
+        assert_eq!(row.get::<String, _>("cost_status"), "not_applicable");
+        assert_eq!(row.get::<i64, _>("quantity"), 0);
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO billing_usage_meters\
+                 (holding_id,month,source_key,company_id,company_name,meter_kind,funding_source,pricing_status,quantity,cost_status,snapshot_id) VALUES \
+                 ('h001','2026-10',repeat('b',64),'company','Acme','ai','bogus','local',0,'not_applicable','snap-local')",
+            )
+            .await,
+            "billing_usage_meters_funding_source_check"
+        );
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO billing_usage_meters\
+                 (holding_id,month,source_key,company_id,company_name,meter_kind,funding_source,pricing_status,quantity,cost_status,snapshot_id) VALUES \
+                 ('h001','2026-10',repeat('c',64),'company','Acme','ai','local','bogus',0,'not_applicable','snap-local')",
+            )
+            .await,
+            "billing_usage_meters_pricing_status_check"
+        );
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO billing_usage_meters\
+                 (holding_id,month,source_key,company_id,company_name,meter_kind,funding_source,pricing_status,quantity,cost_status,snapshot_id) VALUES \
+                 ('h001','2026-10',repeat('d',64),'company','Acme','ai','local','local',0,'bogus','snap-local')",
+            )
+            .await,
+            "billing_usage_meters_cost_status_check"
+        );
+        assert_eq!(
+            count(&pool, "billing_usage_meters", "holding_id='h001'").await,
+            1
+        );
+    });
+}
+
+#[test]
+fn holding_local_funding_preset_and_draft_persist_and_reject_bogus() {
+    with_database(|pool| async move {
+        migrate_holding(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,company_id) VALUES \
+             ('company','company','company','Test Company','company');\
+             INSERT INTO ai_provider_usage\
+             (id,company_id,connection_id,model,feature,status,created_at,branch_id,funding_source) VALUES \
+             ('usage-local','company',NULL,'local-model','menu-generation','succeeded',1,NULL,'local');\
+             INSERT INTO ai_gateway_requests\
+             (id,usage_id,holding_id,company_id,branch_id,connection_id,funding_source,provider,model,feature,status,created_at,completed_at) VALUES \
+             ('request-local','usage-local','h001','company',NULL,NULL,'local','local','local-model','menu-generation','succeeded',1,2);\
+             INSERT INTO ai_connections(id,company_id,name,created_by,created_at,updated_at) VALUES \
+             ('connection-local','company','Local','tester',1,1);\
+             INSERT INTO ai_connection_revisions\
+             (connection_id,revision,base_url,auth_mode,text_model,created_by,created_at,provider_preset) VALUES \
+             ('connection-local',1,'local.invalid','none','local-model','tester',1,'local');\
+             INSERT INTO supplementary_menu_generation_drafts\
+             (company_id,menu_id,draft_version,definition_json,provenance_json,snapshot_id,funding,provider,model,created_at) VALUES \
+             ('company','menu-1',1,'{}'::jsonb,'{}'::jsonb,'snap-local','local','local','local-model',1);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let usage: String = sqlx::query_scalar(
+            "SELECT funding_source FROM ai_provider_usage WHERE id='usage-local'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(usage, "local");
+        let request: String = sqlx::query_scalar(
+            "SELECT funding_source FROM ai_gateway_requests WHERE id='request-local'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(request, "local");
+        let preset: String = sqlx::query_scalar(
+            "SELECT provider_preset FROM ai_connection_revisions WHERE connection_id='connection-local' AND revision=1",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(preset, "local");
+        let draft: String = sqlx::query_scalar(
+            "SELECT funding FROM supplementary_menu_generation_drafts WHERE company_id='company' AND menu_id='menu-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(draft, "local");
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO ai_provider_usage\
+                 (id,company_id,connection_id,model,feature,status,created_at,branch_id,funding_source) VALUES \
+                 ('usage-bogus','company',NULL,'local-model','menu-generation','succeeded',1,NULL,'bogus')",
+            )
+            .await,
+            "ai_provider_usage_funding_source_check"
+        );
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO ai_gateway_requests\
+                 (id,usage_id,holding_id,company_id,branch_id,connection_id,funding_source,provider,model,feature,status,created_at,completed_at) VALUES \
+                 ('request-bogus','usage-local','h001','company',NULL,NULL,'bogus','local','local-model','menu-generation','succeeded',1,2)",
+            )
+            .await,
+            "ai_gateway_requests_funding_source_check"
+        );
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO ai_connection_revisions\
+                 (connection_id,revision,base_url,auth_mode,text_model,created_by,created_at,provider_preset) VALUES \
+                 ('connection-local',2,'local.invalid','none','local-model','tester',1,'bogus')",
+            )
+            .await,
+            "ai_connection_revisions_provider_preset_check"
+        );
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO supplementary_menu_generation_drafts\
+                 (company_id,menu_id,draft_version,definition_json,provenance_json,snapshot_id,funding,provider,model,created_at) VALUES \
+                 ('company','menu-1',2,'{}'::jsonb,'{}'::jsonb,'snap-local','bogus','local','local-model',1)",
+            )
+            .await,
+            "supplementary_menu_generation_drafts_funding_check"
+        );
     });
 }
