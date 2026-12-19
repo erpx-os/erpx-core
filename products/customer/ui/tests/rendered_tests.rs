@@ -453,6 +453,14 @@ fn customer_home_renders_tiles() {
 }
 
 #[test]
+fn customer_home_renders_activity_section() {
+    let rendered = render(home_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Recent customer activity");
+    assert_has(&rendered, "Search activity");
+    assert_has(&rendered, "Totals by");
+}
+
+#[test]
 fn customer_list_empty_shows_empty_state() {
     let rendered = render(customer_list_root, props(Fake::blank(), ""));
     assert_has(&rendered, "No customers yet");

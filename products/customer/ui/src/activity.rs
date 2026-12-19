@@ -159,12 +159,7 @@ pub fn metric_suffix(query: &ActivityMetricQuery) -> String {
     )
 }
 
-pub fn now_ms() -> Option<i64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|span| i64::try_from(span.as_millis()).ok())
-}
+pub use erpx_client::now_ms;
 
 pub fn default_from(now: i64) -> i64 {
     (now - 30 * DAY_MS).max(0)
@@ -215,7 +210,10 @@ pub fn day_ms_from_date(value: &str) -> Option<i64> {
 }
 
 pub fn default_query() -> Option<ActivityQuery> {
-    let now = now_ms()?;
+    now_ms().and_then(default_query_from)
+}
+
+fn default_query_from(now: i64) -> Option<ActivityQuery> {
     let to = day_ms_from_date(&format_day(now))?.checked_add(DAY_MS)?;
     Some(ActivityQuery::new(default_from(now), to))
 }
@@ -980,6 +978,15 @@ mod tests {
         );
         assert_eq!(default_from(1_000), 0);
         assert_eq!(default_from(31 * DAY_MS), DAY_MS);
+    }
+
+    #[test]
+    fn default_query_from_seeds_the_trailing_thirty_days() {
+        let day = day_ms_from_date("2024-03-05").unwrap();
+        let now = day + DAY_MS / 2;
+        let query = default_query_from(now).unwrap();
+        assert_eq!(query.from, now - 30 * DAY_MS);
+        assert_eq!(query.to, day + DAY_MS);
     }
 
     #[test]

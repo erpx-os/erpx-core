@@ -999,12 +999,7 @@ pub fn approve_reason_ok(required: bool, reason: &str) -> bool {
     !required || (5..=1000).contains(&reason.trim().chars().count())
 }
 
-pub fn now_ms() -> Option<i64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|span| i64::try_from(span.as_millis()).ok())
-}
+pub use erpx_client::now_ms;
 
 pub fn reserve_expiry(from_ms: i64) -> Option<i64> {
     from_ms.checked_add(30 * 86_400_000)

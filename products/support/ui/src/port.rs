@@ -2497,12 +2497,7 @@ fn bounded(value: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&value.trim().chars().count())
 }
 
-fn now_ms() -> Option<i64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|span| i64::try_from(span.as_millis()).ok())
-}
+use erpx_client::now_ms;
 
 fn valid_date(value: &str) -> bool {
     let bytes = value.trim().as_bytes();

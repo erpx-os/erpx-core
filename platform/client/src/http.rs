@@ -843,7 +843,7 @@ impl<T: Transport> HttpInbox<T> {
         self.items = Vec::new();
         self.wire_ids = Vec::new();
         self.append(page);
-        self.last_checked = Some(now_ms());
+        self.last_checked = crate::now_ms();
         Ok(())
     }
 
@@ -1107,22 +1107,6 @@ fn evaluate_probe(response: &TransportResponse) -> ClientProbe {
             String::new()
         },
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn now_ms() -> i64 {
-    web_sys::window()
-        .and_then(|window| window.performance())
-        .map(|performance| (performance.time_origin() + performance.now()) as i64)
-        .unwrap_or(0)
 }
 
 fn parse_error(body: &str) -> (String, String) {

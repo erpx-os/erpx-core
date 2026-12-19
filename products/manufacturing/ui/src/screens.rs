@@ -1847,12 +1847,7 @@ pub fn initial_flow_receipt_ok(expected_version: i64, id: &str, done: &InitialRe
     done.id == id && expected_version.checked_add(1) == Some(done.version)
 }
 
-pub fn now_ms() -> Option<i64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|span| i64::try_from(span.as_millis()).ok())
-}
+pub use erpx_client::now_ms;
 
 pub fn reserve_expiry(now: i64, minutes: i64) -> Option<i64> {
     if !(1..=14_400).contains(&minutes) {

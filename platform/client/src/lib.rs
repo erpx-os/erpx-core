@@ -11,6 +11,21 @@ pub use outbox::{Draft, Entry, Fact, MemStore, Outbox, Plan, Queued, State, Stor
 #[cfg(target_arch = "wasm32")]
 pub use http::Browser;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn now_ms() -> Option<i64> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    i64::try_from(elapsed.as_millis()).ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn now_ms() -> Option<i64> {
+    let clock = web_sys::window()?.performance()?;
+    let millis = clock.time_origin() + clock.now();
+    (0.0..i64::MAX as f64).contains(&millis).then_some(millis as i64)
+}
+
 pub fn new_intent_nonce() -> Option<String> {
     let mut bytes = [0u8; 16];
     random_bytes(&mut bytes)?;

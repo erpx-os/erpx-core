@@ -9772,10 +9772,7 @@ fn DowntimePanel(port: AssignPort, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as i64)
-        .unwrap_or(0);
+    let now_ms = erpx_client::now_ms().unwrap_or(0);
     let mut search_text = use_signal(String::new);
     let mut from_text = use_signal(move || datetime_input_text(downtime_default_from(now_ms)));
     let mut to_text = use_signal(move || datetime_input_text(now_ms));
