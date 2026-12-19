@@ -789,15 +789,7 @@ fn identity(
 
 #[cfg(any(target_arch = "wasm32", test))]
 fn slug_for_host(host: &str) -> Option<&'static str> {
-    let lowered = host.to_ascii_lowercase();
-    let host = lowered.strip_suffix(":443").unwrap_or(&lowered);
-    match host {
-        "acme.jesadakorn.com" => Some("acme"),
-        "northstar.jesadakorn.com" => Some("northstar"),
-        "admin.jesadakorn.com" => Some("erpx"),
-        "ezze-dev.jesadakorn.com" => Some("ezze"),
-        _ => None,
-    }
+    erpx_client::slug_for_host(host)
 }
 
 pub struct Stand {
@@ -1078,14 +1070,77 @@ mod tests {
     }
 
     #[test]
-    fn slug_for_host_accepts_only_registered_holding_hosts() {
+    fn slug_for_host_maps_each_registered_holding_host_to_its_slug() {
         assert_eq!(slug_for_host("acme.jesadakorn.com"), Some("acme"));
         assert_eq!(slug_for_host("northstar.jesadakorn.com"), Some("northstar"));
         assert_eq!(slug_for_host("admin.jesadakorn.com"), Some("erpx"));
         assert_eq!(slug_for_host("ezze-dev.jesadakorn.com"), Some("ezze"));
+    }
+
+    #[test]
+    fn slug_for_host_maps_loopback_hosts_to_the_local_slug() {
+        assert_eq!(slug_for_host("localhost"), Some("local"));
+        assert_eq!(slug_for_host("127.0.0.1"), Some("local"));
+        assert_eq!(slug_for_host("::1"), Some("local"));
+        assert_eq!(slug_for_host("LOCALHOST"), Some("local"));
+        assert_eq!(slug_for_host("127.0.0.1:443"), Some("local"));
+    }
+
+    #[test]
+    fn slug_for_host_rejects_the_account_and_retired_console_hosts() {
+        assert_eq!(slug_for_host("account-dev-erpx.jesadakorn.com"), None);
+        assert_eq!(slug_for_host("console-dev-erpx.jesadakorn.com"), None);
+    }
+
+    #[test]
+    fn slug_for_host_rejects_unknown_and_empty_hosts() {
+        assert_eq!(slug_for_host("example.com"), None);
+        assert_eq!(slug_for_host(""), None);
+        assert_eq!(slug_for_host("acme.jesadakorn.com."), None);
         assert_eq!(slug_for_host("evil.jesadakorn.com"), None);
-        assert_eq!(slug_for_host("localhost"), None);
         assert_eq!(slug_for_host("acme.erpx.localhost"), None);
+        assert_eq!(slug_for_host("localhost:8443"), None);
+        assert_eq!(slug_for_host("[::1]"), None);
+    }
+
+    #[test]
+    fn slug_for_host_ignores_host_case_and_the_default_https_port() {
+        assert_eq!(slug_for_host("ACME.JESADAKORN.COM"), Some("acme"));
+        assert_eq!(slug_for_host("acme.jesadakorn.com:443"), Some("acme"));
+        assert_eq!(slug_for_host("acme.jesadakorn.com:8443"), None);
+    }
+
+    #[test]
+    fn slug_for_host_matches_platform_client() {
+        for host in [
+            "acme.jesadakorn.com",
+            "northstar.jesadakorn.com",
+            "admin.jesadakorn.com",
+            "ezze-dev.jesadakorn.com",
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "LOCALHOST",
+            "127.0.0.1:443",
+            "account-dev-erpx.jesadakorn.com",
+            "console-dev-erpx.jesadakorn.com",
+            "example.com",
+            "",
+            "acme.jesadakorn.com.",
+            "evil.jesadakorn.com",
+            "acme.erpx.localhost",
+            "localhost:8443",
+            "[::1]",
+            "ACME.JESADAKORN.COM",
+            "acme.jesadakorn.com:443",
+            "acme.jesadakorn.com:8443",
+        ] {
+            assert_eq!(
+                slug_for_host(host),
+                erpx_client::slug_for_host(host),
+                "{host:?}"
+            );
+        }
     }
 
     #[test]
