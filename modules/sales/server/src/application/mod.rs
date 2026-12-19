@@ -7,3 +7,4 @@ pub(crate) mod sales_service_products;
 pub(crate) mod sales_order_cancellation;
 pub(crate) mod sales_notification_execution;
 pub(crate) mod sales_notification_reconciliation;
+pub(crate) mod sales_today;

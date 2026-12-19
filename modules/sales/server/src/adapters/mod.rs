@@ -23,6 +23,7 @@ pub(crate) mod followups_http;
 pub(crate) mod notification_commands;
 pub(crate) mod notification_commands_http;
 pub(crate) mod sales_notification_execution;
+pub(crate) mod sales_today_http;
 
 #[cfg(test)]
 #[path = "../../../../../tests/support/rust-postgres.rs"]
