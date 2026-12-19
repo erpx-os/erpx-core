@@ -919,7 +919,7 @@ fn fail_block(error: &ItError, retry: Callback<()>) -> Element {
         rsx! {
             div { class: "it-load-error",
                 p { class: "it-error", role: "alert", "{error_line(error)}" }
-                if retryable(error) {
+                if retryable(error) || matches!(error, ItError::Conflict(_)) {
                     button {
                         class: "it-btn it-btn-ghost",
                         onclick: move |_| retry.call(()),

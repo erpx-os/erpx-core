@@ -908,7 +908,7 @@ pub(crate) fn fail_block(
         rsx! {
             div { class: "it-load-error",
                 p { class: "it-error", role: "alert", "{error_line_with(error, sign_in, not_found)}" }
-                if retryable(error) {
+                if retryable(error) || matches!(error, ItError::Conflict(_)) {
                     button {
                         class: "it-btn it-btn-ghost",
                         onclick: move |_| retry.call(()),

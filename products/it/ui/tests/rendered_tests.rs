@@ -988,6 +988,46 @@ fn approval_list_denied_shows_permission_message_without_sign_in() {
 }
 
 #[test]
+fn assignment_list_conflict_shows_reload_message_with_retry() {
+    let rendered = render(
+        assignment_list_root,
+        props(
+            Fake::failing(ItError::Conflict(
+                "Your current identity or selected role changed. Reload before retrying."
+                    .to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(
+        &rendered,
+        "Your current identity or selected role changed. Reload before retrying.",
+    );
+    assert_has(&rendered, "Try again");
+    assert_lacks(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "role-admin");
+}
+
+#[test]
+fn notifications_denied_shows_server_message_without_sign_in() {
+    let rendered = render(
+        notif_root,
+        props(
+            Fake::failing(ItError::Denied(
+                "Your current authority changed. Reload before retrying.".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(
+        &rendered,
+        "Your current authority changed. Reload before retrying.",
+    );
+    assert_lacks(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "session has expired");
+}
+
+#[test]
 fn entry_record_unavailable_shows_error() {
     let rendered = render(
         entry_record_root,

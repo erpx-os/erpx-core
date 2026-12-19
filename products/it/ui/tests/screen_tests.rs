@@ -919,6 +919,30 @@ fn http_assignment_reads_denied_are_denied() {
 }
 
 #[test]
+fn http_assignment_reads_conflict_are_conflict() {
+    let rec = Rec::new(
+        409,
+        r#"{"error":{"code":"IAM_ACCESS_CHANGED","message":"Your current identity or selected role changed. Reload before retrying."}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.list_assignments()).expect_err("conflict list must fail");
+    assert_eq!(
+        err,
+        ItError::Conflict(
+            "Your current identity or selected role changed. Reload before retrying.".to_owned()
+        )
+    );
+    let err = run(port.get_assignment("as-1")).expect_err("conflict read must fail");
+    assert_eq!(
+        err,
+        ItError::Conflict(
+            "Your current identity or selected role changed. Reload before retrying.".to_owned()
+        )
+    );
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
 fn http_get_entry_malformed_entry_is_unavailable() {
     let rec = Rec::new(
         200,
