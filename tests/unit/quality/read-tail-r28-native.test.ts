@@ -32,7 +32,7 @@ describe('quality read-tail r28 native alert-to-hold point read', () => {
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/quality/read-plan"');
     expect(http).toContain('post(read_plan)');
     expect(http).toContain('async fn read_plan(');
-    expect(http).toContain('native_quality_read_sql::plan_statement(kind)');
+    expect(http).toContain('native_quality_read_sql::read_plan_statement(&kind)');
     expect(http).toContain('values.len() != plan.bind_count');
   });
 

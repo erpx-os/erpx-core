@@ -36,7 +36,7 @@ describe('quality read-tail r29 native hold/spec probes and CAS guards', () => {
       expect(plans).toContain(`bind_count: ${binds},`);
       expect(sql).not.toMatch(/FOR UPDATE|LOCK |;|INSERT |UPDATE |DELETE /);
     }
-    expect(http).toContain('native_quality_read_sql::plan_statement(kind)');
+    expect(http).toContain('native_quality_read_sql::read_plan_statement(&kind)');
     expect(http).toContain('values.len() != plan.bind_count');
     expect(plans).toContain('fn unknown_kinds_fail_closed()');
   });
