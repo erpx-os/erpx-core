@@ -710,14 +710,14 @@ impl PeopleGrantRepository for PgPeopleGrants<'_> {
             self.ready().await?;
             Ok(sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM assignments a \
-                 JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+                 LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
                  JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',a.company_id) \
                   AND r.status='active' \
                  JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
                   AND v.revision=r.published_revision \
                  WHERE a.id=$1 AND a.user_id=$2 AND a.company_id=$3 AND a.revoked_at IS NULL \
                  AND iam_assignment_active(a.id,$4) AND iam_role_allows(a.role,a.company_id,$5) \
-                 AND m.status='active' \
+                 AND COALESCE(m.status,'active')='active' \
                  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions x WHERE x.session_id=$6 \
                   AND x.company_id=$3 AND x.user_id=$2))",
             )

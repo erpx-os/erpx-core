@@ -353,6 +353,16 @@ ON CONFLICT DO NOTHING",
         .bind(plan.assignment_valid_until())
         .execute(&mut *user)
         .await?;
+        sqlx::query(
+            "INSERT INTO iam_members(company_id,user_id,principal_id,person_id) \
+VALUES($1,$2,$3,$4) ON CONFLICT(company_id,user_id) DO NOTHING",
+        )
+        .bind(company)
+        .bind(owner)
+        .bind(&plan.principal_id)
+        .bind(&plan.person_id)
+        .execute(&mut *user)
+        .await?;
 
         sqlx::query(
             "UPDATE company_provisioning SET status='active',version=2,completed_at=$1,\

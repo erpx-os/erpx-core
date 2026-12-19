@@ -736,6 +736,16 @@ WHERE company_id='company-h001'",
             .await,
             1
         );
+        assert_eq!(
+            scalar_i64(
+                &holding,
+                "SELECT count(*) FROM iam_members WHERE company_id='company-h001' \
+                 AND user_id='owner' AND principal_id='principal-owner' \
+                 AND person_id='person-owner' AND status='active'",
+            )
+            .await,
+            1
+        );
 
         assert_eq!(
             scalar_i64(
