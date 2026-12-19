@@ -17,7 +17,7 @@ type Error = BusinessError;
 pub const INSERT_WORK: &str = "INSERT INTO branch_offline_work(company_id,work_id,branch_id,queued_at,payload_json,payload_hash) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(company_id,work_id) DO NOTHING RETURNING work_id";
 pub const WORK_HASH: &str =
     "SELECT payload_hash FROM branch_offline_work WHERE company_id=$1 AND work_id=$2";
-pub const LOAD_QUEUED: &str = "SELECT payload_json FROM branch_offline_work WHERE company_id=$1 AND branch_id=$2 ORDER BY queued_at,work_id";
+pub const LOAD_QUEUED: &str = "SELECT payload_json FROM branch_offline_work WHERE company_id=$1 AND branch_id=$2 AND NOT EXISTS (SELECT 1 FROM branch_offline_outcomes WHERE company_id=$1 AND work_id=branch_offline_work.work_id) ORDER BY queued_at,work_id";
 pub const UPSERT_OUTCOME: &str = "INSERT INTO branch_offline_outcomes(company_id,work_id,outcome_json) VALUES($1,$2,$3) ON CONFLICT(company_id,work_id) DO UPDATE SET outcome_json=EXCLUDED.outcome_json";
 pub const LOAD_OUTCOME: &str =
     "SELECT outcome_json FROM branch_offline_outcomes WHERE company_id=$1 AND work_id=$2";
@@ -90,6 +90,13 @@ impl BranchWorkQueue for PgBranchOfflineQueue {
         outcome: &'a WorkOutcome,
     ) -> BranchOfflineFuture<'a, (), Self::Error> {
         Box::pin(async move { record_outcome(&self.pool, &self.company_id, outcome).await })
+    }
+
+    fn outcome<'a>(
+        &'a mut self,
+        work_id: &'a str,
+    ) -> BranchOfflineFuture<'a, Option<WorkOutcome>, Self::Error> {
+        Box::pin(async move { load_outcome(&self.pool, &self.company_id, work_id).await })
     }
 }
 
@@ -877,6 +884,9 @@ mod tests {
             assert!(sql.contains("VALUES($1"), "{sql} lacks tenant bind");
         }
         assert!(LOAD_QUEUED.contains("branch_id=$2"));
+        assert!(LOAD_QUEUED.contains("NOT EXISTS"));
+        assert!(LOAD_QUEUED.contains("branch_offline_outcomes"));
+        assert!(LOAD_QUEUED.contains("work_id=branch_offline_work.work_id"));
         assert!(LOAD_POLICIES.contains("branch_id=$2"));
         assert!(LOAD_REVOKED.contains("branch_id=$2"));
     }

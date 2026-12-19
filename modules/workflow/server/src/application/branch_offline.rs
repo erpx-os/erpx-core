@@ -20,6 +20,11 @@ pub trait BranchWorkQueue {
         &'a mut self,
         outcome: &'a WorkOutcome,
     ) -> BranchOfflineFuture<'a, (), Self::Error>;
+
+    fn outcome<'a>(
+        &'a mut self,
+        work_id: &'a str,
+    ) -> BranchOfflineFuture<'a, Option<WorkOutcome>, Self::Error>;
 }
 
 pub trait BranchWorkQueueRead {
@@ -91,6 +96,10 @@ where
     let revoked = policies.revoked(branch_id).await?;
     let mut outcomes = Vec::with_capacity(queued.len());
     for work in &queued {
+        if let Some(existing) = queue.outcome(&work.work_id).await? {
+            outcomes.push(existing);
+            continue;
+        }
         let outcome = match reconcile_queued_work(work, &current, &revoked, now) {
             Ok(outcome) => outcome,
             Err(error) => WorkOutcome {
@@ -244,5 +253,73 @@ mod tests {
         assert!(queue_work(&mut queue, &other).await.unwrap());
         assert!(queued_work(&mut read, "branch-1").await.unwrap().is_empty());
         assert_eq!(queued_work(&mut read, "branch-2").await.unwrap().len(), 1);
+    }
+
+    struct Reread {
+        work: QueuedWork,
+    }
+
+    impl BranchWorkQueueRead for Reread {
+        type Error = BusinessError;
+
+        fn load_queued<'a>(
+            &'a mut self,
+            _branch_id: &'a str,
+        ) -> BranchOfflineFuture<'a, Vec<QueuedWork>, Self::Error> {
+            Box::pin(async move { Ok(vec![self.work.clone()]) })
+        }
+    }
+
+    #[tokio::test]
+    async fn reconcile_replay_after_outcome_does_not_redrive() {
+        let sim = SimulationBranchOffline::new(snapshot(), Vec::new());
+        let mut queue = sim.queue_port();
+        let mut read = sim.queue_read_port();
+        let mut head_office = sim.policy_port();
+        let queued = work("work-a", 100, vec![write("amount", 2_100)]);
+        assert!(queue_work(&mut queue, &queued).await.unwrap());
+        let first =
+            reconcile_branch_work(&mut queue, &mut read, &mut head_office, "branch-1", 500)
+                .await
+                .unwrap();
+        assert_eq!(first.outcomes.len(), 1);
+        assert_eq!(first.outcomes[0].status, WorkStatus::Reconciled);
+        let stored = sim.outcome("work-a").unwrap();
+        assert_eq!(stored, first.outcomes[0]);
+        let mut locked = policy("amount", 0, 9_999, 2, "rev-2");
+        locked.mode = FieldMode::Locked;
+        sim.change_head_office_policies(vec![locked], Vec::new());
+        let second =
+            reconcile_branch_work(&mut queue, &mut read, &mut head_office, "branch-1", 600)
+                .await
+                .unwrap();
+        assert!(second.outcomes.is_empty());
+        assert_eq!(sim.outcome("work-a"), Some(stored));
+        assert!(queued_work(&mut read, "branch-1").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn outcome_guard_returns_stored_outcome_without_redriving() {
+        let sim = SimulationBranchOffline::new(snapshot(), Vec::new());
+        let mut queue = sim.queue_port();
+        let mut head_office = sim.policy_port();
+        let queued = work("work-a", 100, vec![write("amount", 2_100)]);
+        assert!(queue_work(&mut queue, &queued).await.unwrap());
+        let mut reread = Reread { work: queued.clone() };
+        let first =
+            reconcile_branch_work(&mut queue, &mut reread, &mut head_office, "branch-1", 500)
+                .await
+                .unwrap();
+        assert_eq!(first.outcomes[0].status, WorkStatus::Reconciled);
+        let stored = sim.outcome("work-a").unwrap();
+        let mut locked = policy("amount", 0, 9_999, 2, "rev-2");
+        locked.mode = FieldMode::Locked;
+        sim.change_head_office_policies(vec![locked], Vec::new());
+        let second =
+            reconcile_branch_work(&mut queue, &mut reread, &mut head_office, "branch-1", 600)
+                .await
+                .unwrap();
+        assert_eq!(second.outcomes, vec![stored.clone()]);
+        assert_eq!(sim.outcome("work-a"), Some(stored));
     }
 }

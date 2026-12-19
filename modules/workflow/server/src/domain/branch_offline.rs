@@ -230,7 +230,7 @@ fn reconcile_field(
 }
 
 fn admit(policy: &OfflinePolicy, value: i64, now: i64) -> Result<(), BusinessError> {
-    if policy.fresh_until.is_some_and(|until| now >= until) {
+    if policy.fresh_until.is_none_or(|until| now >= until) {
         return Err(expired());
     }
     if !policy.can_write {
@@ -430,6 +430,26 @@ mod tests {
         let expired = work(vec![write("amount", 1)], vec![expired]);
         assert_eq!(
             plan_queued_work(&expired).unwrap_err().code,
+            "FIELD_SHARING_POLICY_EXPIRED"
+        );
+    }
+
+    #[test]
+    fn missing_fresh_until_never_admits() {
+        let ranged = FieldMode::Ranged { min: 0, max: 9_999 };
+        let mut open = policy("amount", ranged);
+        open.fresh_until = None;
+        let queued = work(vec![write("amount", 100)], vec![open.clone()]);
+        assert_eq!(
+            plan_queued_work(&queued).unwrap_err().code,
+            "FIELD_SHARING_POLICY_EXPIRED"
+        );
+        let outcome = reconcile_queued_work(&queued, &[open], &[], 999_999).unwrap();
+        assert_eq!(outcome.status, WorkStatus::Conflicted);
+        assert!(outcome.applied.is_empty());
+        assert_eq!(outcome.conflicts.len(), 1);
+        assert_eq!(
+            outcome.conflicts[0].error.code,
             "FIELD_SHARING_POLICY_EXPIRED"
         );
     }

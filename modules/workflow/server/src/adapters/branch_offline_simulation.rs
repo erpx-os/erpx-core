@@ -103,6 +103,21 @@ impl BranchWorkQueue for SimulationBranchQueue {
             Ok(())
         })
     }
+
+    fn outcome<'a>(
+        &'a mut self,
+        work_id: &'a str,
+    ) -> BranchOfflineFuture<'a, Option<WorkOutcome>, Self::Error> {
+        Box::pin(async move {
+            Ok(self
+                .state
+                .lock()
+                .expect("simulation state poisoned")
+                .outcomes
+                .get(work_id)
+                .cloned())
+        })
+    }
 }
 
 pub struct SimulationBranchQueueRead {
@@ -117,12 +132,11 @@ impl BranchWorkQueueRead for SimulationBranchQueueRead {
         _branch_id: &'a str,
     ) -> BranchOfflineFuture<'a, Vec<QueuedWork>, Self::Error> {
         Box::pin(async move {
-            Ok(self
-                .state
-                .lock()
-                .expect("simulation state poisoned")
+            let state = self.state.lock().expect("simulation state poisoned");
+            Ok(state
                 .works
                 .values()
+                .filter(|work| !state.outcomes.contains_key(&work.work_id))
                 .cloned()
                 .collect())
         })
