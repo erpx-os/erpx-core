@@ -3,11 +3,12 @@
 mod fixture;
 
 use erpx_identity_access_server::public::field_sharing::{
-    AppGrantBatch, AppGrantChange, CommandEnvelope, CommandReceipt, DecidePair, FieldAccess,
+    AppGrantBatch, AppGrantChange, CommandEnvelope, CommandReceipt, CommandTarget, DecidePair,
+    FieldAccess,
     FieldAccessGrant, FieldClass, FieldDisposition, FieldSharingError, FieldSharingKey,
     FieldSharingPolicy, InstallationId, InstallationPair, PairCommandRepository, PairDirection,
     PgFieldSharing, ProjectedField, ProposePair, ReceiptOutcome, SharingDisposition,
-    apply_pair_app_grant_batch, command_payload_hash, decide_installation_pair,
+    apply_pair_app_grant_batch, command_payload_hash_targeted, decide_installation_pair,
     pair_app_grant_revision, propose_installation_pair,
 };
 use erpx_identity_access_server::public::permission_catalog::{
@@ -156,6 +157,13 @@ async fn seed_pms(pool: &DatabasePool) {
     .execute(pool.raw())
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES('stay-1','property-1','stay',$1,1,1)",
+    )
+    .bind(json!({ "guestAccountId": "account-1", "state": "in_house" }).to_string())
+    .execute(pool.raw())
+    .await
+    .unwrap();
 }
 
 async fn run_propose(pool: &DatabasePool, input: ProposePair) -> Result<InstallationPair, FieldSharingError> {
@@ -296,6 +304,11 @@ fn envelope(command_id: &str, company: &str, amount: i64) -> CommandEnvelope {
         value: amount,
         masked: false,
     }];
+    let target = Some(CommandTarget {
+        property_id: "property-1".to_owned(),
+        account_id: "account-1".to_owned(),
+        stay_id: "stay-1".to_owned(),
+    });
     CommandEnvelope {
         command_id: command_id.to_owned(),
         pair_id: pair_id(),
@@ -303,11 +316,19 @@ fn envelope(command_id: &str, company: &str, amount: i64) -> CommandEnvelope {
         package_id: "pos".to_owned(),
         kind: "charge_to_room".to_owned(),
         purpose: "charge".to_owned(),
-        payload_hash: command_payload_hash(&pair_id(), "pos", "charge_to_room", "charge", &fields)
-            .unwrap(),
+        payload_hash: command_payload_hash_targeted(
+            &pair_id(),
+            "pos",
+            "charge_to_room",
+            "charge",
+            &fields,
+            target.as_ref(),
+        )
+        .unwrap(),
         grant_revision: revision(),
         prepared_at: 200,
         fields,
+        target,
     }
 }
 

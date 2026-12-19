@@ -390,5 +390,9 @@ name = "field_sharing_command_postgres"
 path = "../../../tests/integration/identity_access/rust-field-sharing-command-postgres.test.rs"
 
 [[test]]
+name = "field_sharing_exit_postgres"
+path = "../../../tests/integration/identity_access/rust-field-sharing-exit-postgres.test.rs"
+
+[[test]]
 name = "deployment_edition_postgres"
 path = "../../../tests/integration/identity_access/rust-deployment-edition-postgres.test.rs"

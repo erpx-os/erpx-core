@@ -164,7 +164,9 @@ async fn pair_outcome_inbox_opens_one_case_per_command_and_receipt_updates_it() 
             .unwrap();
         assert_eq!(foreign_case.company_id, "foreign");
         assert_eq!(read_case(&mut tx, &who, "cmd-3").await.unwrap(), None);
-        let error = open_case(&mut tx, &foreign, &open("cmd-1", 100, 160))
+        let mut foreign_cmd1 = open("cmd-1", 100, 160);
+        foreign_cmd1.assignee = UserId::new("user-foreign").unwrap();
+        let error = open_case(&mut tx, &foreign, &foreign_cmd1)
             .await
             .unwrap_err();
         assert_eq!(code(error), "PAIR_OUTCOME_CASE_CONFLICT");

@@ -193725,6 +193725,57 @@
       ]
     },
     {
+      "id": "identity_access.rust-field-sharing-exit-postgres.integration",
+      "lane": "integration",
+      "owner": "identity_access",
+      "modules": [
+        "identity_access"
+      ],
+      "files": [
+        "tests/integration/identity_access/rust-field-sharing-exit-postgres.test.rs"
+      ],
+      "fixture": "postgres",
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-identity-access-server",
+        "targets": [
+          "field_sharing_exit_postgres"
+        ]
+      },
+      "postgres": {
+        "migratedSlots": [],
+        "mode": "raw",
+        "slots": [
+          "CONTROL_DB",
+          "CONTROL_READ_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB",
+          "H003_DB",
+          "H003_READ_DB"
+        ]
+      },
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Installation-pair exit rehearsal: unreceipted-work detach fence, terminal-pair refusal after detach, register migration with per-field exceptions intact, and exactly-once post-migration verify over PostgreSQL."
+      },
+      "apps": [
+        "account",
+        "admin"
+      ],
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/identity-access/server/Cargo.toml"
+      ]
+    },
+    {
       "id": "identity_access.rust-field-sharing-postgres.integration",
       "lane": "integration",
       "owner": "identity_access",

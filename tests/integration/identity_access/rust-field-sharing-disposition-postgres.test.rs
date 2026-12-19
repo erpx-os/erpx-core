@@ -215,7 +215,7 @@ where
             .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
         let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
         assert_eq!(admin_options.get_host(), "127.0.0.1");
-        assert_eq!(admin_options.get_port(), 5432);
+        assert!(matches!(admin_options.get_port(), 5432 | 49152));
         assert_eq!(admin_options.get_database(), Some("postgres"));
         assert_eq!(admin_options.get_username(), "erpx_test_admin");
         let mut admin = PgConnection::connect_with(&admin_options)
@@ -342,9 +342,9 @@ fn field_disposition_persists_and_gates_after_reload() {
             sqlx::query(
                 "INSERT INTO installation_pair_field_sharing(pair_id,app_id,module_id,record_type,\
                  field_id,sharing,purpose,approver_person_id,effective_at,grant_revision,version,\
-                 created_at,updated_at) VALUES \
+                 fresh_until,created_at,updated_at) VALUES \
                  ('pair-1','crm','crm','customer','customer.legacy','shareable','contact',\
-                 'person-peer',150,$1,1,100,100)",
+                 'person-peer',150,$1,1,2000000,100,100)",
             )
             .bind(revision())
             .execute(pool.raw())
