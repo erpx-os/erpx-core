@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_support_product_ui::{
-    CaseList, CaseRecord, DeskList, DeskRecord, HttpSupportPort, IncidentList, IncidentRecord,
-    PortalList, PortalRecord, ServiceTeamList, SessionList, SessionRecord, SlaList, SupportHome,
-    SupportPort, TicketList, TicketRecord,
+    CaseList, CaseRecord, DeskList, DeskNew, DeskRecord, HttpSupportPort, IncidentList,
+    IncidentRecord, PortalList, PortalRecord, ServiceTeamList, SessionList, SessionRecord, SlaList,
+    SupportHome, SupportPort, TicketList, TicketRecord, desk_request_kind,
 };
 
 #[derive(Clone)]
@@ -23,6 +23,7 @@ enum Screen {
     Ticket,
     Desk,
     DeskRecord,
+    DeskNew,
     Case,
     CaseRecord,
     Incidents,
@@ -63,6 +64,7 @@ impl Screen {
             Screen::Ticket => "sup-ticket",
             Screen::Desk => "sup-desk",
             Screen::DeskRecord => "sup-desk-record",
+            Screen::DeskNew => "sup-desk-new",
             Screen::Case => "sup-case",
             Screen::CaseRecord => "sup-case-record",
             Screen::Incidents => "sup-incidents",
@@ -83,6 +85,7 @@ impl Screen {
             Screen::Ticket => "Ticket",
             Screen::Desk => "Desk",
             Screen::DeskRecord => "Desk record",
+            Screen::DeskNew => "New desk request",
             Screen::Case => "Cases",
             Screen::CaseRecord => "Case record",
             Screen::Incidents => "Incidents",
@@ -139,6 +142,7 @@ fn clean_id(text: &str) -> Option<String> {
 enum Link {
     Ticket(String),
     Desk(String),
+    DeskNew { kind: String, from: String },
     Case(String),
     Incident(String),
     Session(String),
@@ -164,6 +168,9 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     if parts.len() == 3 && parts[1] == "support" && parts[2] == slug {
         return Entry::Nav;
     }
+    if parts.len() == 4 && parts[1] == "support" && parts[2] == slug && parts[3] == "desk-new" {
+        return desk_new_entry(&raw);
+    }
     if parts.len() != 5 || parts[0] != "" || parts[1] != "support" || parts[2] != slug {
         return Entry::Unavailable;
     }
@@ -180,6 +187,37 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         "portal" => Entry::Link(Link::PortalRecord(id.to_owned())),
         _ => Entry::Unavailable,
     }
+}
+
+fn desk_new_entry(raw: &str) -> Entry {
+    let query = raw
+        .split_once('?')
+        .map(|(_, query)| query.split('#').next().unwrap_or_default())
+        .unwrap_or_default();
+    let mut kind: Option<&str> = None;
+    let mut from: Option<&str> = None;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        match name {
+            "kind" if kind.is_none() => kind = Some(value),
+            "from" if from.is_none() => from = Some(value),
+            _ => {}
+        }
+    }
+    let Some(kind) = desk_request_kind(kind.unwrap_or_default()) else {
+        return Entry::Unavailable;
+    };
+    let from = match from.unwrap_or_default().trim() {
+        "" => String::new(),
+        value => match clean_id(value) {
+            Some(id) => id,
+            None => return Entry::Unavailable,
+        },
+    };
+    Entry::Link(Link::DeskNew {
+        kind: kind.to_owned(),
+        from,
+    })
 }
 
 fn raw_route(slug: &str) -> Option<String> {
@@ -303,6 +341,11 @@ fn DeskRecordView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn DeskNewView(port: Port, slug: String, kind: String, from: String) -> Element {
+    DeskNew(port.0, slug, kind, from)
+}
+
+#[component]
 fn CaseView(port: Port, slug: String) -> Element {
     CaseList(port.0, slug)
 }
@@ -380,6 +423,7 @@ pub fn SupportStandalone() -> Element {
     let linked_screen = match &entry {
         Entry::Link(Link::Ticket(_)) => Screen::Ticket,
         Entry::Link(Link::Desk(_)) => Screen::DeskRecord,
+        Entry::Link(Link::DeskNew { .. }) => Screen::DeskNew,
         Entry::Link(Link::Case(_)) => Screen::CaseRecord,
         Entry::Link(Link::Incident(_)) => Screen::Incident,
         Entry::Link(Link::Session(_)) => Screen::Session,
@@ -410,6 +454,10 @@ pub fn SupportStandalone() -> Element {
         Entry::Link(Link::PortalRecord(id)) => Some(id.clone()),
         _ => None,
     };
+    let linked_desk_new = match &entry {
+        Entry::Link(Link::DeskNew { kind, from }) => Some((kind.clone(), from.clone())),
+        _ => None,
+    };
     let mut screen = use_signal(|| linked_screen);
     let mut ticket_text = use_signal(|| linked_ticket.clone().unwrap_or_default());
     let mut ticket_id = use_signal(|| linked_ticket.clone());
@@ -423,6 +471,7 @@ pub fn SupportStandalone() -> Element {
     let mut session_id = use_signal(|| linked_session.clone());
     let mut portal_text = use_signal(|| linked_portal.clone().unwrap_or_default());
     let mut portal_id = use_signal(|| linked_portal.clone());
+    let desk_new = use_signal(|| linked_desk_new.clone());
     let active = *screen.read();
     let ticket_value = ticket_text.read().clone();
     let open_ticket = ticket_id.read().clone();
@@ -436,6 +485,7 @@ pub fn SupportStandalone() -> Element {
     let open_session = session_id.read().clone();
     let portal_value = portal_text.read().clone();
     let open_portal = portal_id.read().clone();
+    let open_desk_new = desk_new.read().clone();
     let view = Port(port.clone());
     if entry == Entry::Unavailable {
         return rsx! {
@@ -479,6 +529,17 @@ pub fn SupportStandalone() -> Element {
                 rsx! {
                     div { key: "sup-desk-record-{id}",
                         DeskRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                }
+            } else {
+                rsx! {}
+            }
+        },
+        Screen::DeskNew => {
+            if let Some((kind, from)) = &open_desk_new {
+                rsx! {
+                    div { key: "sup-desk-new-{kind}-{from}",
+                        DeskNewView { port: view.clone(), slug: slug.clone(), kind: kind.clone(), from: from.clone() }
                     }
                 }
             } else {
@@ -943,5 +1004,95 @@ mod tests {
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains("Sign in required"));
+    }
+
+    #[test]
+    fn desk_new_entry_parses_valid_kind_and_from_and_fails_closed() {
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/acme/desk-new?kind=service&from=req-1".to_owned())
+            ),
+            Entry::Link(Link::DeskNew {
+                kind: "service".to_owned(),
+                from: "req-1".to_owned(),
+            })
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/acme/desk-new?from=req-1&kind=equipment".to_owned())
+            ),
+            Entry::Link(Link::DeskNew {
+                kind: "equipment".to_owned(),
+                from: "req-1".to_owned(),
+            })
+        );
+        assert_eq!(
+            entry_for("acme", Some("/support/acme/desk-new".to_owned())),
+            Entry::Link(Link::DeskNew {
+                kind: "purchase".to_owned(),
+                from: String::new(),
+            })
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/acme/desk-new?kind=purchase".to_owned())
+            ),
+            Entry::Link(Link::DeskNew {
+                kind: "purchase".to_owned(),
+                from: String::new(),
+            })
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/acme/desk-new?kind=bogus&from=req-1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/acme/desk-new?kind=service&from=has space".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/support/acme/desk-new?kind=service&from={}",
+                    "x".repeat(201)
+                ))
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/support/other/desk-new?kind=service&from=req-1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn standalone_mounts_desk_new_behind_the_gate() {
+        let source = include_str!("support.rs");
+        let start = source.find("pub fn SupportStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpSupportPort::new").expect("port");
+        let desk_new = mount.find("DeskNewView").expect("desk new view");
+        assert!(gate_at < port && port < desk_new);
+        assert!(mount.contains("Link::DeskNew"));
+        assert!(mount.contains("Screen::DeskNew"));
+        assert_eq!(Screen::DeskNew.key(), "sup-desk-new");
+        assert_eq!(Screen::DeskNew.label(), "New desk request");
+        assert!(!Screen::all().contains(&Screen::DeskNew));
     }
 }
