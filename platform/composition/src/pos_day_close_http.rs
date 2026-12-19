@@ -436,11 +436,11 @@ impl<C: Clock + Send + Sync + 'static> DayCloseService<C> {
                             today: erpx_pos_server::public::read::PosWorkspaceRepository::business_date(&mut erpx_pos_server::public::read::PgPosWorkspaceRead::new(connection),&company,now).await?,
                         };
                         let mut store = PgPosDayClose::new(connection);
-                        let (id, state) =
+                        let (id, receipt) =
                             execute_day_close(&actor, &identity, &command, &mut store, &witness, now)
                                 .await?;
                         Ok(DayCloseHttpResponse {
-                            data: serde_json::json!({"id": id, "state": state}),
+                            data: day_close_acknowledgement(&id, &receipt, &command)?,
                             context: serde_json::json!({
                                 "userId": current.user_id().as_str(),
                                 "companyId": workspace.company_id.as_str(),
@@ -532,4 +532,50 @@ pub fn pos_day_close_router(
         origin: origin.into(),
         backend,
     }])
+}
+
+fn day_close_acknowledgement(
+    id: &str,
+    receipt: &str,
+    command: &DayCloseCommand,
+) -> Result<serde_json::Value, BusinessError> {
+    let invalid = || {
+        BusinessError::new(
+            FailureKind::Unavailable,
+            "POS_DAY_SOURCE_INVALID",
+            "The POS day-close acknowledgement could not be read back.",
+        )
+    };
+    let state = match command {
+        DayCloseCommand::Prepare { .. } => "prepared",
+        DayCloseCommand::Confirm { id: expected, .. } if expected == id => "confirmed",
+        _ => return Err(invalid()),
+    };
+    let value: serde_json::Value = serde_json::from_str(receipt).map_err(|_| invalid())?;
+    if id.trim().is_empty()
+        || id.len() > 200
+        || value != serde_json::json!({"id": id, "state": state})
+    {
+        return Err(invalid());
+    }
+    Ok(value)
+}
+
+#[test]
+fn day_close_receipt_matches_command_and_record() {
+    let command = DayCloseCommand::Confirm {
+        id: "close1".into(),
+        expected_version: 1,
+    };
+    let receipt = r#"{"id":"close1","state":"confirmed"}"#;
+    assert!(day_close_acknowledgement("close1", receipt, &command).is_ok());
+    assert!(day_close_acknowledgement("other", receipt, &command).is_err());
+    for invalid in [
+        "bad",
+        r#"{"id":"close1","state":"prepared"}"#,
+        r#"{"id":"other","state":"confirmed"}"#,
+        r#"{"id":"close1","state":"confirmed","extra":true}"#,
+    ] {
+        assert!(day_close_acknowledgement("close1", invalid, &command).is_err());
+    }
 }
