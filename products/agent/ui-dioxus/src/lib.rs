@@ -2,16 +2,19 @@ pub mod port;
 pub mod screens;
 
 pub use port::{
-    DECISIONS, FUNDINGS, Fut, GenerateInput, GenerationRecord, HttpMenuEditorPort, MenuDefinition,
-    MenuDraftProvenance, MenuDraftRecord, MenuEditorError, MenuEditorPort, MenuField,
-    MenuFieldRule, MenuStorage, PendingReview, PublishGate, PublishInput, REVIEW_DECISIONS,
+    AffectedField, DECISIONS, FUNDINGS, Fut, GenerateInput, GenerationRecord, HttpMenuEditorPort,
+    MenuDefinition, MenuDraftProvenance, MenuDraftRecord, MenuEditorError, MenuEditorPort,
+    MenuField, MenuFieldRule, MenuStorage, PendingReview, PermissionImpact,
+    PermissionImpactChange, PermissionImpactInput, PublishGate, PublishInput, REVIEW_DECISIONS,
     ReviewInput, SubmissionInput, SubmissionReceipt, SubmissionRow, generate_body, generate_key,
-    parse_definition, publish_body, publish_key, review_body, review_key, submission_body,
-    submission_key, validate_definition,
+    parse_definition, permission_impact_body, permission_impact_key, publish_body, publish_key,
+    review_body, review_key, submission_body, submission_key, validate_definition,
 };
 pub use screens::{
-    DraftFieldRow, GeneratePanel, MenuEditor, PendingReviewPanel, SubmissionRowLine,
-    SubmissionsPanel, View, decision_options, definition_line, draft_field_rows, error_line,
-    funding_line, gate_line, generate_ready, parse_count, parse_version, receipt_line, retryable,
-    submission_rows, view,
+    DraftFieldRow, GeneratePanel, MenuEditor, PendingReviewPanel, PermissionImpactPanel,
+    SubmissionRowLine, SubmissionsPanel, View, access_change_line, affected_field_line,
+    affected_fields_line, decision_options, definition_line, draft_field_rows, error_line,
+    funding_line, gate_line, generate_ready, impact_headline, impact_records_line,
+    impact_reasons_line, parse_count, parse_version, receipt_line, retryable, submission_rows,
+    view,
 };

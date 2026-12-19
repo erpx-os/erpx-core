@@ -3,8 +3,9 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    DECISIONS, DEFAULT_SYNTHETIC_ROWS, GenerateInput, GenerationRecord, MenuDefinition,
-    MenuEditorError, MenuEditorPort, MenuField, PublishGate, PublishInput, REVIEW_DECISIONS,
+    AffectedField, DECISIONS, DEFAULT_SYNTHETIC_ROWS, GenerateInput, GenerationRecord,
+    MenuDefinition, MenuEditorError, MenuEditorPort, MenuField, PermissionImpact,
+    PermissionImpactChange, PermissionImpactInput, PublishGate, PublishInput, REVIEW_DECISIONS,
     ReviewInput, SubmissionInput, SubmissionReceipt, SubmissionRow,
 };
 
@@ -135,6 +136,67 @@ pub fn gate_line(gate: &PublishGate) -> String {
         line.push_str(&format!(" · reasons {}", gate.reasons.join(", ")));
     }
     line
+}
+
+pub fn impact_headline(impact: &PermissionImpact) -> String {
+    format!(
+        "{} · impact {} · published v{} → draft v{}",
+        impact.menu_id, impact.impact_level, impact.published_version, impact.draft_version
+    )
+}
+
+pub fn affected_field_line(field: &AffectedField) -> String {
+    let mut line = field.name.clone();
+    if field.sensitive {
+        line.push_str(" (money)");
+    }
+    if field.added {
+        line.push_str(" (added)");
+    }
+    if field.removed {
+        line.push_str(" (removed)");
+    }
+    line
+}
+
+pub fn affected_fields_line(impact: &PermissionImpact) -> String {
+    if impact.affected_fields.is_empty() {
+        return "none".to_owned();
+    }
+    impact
+        .affected_fields
+        .iter()
+        .map(affected_field_line)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn impact_reasons_line(impact: &PermissionImpact) -> String {
+    if impact.reasons.is_empty() {
+        "none".to_owned()
+    } else {
+        impact.reasons.join(", ")
+    }
+}
+
+pub fn access_change_line(change: &PermissionImpactChange, gained: bool) -> String {
+    let verb = if gained { "gains" } else { "loses" };
+    let money = if change.sensitive { " (money field)" } else { "" };
+    format!(
+        "{} {}{} — {} {}",
+        change.field,
+        change.action,
+        money,
+        verb,
+        change.tags.join(", ")
+    )
+}
+
+pub fn impact_records_line(impact: &PermissionImpact) -> String {
+    format!(
+        "Stored records using an affected field: {} of {} examined",
+        impact.affected_records, impact.records_examined
+    )
 }
 
 pub fn receipt_line(receipt: &SubmissionReceipt) -> String {
@@ -712,6 +774,140 @@ pub fn PendingReviewPanel(port: Arc<dyn MenuEditorPort>) -> Element {
 }
 
 #[allow(non_snake_case)]
+pub fn PermissionImpactPanel(port: Arc<dyn MenuEditorPort>) -> Element {
+    let mut menu_id = use_signal(String::new);
+    let mut definition_json = use_signal(String::new);
+    let mut intent = use_signal(|| None::<(String, PermissionImpactInput)>);
+    let mut impact = use_signal(|| None::<PermissionImpact>);
+    let mut problem = use_signal(String::new);
+    let impact_port = port.clone();
+    let impact_result = use_resource(move || {
+        let p = impact_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some((id, input)) => p.permission_impact(&id, &input).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || match &*impact_result.read() {
+        Some(Ok(Some(done))) => {
+            impact.set(Some(done.clone()));
+            problem.set(String::new());
+            intent.set(None);
+        }
+        Some(Ok(None)) => {
+            if intent.read().is_some() {
+                intent.set(None);
+            }
+        }
+        Some(Err(error)) => {
+            problem.set(error_line(error));
+            intent.set(None);
+        }
+        None => {}
+    });
+    let submit = Callback::new(move |_: MouseEvent| {
+        if intent.read().is_some() {
+            return;
+        }
+        let id = menu_id.read().trim().to_owned();
+        if id.is_empty() {
+            problem.set("Provide the supplementary menu ID.".to_owned());
+            return;
+        }
+        let definition: serde_json::Value = match serde_json::from_str(&definition_json.read()) {
+            Ok(value) => value,
+            Err(_) => {
+                problem.set("Paste a valid menu definition as JSON.".to_owned());
+                return;
+            }
+        };
+        problem.set(String::new());
+        impact.set(None);
+        intent.set(Some((
+            id,
+            PermissionImpactInput { definition },
+        )));
+        let mut r = impact_result;
+        r.restart();
+    });
+    let menu_now = menu_id.read().clone();
+    let definition_now = definition_json.read().clone();
+    let impact_now = impact.read().clone();
+    let problem_now = problem.read().clone();
+    let busy = intent.read().is_some() && impact_result.read().is_none();
+    rsx! {
+        div { class: "me-card",
+            h2 { "Menu permission impact" }
+            p { class: "me-muted", "Compare a draft menu definition with the published version before publishing. Shows which fields change read, write, or export access, who loses access, and how many stored records use an affected field." }
+            if !problem_now.is_empty() {
+                p { class: "me-error", role: "alert", "{problem_now}" }
+            }
+            div { class: "me-field",
+                label { class: "me-label", r#for: "me-impact-menu", "Menu ID" }
+                input {
+                    id: "me-impact-menu",
+                    class: "me-input",
+                    r#type: "text",
+                    placeholder: "Supplementary menu ID",
+                    value: "{menu_now}",
+                    disabled: busy,
+                    oninput: move |evt| menu_id.set(evt.value()),
+                }
+            }
+            div { class: "me-field",
+                label { class: "me-label", r#for: "me-impact-definition", "Draft definition (JSON)" }
+                textarea {
+                    id: "me-impact-definition",
+                    class: "me-input me-area",
+                    placeholder: "Draft menu definition JSON",
+                    value: "{definition_now}",
+                    disabled: busy,
+                    oninput: move |evt| definition_json.set(evt.value()),
+                }
+            }
+            div { class: "me-actions",
+                button {
+                    class: "me-btn",
+                    disabled: busy,
+                    onclick: submit,
+                    if busy { "Checking…" } else { "Check permission impact" }
+                }
+            }
+            if let Some(done) = &impact_now {
+                div { role: "status",
+                    p { "{impact_headline(done)}" }
+                    p { "Reasons: {impact_reasons_line(done)}" }
+                    p { "Affected fields: {affected_fields_line(done)}" }
+                    p { "{impact_records_line(done)}" }
+                    h3 { "Denied by this change" }
+                    if done.denied_by_change.is_empty() {
+                        p { class: "me-muted", "Nothing loses access." }
+                    } else {
+                        ul {
+                            for change in done.denied_by_change.clone() {
+                                li { key: "{change.field}-{change.action}", "{access_change_line(&change, false)}" }
+                            }
+                        }
+                    }
+                    h3 { "Gained by this change" }
+                    if done.gained_by_change.is_empty() {
+                        p { class: "me-muted", "Nothing gains access." }
+                    } else {
+                        ul {
+                            for change in done.gained_by_change.clone() {
+                                li { key: "{change.field}-{change.action}", "{access_change_line(&change, true)}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
     let mut menu_id = use_signal(String::new);
     let mut version_text = use_signal(String::new);
@@ -939,6 +1135,11 @@ fn ReviewView(port: PortRef) -> Element {
 }
 
 #[component]
+fn ImpactView(port: PortRef) -> Element {
+    PermissionImpactPanel(port.0)
+}
+
+#[component]
 fn SubmissionsView(port: PortRef) -> Element {
     SubmissionsPanel(port.0)
 }
@@ -953,6 +1154,7 @@ pub fn MenuEditor(port: Arc<dyn MenuEditorPort>, holding_slug: String) -> Elemen
             }
             GenerateView { port: PortRef(port.clone()) }
             ReviewView { port: PortRef(port.clone()) }
+            ImpactView { port: PortRef(port.clone()) }
             SubmissionsView { port: PortRef(port) }
         }
     }
@@ -1200,7 +1402,75 @@ mod tests {
     }
 
     #[test]
-    fn menu_editor_mounts_all_three_panels() {
+    fn impact_lines_mirror_ts_rendering() {
+        let impact = PermissionImpact {
+            menu_id: "shift-record".to_owned(),
+            company_id: "company".to_owned(),
+            published_version: 2,
+            draft_version: 3,
+            impact_level: "high".to_owned(),
+            reasons: vec!["audience-narrowed".to_owned()],
+            affected_fields: vec![
+                AffectedField {
+                    name: "note".to_owned(),
+                    sensitive: false,
+                    added: false,
+                    removed: false,
+                },
+                AffectedField {
+                    name: "amount".to_owned(),
+                    sensitive: true,
+                    added: true,
+                    removed: false,
+                },
+            ],
+            denied_by_change: vec![PermissionImpactChange {
+                field: "note".to_owned(),
+                action: "write".to_owned(),
+                sensitive: false,
+                tags: vec!["*".to_owned()],
+            }],
+            gained_by_change: vec![PermissionImpactChange {
+                field: "amount".to_owned(),
+                action: "write".to_owned(),
+                sensitive: true,
+                tags: vec!["managers".to_owned()],
+            }],
+            affected_records: 1,
+            records_examined: 2,
+        };
+        assert_eq!(
+            impact_headline(&impact),
+            "shift-record · impact high · published v2 → draft v3"
+        );
+        assert_eq!(impact_reasons_line(&impact), "audience-narrowed");
+        assert_eq!(
+            affected_fields_line(&impact),
+            "note, amount (money) (added)"
+        );
+        assert_eq!(
+            impact_records_line(&impact),
+            "Stored records using an affected field: 1 of 2 examined"
+        );
+        assert_eq!(
+            access_change_line(&impact.denied_by_change[0], false),
+            "note write — loses *"
+        );
+        assert_eq!(
+            access_change_line(&impact.gained_by_change[0], true),
+            "amount write (money field) — gains managers"
+        );
+        let empty = PermissionImpact {
+            reasons: Vec::new(),
+            affected_fields: Vec::new(),
+            ..impact
+        };
+        assert_eq!(impact_reasons_line(&empty), "none");
+        assert_eq!(affected_fields_line(&empty), "none");
+    }
+
+    #[test]
+    fn menu_editor_mounts_all_panels() {
         let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
             editor_root,
             EditorProps {
@@ -1212,6 +1482,7 @@ mod tests {
         assert!(text.contains("Supplementary menu editor"));
         assert!(text.contains("Generate a supplementary menu draft"));
         assert!(text.contains("Pending menu review"));
+        assert!(text.contains("Menu permission impact"));
         assert!(text.contains("Menu submissions"));
     }
 }

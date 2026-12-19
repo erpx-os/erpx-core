@@ -57,6 +57,7 @@ const IMPACT_REASONS: [&str; 23] = [
     "malformed-definition",
     "initial-publication-no-baseline",
 ];
+const ACCESS_ACTIONS: [&str; 3] = ["read", "write", "export"];
 const FIELD_KINDS: [&str; 5] = ["text", "number", "money", "boolean", "date"];
 const DEFINITION_STATES: [&str; 2] = ["draft", "published"];
 const MAX_ID_CHARS: usize = 180;
@@ -221,6 +222,42 @@ pub struct SubmissionInput {
     pub values: Value,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct PermissionImpactInput {
+    pub definition: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AffectedField {
+    pub name: String,
+    pub sensitive: bool,
+    pub added: bool,
+    pub removed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PermissionImpactChange {
+    pub field: String,
+    pub action: String,
+    pub sensitive: bool,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PermissionImpact {
+    pub menu_id: String,
+    pub company_id: String,
+    pub published_version: i64,
+    pub draft_version: i64,
+    pub impact_level: String,
+    pub reasons: Vec<String>,
+    pub affected_fields: Vec<AffectedField>,
+    pub denied_by_change: Vec<PermissionImpactChange>,
+    pub gained_by_change: Vec<PermissionImpactChange>,
+    pub affected_records: i64,
+    pub records_examined: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuEditorError {
     Unauthorized,
@@ -293,6 +330,18 @@ pub trait MenuEditorPort: Send + Sync {
         Box::pin(async move {
             Err(unavailable(
                 "Menu review is not available in this workspace.",
+            ))
+        })
+    }
+
+    fn permission_impact<'a>(
+        &'a self,
+        _menu_id: &'a str,
+        _input: &'a PermissionImpactInput,
+    ) -> Fut<'a, PermissionImpact> {
+        Box::pin(async move {
+            Err(unavailable(
+                "Menu permission impact is not available in this workspace.",
             ))
         })
     }
@@ -616,6 +665,19 @@ pub fn review_key(menu_id: &str, body: &str) -> String {
 
 pub fn submission_key(menu_id: &str, body: &str) -> String {
     command_key("agent-menu-submit", &[menu_id, body])
+}
+
+pub fn permission_impact_body(input: &PermissionImpactInput) -> Result<Value, MenuEditorError> {
+    let definition = parse_definition(&input.definition)?;
+    Ok(serde_json::json!({
+        "definition": serde_json::to_value(&definition).map_err(|_| {
+            MenuEditorError::Invalid("Provide a valid menu draft definition.".to_owned())
+        })?,
+    }))
+}
+
+pub fn permission_impact_key(menu_id: &str, body: &str) -> String {
+    command_key("agent-menu-permission-impact", &[menu_id, body])
 }
 
 enum FetchError {
@@ -1023,6 +1085,141 @@ fn submission_rows_of(
     Ok(out)
 }
 
+fn impact_of(data: &Value, menu_id: &str) -> Result<PermissionImpact, MenuEditorError> {
+    let got_menu = text_of(data, "menuId").ok_or_else(malformed)?;
+    let company_id = text_of(data, "companyId").ok_or_else(malformed)?;
+    if got_menu != menu_id || !bounded(&company_id, MAX_ID_CHARS) {
+        return Err(malformed());
+    }
+    let assessment = data.get("assessment").ok_or_else(malformed)?;
+    if text_of(assessment, "menuId").as_deref() != Some(menu_id)
+        || text_of(assessment, "companyId") != Some(company_id.clone())
+    {
+        return Err(malformed());
+    }
+    let published_version = safe_int(assessment, "publishedVersion").ok_or_else(malformed)?;
+    let draft_version = safe_int(assessment, "draftVersion").ok_or_else(malformed)?;
+    if draft_version < 1 {
+        return Err(malformed());
+    }
+    let impact = assessment.get("impact").ok_or_else(malformed)?;
+    let impact_level = text_of(impact, "level").ok_or_else(malformed)?;
+    if !IMPACT_LEVELS.contains(&impact_level.as_str()) {
+        return Err(malformed());
+    }
+    let reason_rows = impact
+        .get("reasons")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if reason_rows.len() > IMPACT_REASONS.len() {
+        return Err(malformed());
+    }
+    let mut reasons = Vec::new();
+    for row in reason_rows {
+        let reason = row.as_str().ok_or_else(malformed)?;
+        if !IMPACT_REASONS.contains(&reason) {
+            return Err(malformed());
+        }
+        reasons.push(reason.to_owned());
+    }
+    let field_rows = data
+        .get("affectedFields")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if field_rows.len() > 200 {
+        return Err(malformed());
+    }
+    let mut affected_fields = Vec::new();
+    let mut seen = BTreeSet::new();
+    for row in field_rows {
+        let name = text_of(row, "name").ok_or_else(malformed)?;
+        let sensitive = row
+            .get("sensitive")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?;
+        let added = row
+            .get("added")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?;
+        let removed = row
+            .get("removed")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?;
+        if !bounded(&name, MAX_NAME_CHARS) || !seen.insert(name.clone()) {
+            return Err(malformed());
+        }
+        affected_fields.push(AffectedField {
+            name,
+            sensitive,
+            added,
+            removed,
+        });
+    }
+    let changes_of = |key: &str| -> Result<Vec<PermissionImpactChange>, MenuEditorError> {
+        let rows = data
+            .get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(malformed)?;
+        if rows.len() > 600 {
+            return Err(malformed());
+        }
+        let mut out = Vec::new();
+        for row in rows {
+            let field = text_of(row, "field").ok_or_else(malformed)?;
+            let action = text_of(row, "action").ok_or_else(malformed)?;
+            let sensitive = row
+                .get("sensitive")
+                .and_then(Value::as_bool)
+                .ok_or_else(malformed)?;
+            let tag_rows = row
+                .get("tags")
+                .and_then(Value::as_array)
+                .ok_or_else(malformed)?;
+            if !bounded(&field, MAX_NAME_CHARS)
+                || !ACCESS_ACTIONS.contains(&action.as_str())
+                || tag_rows.len() > 64
+            {
+                return Err(malformed());
+            }
+            let mut tags = Vec::new();
+            for tag in tag_rows {
+                let tag = tag.as_str().ok_or_else(malformed)?;
+                if !bounded(tag, MAX_AUDIENCE_CHARS) {
+                    return Err(malformed());
+                }
+                tags.push(tag.to_owned());
+            }
+            out.push(PermissionImpactChange {
+                field,
+                action,
+                sensitive,
+                tags,
+            });
+        }
+        Ok(out)
+    };
+    let denied_by_change = changes_of("deniedByChange")?;
+    let gained_by_change = changes_of("gainedByChange")?;
+    let affected_records = safe_int(data, "affectedRecords").ok_or_else(malformed)?;
+    let records_examined = safe_int(data, "recordsExamined").ok_or_else(malformed)?;
+    if affected_records > records_examined {
+        return Err(malformed());
+    }
+    Ok(PermissionImpact {
+        menu_id: got_menu,
+        company_id,
+        published_version,
+        draft_version,
+        impact_level,
+        reasons,
+        affected_fields,
+        denied_by_change,
+        gained_by_change,
+        affected_records,
+        records_examined,
+    })
+}
+
 impl<T: Transport + Send + Sync> MenuEditorPort for HttpMenuEditorPort<T> {
     fn generate<'a>(&'a self, input: &'a GenerateInput) -> Fut<'a, GenerationRecord> {
         Box::pin(async move {
@@ -1081,6 +1278,22 @@ impl<T: Transport + Send + Sync> MenuEditorPort for HttpMenuEditorPort<T> {
             let reply = self.fetch(&suffix, Some(&key), Some(&body))?;
             let data = data_of(&reply.body)?;
             gate_of(&data)
+        })
+    }
+
+    fn permission_impact<'a>(
+        &'a self,
+        menu_id: &'a str,
+        input: &'a PermissionImpactInput,
+    ) -> Fut<'a, PermissionImpact> {
+        Box::pin(async move {
+            self.check_menu(menu_id)?;
+            let body = permission_impact_body(input)?.to_string();
+            let key = permission_impact_key(menu_id, &body);
+            let suffix = format!("/{}/permission-impact", escape(menu_id));
+            let reply = self.fetch(&suffix, Some(&key), Some(&body))?;
+            let data = data_of(&reply.body)?;
+            impact_of(&data, menu_id)
         })
     }
 
@@ -1738,6 +1951,104 @@ mod tests {
             "{error:?}"
         );
         let error = run(port.pending_review("shift-record")).expect_err("unavailable");
+        assert!(
+            matches!(error, MenuEditorError::Unavailable(_)),
+            "{error:?}"
+        );
+        let error = run(port.permission_impact(
+            "shift-record",
+            &PermissionImpactInput {
+                definition: source(),
+            },
+        ))
+        .expect_err("unavailable");
+        assert!(
+            matches!(error, MenuEditorError::Unavailable(_)),
+            "{error:?}"
+        );
+    }
+
+    fn impact_reply() -> String {
+        r#"{"data":{"menuId":"shift-record","companyId":"company","assessment":{"menuId":"shift-record","companyId":"company","publishedVersion":2,"draftVersion":3,"impact":{"level":"high","reasons":["audience-narrowed"]},"contentHash":"abc"},"affectedFields":[{"name":"note","sensitive":false,"added":false,"removed":false,"readLost":["*"],"readGained":["managers"],"writeLost":["*"],"writeGained":["managers"],"exportLost":["*"],"exportGained":["managers"]},{"name":"amount","sensitive":true,"added":true,"removed":false,"readLost":[],"readGained":["managers"],"writeLost":[],"writeGained":["managers"],"exportLost":[],"exportGained":["managers"]}],"deniedByChange":[{"field":"note","action":"write","sensitive":false,"tags":["*"]}],"gainedByChange":[{"field":"note","action":"write","sensitive":false,"tags":["managers"]},{"field":"amount","action":"write","sensitive":true,"tags":["managers"]}],"affectedRecords":1,"recordsExamined":2}}"#
+            .to_owned()
+    }
+
+    #[test]
+    fn permission_impact_body_is_closed() {
+        let body = permission_impact_body(&PermissionImpactInput {
+            definition: source(),
+        })
+        .expect("impact body");
+        assert_eq!(keys_of(&body), BTreeSet::from(["definition".to_owned()]));
+        assert_eq!(body["definition"]["id"], "shift-record");
+        let mut forged = source();
+        forged["actorId"] = serde_json::json!("forged");
+        assert!(permission_impact_body(&PermissionImpactInput {
+            definition: forged,
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn permission_impact_posts_and_parses() {
+        let stub = Stub::new(vec![reply(200, &impact_reply())]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let impact = run(port.permission_impact(
+            "shift-record",
+            &PermissionImpactInput {
+                definition: source(),
+            },
+        ))
+        .expect("impact");
+        assert_eq!(impact.menu_id, "shift-record");
+        assert_eq!(impact.company_id, "company");
+        assert_eq!(impact.published_version, 2);
+        assert_eq!(impact.draft_version, 3);
+        assert_eq!(impact.impact_level, "high");
+        assert_eq!(impact.reasons, vec!["audience-narrowed".to_owned()]);
+        assert_eq!(impact.affected_fields.len(), 2);
+        assert!(impact.affected_fields[1].sensitive && impact.affected_fields[1].added);
+        assert_eq!(impact.denied_by_change[0].tags, vec!["*".to_owned()]);
+        assert_eq!(impact.gained_by_change[1].field, "amount");
+        assert!(impact.gained_by_change[1].sensitive);
+        assert_eq!(impact.affected_records, 1);
+        assert_eq!(impact.records_examined, 2);
+        let calls = seen.calls.lock().expect("calls");
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0].1.ends_with("/shift-record/permission-impact"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some(permission_impact_key("shift-record", &calls[0].3).as_str())
+        );
+        assert_eq!(header(&calls[0].2, "origin"), Some("http://127.0.0.1:4100"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent body");
+        assert_eq!(keys_of(&sent), BTreeSet::from(["definition".to_owned()]));
+        drop(calls);
+        let wrong_menu = impact_reply().replace("\"menuId\":\"shift-record\"", "\"menuId\":\"other\"");
+        let stub = Stub::new(vec![reply(200, &wrong_menu)]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let error = run(port.permission_impact(
+            "shift-record",
+            &PermissionImpactInput {
+                definition: source(),
+            },
+        ))
+        .expect_err("menu mismatch");
+        assert!(
+            matches!(error, MenuEditorError::Unavailable(_)),
+            "{error:?}"
+        );
+        let bogus_action = impact_reply().replace("\"action\":\"write\"", "\"action\":\"publish\"");
+        let stub = Stub::new(vec![reply(200, &bogus_action)]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let error = run(port.permission_impact(
+            "shift-record",
+            &PermissionImpactInput {
+                definition: source(),
+            },
+        ))
+        .expect_err("unknown action");
         assert!(
             matches!(error, MenuEditorError::Unavailable(_)),
             "{error:?}"

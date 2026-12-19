@@ -1,18 +1,20 @@
 use erpx_agent_server::public::supplementary_menu::{
     MENU_PUBLISHED_MAX_BATCHES, MENU_PUBLISHED_PAGE_SIZE, MENU_PUBLISHED_RAW_BATCH, MenuDefinitionState,
-    MenuPublishGate, MenuPublishedSummary, PgSupplementaryMenu, SupplementaryMenuError,
-    SupplementaryMenuPorts, ValidatedMenuSubmission, VisibleMenuSubmission, encode_menu_cursor,
+    MenuPublishGate, MenuPublishedSummary, PermissionImpact, PgSupplementaryMenu,
+    SupplementaryMenuError, SupplementaryMenuPorts, ValidatedMenuSubmission,
+    VisibleMenuSubmission, encode_menu_cursor, parse_menu_definition,
 };
 use erpx_agent_server::public::supplementary_menu_http::{
-    MenuPublishContext, MenuPublishedListPage, MenuReadContext, MenuSubmissionContext,
-    SupplementaryMenuHttpBackend, SupplementaryMenuHttpFuture, SupplementaryMenuHttpTarget,
-    SupplementaryMenuPendingReviewHttpRequest, SupplementaryMenuPublishHttpRequest,
+    MenuPermissionImpactHttpInput, MenuPublishContext, MenuPublishedListPage, MenuReadContext,
+    MenuSubmissionContext, SupplementaryMenuHttpBackend, SupplementaryMenuHttpFuture,
+    SupplementaryMenuHttpTarget, SupplementaryMenuPendingReviewHttpRequest,
+    SupplementaryMenuPermissionImpactHttpRequest, SupplementaryMenuPublishHttpRequest,
     SupplementaryMenuPublishedHttpRequest, SupplementaryMenuPublishedListHttpRequest,
     SupplementaryMenuReviewDecisionHttpRequest, SupplementaryMenuSubmissionEditHttpRequest,
     SupplementaryMenuSubmissionHttpRequest, SupplementaryMenuSubmissionReadHttpRequest,
     edit_menu_submission_http, export_menu_submissions_http, list_published_http,
-    pending_review_http, publish_http, publish_initial_http, published_http,
-    read_menu_submissions_http, review_decision_http, submit_menu_http,
+    pending_review_http, permission_impact_http, publish_http, publish_initial_http,
+    published_http, read_menu_submissions_http, review_decision_http, submit_menu_http,
     supplementary_menu_http_router,
 };
 use erpx_agent_server::public::supplementary_menu::{
@@ -306,6 +308,16 @@ async fn run_submission_read<P: SupplementaryMenuPorts>(
     } else {
         read_menu_submissions_http(ports, &context, menu_id, expected_version).await
     }
+}
+
+async fn run_permission_impact<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuPublishContext,
+    menu_id: &str,
+    input: &MenuPermissionImpactHttpInput,
+) -> Result<PermissionImpact, P::Error> {
+    let draft = parse_menu_definition(&input.definition, &context.approved_extension_fields)?;
+    permission_impact_http(ports, context, menu_id, &draft).await
 }
 
 fn require_approved(
@@ -749,6 +761,34 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
         })
     }
 
+    fn permission_impact<'a>(
+        &'a self,
+        request: SupplementaryMenuPermissionImpactHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, PermissionImpact> {
+        Box::pin(async move {
+            let pool = self
+                .holdings
+                .get(request.holding_slug)
+                .ok_or_else(unavailable)?
+                .clone();
+            let context = self.context(request.headers, request.holding_slug)?;
+            let menu_id = request.menu_id.to_owned();
+            let input = request.input;
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let context = context.clone();
+                    let menu_id = menu_id.clone();
+                    let input = input.clone();
+                    Box::pin(async move {
+                        let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                        run_permission_impact(&mut ports, &context, &menu_id, &input).await
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
+
     fn submit<'a>(
         &'a self,
         request: SupplementaryMenuSubmissionHttpRequest<'a>,
@@ -969,12 +1009,14 @@ mod submission_context_tests {
     use super::{
         MenuPublishContext, SupplementaryMenuBackend, authorized_fields, collect_published_page,
         parse_permissions, parse_roles, pending_hidden, permitted_fields, placements, read_context,
-        redact_published, require_approved, visible_grants,
+        redact_published, require_approved, run_permission_impact, visible_grants,
     };
+    use erpx_agent_server::public::supplementary_menu_http::MenuPermissionImpactHttpInput;
     use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
     use erpx_agent_server::public::supplementary_menu::{
         MenuDefinition, MenuDefinitionState, MenuDraftRecord, MenuField, MenuFieldKind,
-        MenuPublishGate, MenuStorageBinding, SupplementaryMenuPorts, decode_menu_cursor,
+        MenuPublishGate, MenuStorageBinding, StoredMenuSubmission, SupplementaryMenuPorts,
+        decode_menu_cursor,
     };
     use std::collections::BTreeSet;
 
@@ -1839,5 +1881,233 @@ mod submission_context_tests {
             placements(&branch_only),
             (Some("branch-1".to_owned()), None)
         );
+    }
+
+    struct ImpactFake {
+        published: Vec<MenuDefinition>,
+        stored: Vec<StoredMenuSubmission>,
+    }
+
+    impl SupplementaryMenuPorts for ImpactFake {
+        type Error = erpx_platform_shared_server::public::BusinessError;
+
+        async fn published(
+            &mut self,
+            menu_id: &str,
+            company_id: &str,
+        ) -> Result<Option<MenuDefinition>, Self::Error> {
+            Ok(self
+                .published
+                .iter()
+                .find(|value| value.id == menu_id && value.company_id == company_id)
+                .cloned())
+        }
+
+        async fn pending_review(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, Self::Error> {
+            Ok(None)
+        }
+
+        async fn save_pending_review(
+            &mut self,
+            _draft: &MenuDefinition,
+            _gate: &MenuPublishGate,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        async fn save_published(
+            &mut self,
+            _definition: &MenuDefinition,
+            _gate: &MenuPublishGate,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        async fn save_draft(&mut self, _draft: &MenuDraftRecord) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        async fn load_draft(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<MenuDraftRecord>, Self::Error> {
+            Ok(None)
+        }
+
+        async fn stored_submissions(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+            version: i64,
+            limit: usize,
+        ) -> Result<Vec<StoredMenuSubmission>, Self::Error> {
+            let mut rows: Vec<StoredMenuSubmission> = self
+                .stored
+                .iter()
+                .filter(|row| row.version == version)
+                .cloned()
+                .collect();
+            rows.truncate(limit);
+            Ok(rows)
+        }
+    }
+
+    fn impact_backend() -> SupplementaryMenuBackend {
+        use std::collections::BTreeMap;
+        SupplementaryMenuBackend::new(
+            [],
+            BTreeMap::from([(
+                ("acme".to_owned(), "co-1".to_owned()),
+                set(&[
+                    "menu.note",
+                    "menu.hours",
+                    "menu.audit",
+                    "menu.amount",
+                ]),
+            )]),
+        )
+    }
+
+    fn impact_headers(permissions: &str) -> HeaderMap {
+        let mut headers = context_headers(Some(permissions));
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-roles"),
+            HeaderValue::from_static("managers"),
+        );
+        headers
+    }
+
+    fn stored(id: i64, field: &str) -> StoredMenuSubmission {
+        StoredMenuSubmission {
+            id,
+            version: 1,
+            actor_id: "u-1".to_owned(),
+            branch_id: None,
+            department_id: None,
+            values: std::collections::BTreeMap::from([(
+                field.to_owned(),
+                serde_json::json!("done"),
+            )]),
+        }
+    }
+
+    fn narrowed_draft() -> serde_json::Value {
+        serde_json::json!({
+            "id": "menu-1",
+            "companyId": "co-1",
+            "title": "Menu",
+            "version": 2,
+            "state": "draft",
+            "storage": {"collection": "menu_items"},
+            "fields": [
+                {"name": "note", "label": "note", "kind": "text", "required": false,
+                 "audience": ["managers"], "extensionField": "menu.note"},
+                {"name": "hours", "label": "hours", "kind": "text", "required": false,
+                 "audience": ["managers"], "extensionField": "menu.hours"},
+                {"name": "audit", "label": "audit", "kind": "text", "required": false,
+                 "audience": ["auditors"], "extensionField": "menu.audit"}
+            ]
+        })
+    }
+
+    #[tokio::test]
+    async fn permission_impact_delegation_computes_from_headers_context() {
+        let backend = impact_backend();
+        let context = backend
+            .context(
+                &impact_headers("agent.menu.publish,agent.menu.visible:menu-1"),
+                "acme",
+            )
+            .unwrap();
+        let mut fake = ImpactFake {
+            published: vec![definition()],
+            stored: vec![stored(1, "note"), stored(2, "hours")],
+        };
+        let input = MenuPermissionImpactHttpInput {
+            definition: narrowed_draft(),
+        };
+        let impact = run_permission_impact(&mut fake, &context, "menu-1", &input)
+            .await
+            .unwrap();
+        assert_eq!(impact.menu_id, "menu-1");
+        assert_eq!(impact.company_id, "co-1");
+        assert_eq!(impact.assessment.published_version, 1);
+        assert_eq!(impact.assessment.draft_version, 2);
+        assert_eq!(impact.affected_fields.len(), 1);
+        assert_eq!(impact.affected_fields[0].name, "note");
+        assert_eq!(impact.affected_fields[0].write_lost, vec!["*".to_owned()]);
+        assert!(impact.denied_by_change.iter().any(|change| {
+            change.field == "note"
+                && change.action.as_str() == "write"
+                && change.tags == vec!["*".to_owned()]
+        }));
+        assert!(impact.gained_by_change.iter().any(|change| {
+            change.field == "note"
+                && change.action.as_str() == "write"
+                && change.tags == vec!["managers".to_owned()]
+        }));
+        assert_eq!(impact.records_examined, 2);
+        assert_eq!(impact.affected_records, 1);
+        assert_eq!(fake.published[0].version, 1);
+    }
+
+    #[tokio::test]
+    async fn permission_impact_delegation_preserves_visibility_and_money_gates() {
+        let backend = impact_backend();
+        let hidden = backend
+            .context(&impact_headers("agent.menu.publish"), "acme")
+            .unwrap();
+        let mut fake = ImpactFake {
+            published: vec![definition()],
+            stored: vec![stored(1, "note")],
+        };
+        let input = MenuPermissionImpactHttpInput {
+            definition: narrowed_draft(),
+        };
+        let error = run_permission_impact(&mut fake, &hidden, "menu-1", &input)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_NOT_VISIBLE");
+        let mismatched = run_permission_impact(&mut fake, &hidden, "menu-2", &input)
+            .await
+            .unwrap_err();
+        assert_eq!(mismatched.code, "MENU_PERMISSION_IMPACT_INVALID_TARGET");
+        let mut money_draft = narrowed_draft();
+        money_draft["fields"].as_array_mut().unwrap().push(
+            serde_json::json!({"name": "amount", "label": "amount", "kind": "money",
+             "required": false, "audience": ["managers"], "extensionField": "menu.amount"}),
+        );
+        let money_input = MenuPermissionImpactHttpInput {
+            definition: money_draft,
+        };
+        let visible = backend
+            .context(
+                &impact_headers("agent.menu.publish,agent.menu.visible:menu-1"),
+                "acme",
+            )
+            .unwrap();
+        let denied = run_permission_impact(&mut fake, &visible, "menu-1", &money_input)
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "MENU_PUBLISH_MONEY_WRITE_DENIED");
+        let allowed = backend
+            .context(
+                &impact_headers(
+                    "agent.menu.publish,agent.menu.visible:menu-1,agent.menu.money.write",
+                ),
+                "acme",
+            )
+            .unwrap();
+        let impact = run_permission_impact(&mut fake, &allowed, "menu-1", &money_input)
+            .await
+            .unwrap();
+        assert!(impact.affected_fields.iter().any(|field| {
+            field.name == "amount" && field.sensitive && field.added
+        }));
     }
 }
