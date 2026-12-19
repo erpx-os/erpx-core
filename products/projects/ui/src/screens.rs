@@ -11604,6 +11604,7 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
     let got_accounts = accounts.read();
     let got_people = people.read();
     let denied = worker_denied((*got).as_ref());
+    let searches_visible = !denied && (*got).is_some();
     let view_ready = match (*got).as_ref() {
         Some(Ok(view)) => Some(view.clone()),
         _ => None,
@@ -11637,7 +11638,7 @@ fn Workers(port: Arc<dyn ProjectsPort>, person_id: String) -> Element {
                 if denied {
                     p { class: "proj-muted", role: "status", "{WORKER_LOCKED_TEXT}" }
                 }
-                if !denied {
+                if searches_visible {
                 h3 { class: "proj-h3", "Company accounts" }
                 div { class: "proj-form",
                     label { class: "proj-label", r#for: "worker-account-query", "Search Company accounts" }
