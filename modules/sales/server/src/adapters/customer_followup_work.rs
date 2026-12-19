@@ -105,6 +105,7 @@ const LIST_PAGE: usize = 500;
 fn list_values(
     actor: &FollowupActor,
     mode: PackageEnforcementMode,
+    order: Option<&str>,
     due: &str,
     cursor: &str,
 ) -> Vec<Value> {
@@ -128,7 +129,7 @@ fn list_values(
             Value::String(actor.role.clone()),
         ]);
     }
-    values.extend([Value::Null, Value::Null, Value::Null, Value::Null]);
+    values.extend([Value::Null, Value::Null, text(order), text(order)]);
     values.extend([
         Value::String(due.to_owned()),
         Value::String(due.to_owned()),
@@ -296,7 +297,7 @@ impl<'c> PgCustomerFollowupWork<'c> {
         let (mut due, mut cursor) = (String::new(), String::new());
         loop {
             let raw = self
-                .fetch(kind, list_values(actor, self.mode, &due, &cursor))
+                .fetch(kind, list_values(actor, self.mode, None, &due, &cursor))
                 .await?;
             let full = raw.len() == LIST_PAGE;
             if full {
@@ -328,6 +329,46 @@ impl<'c> PgCustomerFollowupWork<'c> {
             row.validate_source().map_err(Error::from)?;
         }
         Ok(out)
+    }
+
+    async fn ids(&mut self, actor: &FollowupActor, order_id: &str) -> Result<Vec<String>, Error> {
+        self.ready().await?;
+        let kind = list_plan(self.mode, actor.can("commerce.read"));
+        let mut out = Vec::new();
+        let (mut due, mut cursor) = (String::new(), String::new());
+        loop {
+            let raw = self
+                .fetch(
+                    kind,
+                    list_values(actor, self.mode, Some(order_id), &due, &cursor),
+                )
+                .await?;
+            let full = raw.len() == LIST_PAGE;
+            if full {
+                let last = raw.last().expect("full page has a last row");
+                due = last.try_get("due_date")?;
+                cursor = last.try_get("id")?;
+            }
+            for raw in raw {
+                out.push(raw.try_get("id")?);
+            }
+            if !full {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn followup_ids(
+        &mut self,
+        actor: &FollowupActor,
+        order_id: &str,
+    ) -> Result<Vec<String>, BusinessError> {
+        match self.ids(actor, order_id).await {
+            Ok(ids) => Ok(ids),
+            Err(PgTransactionError::Business(error)) => Err(error),
+            Err(PgTransactionError::Persistence(_)) => Err(source_invalid_work()),
+        }
     }
 
     async fn filter(
@@ -482,7 +523,7 @@ mod tests {
     fn list_values_bind_scope_then_projection_then_unbounded_pair() {
         let scoped = actor(Some("branch"), Some("dept"), &["commerce.read"]);
         assert_eq!(
-            list_values(&scoped, PackageEnforcementMode::Disabled, "", ""),
+            list_values(&scoped, PackageEnforcementMode::Disabled, None, "", ""),
             vec![
                 Value::String("company".into()),
                 Value::String("branch".into()),
@@ -502,6 +543,7 @@ mod tests {
         let enforced = list_values(
             &scoped,
             PackageEnforcementMode::Enforced,
+            None,
             "2026-01-02",
             "followup-9",
         );
@@ -529,9 +571,40 @@ mod tests {
             ]
         );
         let wide = actor(None, None, &["commerce.read"]);
-        let values = list_values(&wide, PackageEnforcementMode::Enforced, "", "");
+        let values = list_values(&wide, PackageEnforcementMode::Enforced, None, "", "");
         assert!(values[1..5].iter().all(|value| value.is_null()));
         assert!(values[5..9].iter().all(|value| value.is_null()));
+    }
+
+    #[test]
+    fn list_values_bind_the_order_pair_for_ids_reads() {
+        let scoped = actor(Some("branch"), Some("dept"), &["commerce.read"]);
+        let values = list_values(
+            &scoped,
+            PackageEnforcementMode::Disabled,
+            Some("order-1"),
+            "",
+            "",
+        );
+        assert_eq!(values.len(), 13);
+        assert_eq!(values[5], Value::Null);
+        assert_eq!(values[6], Value::Null);
+        assert_eq!(values[7], Value::String("order-1".into()));
+        assert_eq!(values[8], Value::String("order-1".into()));
+        let enforced = list_values(
+            &scoped,
+            PackageEnforcementMode::Enforced,
+            Some("order-1"),
+            "2026-01-02",
+            "followup-9",
+        );
+        assert_eq!(enforced.len(), 20);
+        assert_eq!(enforced[12], Value::Null);
+        assert_eq!(enforced[13], Value::Null);
+        assert_eq!(enforced[14], Value::String("order-1".into()));
+        assert_eq!(enforced[15], Value::String("order-1".into()));
+        assert_eq!(enforced[16], Value::String("2026-01-02".into()));
+        assert_eq!(enforced[18], Value::String("followup-9".into()));
     }
 
     #[test]
@@ -700,6 +773,23 @@ mod db_tests {
             .unwrap();
         tx.rollback().await.unwrap();
         items
+    }
+
+    async fn run_ids(
+        pool: &DatabasePool,
+        actor: &FollowupActor,
+        mode: PackageEnforcementMode,
+        order_id: &str,
+    ) -> Vec<String> {
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let mut pg = PgCustomerFollowupWork::new(&mut tx, mode);
+        let ids = pg.followup_ids(actor, order_id).await.unwrap();
+        tx.rollback().await.unwrap();
+        ids
     }
 
     #[tokio::test]
@@ -885,6 +975,53 @@ mod db_tests {
                 assert_eq!(item.presentation.next_action, "Call customer");
                 assert_eq!(item.presentation.relationships, vec!["assigned"]);
             }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn followup_ids_read_only_the_linked_order_on_postgres() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(4, |pool| async move {
+            migrate(&pool).await;
+            seed(&pool).await;
+            let owner = db_actor(Some("branch"), &["commerce.read", "commerce.sales"]);
+            assert_eq!(
+                run_ids(&pool, &owner, PackageEnforcementMode::Disabled, "order-1").await,
+                vec!["quote-followup".to_owned()]
+            );
+            assert_eq!(
+                run_ids(&pool, &owner, PackageEnforcementMode::Disabled, "sale-1").await,
+                vec!["sale-followup".to_owned()]
+            );
+            assert!(
+                run_ids(
+                    &pool,
+                    &owner,
+                    PackageEnforcementMode::Disabled,
+                    "missing-order"
+                )
+                .await
+                .is_empty()
+            );
+            let other = db_actor(Some("branch-other"), &["commerce.read", "commerce.sales"]);
+            assert_eq!(
+                run_ids(
+                    &pool,
+                    &other,
+                    PackageEnforcementMode::Disabled,
+                    "other-branch"
+                )
+                .await,
+                vec!["hidden-followup".to_owned()]
+            );
+            assert!(
+                run_ids(&pool, &other, PackageEnforcementMode::Disabled, "order-1")
+                    .await
+                    .is_empty()
+            );
         })
         .await;
     }

@@ -1,3 +1,4 @@
+use crate::domain::customer_followup_work::CustomerFollowupWorkPurchases;
 use crate::domain::sales_today::{
     CRM_LABEL, DOCUMENT_LABEL, FOLLOWUP_LABEL, SalesTodayAccess, SalesTodayQuery, SalesTodaySource,
     SalesTodayView, SalesTodayWorkItem, aggregate_today, validate_kind_access,
@@ -9,6 +10,16 @@ use std::pin::Pin;
 
 pub type SalesTodaySourcesFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+
+pub fn can_create_followup(
+    can_sell: bool,
+    purchases: Option<&CustomerFollowupWorkPurchases>,
+) -> bool {
+    can_sell
+        && purchases.is_none_or(|purchases| {
+            purchases.quotes.new_work || purchases.orders.new_work
+        })
+}
 
 pub trait SalesTodaySources: Send {
     fn crm_work<'a>(&'a mut self) -> SalesTodaySourcesFuture<'a, Vec<SalesTodayWorkItem>>;
@@ -64,7 +75,12 @@ pub async fn sales_today<R: SalesTodaySources>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::sales_today::access_denied;
+    use crate::domain::customer_followup_work::{
+        CustomerFollowupWorkPurchases, FollowupCapabilityPurchase,
+    };
+    use crate::domain::sales_today::{
+        CrmItem, OrderFlow, OrderRow, access_denied, crm_item, order_item,
+    };
     use std::sync::Mutex;
 
     fn item(id: &str, work_type: &str) -> SalesTodayWorkItem {
@@ -279,5 +295,113 @@ mod tests {
         ))
         .unwrap_err();
         assert_eq!(error, access_denied());
+    }
+
+    #[test]
+    fn order_and_followup_failures_are_unavailable_while_siblings_serve() {
+        let query = SalesTodayQuery {
+            owner: "team".to_owned(),
+            status: "open".to_owned(),
+            ..SalesTodayQuery::default()
+        };
+        let mut fake = Fake::full();
+        fake.orders = Err(access_denied());
+        let view = block_on(sales_today(&mut fake, access(), true, &query, 1)).unwrap();
+        assert_eq!(view.unavailable, vec![DOCUMENT_LABEL.to_owned()]);
+        assert_eq!(view.items.len(), 2);
+        let mut fake = Fake::full();
+        fake.followups = Err(access_denied());
+        let view = block_on(sales_today(&mut fake, access(), true, &query, 1)).unwrap();
+        assert_eq!(view.unavailable, vec![FOLLOWUP_LABEL.to_owned()]);
+        assert_eq!(view.items.len(), 2);
+    }
+
+    #[test]
+    fn mapped_crm_and_order_items_reach_the_today_view() {
+        let mut fake = Fake::full();
+        fake.crm = Ok(vec![crm_item(&CrmItem {
+            id: "l1".to_owned(),
+            kind: "crm_lead".to_owned(),
+            title: "Lead · Deal".to_owned(),
+            detail: "Brief".to_owned(),
+            href: "/crm/l1".to_owned(),
+            status: "open".to_owned(),
+            queue: "todo".to_owned(),
+            responsible_queue: "Assigned salesperson".to_owned(),
+            next_action: "Qualify customer needs or record disqualification".to_owned(),
+            due_at: 1_790_035_200_000,
+            blocker: None,
+            updated_at: 100,
+            relationships: vec!["assigned".to_owned()],
+        })]);
+        fake.orders = Ok(vec![order_item(
+            &OrderRow {
+                id: "o1".to_owned(),
+                number: "Q-1".to_owned(),
+                customer_name: "Acme".to_owned(),
+                kind: "quote".to_owned(),
+                state: "confirmed".to_owned(),
+                due_date: Some("2026-09-22".to_owned()),
+                updated_at: 300,
+                created_by: Some("owner".to_owned()),
+            },
+            &OrderFlow {
+                can_act: true,
+                current_action: Some("Approve quote".to_owned()),
+                current_team_name: Some("Sales team".to_owned()),
+                blocker: None,
+            },
+            "owner",
+        )]);
+        let view = block_on(sales_today(
+            &mut fake,
+            access(),
+            true,
+            &SalesTodayQuery {
+                owner: "team".to_owned(),
+                status: "open".to_owned(),
+                ..SalesTodayQuery::default()
+            },
+            1,
+        ))
+        .unwrap();
+        assert_eq!(view.items.len(), 3);
+        assert!(view.unavailable.is_empty());
+        let crm = view.items.iter().find(|row| row.id == "l1").unwrap();
+        assert_eq!(crm.work_type, "crm_lead");
+        assert_eq!(crm.due_at, Some(1_790_035_200_000));
+        let order = view.items.iter().find(|row| row.id == "o1").unwrap();
+        assert_eq!(order.title, "Q-1 · Acme");
+        assert_eq!(order.href, "/commerce/orders/o1?view=quote");
+        assert_eq!(order.queue, "todo");
+    }
+
+    #[test]
+    fn followup_gate_matches_retained_any_of_new_work() {
+        fn purchase(new_work: bool) -> FollowupCapabilityPurchase {
+            FollowupCapabilityPurchase {
+                new_work,
+                settle_existing: false,
+                history: true,
+            }
+        }
+        assert!(!can_create_followup(false, None));
+        assert!(can_create_followup(true, None));
+        let quotes = CustomerFollowupWorkPurchases {
+            quotes: purchase(true),
+            orders: purchase(false),
+        };
+        assert!(can_create_followup(true, Some(&quotes)));
+        assert!(!can_create_followup(false, Some(&quotes)));
+        let orders = CustomerFollowupWorkPurchases {
+            quotes: purchase(false),
+            orders: purchase(true),
+        };
+        assert!(can_create_followup(true, Some(&orders)));
+        let drained = CustomerFollowupWorkPurchases {
+            quotes: purchase(false),
+            orders: purchase(false),
+        };
+        assert!(!can_create_followup(true, Some(&drained)));
     }
 }

@@ -1,3 +1,4 @@
+use crate::domain::customer_followup_work::due_at_ms;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -104,6 +105,88 @@ impl SalesTodayWorkItem {
             "updatedAt": self.updated_at,
             "relationships": self.relationships,
         })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CrmItem {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub href: String,
+    pub status: String,
+    pub queue: String,
+    pub responsible_queue: String,
+    pub next_action: String,
+    pub due_at: i64,
+    pub blocker: Option<String>,
+    pub updated_at: i64,
+    pub relationships: Vec<String>,
+}
+
+pub fn crm_item(item: &CrmItem) -> SalesTodayWorkItem {
+    SalesTodayWorkItem {
+        id: item.id.clone(),
+        work_type: item.kind.clone(),
+        title: item.title.clone(),
+        detail: item.detail.clone(),
+        href: item.href.clone(),
+        status: item.status.clone(),
+        queue: item.queue.clone(),
+        responsible_queue: Some(item.responsible_queue.clone()),
+        next_action: Some(item.next_action.clone()),
+        due_at: Some(item.due_at),
+        blocker: item.blocker.clone(),
+        updated_at: item.updated_at,
+        relationships: item.relationships.clone(),
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OrderRow {
+    pub id: String,
+    pub number: String,
+    pub customer_name: String,
+    pub kind: String,
+    pub state: String,
+    pub due_date: Option<String>,
+    pub updated_at: i64,
+    pub created_by: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OrderFlow {
+    pub can_act: bool,
+    pub current_action: Option<String>,
+    pub current_team_name: Option<String>,
+    pub blocker: Option<String>,
+}
+
+pub fn order_item(row: &OrderRow, flow: &OrderFlow, actor: &str) -> SalesTodayWorkItem {
+    let action = flow
+        .current_action
+        .clone()
+        .unwrap_or_else(|| "Review sales document".to_owned());
+    let mut relationships = Vec::new();
+    if row.created_by.as_deref() == Some(actor) {
+        relationships.push("requested".to_owned());
+    }
+    relationships.push(if flow.can_act { "assigned" } else { "team" }.to_owned());
+    SalesTodayWorkItem {
+        id: row.id.clone(),
+        work_type: "order".to_owned(),
+        title: format!("{} · {}", row.number, row.customer_name),
+        detail: action.clone(),
+        href: format!("/commerce/orders/{}?view={}", row.id, row.kind),
+        status: row.state.clone(),
+        queue: if flow.can_act { "todo" } else { "waiting" }.to_owned(),
+        responsible_queue: flow.current_team_name.clone(),
+        next_action: Some(action),
+        due_at: row.due_date.as_deref().and_then(due_at_ms),
+        blocker: flow.blocker.clone(),
+        updated_at: row.updated_at,
+        relationships,
     }
 }
 
@@ -378,5 +461,110 @@ mod tests {
         assert_eq!(wire["observedAt"], 250);
         assert_eq!(wire["canCreateFollowup"], true);
         assert_eq!(wire["canReadDocuments"], false);
+    }
+
+    #[test]
+    fn crm_item_wraps_entry_facts_onto_the_today_item() {
+        let shown = crm_item(&CrmItem {
+            id: "lead-1".to_owned(),
+            kind: "crm_lead".to_owned(),
+            title: "Lead · Deal".to_owned(),
+            detail: "Brief".to_owned(),
+            href: "/crm/lead-1".to_owned(),
+            status: "open".to_owned(),
+            queue: "todo".to_owned(),
+            responsible_queue: "Assigned salesperson".to_owned(),
+            next_action: "Qualify customer needs or record disqualification".to_owned(),
+            due_at: 1_790_035_200_000,
+            blocker: None,
+            updated_at: 100,
+            relationships: vec!["assigned".to_owned()],
+        });
+        assert_eq!(shown.work_type, "crm_lead");
+        assert_eq!(shown.title, "Lead · Deal");
+        assert_eq!(shown.href, "/crm/lead-1");
+        assert_eq!(shown.responsible_queue, Some("Assigned salesperson".to_owned()));
+        assert_eq!(
+            shown.next_action,
+            Some("Qualify customer needs or record disqualification".to_owned())
+        );
+        assert_eq!(shown.due_at, Some(1_790_035_200_000));
+        assert_eq!(shown.blocker, None);
+        assert_eq!(shown.relationships, vec!["assigned".to_owned()]);
+    }
+
+    fn order_row() -> OrderRow {
+        OrderRow {
+            id: "order-1".to_owned(),
+            number: "Q-1".to_owned(),
+            customer_name: "Acme".to_owned(),
+            kind: "quote".to_owned(),
+            state: "confirmed".to_owned(),
+            due_date: Some("2026-09-22".to_owned()),
+            updated_at: 300,
+            created_by: Some("owner".to_owned()),
+        }
+    }
+
+    #[test]
+    fn order_item_maps_flow_action_team_and_own_relationships() {
+        let shown = order_item(
+            &order_row(),
+            &OrderFlow {
+                can_act: true,
+                current_action: Some("Approve quote".to_owned()),
+                current_team_name: Some("Sales team".to_owned()),
+                blocker: None,
+            },
+            "owner",
+        );
+        assert_eq!(shown.work_type, "order");
+        assert_eq!(shown.title, "Q-1 · Acme");
+        assert_eq!(shown.detail, "Approve quote");
+        assert_eq!(shown.href, "/commerce/orders/order-1?view=quote");
+        assert_eq!(shown.status, "confirmed");
+        assert_eq!(shown.queue, "todo");
+        assert_eq!(shown.next_action, Some("Approve quote".to_owned()));
+        assert_eq!(shown.responsible_queue, Some("Sales team".to_owned()));
+        assert_eq!(shown.due_at, Some(1_790_035_200_000));
+        assert_eq!(shown.blocker, None);
+        assert_eq!(shown.updated_at, 300);
+        assert_eq!(
+            shown.relationships,
+            vec!["requested".to_owned(), "assigned".to_owned()]
+        );
+    }
+
+    #[test]
+    fn order_item_falls_back_without_current_step_or_own_row() {
+        let mut row = order_row();
+        row.due_date = None;
+        row.created_by = Some("other".to_owned());
+        let shown = order_item(
+            &row,
+            &OrderFlow {
+                can_act: false,
+                current_action: None,
+                current_team_name: None,
+                blocker: Some("Waiting on finance".to_owned()),
+            },
+            "owner",
+        );
+        assert_eq!(shown.detail, "Review sales document");
+        assert_eq!(shown.next_action, Some("Review sales document".to_owned()));
+        assert_eq!(shown.responsible_queue, None);
+        assert_eq!(shown.queue, "waiting");
+        assert_eq!(shown.due_at, None);
+        assert_eq!(shown.blocker, Some("Waiting on finance".to_owned()));
+        assert_eq!(shown.relationships, vec!["team".to_owned()]);
+        let mut invalid = order_row();
+        invalid.due_date = Some("2026-02-29".to_owned());
+        let flow = OrderFlow {
+            can_act: true,
+            current_action: None,
+            current_team_name: None,
+            blocker: None,
+        };
+        assert_eq!(order_item(&invalid, &flow, "other").due_at, None);
     }
 }
