@@ -57,7 +57,7 @@ impl WorkModuleCatalog {
         } else {
             assigned.to_vec()
         };
-        if permissions
+        let mut modules = if permissions
             .iter()
             .any(|p| p == "module.people_payroll.read")
         {
@@ -65,6 +65,13 @@ impl WorkModuleCatalog {
             unique(modules)
         } else {
             modules.retain(|id| id != "people_payroll");
+            modules
+        };
+        if permissions.iter().any(|p| p == "catalogue.read") {
+            modules.push("catalogue".into());
+            unique(modules)
+        } else {
+            modules.retain(|id| id != "catalogue");
             modules
         }
     }
@@ -153,7 +160,81 @@ pub fn beta_destination_allowed(destination: &str, api: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::beta_destination_allowed;
+    use super::{BusinessRoleModules, WorkModuleCatalog, beta_destination_allowed};
+
+    fn stamp_catalog() -> WorkModuleCatalog {
+        WorkModuleCatalog::new(vec![
+            BusinessRoleModules {
+                id: "finance_preparer".into(),
+                modules: vec!["finance".into()],
+            },
+            BusinessRoleModules {
+                id: "counter".into(),
+                modules: vec!["inventory".into(), "finance".into()],
+            },
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn catalogue_read_stamps_catalogue_module() {
+        let catalog = stamp_catalog();
+        assert_eq!(
+            catalog.effective_modules(
+                "finance_preparer",
+                &["finance".to_owned()],
+                &["finance.read".to_owned(), "catalogue.read".to_owned()],
+                false,
+            ),
+            ["finance", "catalogue"]
+        );
+        assert_eq!(
+            catalog.effective_modules(
+                "custom_catalogue_reader",
+                &[],
+                &["catalogue.read".to_owned()],
+                false,
+            ),
+            ["catalogue"]
+        );
+    }
+
+    #[test]
+    fn without_catalogue_read_modules_are_unchanged() {
+        let catalog = stamp_catalog();
+        assert_eq!(
+            catalog.effective_modules(
+                "finance_preparer",
+                &["finance".to_owned()],
+                &["finance.read".to_owned()],
+                false,
+            ),
+            ["finance"]
+        );
+        assert_eq!(
+            catalog.effective_modules(
+                "counter",
+                &["inventory".to_owned(), "finance".to_owned()],
+                &["inventory.read".to_owned(), "finance.read".to_owned()],
+                false,
+            ),
+            ["inventory", "finance"]
+        );
+    }
+
+    #[test]
+    fn catalogue_module_without_catalogue_read_is_stripped() {
+        let catalog = stamp_catalog();
+        assert_eq!(
+            catalog.effective_modules(
+                "unknown_role",
+                &["finance".to_owned(), "catalogue".to_owned()],
+                &["finance.read".to_owned()],
+                false,
+            ),
+            ["finance"]
+        );
+    }
 
     #[test]
     fn beta_infrastructure_api_destinations_are_exact_only() {

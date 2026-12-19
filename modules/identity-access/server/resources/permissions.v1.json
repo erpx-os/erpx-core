@@ -3419,5 +3419,15 @@
     "risk": "privileged",
     "availability": "live",
     "namespace": "customer"
+  },
+  {
+    "id": "catalogue.read",
+    "label": "View catalogue",
+    "module": "catalogue",
+    "roles": [],
+    "conditions": [],
+    "risk": "normal",
+    "availability": "live",
+    "namespace": "customer"
   }
 ]
