@@ -2,6 +2,10 @@
 set -euo pipefail
 
 DH="$HOME/Library/Application Support/ERPX Local"
+LABEL="com.erpx.local-api"
+PST_DIR="$HOME/Library/LaunchAgents"
+WEB=""
+EXTRA_ENV=""
 LISTEN="127.0.0.1:3320"
 LAN=""
 LAN_DAYS=""
@@ -22,6 +26,35 @@ warn() { printf 'WARN: %s\n' "$*" >&2; }
 xe() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/[\\&|]/\\&/g'; }
 je() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 sqesc() { printf '%s' "$1" | sed "s/'/''/g"; }
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+adenv() {
+  case "$2" in
+    *=*) ;;
+    *) die "$1 needs KEY=VALUE: $2" ;;
+  esac
+  ek="${2%%=*}"
+  ev="${2#*=}"
+  case "$ek" in
+    ''|*[!A-Za-z0-9_]*|[0-9]*) die "$1 needs a valid environment key before '=': $2" ;;
+  esac
+  case "$ek" in
+    HOME|LANG|LC_ALL|PATH) die "$1 must not override $ek (fixed by the plist template): $2" ;;
+  esac
+  case "$ev" in
+    *$'\n'*|*$'\r'*|*$'\t'*) die "$1 value must not contain control characters: $ek" ;;
+  esac
+  if [ -n "$EXTRA_ENV" ]; then
+    while IFS= read -r kv; do
+      [ -n "$kv" ] || continue
+      if [ "${kv%%=*}" = "$ek" ]; then
+        die "duplicate environment key: $ek"
+      fi
+    done <<EOF
+$EXTRA_ENV
+EOF
+  fi
+  EXTRA_ENV="$EXTRA_ENV$2"$'\n'
+}
 dup() {
   case " $SEEN " in
     *" $1 "*) die "duplicate option: $1" ;;
@@ -118,6 +151,11 @@ Usage: install-local-api.sh [options]
   --binary PATH        erpx-server binary (default: /usr/local/bin/erpx-server)
   --database-port N    Owned cluster port: 5432 (default) or ephemeral 49152-65535
   --read-databases     Also create separate control/holding read databases (4-DB setup)
+  --label LABEL        LaunchAgent label (default: com.erpx.local-api)
+  --plist-dir DIR      LaunchAgent plist directory (default: ~/Library/LaunchAgents)
+  --web-bundle-dir DIR Web bundle root written as webBundleDir in private.json (optional)
+  --scanner-env K=V    Extra plist environment variable (repeatable)
+  --preview-env K=V    Extra plist environment variable (repeatable)
   --load               Bootstrap the LaunchAgent after installing
   --dry-run            Print planned actions and rendered plist; change nothing
   --verify             Read-only checks of an existing install; change nothing
@@ -155,14 +193,35 @@ busy() {
 }
 
 render() {
-  sed -e "s|/Users/fluke|$(xe "$HOME")|g" \
+  out="$(sed -e "s|__LABEL__|$(xe "$LABEL")|g" \
+      -e "s|/Users/fluke|$(xe "$HOME")|g" \
       -e "s|>fluke<|>$(xe "$UN")<|g" \
       -e "s|>staff<|>$(xe "$GN")<|g" \
       -e "s|/var/lib/erpx-local/private.json|$(xe "$CFG")|g" \
       -e "s|/var/lib/erpx-local/logs/local-api\.error\.log|$(xe "$LOGD/local-api.error.log")|g" \
       -e "s|/var/lib/erpx-local/logs/local-api\.log|$(xe "$LOGD/local-api.log")|g" \
       -e "s|/var/lib/erpx-local|$(xe "$DH")|g" \
-      -e "s|/usr/local/bin/erpx-server|$(xe "$BIN")|g" "$TPL"
+      -e "s|/usr/local/bin/erpx-server|$(xe "$BIN")|g" "$TPL")"
+  if [ -z "$EXTRA_ENV" ]; then
+    printf '%s\n' "$out"
+    return
+  fi
+  extra=""
+  while IFS= read -r kv; do
+    [ -n "$kv" ] || continue
+    extra="${extra}    <key>$(xml "${kv%%=*}")</key><string>$(xml "${kv#*=}")</string>
+"
+  done <<EOF
+$EXTRA_ENV
+EOF
+  ins=0
+  printf '%s\n' "$out" | while IFS= read -r ln || [ -n "$ln" ]; do
+    if [ "$ins" = 0 ] && [ "$ln" = "  </dict>" ]; then
+      printf '%s' "$extra"
+      ins=1
+    fi
+    printf '%s\n' "$ln"
+  done
 }
 
 has_table() {
@@ -215,6 +274,11 @@ while [ $# -gt 0 ]; do
     --lan-days) dup "$1"; val "$1" "${2:-}"; LAN_DAYS="$2"; shift 2 ;;
     --database-port) dup "$1"; val "$1" "${2:-}"; DBPORT_RAW="$2"; shift 2 ;;
     --read-databases) dup "$1"; READS=1; shift ;;
+    --label) dup "$1"; val "$1" "${2:-}"; LABEL="$2"; shift 2 ;;
+    --plist-dir) dup "$1"; val "$1" "${2:-}"; PST_DIR="$2"; shift 2 ;;
+    --web-bundle-dir) dup "$1"; val "$1" "${2:-}"; WEB="$2"; shift 2 ;;
+    --scanner-env) val "$1" "${2:-}"; adenv "$1" "$2"; shift 2 ;;
+    --preview-env) val "$1" "${2:-}"; adenv "$1" "$2"; shift 2 ;;
     --binary) dup "$1"; val "$1" "${2:-}"; BIN="$2"; shift 2 ;;
     --load) dup "$1"; LOAD=1; shift ;;
     --dry-run) dup "$1"; DRY=1; shift ;;
@@ -298,6 +362,33 @@ esac
 case "$BIN" in
   *$'\n'*|*$'\r'*|*$'\t'*) die "--binary must not contain control characters" ;;
 esac
+case "$LABEL" in
+  ''|*[!A-Za-z0-9._-]*|.*|-*|*'.'|*-)
+    die "--label must be a safe launchd label ([A-Za-z0-9._-], no path separators or whitespace): $LABEL" ;;
+esac
+[ "${#LABEL}" -le 249 ] || die "--label is too long for a plist filename: $LABEL"
+case "$PST_DIR" in
+  /*) ;;
+  *) die "--plist-dir must be an absolute path: $PST_DIR" ;;
+esac
+case "$PST_DIR" in
+  *$'\n'*|*$'\r'*|*$'\t'*) die "--plist-dir must not contain control characters" ;;
+esac
+while [ "$PST_DIR" != "/" ] && [ "${PST_DIR%/}" != "$PST_DIR" ]; do
+  PST_DIR="${PST_DIR%/}"
+done
+if [ -n "$WEB" ]; then
+  case "$WEB" in
+    /*) ;;
+    *) die "--web-bundle-dir must be an absolute path: $WEB" ;;
+  esac
+  case "$WEB" in
+    *$'\n'*|*$'\r'*|*$'\t'*) die "--web-bundle-dir must not contain control characters" ;;
+  esac
+  while [ "$WEB" != "/" ] && [ "${WEB%/}" != "$WEB" ]; do
+    WEB="${WEB%/}"
+  done
+fi
 
 case "$LISTEN" in
   "127.0.0.1:"*) PORT="${LISTEN#127.0.0.1:}" ;;
@@ -382,8 +473,7 @@ SEC="$DH/secrets.env"
 MARK="$DH/.erpx-local-cluster"
 CRT="$DH/lan.crt"
 KEY="$DH/lan.key"
-PST_DIR="$HOME/Library/LaunchAgents"
-PST="$PST_DIR/com.erpx.local-api.plist"
+PST="$PST_DIR/$LABEL.plist"
 CTL_DB="erpx_local_control"
 HLD_DB="erpx_local_holding"
 CTL_ROLE="${CTL_DB}_app"
@@ -429,6 +519,8 @@ fi
 
 cfg_listen=""
 cfg_lan=""
+cfg_web=""
+web_mismatch=0
 cfg_mismatch=0
 lan_mismatch=0
 cfg_dbport_field=""
@@ -445,6 +537,7 @@ RH=0
 if [ "$have_cfg" = 1 ]; then
   cfg_listen="$(sed -n 's/.*"listen": *"\([^"]*\)".*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
   cfg_lan="$(sed -n 's/.*"lanListen": *"\([^"]*\)".*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
+  cfg_web="$(sed -n 's/.*"webBundleDir": *"\([^"]*\)".*/\1/p' "$CFG" 2>/dev/null | head -n 1)"
   if grep -q '"databasePort"' "$CFG" 2>/dev/null; then
     cfg_has_dbport=1
   fi
@@ -509,6 +602,9 @@ reads_mismatch=0
 if [ "$READS" = 1 ] && [ "$have_cfg" = 1 ] && { [ "$cfg_rc" = 0 ] || [ "$cfg_rh" = 0 ]; }; then
   reads_mismatch=1
 fi
+if [ -n "$WEB" ] && [ "$have_cfg" = 1 ] && [ "$cfg_web" != "$(je "$WEB")" ]; then
+  web_mismatch=1
+fi
 dbport_collision=0
 if [ "$DBPORT" = "$PORT" ]; then
   dbport_collision=1
@@ -546,6 +642,9 @@ if [ "$VER" = 1 ]; then
       ph=1
     fi
     if ! grep -qF "<key>HOME</key><string>$(xe "$HOME")</string>" "$2"; then
+      ph=1
+    fi
+    if grep -qF '__LABEL__' "$2"; then
       ph=1
     fi
     if [ "$ph" = 0 ]; then
@@ -699,6 +798,15 @@ if [ "$VER" = 1 ]; then
     elif [ "$cfg_rc" = 1 ] || [ "$cfg_rh" = 1 ]; then
       vwarn "config enables read databases but no --read-databases was given to compare"
     fi
+    if [ -n "$WEB" ]; then
+      if [ "$cfg_web" = "$(je "$WEB")" ]; then
+        vok "config webBundleDir matches requested: $WEB"
+      else
+        vbad "config webBundleDir is ${cfg_web:-missing}, requested $WEB"
+      fi
+    elif [ -n "$cfg_web" ]; then
+      vwarn "config sets webBundleDir but no --web-bundle-dir was given to compare"
+    fi
     if grep -q '"lanSharing": *true' "$CFG"; then
       vok "config enables LAN sharing"
       if [ -n "$LAN" ]; then
@@ -742,6 +850,13 @@ if [ "$VER" = 1 ]; then
     vbad "config missing: $CFG"
   fi
   chkplist "api" "$PST" "<string>$(xe "$CFG")</string>"
+  if [ -f "$PST" ]; then
+    if grep -qF "<key>Label</key><string>$LABEL</string>" "$PST"; then
+      vok "api plist label matches requested: $LABEL"
+    else
+      vbad "api plist label is not $LABEL: $PST"
+    fi
+  fi
   if [ -f "$PGD/postmaster.pid" ]; then
     if command -v psql >/dev/null 2>&1; then
       if psql -h "$SOCK" -U postgres -d postgres -tAc 'SELECT 1' >/dev/null 2>&1; then
@@ -790,6 +905,13 @@ if [ ! -x "$BIN" ]; then
     printf 'DRY-RUN: WARN planned binary check would fail, not executable: %s\n' "$BIN"
   else
     die "server binary missing or not executable: $BIN (pass --binary PATH)"
+  fi
+fi
+if [ -n "$WEB" ] && { [ ! -d "$WEB" ] || [ -L "$WEB" ]; }; then
+  if [ "$DRY" = 1 ]; then
+    printf 'DRY-RUN: WARN planned web bundle check would fail, not an existing directory: %s\n' "$WEB"
+  else
+    die "web bundle dir is not an existing directory: $WEB (pass --web-bundle-dir PATH to an existing non-symlink directory)"
   fi
 fi
 if [ "$dbport_collision" = 1 ]; then
@@ -928,6 +1050,9 @@ if [ "$DRY" = 1 ]; then
     if [ "$reads_mismatch" = 1 ]; then
       printf 'DRY-RUN: WARN existing config read databases (controlRead present=%s holdingRead present=%s) differ from requested --read-databases; preserved unchanged\n' "$cfg_rc" "$cfg_rh"
     fi
+    if [ "$web_mismatch" = 1 ]; then
+      printf 'DRY-RUN: WARN existing config webBundleDir (%s) differs from requested (%s); preserved unchanged\n' "${cfg_web:-missing}" "$WEB"
+    fi
   else
     printf 'DRY-RUN: would write %s (mode 0600): listen %s, database postgres://%s:<password>@127.0.0.1:%s/%s, holdingDatabase postgres://%s:<password>@127.0.0.1:%s/%s\n' "$CFG" "$LISTEN" "$CTL_ROLE" "$DBPORT" "$CTL_DB" "$HLD_ROLE" "$DBPORT" "$HLD_DB"
     if [ "$emit_dbport" = 1 ]; then
@@ -946,10 +1071,16 @@ if [ "$DRY" = 1 ]; then
         printf 'DRY-RUN: config LAN fields: lanSharing=true, lanListen=%s, lanTlsCert=%s, lanTlsKey=%s (no expiry)\n' "$LAN" "$CRT" "$KEY"
       fi
     fi
+    if [ -n "$WEB" ]; then
+      printf 'DRY-RUN: config webBundleDir=%s\n' "$WEB"
+    fi
+  fi
+  if [ -n "$EXTRA_ENV" ]; then
+    printf 'DRY-RUN: plist environment will also set: %s\n' "$(printf '%s' "$EXTRA_ENV" | tr '\n' ' ')"
   fi
   printf 'DRY-RUN: would seed holding_bindings (h001/local) in %s via socket superuser once the table exists; otherwise DEFERRED until after first server start (server applies Control migrations at startup)\n' "$CTL_DB"
   printf 'DRY-RUN: would verify executable server binary %s\n' "$BIN"
-  printf 'DRY-RUN: would write rendered plist to %s (linted first when a validator is available, published by tmp+rename)\n' "$PST"
+  printf 'DRY-RUN: would write rendered plist to %s (label %s, linted first when a validator is available, published by tmp+rename)\n' "$PST" "$LABEL"
   pout="$(render)"
   warnlint=0
   lrc=0
@@ -1174,6 +1305,9 @@ if [ "$have_cfg" = 1 ]; then
   if [ "$reads_mismatch" = 1 ]; then
     warn "existing $CFG read databases (controlReadDatabase present=$cfg_rc holdingReadDatabase present=$cfg_rh) differ from requested --read-databases; preserved unchanged (read databases need a new data home or a manual config edit)"
   fi
+  if [ "$web_mismatch" = 1 ]; then
+    warn "existing $CFG webBundleDir (${cfg_web:-missing}) differs from requested $WEB; preserved unchanged (a new --web-bundle-dir needs a new data home or a manual config edit)"
+  fi
 else
   ctmp="$CFG.tmp.$$"
   rm -f "$ctmp"
@@ -1184,6 +1318,9 @@ else
     printf '  "transport": "direct-loopback",\n'
     printf '  "listen": "%s",\n' "$(je "$LISTEN")"
     printf '  "dataHome": "%s",\n' "$(je "$DH")"
+    if [ -n "$WEB" ]; then
+      printf '  "webBundleDir": "%s",\n' "$(je "$WEB")"
+    fi
     printf '  "database": {"url": "postgres://%s:%s@127.0.0.1:%s/%s"},\n' "$CTL_ROLE" "$cpw" "$DBPORT" "$CTL_DB"
     hldcomma=","
     if [ "$RC" = 0 ] && [ "$RH" = 0 ] && [ "$emit_dbport" = 0 ] && [ -z "$LAN" ]; then
@@ -1236,7 +1373,7 @@ fi
 seed
 
 mkdir -p "$PST_DIR"
-ptmp="$(mktemp "$PST_DIR/.erpx-local-api-plist.XXXXXX")"
+ptmp="$(mktemp "$PST_DIR/.$LABEL.plist.XXXXXX")"
 render > "$ptmp"
 lrc=0
 lintp "$ptmp" || lrc=$?
@@ -1252,7 +1389,7 @@ printf 'WROTE: %s\n' "$PST"
 
 if [ "$LOAD" = 1 ]; then
   if launchctl bootstrap "gui/$U_ID" "$PST"; then
-    printf 'LOADED: com.erpx.local-api via launchctl bootstrap\n'
+    printf 'LOADED: %s via launchctl bootstrap\n' "$LABEL"
     n=0
     while [ "$n" -lt 30 ]; do
       if has_table; then
@@ -1264,7 +1401,7 @@ if [ "$LOAD" = 1 ]; then
     seed
   else
     warn "launchctl bootstrap failed (agent may already be loaded with an older plist)"
-    warn "to (re)load run: launchctl bootout gui/$U_ID/com.erpx.local-api; launchctl bootstrap gui/$U_ID \"$PST\""
+    warn "to (re)load run: launchctl bootout gui/$U_ID/$LABEL; launchctl bootstrap gui/$U_ID \"$PST\""
   fi
 else
   printf 'NOT LOADED: install only. To start later run:\n'
@@ -1288,5 +1425,5 @@ if [ -n "$LAN" ]; then
   fi
 fi
 printf '  logs:    %s/local-api.log, %s/local-api.error.log, %s/postgres.log\n' "$LOGD" "$LOGD" "$LOGD"
-printf 'Stop agent:    launchctl bootout gui/%s/com.erpx.local-api\n' "$U_ID"
+printf 'Stop agent:    launchctl bootout gui/%s/%s\n' "$U_ID" "$LABEL"
 printf 'Stop database: pg_ctl -D "%s" stop\n' "$PGD"
