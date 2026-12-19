@@ -338,11 +338,45 @@ fn menu_visible(visible_menu_ids: &BTreeSet<String>, menu_id: &str) -> bool {
     visible_menu_ids.contains(menu_id)
 }
 
+fn initial_denied_error(reason: MenuPublishGateReason) -> BusinessError {
+    let (code, message) = match reason {
+        MenuPublishGateReason::PublishDenied => (
+            "MENU_PUBLISH_INITIAL_DENIED",
+            "Initial publication was denied by the human decision.",
+        ),
+        MenuPublishGateReason::AwaitingDecision => (
+            "MENU_PUBLISH_INITIAL_AWAITING_DECISION",
+            "Initial publication requires an explicit publish-approved human decision.",
+        ),
+        MenuPublishGateReason::MissingPermission => (
+            "MENU_PUBLISH_INITIAL_MISSING_PERMISSION",
+            "Initial publication requires publish permission.",
+        ),
+        MenuPublishGateReason::MissingActor => (
+            "MENU_PUBLISH_INITIAL_MISSING_ACTOR",
+            "Initial publication requires a recorded actor.",
+        ),
+        _ => (
+            "MENU_PUBLISH_INITIAL_DENIED",
+            "Initial publication was denied.",
+        ),
+    };
+    BusinessError::new(FailureKind::Forbidden, code, message)
+}
+
 fn money_write_denied() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
         "MENU_PUBLISH_MONEY_WRITE_DENIED",
         "Publishing a supplementary menu that adds or changes a money field requires money-write permission.",
+    )
+}
+
+fn audit_not_permitted() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_AUDIT_NOT_PERMITTED",
+        "Reading supplementary menu publish assessments requires publish permission.",
     )
 }
 
@@ -612,7 +646,11 @@ pub async fn publish_initial_http<P: SupplementaryMenuPorts>(
     if !context.money_write && publish_is_money_affecting(None, &draft) {
         return Err(money_write_denied().into());
     }
-    publish_initial_menu_definition(ports, &publish_input(context, input)).await
+    let gate = publish_initial_menu_definition(ports, &publish_input(context, input)).await?;
+    if gate.outcome == MenuPublishOutcome::Denied {
+        return Err(initial_denied_error(gate.reason).into());
+    }
+    Ok(gate)
 }
 
 pub async fn publish_http<P: SupplementaryMenuPorts>(
@@ -641,6 +679,23 @@ pub async fn pending_review_http<P: SupplementaryMenuPorts>(
 ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, P::Error> {
     require_actor::<P>(context)?;
     ports.pending_review(menu_id, &context.company_id).await
+}
+
+pub async fn list_assessments_http<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuPublishContext,
+    menu_id: &str,
+    limit: usize,
+) -> Result<Vec<MenuPublishGate>, P::Error> {
+    require_actor::<P>(context)?;
+    if !context.has_publish_permission {
+        return Err(audit_not_permitted().into());
+    }
+    if !(1..=100).contains(&limit) || !valid_menu_id(menu_id) {
+        return Err(invalid().into());
+    }
+    ports.stored_assessments(&context.company_id, menu_id, limit)
+        .await
 }
 
 pub async fn permission_impact_http<P: SupplementaryMenuPorts>(
@@ -806,6 +861,8 @@ pub async fn review_decision_http<P: SupplementaryMenuPorts>(
                     .is_some_and(|actor| !actor.trim().is_empty())
             {
                 ports.save_pending_review(&stored, &gate).await?;
+            } else {
+                ports.record_denied_gate(&gate).await?;
             }
             Ok(gate)
         }
@@ -1658,6 +1715,7 @@ mod tests {
     struct Fake {
         published: Option<MenuDefinition>,
         published_gate: Option<MenuPublishGate>,
+        denied_gates: Vec<MenuPublishGate>,
         pending: Option<(MenuDefinition, MenuPublishGate)>,
         draft: Option<MenuDraftRecord>,
         submissions: Vec<MenuSubmissionRecord>,
@@ -1730,6 +1788,33 @@ mod tests {
             self.published_gate = Some(gate.clone());
             self.pending = None;
             Ok(())
+        }
+
+        async fn record_denied_gate(
+            &mut self,
+            gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            self.denied_gates.push(gate.clone());
+            Ok(())
+        }
+
+        async fn stored_assessments(
+            &mut self,
+            company_id: &str,
+            menu_id: &str,
+            limit: usize,
+        ) -> Result<Vec<MenuPublishGate>, BusinessError> {
+            let mut gates: Vec<MenuPublishGate> = self
+                .denied_gates
+                .iter()
+                .filter(|gate| {
+                    gate.assessment.company_id == company_id && gate.assessment.menu_id == menu_id
+                })
+                .cloned()
+                .collect();
+            gates.reverse();
+            gates.truncate(limit);
+            Ok(gates)
         }
 
         async fn save_draft(&mut self, draft: &MenuDraftRecord) -> Result<(), BusinessError> {
@@ -3604,6 +3689,80 @@ mod tests {
         assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
         assert_eq!(fake.published.as_ref().unwrap().version, 2);
         assert!(fake.pending.is_none());
+    }
+
+    #[tokio::test]
+    async fn review_decision_without_permission_records_denied_audit() {
+        let mut fake = Fake::default();
+        let allowed = context();
+        let gate = publish_initial_http(
+            &mut fake,
+            &allowed,
+            &publish_input_for(draft(1, "Shift record", true, "ext_shift_records"), 0),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        let pending_input = MenuPublishHttpInput {
+            draft: draft(2, "Shift notes", true, "ext_shift_records"),
+            decision: MenuHumanDecision::Pending,
+            version_in_use: 1,
+        };
+        let gate = publish_http(&mut fake, &allowed, &pending_input)
+            .await
+            .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+        let mut denied = context();
+        denied.has_publish_permission = false;
+        let decision = MenuReviewDecisionHttpInput {
+            decision: MenuHumanDecision::PublishApproved,
+            version_in_use: 1,
+        };
+        let gate = review_decision_http(&mut fake, &denied, "menu-shift-record", &decision)
+            .await
+            .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::MissingPermission);
+        assert_eq!(fake.published.as_ref().unwrap().version, 1);
+        assert!(fake.pending.is_some());
+        assert_eq!(fake.denied_gates.len(), 1);
+        assert_eq!(
+            fake.denied_gates[0].reason,
+            MenuPublishGateReason::MissingPermission
+        );
+        assert_eq!(fake.denied_gates[0].actor_id.as_deref(), Some("editor-1"));
+    }
+
+    #[tokio::test]
+    async fn list_assessments_requires_publish_permission() {
+        let mut fake = Fake::default();
+        let allowed = context();
+        let denied_input = MenuPublishHttpInput {
+            draft: draft(1, "Shift record", true, "ext_shift_records"),
+            decision: MenuHumanDecision::PublishDenied,
+            version_in_use: 0,
+        };
+        let err = publish_initial_http(&mut fake, &allowed, &denied_input)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_PUBLISH_INITIAL_DENIED");
+        let rows = list_assessments_http(&mut fake, &allowed, "menu-shift-record", 100)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].reason, MenuPublishGateReason::PublishDenied);
+        assert_eq!(rows[0].actor_id.as_deref(), Some("editor-1"));
+        let mut denied = context();
+        denied.has_publish_permission = false;
+        let err = list_assessments_http(&mut fake, &denied, "menu-shift-record", 100)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_AUDIT_NOT_PERMITTED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        let rows = list_assessments_http(&mut fake, &allowed, "menu-other", 100)
+            .await
+            .unwrap();
+        assert!(rows.is_empty());
     }
 
     fn edit_store() -> Fake {

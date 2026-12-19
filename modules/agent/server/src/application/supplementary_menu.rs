@@ -255,6 +255,22 @@ pub trait SupplementaryMenuPorts {
         gate: &MenuPublishGate,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
+    fn record_denied_gate(
+        &mut self,
+        _gate: &MenuPublishGate,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    fn stored_assessments(
+        &mut self,
+        _company_id: &str,
+        _menu_id: &str,
+        _limit: usize,
+    ) -> impl Future<Output = Result<Vec<MenuPublishGate>, Self::Error>> + Send {
+        std::future::ready(Err(list_published_unavailable().into()))
+    }
+
     fn save_draft(
         &mut self,
         draft: &MenuDraftRecord,
@@ -886,8 +902,11 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
                     .actor_id
                     .as_deref()
                     .is_some_and(|actor| !actor.trim().is_empty())
+                && stored_gate.is_some()
             {
                 ports.save_pending_review(&draft, &gate).await?;
+            } else {
+                ports.record_denied_gate(&gate).await?;
             }
             Ok(gate)
         }
@@ -923,34 +942,45 @@ pub async fn publish_initial_menu_definition<P: SupplementaryMenuPorts>(
         .into());
     }
     let denied = if input.decision == MenuHumanDecision::PublishDenied {
-        Some((
-            "MENU_PUBLISH_INITIAL_DENIED",
-            "Initial publication was denied by the human decision.",
-        ))
+        Some(MenuPublishGateReason::PublishDenied)
     } else if input.decision != MenuHumanDecision::PublishApproved {
-        Some((
-            "MENU_PUBLISH_INITIAL_AWAITING_DECISION",
-            "Initial publication requires an explicit publish-approved human decision.",
-        ))
+        Some(MenuPublishGateReason::AwaitingDecision)
     } else if !input.has_publish_permission {
-        Some((
-            "MENU_PUBLISH_INITIAL_MISSING_PERMISSION",
-            "Initial publication requires publish permission.",
-        ))
+        Some(MenuPublishGateReason::MissingPermission)
     } else if !input
         .actor_id
         .as_deref()
         .is_some_and(|actor| !actor.trim().is_empty())
     {
-        Some((
-            "MENU_PUBLISH_INITIAL_MISSING_ACTOR",
-            "Initial publication requires a recorded actor.",
-        ))
+        Some(MenuPublishGateReason::MissingActor)
     } else {
         None
     };
-    if let Some((code, message)) = denied {
-        return Err(BusinessError::new(FailureKind::Forbidden, code, message).into());
+    if let Some(reason) = denied {
+        let gate = MenuPublishGate {
+            assessment: MenuImpactAssessment {
+                menu_id: draft.id.clone(),
+                company_id: draft.company_id.clone(),
+                published_version: 0,
+                draft_version: draft.version,
+                impact: MenuImpact {
+                    level: MenuImpactLevel::Unknown,
+                    reasons: vec![MenuImpactReason::InitialPublicationNoBaseline],
+                },
+                content_hash: draft.content_hash(),
+            },
+            decision: input.decision,
+            actor_id: input
+                .actor_id
+                .clone()
+                .filter(|actor| !actor.trim().is_empty()),
+            has_publish_permission: input.has_publish_permission,
+            version_in_use: 0,
+            outcome: MenuPublishOutcome::Denied,
+            reason,
+        };
+        ports.record_denied_gate(&gate).await?;
+        return Ok(gate);
     }
     let gate = MenuPublishGate {
         assessment: MenuImpactAssessment {
@@ -1872,6 +1902,7 @@ mod tests {
     struct Fake {
         published: Option<MenuDefinition>,
         published_gate: Option<MenuPublishGate>,
+        denied_gates: Vec<MenuPublishGate>,
         pending: Option<(MenuDefinition, MenuPublishGate)>,
         draft: Option<MenuDraftRecord>,
         submissions: Vec<MenuSubmissionRecord>,
@@ -1921,6 +1952,33 @@ mod tests {
             self.published_gate = Some(gate.clone());
             self.pending = None;
             Ok(())
+        }
+
+        async fn record_denied_gate(
+            &mut self,
+            gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            self.denied_gates.push(gate.clone());
+            Ok(())
+        }
+
+        async fn stored_assessments(
+            &mut self,
+            company_id: &str,
+            menu_id: &str,
+            limit: usize,
+        ) -> Result<Vec<MenuPublishGate>, BusinessError> {
+            let mut gates: Vec<MenuPublishGate> = self
+                .denied_gates
+                .iter()
+                .filter(|gate| {
+                    gate.assessment.company_id == company_id && gate.assessment.menu_id == menu_id
+                })
+                .cloned()
+                .collect();
+            gates.reverse();
+            gates.truncate(limit);
+            Ok(gates)
         }
 
         async fn save_draft(
@@ -2014,6 +2072,7 @@ mod tests {
         Fake {
             published: Some(definition(MenuDefinitionState::Published, 1)),
             published_gate: None,
+            denied_gates: Vec::new(),
             pending: None,
             draft: None,
             submissions: Vec::new(),
@@ -2394,7 +2453,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_unknown_approved_without_permission_persists_nothing() {
+    async fn publish_unknown_approved_without_permission_records_denied_only() {
         let mut fake = store();
         let mut draft = definition(MenuDefinitionState::Draft, 2);
         draft.fields[0].required = false;
@@ -2418,6 +2477,16 @@ mod tests {
         assert!(saved.fields[0].required);
         assert!(reread_pending(&mut fake).await.is_none());
         assert!(fake.published_gate.is_none());
+        assert_eq!(fake.denied_gates.len(), 1);
+        let recorded = &fake.denied_gates[0];
+        assert_eq!(recorded.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(recorded.reason, MenuPublishGateReason::MissingPermission);
+        assert_eq!(recorded.actor_id.as_deref(), Some("editor-1"));
+        assert_eq!(recorded.assessment.menu_id, "menu-shift-record");
+        assert_eq!(recorded.assessment.company_id, "company");
+        assert_eq!(recorded.assessment.published_version, 1);
+        assert_eq!(recorded.assessment.draft_version, 2);
+        assert_eq!(recorded.version_in_use, 1);
     }
 
     #[tokio::test]
@@ -2465,7 +2534,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_denial_persists_only_explicit_publish_denied() {
+    async fn publish_denial_without_pending_records_audit_only() {
         let mut low = definition(MenuDefinitionState::Draft, 2);
         low.title = "Shift notes".to_owned();
         let mut fake = store();
@@ -2484,8 +2553,9 @@ mod tests {
         assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
         assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
         assert_eq!(reread_published(&mut fake).await.version, 1);
-        let (pending, record) = reread_pending(&mut fake).await.unwrap();
-        assert_eq!(pending, low);
+        assert!(reread_pending(&mut fake).await.is_none());
+        assert_eq!(fake.denied_gates.len(), 1);
+        let record = &fake.denied_gates[0];
         assert_eq!(record.decision, MenuHumanDecision::PublishDenied);
         assert_eq!(record.outcome, MenuPublishOutcome::Denied);
         assert_eq!(record.reason, MenuPublishGateReason::PublishDenied);
@@ -2504,10 +2574,11 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
-        assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
-        assert_eq!(reread_published(&mut fake).await.version, 1);
-        assert!(fake.published_gate.is_none());
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+        assert_eq!(reread_published(&mut fake).await.version, 2);
+        assert!(fake.published_gate.is_some());
+        assert_eq!(fake.denied_gates.len(), 1);
         let mut fake = store();
         let gate = publish_menu_definition(
             &mut fake,
@@ -2526,6 +2597,11 @@ mod tests {
         assert_eq!(reread_published(&mut fake).await.version, 1);
         assert_eq!(reread_published(&mut fake).await.title, "Shift record");
         assert!(reread_pending(&mut fake).await.is_none());
+        assert_eq!(fake.denied_gates.len(), 1);
+        assert_eq!(
+            fake.denied_gates[0].reason,
+            MenuPublishGateReason::MissingPermission
+        );
         let mut fake = store();
         for actor in [None, Some(String::new()), Some(" ".to_owned())] {
             let gate = publish_menu_definition(
@@ -2540,10 +2616,15 @@ mod tests {
         assert_eq!(reread_published(&mut fake).await.version, 1);
         assert!(reread_pending(&mut fake).await.is_none());
         assert!(fake.published_gate.is_none());
+        assert_eq!(fake.denied_gates.len(), 3);
+        assert!(fake
+            .denied_gates
+            .iter()
+            .all(|gate| gate.reason == MenuPublishGateReason::MissingActor));
     }
 
     #[tokio::test]
-    async fn publish_identity_mismatch_persists_nothing() {
+    async fn publish_identity_mismatch_records_denied_only() {
         let mut fake = store();
         let mut draft = definition(MenuDefinitionState::Draft, 2);
         draft.title = "Shift notes".to_owned();
@@ -2564,6 +2645,13 @@ mod tests {
         assert_eq!(reread_published(&mut fake).await.version, 1);
         assert!(reread_pending(&mut fake).await.is_none());
         assert!(fake.published_gate.is_none());
+        assert_eq!(fake.denied_gates.len(), 1);
+        assert_eq!(
+            fake.denied_gates[0].reason,
+            MenuPublishGateReason::IdentityMismatch
+        );
+        assert_eq!(fake.denied_gates[0].assessment.published_version, 1);
+        assert_eq!(fake.denied_gates[0].assessment.draft_version, 2);
     }
 
     #[tokio::test]
@@ -2618,6 +2706,7 @@ mod tests {
         let mut fake = Fake {
             published: None,
             published_gate: None,
+            denied_gates: Vec::new(),
             pending: None,
             draft: None,
             submissions: Vec::new(),
@@ -2650,6 +2739,7 @@ mod tests {
         Fake {
             published: None,
             published_gate: None,
+            denied_gates: Vec::new(),
             pending: None,
             draft: None,
             submissions: Vec::new(),
@@ -2710,20 +2800,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_initial_pending_and_sent_for_review_persist_nothing() {
+    async fn publish_initial_pending_and_sent_for_review_records_denied_only() {
         for decision in [
             MenuHumanDecision::Pending,
             MenuHumanDecision::SentForReview,
         ] {
             let mut fake = empty_store();
             let draft = definition(MenuDefinitionState::Draft, 1);
-            let error = publish_initial_menu_definition(
+            let gate = publish_initial_menu_definition(
                 &mut fake,
                 &publish_input(&draft, decision, Some("editor-1".to_owned()), true, 0),
             )
             .await
-            .unwrap_err();
-            assert_eq!(error.code, "MENU_PUBLISH_INITIAL_AWAITING_DECISION");
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::AwaitingDecision);
+            assert_eq!(gate.decision, decision);
             assert!(fake
                 .published("menu-shift-record", "company")
                 .await
@@ -2731,14 +2823,19 @@ mod tests {
                 .is_none());
             assert!(reread_pending(&mut fake).await.is_none());
             assert!(fake.published_gate.is_none());
+            assert_eq!(fake.denied_gates.len(), 1);
+            assert_eq!(
+                fake.denied_gates[0].reason,
+                MenuPublishGateReason::AwaitingDecision
+            );
         }
     }
 
     #[tokio::test]
-    async fn publish_initial_denied_persists_nothing() {
+    async fn publish_initial_denied_records_denied_only() {
         let mut fake = empty_store();
         let draft = definition(MenuDefinitionState::Draft, 1);
-        let error = publish_initial_menu_definition(
+        let gate = publish_initial_menu_definition(
             &mut fake,
             &publish_input(
                 &draft,
@@ -2749,8 +2846,9 @@ mod tests {
             ),
         )
         .await
-        .unwrap_err();
-        assert_eq!(error.code, "MENU_PUBLISH_INITIAL_DENIED");
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
         assert!(fake
             .published("menu-shift-record", "company")
             .await
@@ -2758,13 +2856,21 @@ mod tests {
             .is_none());
         assert!(reread_pending(&mut fake).await.is_none());
         assert!(fake.published_gate.is_none());
+        assert_eq!(fake.denied_gates.len(), 1);
+        let recorded = &fake.denied_gates[0];
+        assert_eq!(recorded.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(recorded.reason, MenuPublishGateReason::PublishDenied);
+        assert_eq!(recorded.actor_id.as_deref(), Some("editor-1"));
+        assert_eq!(recorded.assessment.published_version, 0);
+        assert_eq!(recorded.assessment.draft_version, 1);
+        assert_eq!(recorded.version_in_use, 0);
     }
 
     #[tokio::test]
-    async fn publish_initial_without_permission_persists_nothing() {
+    async fn publish_initial_without_permission_records_denied_only() {
         let mut fake = empty_store();
         let draft = definition(MenuDefinitionState::Draft, 1);
-        let error = publish_initial_menu_definition(
+        let gate = publish_initial_menu_definition(
             &mut fake,
             &publish_input(
                 &draft,
@@ -2775,8 +2881,9 @@ mod tests {
             ),
         )
         .await
-        .unwrap_err();
-        assert_eq!(error.code, "MENU_PUBLISH_INITIAL_MISSING_PERMISSION");
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::MissingPermission);
         assert!(fake
             .published("menu-shift-record", "company")
             .await
@@ -2784,20 +2891,30 @@ mod tests {
             .is_none());
         assert!(reread_pending(&mut fake).await.is_none());
         assert!(fake.published_gate.is_none());
+        assert_eq!(fake.denied_gates.len(), 1);
+        assert_eq!(
+            fake.denied_gates[0].reason,
+            MenuPublishGateReason::MissingPermission
+        );
+        assert_eq!(
+            fake.denied_gates[0].actor_id.as_deref(),
+            Some("editor-1")
+        );
     }
 
     #[tokio::test]
-    async fn publish_initial_blank_actor_persists_nothing() {
+    async fn publish_initial_blank_actor_records_denied_only() {
         for actor in [None, Some(String::new()), Some(" ".to_owned())] {
             let mut fake = empty_store();
             let draft = definition(MenuDefinitionState::Draft, 1);
-            let error = publish_initial_menu_definition(
+            let gate = publish_initial_menu_definition(
                 &mut fake,
                 &publish_input(&draft, MenuHumanDecision::PublishApproved, actor, true, 0),
             )
             .await
-            .unwrap_err();
-            assert_eq!(error.code, "MENU_PUBLISH_INITIAL_MISSING_ACTOR");
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::MissingActor);
             assert!(fake
                 .published("menu-shift-record", "company")
                 .await
@@ -2805,6 +2922,12 @@ mod tests {
                 .is_none());
             assert!(reread_pending(&mut fake).await.is_none());
             assert!(fake.published_gate.is_none());
+            assert_eq!(fake.denied_gates.len(), 1);
+            assert_eq!(
+                fake.denied_gates[0].reason,
+                MenuPublishGateReason::MissingActor
+            );
+            assert!(fake.denied_gates[0].actor_id.is_none());
         }
     }
 

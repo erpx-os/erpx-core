@@ -624,6 +624,54 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         Ok(())
     }
 
+    async fn record_denied_gate(
+        &mut self,
+        gate: &MenuPublishGate,
+    ) -> Result<(), Self::Error> {
+        Self::require_transaction(&mut *self.connection).await?;
+        Self::lock(
+            &mut *self.connection,
+            &gate.assessment.company_id,
+            &gate.assessment.menu_id,
+        )
+        .await?;
+        Self::append_assessment(&mut *self.connection, gate).await
+    }
+
+    async fn stored_assessments(
+        &mut self,
+        company_id: &str,
+        menu_id: &str,
+        limit: usize,
+    ) -> Result<Vec<MenuPublishGate>, Self::Error> {
+        Self::require_transaction(&mut *self.connection).await?;
+        let bounded = |value: &str, max: usize| {
+            !value.trim().is_empty()
+                && value.chars().count() <= max
+                && !value.chars().any(char::is_control)
+        };
+        if !bounded(menu_id, 180) || !bounded(company_id, 180) || !(1..=100).contains(&limit) {
+            return Err(BusinessError::invalid(
+                "SUPPLEMENTARY_MENU_INPUT_INVALID",
+                "Provide a bounded supplementary menu assessment read.",
+            )
+            .into());
+        }
+        let rows = sqlx::query(
+            "SELECT gate_json FROM supplementary_menu_assessments WHERE company_id=$1 AND menu_id=$2 ORDER BY id DESC LIMIT $3",
+        )
+        .bind(company_id)
+        .bind(menu_id)
+        .bind(limit as i64)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        let mut gates: Vec<MenuPublishGate> = Vec::with_capacity(rows.len());
+        for row in rows {
+            gates.push(Self::stored(row.try_get("gate_json")?)?);
+        }
+        Ok(gates)
+    }
+
     async fn save_draft(
         &mut self,
         draft: &MenuDraftRecord,

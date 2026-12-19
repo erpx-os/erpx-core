@@ -1,10 +1,11 @@
 use erpx_agent_server::public::supplementary_menu::{
     MenuDefinition, MenuHumanDecision, MenuImpactLevel, MenuImpactReason, MenuPublishGate,
-    MenuPublishInput, MenuPublishOutcome, PgSupplementaryMenu, SupplementaryMenuError,
-    SupplementaryMenuPorts, publish_initial_menu_definition, publish_menu_definition,
+    MenuPublishGateReason, MenuPublishInput, MenuPublishOutcome, PgSupplementaryMenu,
+    SupplementaryMenuError, SupplementaryMenuPorts, publish_initial_menu_definition,
+    publish_menu_definition,
 };
 use erpx_platform_runtime_server::public::postgres::{
-    DatabaseConfig, DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, PoolLimits,
+    DatabaseConfig, DatabasePool, MigrationTrack, PgUnitOfWork, PoolLimits,
     TransactionOptions, connect_pool, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::BusinessError;
@@ -153,13 +154,6 @@ async fn assessment_count(pool: &DatabasePool, menu_id: &str) -> i64 {
     .unwrap()
 }
 
-fn business_code(error: &SupplementaryMenuError) -> &'static str {
-    match error {
-        PgTransactionError::Business(error) => error.code,
-        PgTransactionError::Persistence(error) => panic!("unexpected persistence failure: {error}"),
-    }
-}
-
 fn with_database<F, Fut>(test: F)
 where
     F: FnOnce(DatabasePool) -> Fut,
@@ -170,7 +164,7 @@ where
             .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
         let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
         assert_eq!(admin_options.get_host(), "127.0.0.1");
-        assert_eq!(admin_options.get_port(), 5432);
+        assert!(matches!(admin_options.get_port(), 5432 | 49152));
         assert_eq!(admin_options.get_database(), Some("postgres"));
         assert_eq!(admin_options.get_username(), "erpx_test_admin");
         let mut admin = PgConnection::connect_with(&admin_options)
@@ -249,7 +243,7 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
         Box::pin(async move {
             migrate(&pool).await;
 
-            let denied_cases: Vec<(MenuPublishInput, &str)> = vec![
+            let denied_cases: Vec<(MenuPublishInput, MenuPublishGateReason)> = vec![
                 (
                     input(
                         draft("Shift record", 1, false),
@@ -258,7 +252,7 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
                         true,
                         0,
                     ),
-                    "MENU_PUBLISH_INITIAL_AWAITING_DECISION",
+                    MenuPublishGateReason::AwaitingDecision,
                 ),
                 (
                     input(
@@ -268,7 +262,7 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
                         true,
                         0,
                     ),
-                    "MENU_PUBLISH_INITIAL_DENIED",
+                    MenuPublishGateReason::PublishDenied,
                 ),
                 (
                     input(
@@ -278,7 +272,7 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
                         false,
                         0,
                     ),
-                    "MENU_PUBLISH_INITIAL_MISSING_PERMISSION",
+                    MenuPublishGateReason::MissingPermission,
                 ),
                 (
                     input(
@@ -288,16 +282,27 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
                         true,
                         0,
                     ),
-                    "MENU_PUBLISH_INITIAL_MISSING_ACTOR",
+                    MenuPublishGateReason::MissingActor,
                 ),
             ];
-            for (value, code) in denied_cases {
-                let error = bootstrap(&pool, value).await.unwrap_err();
-                assert_eq!(business_code(&error), code);
+            for (index, (value, reason)) in denied_cases.into_iter().enumerate() {
+                let gate = bootstrap(&pool, value).await.unwrap();
+                assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+                assert_eq!(gate.reason, reason);
                 assert!(reread_published(&pool).await.is_none());
                 assert!(reread_pending(&pool).await.is_none());
-                assert_eq!(assessment_count(&pool, MENU).await, 0);
+                assert_eq!(assessment_count(&pool, MENU).await, index as i64 + 1);
             }
+            let row = sqlx::query(
+                "SELECT decision,actor_id FROM supplementary_menu_assessments WHERE company_id=$1 AND menu_id=$2 ORDER BY id DESC LIMIT 1",
+            )
+            .bind(COMPANY)
+            .bind(MENU)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(row.get::<String, _>("decision"), "publish-approved");
+            assert!(row.get::<Option<String>, _>("actor_id").is_none());
 
             let gate = bootstrap(
                 &pool,
@@ -327,7 +332,7 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
             assert_eq!(saved.state.as_str(), "published");
             assert_eq!(saved.company_id, COMPANY);
             assert_eq!(saved.fields.len(), 1);
-            assert_eq!(assessment_count(&pool, MENU).await, 1);
+            assert_eq!(assessment_count(&pool, MENU).await, 5);
             let row = sqlx::query(
                 "SELECT published_version,draft_version,impact_level,reason_codes,decision,actor_id,version_in_use \
                  FROM supplementary_menu_assessments WHERE company_id=$1 AND menu_id=$2 ORDER BY id DESC LIMIT 1",
@@ -367,7 +372,7 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
             let saved = reread_published(&pool).await.unwrap();
             assert_eq!(saved.version, 2);
             assert_eq!(saved.title, "Shift notes");
-            assert_eq!(assessment_count(&pool, MENU).await, 2);
+            assert_eq!(assessment_count(&pool, MENU).await, 6);
             let row = sqlx::query(
                 "SELECT published_version,draft_version,impact_level,version_in_use \
                  FROM supplementary_menu_assessments WHERE company_id=$1 AND menu_id=$2 ORDER BY id DESC LIMIT 1",
@@ -399,7 +404,21 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
             assert_eq!(saved.version, 2);
             assert_eq!(saved.title, "Shift notes");
             assert!(reread_pending(&pool).await.is_none());
-            assert_eq!(assessment_count(&pool, MENU).await, 2);
+            assert_eq!(assessment_count(&pool, MENU).await, 7);
+            let row = sqlx::query(
+                "SELECT decision,actor_id,version_in_use FROM supplementary_menu_assessments WHERE company_id=$1 AND menu_id=$2 ORDER BY id DESC LIMIT 1",
+            )
+            .bind(COMPANY)
+            .bind(MENU)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(row.get::<String, _>("decision"), "publish-denied");
+            assert_eq!(
+                row.get::<Option<String>, _>("actor_id").as_deref(),
+                Some("editor-1")
+            );
+            assert_eq!(row.get::<i64, _>("version_in_use"), 2);
 
             let gate = publish(
                 &pool,
@@ -434,7 +453,30 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
             assert_eq!(record.assessment.published_version, 2);
             assert_eq!(record.assessment.draft_version, 3);
             assert_eq!(record.version_in_use, 2);
-            assert_eq!(assessment_count(&pool, MENU).await, 3);
+            assert_eq!(assessment_count(&pool, MENU).await, 8);
+            let stored = PgUnitOfWork::new(pool.clone())
+                .run::<Vec<MenuPublishGate>, BusinessError, _>(
+                    TransactionOptions::default(),
+                    |connection| {
+                        Box::pin(async move {
+                            let mut ports = PgSupplementaryMenu::new(connection);
+                            ports.stored_assessments(COMPANY, MENU, 100).await
+                        })
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(stored.len(), 8);
+            assert_eq!(stored[0].outcome, MenuPublishOutcome::RequiresReview);
+            assert!(stored.iter().any(|gate| {
+                gate.reason == MenuPublishGateReason::MissingPermission
+                    && gate.actor_id.as_deref() == Some("editor-1")
+                    && gate.assessment.published_version == 0
+            }));
+            assert!(stored
+                .iter()
+                .any(|gate| gate.reason == MenuPublishGateReason::PublishDenied
+                    && gate.assessment.draft_version == 3));
         })
     });
 }
