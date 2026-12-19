@@ -732,6 +732,11 @@ path = "../../tests/integration/pos/rust-pos-transaction-rollback-postgres.test.
 required-features = ["existing-business"]
 
 [[test]]
+name = "uow_retry_postgres"
+path = "../../tests/integration/pos/rust-uow-retry-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "pos_exit_read_proof_postgres"
 path = "../../tests/integration/pos/rust-pos-exit-read-proof-postgres.test.rs"
 required-features = ["existing-business"]

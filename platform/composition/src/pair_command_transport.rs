@@ -8,13 +8,15 @@ use axum::{
 use erpx_identity_access_server::public::field_sharing::{
     CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus, DetachApproval,
     DetachSuccessorProof, DetachWithClearanceOutcome, DetachWorkDisposition, DetachWorkItem,
-    DetachWorkKind, FieldSharingError, FieldSharingKey, InstallationPair, InstallationPairRepository,
+    DetachWorkKind, FieldClass, FieldPublication, FieldSharingError, FieldSharingKey,
+    InstallationPair, InstallationPairRepository,
     PairCommandRepository, PairCommandTransport, PairDirection, PairFuture, PairState,
     PgFieldSharing, ProjectedField, PublicationRegistry, ReceiptOutcome, TransportReply,
     admit_field_write, admits,
     command_payload_hash, cross_company_forbidden, decide_field_sharing,
     detach_installation_pair_with_clearance, field_not_registered, field_write_denied,
     fingerprint_mismatch, project_publication, transport_command_not_found, transport_invalid,
+    validate_field_publications,
 };
 use erpx_identity_access_server::public::field_sharing_replay::{
     QueuedReplayOutcome, QueuedReplayReport, QueuedReplayTrigger, reconcile_queued_pair_commands,
@@ -577,6 +579,25 @@ impl PairCommandOwner for ScopedPairCommandOwner {
             outcome
         })
     }
+}
+
+pub const CHARGE_TO_ROOM_KIND: &str = "charge_to_room";
+pub const CHARGE_TO_ROOM_PACKAGE: &str = "pos";
+
+pub fn pair_command_kinds() -> [&'static str; 1] {
+    [CHARGE_TO_ROOM_KIND]
+}
+
+pub fn charge_to_room_field_publications() -> Vec<FieldPublication> {
+    vec![FieldPublication {
+        key: FieldSharingKey {
+            app_id: CHARGE_TO_ROOM_PACKAGE.to_owned(),
+            module_id: CHARGE_TO_ROOM_PACKAGE.to_owned(),
+            record_type: "room_charge".to_owned(),
+            field_id: "room_charge.amount".to_owned(),
+        },
+        kind: FieldClass::Normal,
+    }]
 }
 
 fn authenticate_sender(
@@ -3704,6 +3725,21 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(error.code, "PAIR_COMMAND_INVALID");
+    }
+
+    #[test]
+    fn charge_to_room_registry_defines_kind_package_and_amount_field() {
+        assert_eq!(CHARGE_TO_ROOM_KIND, "charge_to_room");
+        assert_eq!(CHARGE_TO_ROOM_PACKAGE, "pos");
+        assert_eq!(pair_command_kinds(), ["charge_to_room"]);
+        let publications = charge_to_room_field_publications();
+        validate_field_publications(&publications).unwrap();
+        assert_eq!(publications.len(), 1);
+        assert_eq!(publications[0].key, key());
+        assert_eq!(publications[0].kind, FieldClass::Normal);
+        assert_eq!(envelope().kind, CHARGE_TO_ROOM_KIND);
+        assert_eq!(envelope().package_id, CHARGE_TO_ROOM_PACKAGE);
+        assert_eq!(envelope().fields[0].key, publications[0].key);
     }
 
     #[tokio::test]
