@@ -932,6 +932,10 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
         HttpInbox::work_context(self)
     }
 
+    fn context(&self) -> Option<&Context> {
+        HttpInbox::context(self)
+    }
+
     fn work_error(&self) -> Option<&str> {
         HttpInbox::work_error(self)
     }
@@ -2026,6 +2030,22 @@ mod tests {
         assert_eq!(work.company_id(), Some("co-b"));
         assert!(inbox.context().is_none());
         assert!(inbox.items().is_empty());
+    }
+
+    #[test]
+    fn trait_context_mirrors_the_held_stamp_through_set_context() {
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), Stub);
+        assert_eq!(InboxPort::context(&inbox), None);
+        let held = Context::new("co-a", "as-a", 7, 3, None, None).unwrap();
+        inbox = inbox.with_context(held.clone());
+        assert_eq!(InboxPort::context(&inbox), Some(&held));
+        assert_eq!(InboxPort::context(&inbox), inbox.context());
+        let revised = Context::new("co-a", "as-a", 8, 3, None, None).unwrap();
+        inbox.set_context(Some(revised.clone()));
+        assert_eq!(InboxPort::context(&inbox), Some(&revised));
+        inbox.set_context(None);
+        assert_eq!(InboxPort::context(&inbox), None);
+        assert_eq!(inbox.context(), None);
     }
 
     #[test]

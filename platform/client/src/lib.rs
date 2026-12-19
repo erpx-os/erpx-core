@@ -531,6 +531,10 @@ pub trait InboxPort {
         None
     }
 
+    fn context(&self) -> Option<&Context> {
+        None
+    }
+
     fn company_id(&self) -> Option<&str> {
         self.work_context().and_then(|work| work.company_id())
     }
@@ -839,6 +843,10 @@ impl<P: InboxPort> Inbox<P> {
 
     pub fn work_context(&self) -> Option<&WorkContext> {
         self.inner.work_context()
+    }
+
+    pub fn context(&self) -> Option<&Context> {
+        self.inner.context()
     }
 
     pub fn work_error(&self) -> Option<&str> {
@@ -1586,8 +1594,44 @@ mod tests {
         assert_eq!(Inbox::sample().company_id(), None);
         assert_eq!(Inbox::sample().company_slug(), None);
         assert_eq!(Inbox::sample().company_name(), None);
+        assert_eq!(port.context(), None);
         assert_eq!(port.items().len(), 5);
         assert_eq!(port.complete(5), Ok(()));
         assert!(port.items()[4].done);
+    }
+
+    #[test]
+    fn context_forwards_the_held_stamp_and_defaults_to_none() {
+        struct Held {
+            held: Option<Context>,
+            inner: MemoryInbox,
+        }
+
+        impl InboxPort for Held {
+            fn items(&self) -> &[Item] {
+                self.inner.items()
+            }
+
+            fn complete(&mut self, id: u64) -> Result<(), String> {
+                self.inner.complete(id)
+            }
+
+            fn context(&self) -> Option<&Context> {
+                self.held.as_ref()
+            }
+        }
+
+        let held = Context::new("co-acme", "as-7", 42, 3, None, None).expect("held");
+        let stamped = Inbox::new(Held {
+            held: Some(held.clone()),
+            inner: MemoryInbox::sample(),
+        });
+        assert_eq!(stamped.context(), Some(&held));
+        let unstamped = Inbox::new(Held {
+            held: None,
+            inner: MemoryInbox::sample(),
+        });
+        assert_eq!(unstamped.context(), None);
+        assert_eq!(Inbox::sample().context(), None);
     }
 }
