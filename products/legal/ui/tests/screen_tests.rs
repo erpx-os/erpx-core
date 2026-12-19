@@ -12,7 +12,7 @@ use erpx_legal_product_ui::port::{
     assign_key, checked_digest, checked_knowledge_query, checked_name, checked_owner,
     checked_reason, checked_rule_id, checked_source, checked_target, checked_text, comment_key,
     doc_key, hold_key, link_key, release_review_key, release_revoke_key, release_submit_key,
-    thailand_commit_key, thailand_preview_key, thailand_rows,
+    import_commit_key, thailand_commit_key, thailand_preview_key, thailand_rows,
     transition_key, valid_citation_date, valid_relation,
 };
 use erpx_legal_product_ui::screens::{board_kind, error_line, kind_title, record_rows, retryable};
@@ -3926,15 +3926,17 @@ fn thailand_commit_body(count: usize) -> String {
         .map(|index| format!(r#"{{"id":"th{}","version":1}}"#, index + 1))
         .collect::<Vec<_>>()
         .join(",");
-    format!(
-        r#"{{"data":{{"digest":"{}","items":[{}]}}}}"#,
-        THAILAND_DIGEST, items
-    )
+    format!(r#"{{"data":{{"items":[{}]}}}}"#, items)
 }
 
 fn held_thailand_commit_key() -> String {
     let nonce = erpx_client::new_intent_nonce().expect("nonce");
     thailand_commit_key("u1", THAILAND_DIGEST, &nonce).expect("command key")
+}
+
+fn held_import_commit_key(rows: &serde_json::Value) -> String {
+    let nonce = erpx_client::new_intent_nonce().expect("nonce");
+    import_commit_key(THAILAND_DIGEST, rows, &nonce).expect("command key")
 }
 
 fn thailand_two_rows() -> serde_json::Value {
@@ -4300,8 +4302,19 @@ fn http_thailand_commit_exact_unexpected_receipt_is_unavailable() {
         thailand_commit_body(1),
         thailand_commit_body(3),
         r#"{"data":{"items":[{"id":"th1","version":2},{"id":"th2","version":1}]}}"#.to_owned(),
+        r#"{"data":{"items":[{"id":"th1","version":0},{"id":"th2","version":1}]}}"#.to_owned(),
+        r#"{"data":{"items":[{"id":"th1"},{"id":"th2","version":1}]}}"#.to_owned(),
         r#"{"data":{"items":[{"id":"","version":1},{"id":"th2","version":1}]}}"#.to_owned(),
         r#"{"data":{"items":[{"version":1},{"id":"th2","version":1}]}}"#.to_owned(),
+        r#"{"data":{"items":[{"id":"th1","version":1},{"id":"th1","version":1}]}}"#.to_owned(),
+        format!(
+            r#"{{"data":{{"digest":"{}","items":[{{"id":"th1","version":1}},{{"id":"th2","version":1}}]}}}}"#,
+            "b".repeat(64)
+        ),
+        r#"{"data":{"digest":7,"items":[{"id":"th1","version":1},{"id":"th2","version":1}]}}"#
+            .to_owned(),
+        r#"{"data":{"digest":null,"items":[{"id":"th1","version":1},{"id":"th2","version":1}]}}"#
+            .to_owned(),
     ] {
         let port = http_cmd(CmdRec::new(200, &body));
         let err = run(port.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, &key))
@@ -4314,6 +4327,61 @@ fn http_thailand_commit_exact_unexpected_receipt_is_unavailable() {
             .expect_err("bad json must fail"),
         LegalError::Unavailable(_)
     ));
+}
+
+#[test]
+fn http_thailand_commit_exact_matching_digest_echo_accepted() {
+    let key = held_thailand_commit_key();
+    let rows = thailand_two_rows();
+    let body = format!(
+        r#"{{"data":{{"digest":"{}","items":[{{"id":"th1","version":1}},{{"id":"th2","version":1}}]}}}}"#,
+        THAILAND_DIGEST
+    );
+    let port = http_cmd(CmdRec::new(200, &body));
+    let done = run(port.commit_thailand_exact("u1", &rows, THAILAND_DIGEST, &key))
+        .expect("matching digest echo");
+    assert_eq!(done.ids, vec!["th1".to_owned(), "th2".to_owned()]);
+    assert_eq!(done.digest, THAILAND_DIGEST);
+}
+
+#[test]
+fn http_import_commit_exact_canonical_reply() {
+    let rows = thailand_two_rows();
+    let key = held_import_commit_key(&rows);
+    let rec = CmdRec::new(200, &thailand_commit_body(2));
+    let port = http_cmd(rec.clone());
+    let done = run(port.import_commit_exact(&rows, THAILAND_DIGEST, &key))
+        .expect("canonical import commit");
+    assert_eq!(done.ids, vec!["th1".to_owned(), "th2".to_owned()]);
+    assert_eq!(done.digest, THAILAND_DIGEST);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].3.contains("\"action\":\"import.commit\""));
+    assert!(calls[0]
+        .3
+        .contains(&format!("\"digest\":\"{THAILAND_DIGEST}\"")));
+}
+
+#[test]
+fn http_import_commit_exact_unexpected_receipt_is_unavailable() {
+    let rows = thailand_two_rows();
+    let key = held_import_commit_key(&rows);
+    let unexpected = "unexpected Legal import response".to_owned();
+    for body in [
+        thailand_commit_body(1),
+        thailand_commit_body(3),
+        r#"{"data":{"items":[{"id":"th1","version":1},{"id":"th1","version":1}]}}"#.to_owned(),
+        r#"{"data":{"items":[{"id":"th1","version":2},{"id":"th2","version":1}]}}"#.to_owned(),
+        format!(
+            r#"{{"data":{{"digest":"{}","items":[{{"id":"th1","version":1}},{{"id":"th2","version":1}}]}}}}"#,
+            "b".repeat(64)
+        ),
+    ] {
+        let port = http_cmd(CmdRec::new(200, &body));
+        let err = run(port.import_commit_exact(&rows, THAILAND_DIGEST, &key))
+            .expect_err("unexpected import receipt must fail");
+        assert_eq!(err, LegalError::Unavailable(unexpected.clone()));
+    }
 }
 
 #[test]
@@ -4911,6 +4979,30 @@ fn http_release_status_request_and_receipt() {
 }
 
 #[test]
+fn http_release_status_plain_body() {
+    let body = release_status_value(true).to_string();
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let status = run(port.release_status()).expect("plain release status");
+    assert_eq!(status.state, "pending");
+    assert_eq!(status.inputs.scope_version, LEGAL_RELEASE_SCOPE);
+    assert_eq!(
+        status.release.as_ref().expect("submitted release").id,
+        "rel-1"
+    );
+    assert_eq!(status.gates.len(), 7);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, api("/release-acceptance"));
+    let port = http(Rec::new(200, "{}"));
+    let err = run(port.release_status()).expect_err("empty plain status must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed release status in Legal response".to_owned())
+    );
+}
+
+#[test]
 fn http_release_status_without_release_and_replay() {
     let rec = Rec::new(200, &release_status_body(false));
     let port = http(rec.clone());
@@ -4995,6 +5087,26 @@ fn http_runtime_health_request_denied_and_malformed() {
     assert_eq!(err, LegalError::Forbidden);
     let port = http(Rec::new(200, r#"{"data":{"companyReady":true,"notice":"x"}}"#));
     let err = run(port.runtime_health()).expect_err("malformed health must fail");
+    assert_eq!(
+        err,
+        LegalError::Unavailable("malformed worker health in Legal response".to_owned())
+    );
+}
+
+#[test]
+fn http_runtime_health_plain_body() {
+    let port = http(Rec::new(
+        200,
+        r#"{"companyReady":true,"notice":"Legal jobs are running.","tasks":[{"task":"document_processing","heartbeat_at":200,"last_success_at":190,"failure_count":0,"last_error":null,"stale":false},{"task":"legal_worker","heartbeat_at":0,"last_success_at":90,"failure_count":2,"last_error":"boom","stale":true}]}"#,
+    ));
+    let health = run(port.runtime_health()).expect("plain runtime health");
+    assert!(health.company_ready);
+    assert_eq!(health.notice, "Legal jobs are running.");
+    assert_eq!(health.tasks.len(), 2);
+    assert!(health.tasks[1].stale);
+    assert_eq!(health.tasks[1].last_error.as_deref(), Some("boom"));
+    let port = http(Rec::new(200, r#"{"companyReady":true,"notice":"x"}"#));
+    let err = run(port.runtime_health()).expect_err("malformed plain health must fail");
     assert_eq!(
         err,
         LegalError::Unavailable("malformed worker health in Legal response".to_owned())

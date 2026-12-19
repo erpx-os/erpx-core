@@ -7560,9 +7560,10 @@ impl<T: Transport> HttpLegalPort<T> {
         let unexpected = || {
             LegalError::Unavailable("unexpected thailand import response".into())
         };
-        let seen_digest = data.get("digest").and_then(Value::as_str);
-        if seen_digest != Some(digest) {
-            return Err(unexpected());
+        if let Some(seen) = data.get("digest") {
+            if seen.as_str() != Some(digest) {
+                return Err(unexpected());
+            }
         }
         let items = data
             .get("items")
@@ -7571,13 +7572,15 @@ impl<T: Transport> HttpLegalPort<T> {
         if items.is_empty() || items.len() != want {
             return Err(unexpected());
         }
-        let mut ids = Vec::with_capacity(items.len());
+        let mut ids: Vec<String> = Vec::with_capacity(items.len());
         for item in items {
             let id = item.get("id").and_then(Value::as_str);
             let version = item.get("version").and_then(Value::as_i64);
             match (id, version) {
                 (Some(id), Some(1))
-                    if !id.is_empty() && !id.chars().any(char::is_control) =>
+                    if !id.is_empty()
+                        && !id.chars().any(char::is_control)
+                        && !ids.iter().any(|seen| seen.as_str() == id) =>
                 {
                     ids.push(id.to_owned());
                 }
@@ -7592,12 +7595,7 @@ impl<T: Transport> HttpLegalPort<T> {
 
     fn fetch_release_status(&self) -> Result<ReleaseStatus, LegalError> {
         let reply = self.get("/release-acceptance")?;
-        let root: Value = serde_json::from_str(&reply.body)
-            .map_err(|error| LegalError::Unavailable(error.to_string()))?;
-        let data = root
-            .get("data")
-            .cloned()
-            .ok_or_else(|| LegalError::Unavailable("missing data envelope".into()))?;
+        let data = auxiliary_of(&reply.body)?;
         release_status_of(&data).ok_or_else(|| {
             LegalError::Unavailable("malformed release status in Legal response".into())
         })
@@ -7605,12 +7603,7 @@ impl<T: Transport> HttpLegalPort<T> {
 
     fn fetch_runtime_health(&self) -> Result<RuntimeHealth, LegalError> {
         let reply = self.get("/runtime-health")?;
-        let root: Value = serde_json::from_str(&reply.body)
-            .map_err(|error| LegalError::Unavailable(error.to_string()))?;
-        let data = root
-            .get("data")
-            .cloned()
-            .ok_or_else(|| LegalError::Unavailable("missing data envelope".into()))?;
+        let data = auxiliary_of(&reply.body)?;
         runtime_health_of(&data).ok_or_else(|| {
             LegalError::Unavailable("malformed worker health in Legal response".into())
         })
@@ -13691,11 +13684,12 @@ impl<T: Transport> HttpLegalPort<T> {
         .to_string();
         let reply = self.post_operations(&body, key)?;
         let data = data_of(&reply.body)?;
-        let seen_digest = data.get("digest").and_then(Value::as_str);
-        if seen_digest != Some(digest) {
-            return Err(LegalError::Unavailable(
-                "unexpected Legal import response".into(),
-            ));
+        if let Some(seen) = data.get("digest") {
+            if seen.as_str() != Some(digest) {
+                return Err(LegalError::Unavailable(
+                    "unexpected Legal import response".into(),
+                ));
+            }
         }
         let items = data
             .get("items")
@@ -13706,12 +13700,16 @@ impl<T: Transport> HttpLegalPort<T> {
                 "unexpected Legal import response".into(),
             ));
         }
-        let mut ids = Vec::with_capacity(items.len());
+        let mut ids: Vec<String> = Vec::with_capacity(items.len());
         for item in items {
             let id = item.get("id").and_then(Value::as_str);
             let version = item.get("version").and_then(Value::as_i64);
             match (id, version) {
-                (Some(id), Some(1)) if !id.is_empty() && !id.chars().any(char::is_control) => {
+                (Some(id), Some(1))
+                    if !id.is_empty()
+                        && !id.chars().any(char::is_control)
+                        && !ids.iter().any(|seen| seen.as_str() == id) =>
+                {
                     ids.push(id.to_owned());
                 }
                 _ => {
@@ -15281,6 +15279,12 @@ fn data_of(body: &str) -> Result<Value, LegalError> {
     root.get("data")
         .cloned()
         .ok_or_else(|| LegalError::Unavailable("missing data envelope".into()))
+}
+
+fn auxiliary_of(body: &str) -> Result<Value, LegalError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|error| LegalError::Unavailable(error.to_string()))?;
+    Ok(root.get("data").cloned().unwrap_or(root))
 }
 
 fn feature_row_of(row: &Value, spec: &FeatureSpec) -> Option<FeatureRow> {
@@ -21388,7 +21392,7 @@ mod tests {
         assert!(calls[0].3.contains("\"action\":\"import.preview\""));
         let commit_key = import_commit_key(&digest, &rows, nonce).expect("commit key");
         let commit_body = serde_json::json!({
-            "data": { "digest": digest, "items": [{ "id": "new1", "version": 1 }] }
+            "data": { "items": [{ "id": "new1", "version": 1 }] }
         })
         .to_string();
         let rec = Rec::new(200, &commit_body);
