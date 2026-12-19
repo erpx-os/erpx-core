@@ -590,6 +590,7 @@ L-f77bbb6815c503,launcher,layout.tsx,apps/launcher/src/app/layout.tsx,,apps,pend
 L-e500d5a1753a88,launcher,page.tsx,apps/launcher/src/app/login/page.tsx,,apps,pending_owner_review,,,,,,,
 L-840202a59131d6,launcher,page.tsx,apps/launcher/src/app/page.tsx,,apps,pending_owner_review,,,,,identity_access.product-hosts.e2e,,
 L-9f9ff58a89006f,launcher,page.tsx,apps/launcher/src/app/product-entry/page.tsx,,apps,pending_owner_review,,,,,,,
+L-56884af456bf1d,launcher,route.ts,apps/launcher/src/app/sso/start/route.ts,,apps,pending_owner_review,,,,,,,
 L-434500626fcf72,learn,route.ts,apps/learn/src/app/account/continue/route.ts,,learn,pending_owner_review,,,,,,,
 L-fb96a27098908f,learn,page.tsx,apps/learn/src/app/choose-work-role/page.tsx,,learn,pending_owner_review,,,,,,,
 L-4c61b5af357033,learn,page.tsx,apps/learn/src/app/holdings/[holdingSlug]/@record/knowledge/learning/assignments/[id]/[recordSection]/page.tsx,@record,learn,pending_owner_review,,,,,,,

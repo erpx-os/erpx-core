@@ -6,7 +6,7 @@
     "contract_only": 12,
     "likely_false_positive": 14,
     "owner_reviewed_job": 74,
-    "route_pending_owner_review": 1513,
+    "route_pending_owner_review": 1514,
     "still_needs_review": 68
   },
   "by_file_kind": {
@@ -86,7 +86,7 @@
     "retry_job.rs": 3,
     "retry_job_http.rs": 2,
     "roster-worker-contract.ts": 1,
-    "route.ts": 49,
+    "route.ts": 50,
     "runtime-job-effects.ts": 2,
     "runtime-job-health-effects.ts": 2,
     "sales_notification_worker.rs": 1,
@@ -103,11 +103,11 @@
     "workflow_projection_worker.rs": 1
   },
   "by_permission_status": {
-    "pending_owner_review": 1681
+    "pending_owner_review": 1682
   },
   "by_review_owner_proposed": {
     "account": 17,
-    "apps": 87,
+    "apps": 88,
     "assets": 28,
     "billing": 8,
     "collaboration": 7,
@@ -145,7 +145,7 @@
     "workflow": 17
   },
   "by_semantic_action": {
-    "api_route_handler": 49,
+    "api_route_handler": 50,
     "background_job_or_worker": 118,
     "contract_definition": 3,
     "create_view": 6,
@@ -159,22 +159,22 @@
   },
   "by_source_kind": {
     "background_candidate": 168,
-    "route": 1513
+    "route": 1514
   },
   "by_verification_status": {
-    "not_verified": 1681
+    "not_verified": 1682
   },
-  "cases": 1681,
+  "cases": 1682,
   "input_sha256": {
     "background-candidates.csv": "848a30691daa5a8f766967e6fcf4eebfcdd84be5cb1b5d9a773e1b453a6824da",
     "owners.csv": "8342000c53b405a6d4511c1e8340acf09de39b4dd4fc289fbc19860d2b3936f8",
-    "routes.csv": "57c9ef4a5876cf4983500a756b0222fc0a022af67679312756a2da41b023822a",
+    "routes.csv": "29c62456bad9995097f32613c0b102442cf2c97c6ffd1d664356a30ecfa2226a",
     "source.json": "d4cfa5660c9e234a91d7479b8d78891461eef4132a544f0a59eadeea2ee65800"
   },
   "mirror_groups": 42,
   "owners": 40,
   "parallel_view_cases": 300,
-  "routes": 1513,
+  "routes": 1514,
   "signoff": "pending_owner_review_all_cases_no_false_signoff",
   "source_sha": "d1f9fee6ee1be2b888a6421271c0c0aa555f23da"
 }
