@@ -15573,6 +15573,199 @@ fn live_role_port(held: Option<erpx_client::Context>) -> RoleWrap {
     )))
 }
 
+const WORKSPACE_CHOICE_EMPTY_TEXT: &str =
+    "No products have both available purchase/history rights and current workspace access.";
+const WORKSPACE_CHOICE_FAIL_TEXT: &str = "Could not load workspaces. Try again.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WorkspaceChoice {
+    key: String,
+    label: String,
+    kind: String,
+    holding: String,
+    company: String,
+    workspace: String,
+    branch: Option<String>,
+    product: String,
+    company_id: String,
+    target: String,
+    scope: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChoicePreviewRole {
+    id: String,
+    label: String,
+    version: String,
+    selected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChoicePreview {
+    roles: Vec<ChoicePreviewRole>,
+    revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ChoiceError {
+    Unauthenticated(String),
+    Http {
+        status: u16,
+        code: String,
+        message: String,
+    },
+    Transport(String),
+    Malformed(String),
+}
+
+impl std::fmt::Display for ChoiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ChoiceError::Unauthenticated(message)
+            | ChoiceError::Transport(message)
+            | ChoiceError::Malformed(message) => write!(f, "{message}"),
+            ChoiceError::Http {
+                status,
+                code,
+                message,
+            } => write!(f, "http {status} {code}: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ChoiceError {}
+
+trait ChoicePort: Send + Sync {
+    fn list(&self) -> Result<Vec<WorkspaceChoice>, ChoiceError>;
+    fn preview(&self, key: &str) -> Result<ChoicePreview, ChoiceError>;
+}
+
+#[derive(Clone)]
+struct ChoiceWrap(Arc<dyn ChoicePort>);
+
+impl PartialEq for ChoiceWrap {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+struct HttpChoicePort<T: erpx_client::Transport> {
+    base: String,
+    headers: Vec<(String, String)>,
+    transport: T,
+}
+
+impl<T: erpx_client::Transport> HttpChoicePort<T> {
+    fn new(base: impl Into<String>, headers: Vec<(String, String)>, transport: T) -> Self {
+        Self {
+            base: base.into().trim_end_matches('/').to_owned(),
+            headers,
+            transport,
+        }
+    }
+
+    fn url(&self, key: Option<&str>) -> String {
+        let base = format!("{}/api/v1/account/switcher-context", self.base);
+        match key {
+            Some(key) => format!("{base}?workspace={}", erpx_client::wire::escape(key)),
+            None => base,
+        }
+    }
+
+    fn send_headers(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .headers
+            .iter()
+            .filter(|(name, _)| {
+                !name.to_ascii_lowercase().starts_with("x-erpx-context-")
+                    && !name.eq_ignore_ascii_case("x-erpx-requested-company")
+                    && !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("accept")
+                    && !name.eq_ignore_ascii_case("origin")
+            })
+            .cloned()
+            .collect();
+        out.push(("accept".to_owned(), "application/json".to_owned()));
+        out
+    }
+
+    fn fetch(&self, key: Option<&str>) -> Result<RoleVal, ChoiceError> {
+        let reply = self
+            .transport
+            .get(&self.url(key), &self.send_headers())
+            .map_err(ChoiceError::Transport)?;
+        if !(200..300).contains(&reply.status) {
+            return Err(choice_fail(reply.status, &reply.body));
+        }
+        let root =
+            role_root(&reply.body).map_err(|error| ChoiceError::Malformed(error.to_string()))?;
+        role_get(&root, "data")
+            .cloned()
+            .ok_or_else(|| ChoiceError::Malformed("missing data".into()))
+    }
+}
+
+impl<T: erpx_client::Transport + Send + Sync> ChoicePort for HttpChoicePort<T> {
+    fn list(&self) -> Result<Vec<WorkspaceChoice>, ChoiceError> {
+        Ok(parse_workspace_choices(&self.fetch(None)?))
+    }
+
+    fn preview(&self, key: &str) -> Result<ChoicePreview, ChoiceError> {
+        if key.is_empty() {
+            return Err(ChoiceError::Malformed("workspace key is required".into()));
+        }
+        Ok(parse_choice_preview(&self.fetch(Some(key))?))
+    }
+}
+
+fn live_choice_port(_held: Option<erpx_client::Context>) -> ChoiceWrap {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            blocked_transport(error),
+        ),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    ChoiceWrap(Arc::new(HttpChoicePort::new(base, headers, transport)))
+}
+
+fn choice_message(body: &str) -> String {
+    erpx_client::wire::error_message(body)
+        .unwrap_or_else(|| WORKSPACE_CHOICE_FAIL_TEXT.to_owned())
+}
+
+fn choice_fail(status: u16, body: &str) -> ChoiceError {
+    let code = erpx_client::wire::error_code(body).unwrap_or_default();
+    let message = choice_message(body);
+    match status {
+        401 => ChoiceError::Unauthenticated(message),
+        _ => ChoiceError::Http {
+            status,
+            code,
+            message,
+        },
+    }
+}
+
 fn role_message(body: &str) -> String {
     erpx_client::wire::error_message(body).unwrap_or_else(|| ROLE_FAIL_TEXT.to_owned())
 }
@@ -15943,6 +16136,194 @@ impl RoleParser {
     }
 }
 
+fn choice_scope_key(row: &RoleVal) -> String {
+    let scope = role_get(row, "scope");
+    let part = |name: &str| -> String {
+        scope
+            .map(|value| role_text(value, name))
+            .unwrap_or_default()
+    };
+    format!(
+        "{}:{}:{}:{}",
+        part("kind"),
+        part("holdingSlug"),
+        part("branchSlug"),
+        part("departmentSlug")
+    )
+}
+
+fn parse_workspace_choices(data: &RoleVal) -> Vec<WorkspaceChoice> {
+    let mut choices = Vec::new();
+    if let Some(RoleVal::List(rows)) = role_get(data, "workspaces") {
+        for row in rows {
+            let key = role_text(row, "key");
+            if key.is_empty() {
+                continue;
+            }
+            choices.push(WorkspaceChoice {
+                key,
+                label: role_text(row, "label"),
+                kind: role_text(row, "kind"),
+                holding: role_text(row, "holding"),
+                company: role_text(row, "company"),
+                workspace: role_text(row, "workspace"),
+                branch: match role_get(row, "branch") {
+                    Some(RoleVal::Text(text)) => Some(text.clone()),
+                    _ => None,
+                },
+                product: role_text(row, "productId"),
+                company_id: role_text(row, "companyId"),
+                target: role_text(row, "target"),
+                scope: choice_scope_key(row),
+            });
+        }
+    }
+    choices
+}
+
+fn parse_choice_preview(data: &RoleVal) -> ChoicePreview {
+    let mut roles = Vec::new();
+    if let Some(RoleVal::List(rows)) = role_get(data, "roles") {
+        for row in rows {
+            let id = role_text(row, "id");
+            if id.is_empty() {
+                continue;
+            }
+            let version = match role_get(row, "version") {
+                Some(RoleVal::Num(text)) => text.clone(),
+                Some(RoleVal::Text(text)) => text.clone(),
+                _ => String::new(),
+            };
+            roles.push(ChoicePreviewRole {
+                id,
+                label: role_text(row, "label"),
+                version,
+                selected: matches!(role_get(row, "selected"), Some(RoleVal::Flag(true))),
+            });
+        }
+    }
+    ChoicePreview {
+        roles,
+        revision: role_num(data, "revision"),
+    }
+}
+
+fn workspace_choice_direct_open(
+    choices: &[WorkspaceChoice],
+    launcher_open: bool,
+) -> Option<String> {
+    if launcher_open || choices.is_empty() {
+        return None;
+    }
+    let mut scopes: Vec<&str> = Vec::new();
+    let mut companies: Vec<&str> = Vec::new();
+    let mut apps: Vec<&WorkspaceChoice> = Vec::new();
+    for choice in choices {
+        if !scopes.contains(&choice.scope.as_str()) {
+            scopes.push(choice.scope.as_str());
+        }
+        if !companies.contains(&choice.company_id.as_str()) {
+            companies.push(choice.company_id.as_str());
+        }
+        if choice.product == "apps" {
+            apps.push(choice);
+        }
+    }
+    if scopes.len() != 1 || companies.len() != 1 || apps.len() != 1 {
+        return None;
+    }
+    let choice = apps[0];
+    if choice.target.is_empty() || choice.company_id.is_empty() {
+        return None;
+    }
+    Some(role_launch_path(&choice.company_id, &choice.target))
+}
+
+fn choice_launch_path(choice: &WorkspaceChoice) -> String {
+    role_launch_path(&choice.company_id, &choice.target)
+}
+
+fn choice_go(choice: &WorkspaceChoice) -> bool {
+    role_go(&choice_launch_path(choice))
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn choice_launcher_open_from_search(search: &str) -> bool {
+    for pair in search.trim_start_matches('?').split('&') {
+        if let Some(value) = pair.strip_prefix("launcher=") {
+            return choice_decode_part(value) == "open";
+        }
+    }
+    false
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn choice_decode_part(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (choice_hex_value(bytes[index + 1]), choice_hex_value(bytes[index + 2]))
+        {
+            out.push(high * 16 + low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn choice_hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn choice_launcher_open() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let search = web_sys::window()
+            .and_then(|window| window.location().search().ok())
+            .unwrap_or_default();
+        let path = web_sys::window()
+            .and_then(|window| window.location().pathname().ok())
+            .unwrap_or_default();
+        choice_launcher_open_from_search(&search) || path == "/applications"
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let args: Vec<String> = std::env::args_os()
+            .skip(1)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        choice_launcher_open_from_args(&args)
+    }
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn choice_launcher_open_from_args(args: &[String]) -> bool {
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--launcher=open" {
+            return true;
+        }
+        if args[index] == "--launcher" && args.get(index + 1).is_some_and(|value| value == "open") {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AppsScreen {
     Home,
@@ -15995,6 +16376,7 @@ enum AppsScreen {
     ExecutiveData,
     RoleChoice,
     RoleConfirm,
+    WorkspaceChoice,
 }
 
 fn apps_id(text: &str) -> Option<String> {
@@ -16385,6 +16767,132 @@ fn AppsRoleConfirmView(
 }
 
 #[component]
+fn AppsWorkspaceChoiceRow(
+    choice: WorkspaceChoice,
+    port: ChoiceWrap,
+    mut shown: Signal<Option<(String, Result<ChoicePreview, String>)>>,
+) -> Element {
+    let preview_key = choice.key.clone();
+    let preview_port = port.0.clone();
+    let opener = choice.clone();
+    let branch = choice.branch.clone();
+    let mine = shown
+        .read()
+        .as_ref()
+        .is_some_and(|(key, _)| key == &choice.key);
+    let preview_now = shown.read().clone();
+    rsx! {
+        div { key: "{choice.key}",
+            strong { "{choice.label}" }
+            span { class: "fx-muted", "{choice.holding} · {choice.company} · {choice.workspace}" }
+            if let Some(branch) = &branch {
+                span { class: "fx-muted", "{branch}" }
+            }
+            span { class: "fx-muted", "{choice.product}" }
+            button {
+                class: "fx-btn fx-btn-ghost",
+                type: "button",
+                aria_label: "Preview {choice.label}",
+                onclick: move |_| {
+                    let key = preview_key.clone();
+                    match preview_port.preview(&key) {
+                        Ok(preview) => shown.set(Some((key, Ok(preview)))),
+                        Err(error) => shown.set(Some((key, Err(error.to_string())))),
+                    }
+                },
+                "Preview"
+            }
+            a {
+                class: "fx-btn",
+                href: "{choice_launch_path(&choice)}",
+                aria_label: "Open {choice.label}",
+                onclick: move |_| {
+                    choice_go(&opener);
+                },
+                "Open"
+            }
+        }
+        if mine {
+            div { key: "preview-{choice.key}", class: "fx-card",
+                match preview_now {
+                    Some((_, Ok(preview))) => rsx! {
+                        p { class: "fx-muted", "Preview only — nothing is selected." }
+                        for role in preview.roles.clone() {
+                            div { key: "{role.id}",
+                                strong { "{role.label}" }
+                                if role.selected {
+                                    span { class: "fx-muted", "Current role" }
+                                }
+                                span { class: "fx-muted", "version {role.version}" }
+                            }
+                        }
+                    },
+                    Some((_, Err(message))) => rsx! {
+                        p { class: "fx-error", role: "alert", "{message}" }
+                    },
+                    _ => rsx! {},
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn AppsWorkspaceChoiceView(port: ChoiceWrap, mut epoch: Signal<u64>, open: bool) -> Element {
+    let first = port.0.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        let _seen = epoch.read();
+        async move { p.list() }
+    });
+    let shown = use_signal(|| None::<(String, Result<ChoicePreview, String>)>);
+    let mut direct_done = use_signal(|| false);
+    use_effect(move || {
+        if *direct_done.read() {
+            return;
+        }
+        if let Some(Ok(choices)) = &*list.read()
+            && let Some(path) = workspace_choice_direct_open(choices, open)
+        {
+            direct_done.set(true);
+            role_go(&path);
+        }
+    });
+    let got = list.read().clone();
+    rsx! {
+        div {
+            section { class: "fx-card", aria_label: "Choose a workspace",
+                h2 { class: "fx-h2", "Choose a workspace" }
+                p { class: "fx-muted", "Choose a workspace to open. Previewing a workspace selects nothing." }
+                match got {
+                    None => rsx! { p { class: "fx-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "fx-error", role: "alert", "{error}" }
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                let next = epoch.read().wrapping_add(1);
+                                epoch.set(next);
+                            },
+                            "Check again"
+                        }
+                    },
+                    Some(Ok(choices)) if choices.is_empty() => rsx! {
+                        p { class: "fx-muted", role: "alert", "{WORKSPACE_CHOICE_EMPTY_TEXT}" }
+                    },
+                    Some(Ok(choices)) => rsx! {
+                        for choice in choices.clone() {
+                            AppsWorkspaceChoiceRow { key: "{choice.key}", choice: choice, port: port.clone(), shown: shown }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn AppsCommentActionsView(port: AppsPort, slug: String, post_id: String, comment_id: String) -> Element {
     let first = port.0.clone();
     let want_post = post_id.clone();
@@ -16692,9 +17200,15 @@ fn ApsExecutiveRecordView(port: AppsPort, slug: String, id: String) -> Element {
 }
 
 #[component]
-fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap) -> Element {
+fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -> Element {
     let live = port.0.clone();
-    let mut screen = use_signal(|| AppsScreen::Home);
+    let mut screen = use_signal(|| {
+        if choice_launcher_open() {
+            AppsScreen::WorkspaceChoice
+        } else {
+            AppsScreen::Home
+        }
+    });
     let mut post_text = use_signal(String::new);
     let mut post_id = use_signal(|| None::<String>);
     let mut pact_text = use_signal(String::new);
@@ -16722,6 +17236,7 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap) -> Element {
     let role_company = use_signal(String::new);
     let role_epoch = use_signal(|| 0u64);
     let role_notice = use_signal(|| false);
+    let choice_epoch = use_signal(|| 0u64);
     let mut hb_text = use_signal(String::new);
     let mut hb_id = use_signal(|| None::<String>);
     let mut hbact_text = use_signal(String::new);
@@ -17194,6 +17709,14 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap) -> Element {
                     aria_label: "Open confirm role",
                     onclick: move |_| screen.set(AppsScreen::RoleConfirm),
                     span { class: "fx-tile-label", "Confirm role" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == AppsScreen::WorkspaceChoice { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AppsScreen::WorkspaceChoice { "true" } else { "false" },
+                    aria_label: "Open workspace",
+                    onclick: move |_| screen.set(AppsScreen::WorkspaceChoice),
+                    span { class: "fx-tile-label", "Workspace" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
@@ -17866,6 +18389,9 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap) -> Element {
                 },
                 AppsScreen::RoleConfirm => rsx! {
                     AppsRoleConfirmView { port: role.clone(), company: role_company, next: role_next(), pick: role_pick, revision: role_revision, notice: role_notice, epoch: role_epoch, screen: screen }
+                },
+                AppsScreen::WorkspaceChoice => rsx! {
+                    AppsWorkspaceChoiceView { port: choice.clone(), epoch: choice_epoch, open: choice_launcher_open() }
                 },
             }
         }
@@ -18564,6 +19090,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut service_port = use_signal(|| live_service_port(state.read().3.clone()));
     let mut apps_port = use_signal(|| live_apps_port(state.read().3.clone()));
     let mut role_port = use_signal(|| live_role_port(state.read().3.clone()));
+    let mut choice_port = use_signal(|| live_choice_port(state.read().3.clone()));
     let mut booking_port = use_signal(|| live_booking_port(state.read().3.clone()));
     let mut agent_port = use_signal(|| live_agent_port(state.read().3.clone()));
     let mut ports_bound = use_signal(|| None::<String>);
@@ -18822,6 +19349,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             service_port.set(live_service_port(held_now.clone()));
             apps_port.set(live_apps_port(held_now.clone()));
             role_port.set(live_role_port(held_now.clone()));
+            choice_port.set(live_choice_port(held_now.clone()));
             booking_port.set(live_booking_port(held_now.clone()));
             agent_port.set(live_agent_port(held_now));
         }
@@ -18903,6 +19431,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let apps_on = apps_active(area_now.as_deref(), &sections, &tiles);
     let apps = apps_port.read().clone();
     let role = role_port.read().clone();
+    let choice = choice_port.read().clone();
     let booking_on = booking_active(area_now.as_deref(), &sections, &tiles);
     let booking = booking_port.read().clone();
     let agent_on = agent_active(area_now.as_deref(), &sections, &tiles);
@@ -19372,7 +19901,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     ServicePanel { port: service.clone(), slug: panel_slug.clone() }
                 }
                 if apps_on {
-                    AppsPanel { port: apps.clone(), slug: panel_slug.clone(), role: role.clone() }
+                    AppsPanel { port: apps.clone(), slug: panel_slug.clone(), role: role.clone(), choice: choice.clone() }
                 }
                 if booking_on {
                     BookingPanel { port: booking.clone(), slug: panel_slug.clone() }
@@ -25480,6 +26009,11 @@ mod tests {
                     "",
                     FailTransport,
                 ))),
+                choice: ChoiceWrap(Arc::new(HttpChoicePort::new(
+                    "https://localhost:57325",
+                    Vec::new(),
+                    FailTransport,
+                ))),
             },
         );
         assert!(!live.text().is_empty());
@@ -25533,6 +26067,7 @@ mod tests {
         live.click("Open executive data");
         live.click("Open work role");
         live.click("Open confirm role");
+        live.click("Open workspace");
         live.click("Open apps home");
         assert!(!live.text().is_empty());
     }
@@ -25815,11 +26350,12 @@ mod tests {
         port: AppsPort,
         slug: String,
         role: RoleWrap,
+        choice: ChoiceWrap,
     }
 
     fn apps_root(props: AppsRootProps) -> Element {
         rsx! {
-            AppsPanel { port: props.port, slug: props.slug, role: props.role }
+            AppsPanel { port: props.port, slug: props.slug, role: props.role, choice: props.choice }
         }
     }
 
@@ -26587,7 +27123,7 @@ mod tests {
     #[test]
     fn apps_role_screens_mount_in_apps_panel_behind_tiles() {
         let source = include_str!("foundation.rs");
-        assert!(source.contains("    RoleChoice,\n    RoleConfirm,\n}"));
+        assert!(source.contains("    RoleChoice,\n    RoleConfirm,\n    WorkspaceChoice,\n}"));
         let choice_at = source.find("fn AppsRoleChoiceView").expect("chooser");
         let confirm_at = source.find("fn AppsRoleConfirmView").expect("confirm");
         let choice = &source[choice_at..confirm_at];
@@ -26610,5 +27146,218 @@ mod tests {
         assert!(panel.contains("Open confirm role"));
         assert!(panel.contains("AppsRoleChoiceView"));
         assert!(panel.contains("AppsRoleConfirmView"));
+    }
+
+    fn fake_choice_port(fake: RoleFake) -> (HttpChoicePort<RoleFake>, Arc<std::sync::Mutex<Vec<RoleCall>>>) {
+        let calls = fake.calls.clone();
+        (
+            HttpChoicePort::new(
+                "https://acme.example.test",
+                vec![
+                    ("cookie".to_owned(), "session=1".to_owned()),
+                    (
+                        "x-erpx-context-company".to_owned(),
+                        "co-other".to_owned(),
+                    ),
+                ],
+                fake,
+            ),
+            calls,
+        )
+    }
+
+    const WORKSPACE_CHOICE_CONTEXT: &str = r#"{"data":{"user":{"id":"u-1","name":"U One","email":"u@example.test"},"workspaces":[{"key":"https://sales.example.test/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fsales","label":"Acme \u00b7 Acme Co \u00b7 Sales","kind":"work","holding":"Acme","company":"Acme Co","workspace":"Acme Co","branch":null,"scope":{"kind":"holding","holdingSlug":"acme"},"purchasePurpose":null,"sourceRecord":false,"management":false,"productId":"sales","companyId":"co-acme","target":"/holdings/acme/sales"},{"key":"https://apps.example.test/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome","label":"Acme \u00b7 Acme Co \u00b7 Feed","kind":"work","holding":"Acme","company":"Acme Co","workspace":"Acme Co","branch":null,"scope":{"kind":"holding","holdingSlug":"acme"},"purchasePurpose":null,"sourceRecord":false,"management":false,"productId":"apps","companyId":"co-acme","target":"/holdings/acme/home"}],"workspace":null,"roles":[],"revision":0,"provider":null}}"#;
+
+    #[test]
+    fn workspace_choice_list_reads_choices_with_get_only_and_no_company_header() {
+        let (port, calls) = fake_choice_port(RoleFake::reply(200, WORKSPACE_CHOICE_CONTEXT));
+        let choices = port.list().expect("list");
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].label, "Acme · Acme Co · Sales");
+        assert_eq!(choices[0].kind, "work");
+        assert_eq!(choices[0].product, "sales");
+        assert_eq!(choices[0].company_id, "co-acme");
+        assert_eq!(choices[0].target, "/holdings/acme/sales");
+        assert_eq!(choices[0].scope, "holding:acme::");
+        assert_eq!(choices[0].branch, None);
+        assert_eq!(choices[1].product, "apps");
+        let calls = calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "https://acme.example.test/api/v1/account/switcher-context"
+        );
+        assert_eq!(calls[0].3, None);
+        assert_eq!(role_header(&calls[0].2, "x-erpx-context-company"), None);
+        assert_eq!(role_header(&calls[0].2, "origin"), None);
+        assert_eq!(role_header(&calls[0].2, "cookie"), Some("session=1"));
+        assert_eq!(
+            role_header(&calls[0].2, "accept"),
+            Some("application/json")
+        );
+    }
+
+    #[test]
+    fn workspace_choice_preview_reads_roles_for_one_workspace_and_posts_nothing() {
+        let body = r#"{"data":{"workspaces":[],"workspace":{"key":"k1"},"roles":[{"id":"as-1","label":"Manager","version":2,"selected":true},{"id":"as-2","label":"Clerk","version":"abc","selected":false}],"revision":5}}"#;
+        let (port, calls) = fake_choice_port(RoleFake::reply(200, body));
+        let preview = port
+            .preview("https://x.test/launch?a=1&b=2")
+            .expect("preview");
+        assert_eq!(preview.revision, 5);
+        assert_eq!(preview.roles.len(), 2);
+        assert_eq!(preview.roles[0].version, "2");
+        assert!(preview.roles[0].selected);
+        assert_eq!(preview.roles[1].version, "abc");
+        assert!(!preview.roles[1].selected);
+        let calls = calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.contains("%3Fa%3D1"));
+        assert_eq!(calls[0].3, None);
+    }
+
+    #[test]
+    fn workspace_choice_expired_session_is_unauthenticated() {
+        let (port, _) = fake_choice_port(RoleFake::reply(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in to continue."}}"#,
+        ));
+        assert!(matches!(
+            port.list(),
+            Err(ChoiceError::Unauthenticated(_))
+        ));
+    }
+
+    fn fake_workspace_choice(
+        product: &str,
+        company: &str,
+        scope: &str,
+        target: &str,
+    ) -> WorkspaceChoice {
+        WorkspaceChoice {
+            key: format!("key-{product}-{company}"),
+            label: product.to_owned(),
+            kind: "work".to_owned(),
+            holding: "Acme".to_owned(),
+            company: "Acme Co".to_owned(),
+            workspace: "Acme Co".to_owned(),
+            branch: None,
+            product: product.to_owned(),
+            company_id: company.to_owned(),
+            target: target.to_owned(),
+            scope: scope.to_owned(),
+        }
+    }
+
+    #[test]
+    fn workspace_choice_direct_open_needs_one_scope_one_company_and_one_feed() {
+        let sole = vec![fake_workspace_choice(
+            "apps",
+            "co-acme",
+            "holding:acme::",
+            "/holdings/acme/home",
+        )];
+        assert_eq!(
+            workspace_choice_direct_open(&sole, false).as_deref(),
+            Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome")
+        );
+        assert_eq!(workspace_choice_direct_open(&sole, true), None);
+        let with_sales = vec![
+            fake_workspace_choice("apps", "co-acme", "holding:acme::", "/holdings/acme/home"),
+            fake_workspace_choice("sales", "co-acme", "holding:acme::", "/holdings/acme/sales"),
+        ];
+        assert!(workspace_choice_direct_open(&with_sales, false).is_some());
+        let two_scopes = vec![
+            fake_workspace_choice("apps", "co-acme", "holding:acme::", "/holdings/acme/home"),
+            fake_workspace_choice(
+                "sales",
+                "co-acme",
+                "branch:acme:main:",
+                "/holdings/acme/sales",
+            ),
+        ];
+        assert_eq!(workspace_choice_direct_open(&two_scopes, false), None);
+        let two_companies = vec![
+            fake_workspace_choice("apps", "co-acme", "holding:acme::", "/holdings/acme/home"),
+            fake_workspace_choice("sales", "co-other", "holding:acme::", "/holdings/acme/sales"),
+        ];
+        assert_eq!(workspace_choice_direct_open(&two_companies, false), None);
+        let no_feed = vec![fake_workspace_choice(
+            "sales",
+            "co-acme",
+            "holding:acme::",
+            "/holdings/acme/sales",
+        )];
+        assert_eq!(workspace_choice_direct_open(&no_feed, false), None);
+        assert_eq!(workspace_choice_direct_open(&[], false), None);
+    }
+
+    #[test]
+    fn workspace_choice_open_path_rejects_open_redirect_targets() {
+        let evil = fake_workspace_choice(
+            "apps",
+            "co-acme",
+            "holding:acme::",
+            "//evil.example/x",
+        );
+        assert_eq!(
+            choice_launch_path(&evil),
+            "/launch?companyId=co-acme&next=%2F"
+        );
+    }
+
+    #[test]
+    fn workspace_choice_launcher_open_search_needs_the_open_value() {
+        assert!(choice_launcher_open_from_search("?launcher=open"));
+        assert!(choice_launcher_open_from_search("?a=1&launcher=open&b=2"));
+        assert!(choice_launcher_open_from_search("launcher=open"));
+        assert!(choice_launcher_open_from_search("?launcher=%6fpen"));
+        assert!(!choice_launcher_open_from_search("?launcher=closed"));
+        assert!(!choice_launcher_open_from_search("?launcher="));
+        assert!(!choice_launcher_open_from_search("?product=apps"));
+        assert!(!choice_launcher_open_from_search(""));
+    }
+
+    #[test]
+    fn workspace_choice_launcher_open_args_accept_both_spellings() {
+        assert!(choice_launcher_open_from_args(&[
+            "--launcher=open".to_owned()
+        ]));
+        assert!(choice_launcher_open_from_args(&[
+            "--launcher".to_owned(),
+            "open".to_owned()
+        ]));
+        assert!(!choice_launcher_open_from_args(&[
+            "--launcher".to_owned(),
+            "closed".to_owned()
+        ]));
+        assert!(!choice_launcher_open_from_args(&[]));
+    }
+
+    #[test]
+    fn apps_workspace_choice_mounts_in_apps_panel_behind_tile() {
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("    RoleConfirm,\n    WorkspaceChoice,\n}"));
+        let row_at = source.find("fn AppsWorkspaceChoiceRow").expect("row");
+        let next_at = source.find("fn AppsCommentActionsView").expect("next");
+        let block = &source[row_at..next_at];
+        assert!(block.contains(".list()"));
+        assert!(block.contains(".preview("));
+        assert!(!block.contains(".post("));
+        assert!(block.contains("workspace_choice_direct_open"));
+        assert!(block.contains("Preview only — nothing is selected."));
+        let panel_at = source.find("fn AppsPanel").expect("panel");
+        let panel_end = panel_at
+            + source[panel_at..]
+                .find("\n#[derive(Clone)]\nstruct BookPort")
+                .expect("panel end");
+        let panel = &source[panel_at..panel_end];
+        assert!(panel.contains("choice: ChoiceWrap"));
+        assert!(panel.contains("AppsScreen::WorkspaceChoice"));
+        assert!(panel.contains("Open workspace"));
+        assert!(panel.contains("AppsWorkspaceChoiceView"));
+        assert!(panel.contains("choice_launcher_open()"));
     }
 }
