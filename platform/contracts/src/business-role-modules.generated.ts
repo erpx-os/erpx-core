@@ -65,7 +65,8 @@ export const businessRoles = {
     "inventory"
   ],
   "it_admin": [
-    "collaboration"
+    "collaboration",
+    "identity_access"
   ],
   "employee": [
     "people_payroll",
@@ -131,6 +132,7 @@ export const businessRoles = {
   "auditor": [
     "finance",
     "people_payroll",
-    "inventory"
+    "inventory",
+    "identity_access"
   ]
 } as const;
