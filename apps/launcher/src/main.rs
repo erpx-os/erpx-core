@@ -4,6 +4,7 @@ mod assets;
 mod catalog;
 mod crm;
 mod customer;
+mod example;
 mod finance;
 mod it;
 mod learn;
@@ -263,6 +264,9 @@ fn start() -> Option<fn() -> dioxus::prelude::Element> {
         }
         let _ = RECOVERY.set(page);
         return Some(RecoveryRoot);
+    }
+    if example::requested() {
+        return Some(example::ExampleRoot);
     }
     match select::selection() {
         select::Selection::Product(product) => match catalog::open(Some(product)) {
