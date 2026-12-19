@@ -119,11 +119,15 @@ The approval deadlock is resolved at two layers:
   (`seed_low_pending`, `http_review_and_published_flow_scoped_and_fail_closed`,
   `http_review_fails_closed_on_tampered_or_unapproved_pending`).
 
-Lead note: the intended Unknown rule still wants one sentence in the
-contract record — first approval lands pending, a second human action
-on the exact stored draft (or a review decision) publishes. The
-mechanism is safe (never auto-publishes, prior version serves
-throughout), but the two-step shape is discoverable only in code.
+Contract sentence (recorded 2026-12-19, lane 312): An Unknown-impact
+draft never auto-publishes: a first publish-approved action lands the
+exact draft in pending review at requires-review/unknown-impact with
+the prior version still serving, and only a second human action on
+that exact stored draft — a review decision approving it at the version
+in use — publishes it (allowed/approved-to-publish, Unknown assessment
+recorded, pending cleared). The HTTP-level proof is
+`http_review_completes_pure_unknown_after_first_approval_lands_pending`
+(lane 312, no seed_low_pending shortcut).
 
 ## C4. Re-review triggers on pending drafts — PASS (unchanged)
 
