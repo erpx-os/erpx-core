@@ -76,7 +76,7 @@ mod tests {
             grant_revision: "a".repeat(64),
             version: 1,
             field_class: None,
-            fresh_until: None,
+            fresh_until: Some(200),
         }
     }
 

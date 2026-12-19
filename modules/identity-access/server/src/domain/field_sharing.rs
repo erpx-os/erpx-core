@@ -161,7 +161,7 @@ impl FieldSharingPolicy {
             || !hex64(&self.grant_revision)
             || self.effective_at <= 0
             || self.version <= 0
-            || self.fresh_until.is_some_and(|until| until <= 0)
+            || self.fresh_until.is_none_or(|until| until <= self.effective_at)
             || (self.sharing != SharingDisposition::NotShareable && !valid_text(&self.purpose))
         {
             return Err(field_policy_invalid());
@@ -3038,6 +3038,36 @@ mod tests {
     }
 
     #[test]
+    fn registration_requires_fresh_until_after_effective_at() {
+        let mut row = policy(SharingDisposition::Shareable, "customer.phone");
+        row.fresh_until = None;
+        assert_eq!(
+            code(&row.validate().unwrap_err()),
+            "FIELD_SHARING_POLICY_INVALID"
+        );
+        assert_eq!(
+            code(&validate_field_sharing_register(&[row.clone()]).unwrap_err()),
+            "FIELD_SHARING_POLICY_INVALID"
+        );
+        for until in [150, 149, 0, -1] {
+            let mut row = policy(SharingDisposition::Shareable, "customer.phone");
+            row.fresh_until = Some(until);
+            assert_eq!(
+                code(&row.validate().unwrap_err()),
+                "FIELD_SHARING_POLICY_INVALID"
+            );
+            assert_eq!(
+                code(&validate_field_sharing_register(&[row]).unwrap_err()),
+                "FIELD_SHARING_POLICY_INVALID"
+            );
+        }
+        let mut row = policy(SharingDisposition::Shareable, "customer.phone");
+        row.fresh_until = Some(151);
+        row.validate().unwrap();
+        validate_field_sharing_register(&[row]).unwrap();
+    }
+
+    #[test]
     fn state_and_disposition_round_trip_db_strings() {
         for state in [
             PairState::Proposed,
@@ -4528,7 +4558,7 @@ mod tests {
         let unbounded = vec![delegated(unbounded_row, ranged(2_000, 3_000))];
         assert_eq!(
             code(&admit_freshest(&pair, &unbounded, &[], 2_100, 500).unwrap_err()),
-            "FIELD_SHARING_POLICY_EXPIRED"
+            "FIELD_SHARING_POLICY_INVALID"
         );
         assert_eq!(
             code(
@@ -4643,7 +4673,7 @@ mod tests {
                     )
                     .unwrap_err()
                 ),
-                "FIELD_SHARING_POLICY_EXPIRED"
+                "FIELD_SHARING_POLICY_INVALID"
             );
             assert_eq!(
                 code(
@@ -4657,7 +4687,7 @@ mod tests {
                     )
                     .unwrap_err()
                 ),
-                "FIELD_SHARING_POLICY_EXPIRED"
+                "FIELD_SHARING_POLICY_INVALID"
             );
         }
     }

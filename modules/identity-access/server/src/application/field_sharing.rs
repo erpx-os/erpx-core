@@ -7,8 +7,9 @@ use crate::domain::field_sharing::{
     PublicationRegistry, RevocationScope, SharingDecision, TransportReply, admit_field_write,
     admits, app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch,
     command_payload_hash, cross_company_forbidden, decide_field_sharing, detach_revision_stale,
-    field_not_registered, field_policy_stale, field_revoked, field_write_denied,
-    pair_revision_stale, pending_tombstones_since, project_publication, propose_pair,
+    field_not_registered, field_policy_expired, field_policy_stale, field_revoked,
+    field_write_denied, pair_expired, pair_revision_stale, pending_tombstones_since,
+    project_publication, propose_pair,
     require_field_not_revoked, validate_field_sharing_register,
     transport_command_not_found, transport_invalid, validate_revocation_tombstones,
 };
@@ -110,17 +111,31 @@ fn revocation_register_unsupported() -> BusinessError {
     )
 }
 
-fn require_intent_not_revoked(
+fn require_pair_current(pair: &InstallationPair, now: i64) -> Result<(), BusinessError> {
+    pair.require_active()?;
+    if pair.expires_at.is_some_and(|expiry| now >= expiry) {
+        return Err(pair_expired());
+    }
+    Ok(())
+}
+
+fn require_intent_current(
+    pair: &InstallationPair,
     intent: &CommandIntent,
     policies: &[FieldSharingPolicy],
     tombstones: &[FieldRevocationTombstone],
+    now: i64,
 ) -> Result<(), BusinessError> {
+    require_pair_current(pair, now)?;
     for field in &intent.fields {
         let policy = policies
             .iter()
             .find(|row| row.pair_id == intent.pair_id && row.key() == field.key)
             .ok_or_else(field_not_registered)?;
         require_field_not_revoked(tombstones, policy)?;
+        if policy.fresh_until.is_none_or(|until| now >= until) {
+            return Err(field_policy_expired());
+        }
     }
     Ok(())
 }
@@ -725,6 +740,7 @@ pub async fn apply_pair_app_grant_batch<R: PairAppGrantRepository>(
         if receipt.digest != digest {
             return Err(app_grant_idempotency_conflict().into());
         }
+        require_pair_current(&pair, now)?;
         return Ok(receipt.outcome);
     }
     let current = repository.load_app_grants(pair.id.as_str()).await?;
@@ -1123,9 +1139,9 @@ where
     let tombstones = repository
         .load_revocation_tombstones(pair.id.as_str())
         .await?;
-    let revoked = require_intent_not_revoked(&intent, &policies, &tombstones);
+    let held = require_intent_current(&pair, &intent, &policies, &tombstones, now);
     if let Some(receipt) = repository.load_command_receipt(command_id).await? {
-        revoked?;
+        held?;
         return Ok(receipt_outcome(&intent, receipt));
     }
     match transport.lookup_receipt(command_id).await {
@@ -1144,13 +1160,13 @@ where
                         receipt.checked_at = now;
                     }
                     repository.save_command_receipt(&receipt).await?;
-                    revoked?;
+                    held?;
                     Ok(receipt_outcome(&intent, receipt))
                 }
             }
         }
         Ok(None) | Err(_) => {
-            revoked?;
+            held?;
             Ok(CommandTransportOutcome {
                 command_id: intent.command_id.clone(),
                 status: intent.status_without_receipt(),
@@ -1328,7 +1344,7 @@ where
         let tombstones = repository
             .load_revocation_tombstones(pair.id.as_str())
             .await?;
-        let held = require_intent_not_revoked(&intent, &policies, &tombstones)
+        let held = require_intent_current(&pair, &intent, &policies, &tombstones, now)
             .err()
             .map(|error| error.code.to_owned())
             .or_else(|| (!matches).then(|| transport_invalid().code.to_owned()));
@@ -1364,7 +1380,7 @@ where
                 let tombstones = repository
                     .load_revocation_tombstones(pair.id.as_str())
                     .await?;
-                require_intent_not_revoked(&intent, &policies, &tombstones)
+                require_intent_current(&pair, &intent, &policies, &tombstones, now)
                     .err()
                     .map(|error| error.code.to_owned())
             };
@@ -4352,5 +4368,277 @@ mod tests {
         assert_eq!(error.code, "RESTORE_BARRIER_INCOMPLETE");
         assert_eq!(repo.writes, 1);
         assert!(!repo.restored.contains(&tombstone_for(&policy())));
+    }
+
+    #[tokio::test]
+    async fn revoked_pair_queued_intent_denied_on_replay() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        repo.pair.as_mut().unwrap().revoke(2, 500).unwrap();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::PolicyChanged,
+            600,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes[0].status, CommandStatus::NotYetSent);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("INSTALLATION_PAIR_REVOKED")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
+
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            1_000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("INSTALLATION_PAIR_EXPIRED")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn receipt_paths_held_after_pair_or_policy_expiry_without_resending() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        repo.receipts = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        repo.pair.as_mut().unwrap().revoke(2, 500).unwrap();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = reconcile_queued_pair_commands(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            &["cmd-0001".to_owned()],
+            QueuedReplayTrigger::PolicyChanged,
+            600,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("INSTALLATION_PAIR_REVOKED")
+        );
+        assert_eq!(report.outcomes[0].status, CommandStatus::Confirmed);
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, None);
+        repo.intents = vec![intent.clone()];
+        repo.pair.as_mut().unwrap().revoke(2, 500).unwrap();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            600,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("INSTALLATION_PAIR_REVOKED")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+        assert_eq!(repo.receipts.len(), 1);
+
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        repo.receipts = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        repo.policies[0].fresh_until = Some(300);
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = reconcile_queued_pair_commands(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            &["cmd-0001".to_owned()],
+            QueuedReplayTrigger::PolicyChanged,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_POLICY_EXPIRED")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn verify_denied_after_pair_revoked_or_policy_expired() {
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        repo.receipts = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        repo.pair.as_mut().unwrap().revoke(2, 500).unwrap();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let error = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 600)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_REVOKED");
+        assert_eq!(transport.sent.len(), 0);
+
+        let mut repo = cmd_repo();
+        let intent = cmd_intent(1500, Some(210));
+        repo.intents = vec![intent.clone()];
+        repo.policies[0].fresh_until = Some(300);
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
+        let error = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_POLICY_EXPIRED");
+        assert_eq!(transport.sent.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn backup_restored_expired_policy_denied_at_admit() {
+        let mut repo = restore_repo();
+        repo.policies[0].fresh_until = Some(300);
+        validate_field_sharing_register(&repo.policies).unwrap();
+        let request = restore_request(200);
+        reapply_pending_revocations_after_restore(&mut repo, &request, 600)
+            .await
+            .unwrap();
+        require_restored_state_current(&mut repo, &request, 600)
+            .await
+            .unwrap();
+        let restored = repo.policies[0].clone();
+        let mut repo = Fake {
+            pair: Some(active_pair()),
+            policies: vec![restored],
+            ..Fake::default()
+        };
+        let decision =
+            field_sharing_decision(&mut repo, "pair-1", &key(), "contact", &revision(), 299)
+                .await
+                .unwrap();
+        assert_eq!(decision, SharingDecision::Share);
+        let error =
+            field_sharing_decision(&mut repo, "pair-1", &key(), "contact", &revision(), 300)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_POLICY_EXPIRED");
+    }
+
+    #[tokio::test]
+    async fn app_grant_batch_receipt_replay_denied_after_pair_revoked_or_expired() {
+        let pair = active_pair();
+        let empty = pair_app_grant_revision(&pair.id, &[]).unwrap();
+        let input = grant_batch(empty.clone(), PairDirection::Send);
+        let mut repo = FakeGrants {
+            pair: Some(pair),
+            ..FakeGrants::default()
+        };
+        apply_pair_app_grant_batch(&mut repo, &catalog(), &input, 300)
+            .await
+            .unwrap();
+        assert_eq!(repo.grant_saves, 1);
+        assert_eq!(repo.receipt_saves, 1);
+        repo.pair.as_mut().unwrap().revoke(2, 500).unwrap();
+        let error = apply_pair_app_grant_batch(&mut repo, &catalog(), &input, 600)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_REVOKED");
+        assert_eq!(repo.grant_saves, 1);
+        assert_eq!(repo.receipt_saves, 1);
+
+        let pair = active_pair();
+        let mut repo = FakeGrants {
+            pair: Some(pair),
+            ..FakeGrants::default()
+        };
+        apply_pair_app_grant_batch(&mut repo, &catalog(), &input, 300)
+            .await
+            .unwrap();
+        let error = apply_pair_app_grant_batch(&mut repo, &catalog(), &input, 1_000)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_EXPIRED");
+        assert_eq!(repo.grant_saves, 1);
+        assert_eq!(repo.receipt_saves, 1);
+    }
+
+    #[tokio::test]
+    async fn fresh_transport_verify_confirms_lost_receipt_after_restart() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::LoseReceipt);
+        let outcome =
+            prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(1500), 200)
+                .await
+                .unwrap();
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert!(repo.receipts.is_empty());
+        assert_eq!(transport.dest.len(), 1);
+
+        let mut restarted = FakeTransport::new(FakeMode::Confirm);
+        restarted.dest = transport.dest.clone();
+        let verified = verify_pair_command(&mut repo, &mut restarted, "cmd-0001", 400)
+            .await
+            .unwrap();
+        assert_eq!(verified.status, CommandStatus::Confirmed);
+        assert_eq!(
+            verified.receipt.as_ref().unwrap().outcome,
+            ReceiptOutcome::Confirmed
+        );
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].checked_at, 400);
+        assert!(restarted.sent.is_empty());
+        assert_eq!(restarted.lookups, 1);
+        assert_eq!(restarted.dest.len(), 1);
+
+        let again = verify_pair_command(&mut repo, &mut restarted, "cmd-0001", 500)
+            .await
+            .unwrap();
+        assert_eq!(again.status, CommandStatus::Confirmed);
+        assert_eq!(restarted.lookups, 1);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn verify_unreachable_peer_stays_awaiting_without_receipt() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::LoseReceipt);
+        let outcome =
+            prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(1500), 200)
+                .await
+                .unwrap();
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+
+        transport.lookup_fail = true;
+        let verified = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 300)
+            .await
+            .unwrap();
+        assert_eq!(verified.status, CommandStatus::AwaitingOutcome);
+        assert_ne!(verified.status, CommandStatus::Confirmed);
+        assert_ne!(verified.status, CommandStatus::Denied);
+        assert!(verified.receipt.is_none());
+        assert!(repo.receipts.is_empty());
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(transport.lookups, 1);
     }
 }
