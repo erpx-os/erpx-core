@@ -131,7 +131,7 @@ chkdh() {
 }
 wait_ready() {
   n=0
-  until psql -h "$SOCK" -U postgres -d postgres -tAc 'SELECT 1' >/dev/null 2>&1; do
+  until psql -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -tAc 'SELECT 1' >/dev/null 2>&1; do
     n=$((n + 1))
     [ "$n" -le 30 ] || die "owned cluster did not accept socket connections after 30s; see $LOGD/postgres.log"
     sleep 1
@@ -226,7 +226,7 @@ EOF
 
 has_table() {
   local t=""
-  t="$(psql -h "$SOCK" -U postgres -d "$CTL_DB" -tAc "SELECT 1 FROM information_schema.tables WHERE table_name='holding_bindings'" 2>/dev/null || true)"
+  t="$(psql -h "$SOCK" -p "$DBPORT" -U postgres -d "$CTL_DB" -tAc "SELECT 1 FROM information_schema.tables WHERE table_name='holding_bindings'" 2>/dev/null || true)"
   [ "$t" = "1" ]
 }
 
@@ -235,32 +235,32 @@ seed() {
     printf 'DEFERRED: holding_bindings table absent in %s (server applies Control migrations at first start); re-run after first start to seed\n' "$CTL_DB"
     return 0
   fi
-  psql -h "$SOCK" -U postgres -d "$CTL_DB" -v ON_ERROR_STOP=1 -c "INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h001','local','Local','HOLDING_H001_DB','HOLDING_H001_READ_DB','HOLDING_H001_FILES','active') ON CONFLICT(holding_id) DO NOTHING"
+  psql -h "$SOCK" -p "$DBPORT" -U postgres -d "$CTL_DB" -v ON_ERROR_STOP=1 -c "INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h001','local','Local','HOLDING_H001_DB','HOLDING_H001_READ_DB','HOLDING_H001_FILES','active') ON CONFLICT(holding_id) DO NOTHING"
   printf 'SEEDED: holding_bindings h001/local in %s (idempotent)\n' "$CTL_DB"
 }
 
 mkrole() {
   local found="" sql=""
-  found="$(psql -h "$SOCK" -U postgres -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname='$(sqesc "$1")'")"
+  found="$(psql -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname='$(sqesc "$1")'")"
   if [ "$found" = "1" ]; then
     printf 'SKIPPED: role %s exists\n' "$1"
     return 0
   fi
   sql="CREATE ROLE \"$1\" LOGIN NOCREATEDB NOCREATEROLE PASSWORD '$(sqesc "$2")';"
-  printf '%s\n' "$sql" | psql -h "$SOCK" -U postgres -d postgres -v ON_ERROR_STOP=1
+  printf '%s\n' "$sql" | psql -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -v ON_ERROR_STOP=1
   printf 'CREATED: role %s (NOCREATEDB NOCREATEROLE)\n' "$1"
 }
 
 mkdb() {
   local found="" own=""
-  found="$(psql -h "$SOCK" -U postgres -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$(sqesc "$1")'")"
+  found="$(psql -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$(sqesc "$1")'")"
   if [ "$found" = "1" ]; then
     printf 'SKIPPED: database %s exists\n' "$1"
   else
-    createdb -h "$SOCK" -U postgres -O "$2" "$1"
+    createdb -h "$SOCK" -p "$DBPORT" -U postgres -O "$2" "$1"
     printf 'CREATED: database %s OWNER %s\n' "$1" "$2"
   fi
-  own="$(psql -h "$SOCK" -U postgres -d postgres -tAc "SELECT r.rolname FROM pg_database d JOIN pg_roles r ON r.oid=d.datdba WHERE d.datname='$(sqesc "$1")'")"
+  own="$(psql -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -tAc "SELECT r.rolname FROM pg_database d JOIN pg_roles r ON r.oid=d.datdba WHERE d.datname='$(sqesc "$1")'")"
   if [ "$own" != "$2" ]; then
     die "database $1 is owned by ${own:-a missing role}, expected $2; fix ownership manually (ALTER DATABASE \"$1\" OWNER TO \"$2\") before re-running"
   fi
@@ -584,6 +584,7 @@ elif [ -n "$DBPORT_RAW" ]; then
 else
   DBPORT="5432"
 fi
+export PGPORT="$DBPORT"
 dbport_mismatch=0
 if [ -n "$DBPORT_RAW" ] && [ "$DBPORT_RAW" != "$DBPORT" ]; then
   dbport_mismatch=1
@@ -859,7 +860,7 @@ if [ "$VER" = 1 ]; then
   fi
   if [ -f "$PGD/postmaster.pid" ]; then
     if command -v psql >/dev/null 2>&1; then
-      if psql -h "$SOCK" -U postgres -d postgres -tAc 'SELECT 1' >/dev/null 2>&1; then
+      if psql -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -tAc 'SELECT 1' >/dev/null 2>&1; then
         vok "owned cluster accepts socket connections"
       else
         vbad "postmaster.pid exists but owned cluster does not accept socket connections (see $LOGD/postgres.log)"
