@@ -49,9 +49,10 @@ use erpx_files_server::public::portal_support_evidence::{
     PortalSupportEvidence, PortalSupportEvidenceError, bind_portal_support_evidence,
     prepare_portal_support_evidence,
 };
+use erpx_identity_access_server::public::account_holding_bindings::ConfiguredHoldingRegistry;
 use erpx_identity_access_server::public::portal_session::{
     PortalSessionProof, PortalSessionReadRequest, require_current_portal_session,
-    verify_portal_session,
+    verify_holding_portal_session, verify_portal_session,
 };
 use erpx_identity_access_server::public::AccountPolicy;
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
@@ -138,15 +139,83 @@ async fn release_allowed(c: &mut PgConnection, company: &str, prod: bool) -> Res
     ).bind(company).fetch_one(&mut *c).await?)
 }
 fn cookie_token(headers: &HeaderMap) -> Result<String, BusinessError> {
-    let raw = headers.get("cookie").and_then(|v| v.to_str().ok()).ok_or_else(session_required)?;
-    raw.split(';').filter_map(|p| p.trim().split_once('='))
-        .find(|(n, _)| *n == "__Host-erpx-product")
-        .map(|(_, v)| v.to_owned()).filter(|v| !v.is_empty()).ok_or_else(session_required)
+    let mut tokens = headers
+        .get_all("cookie")
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .flat_map(|cookie| cookie.split(';'))
+        .filter_map(|part| part.trim().split_once('='))
+        .filter_map(|(name, value)| (name == "__Host-erpx-product").then_some(value));
+    let token = tokens
+        .next()
+        .filter(|token| !token.is_empty())
+        .ok_or_else(session_required)?;
+    if tokens.next().is_some() {
+        return Err(session_required());
+    }
+    Ok(token.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PortalAudience {
+    Holding(String),
+    Product(String),
+}
+impl PortalAudience {
+    fn stored(&self) -> &str {
+        match self {
+            Self::Holding(audience) | Self::Product(audience) => audience,
+        }
+    }
+    fn request<'a>(&'a self, host: &'a str) -> Option<&'a str> {
+        match self {
+            Self::Holding(_) => Some(host),
+            Self::Product(audience) => Some(audience.as_str()),
+        }
+    }
+}
+fn portal_audience(
+    policy: &AccountPolicy,
+    holding_id: &str,
+    products: &[(String, String)],
+    host: &str,
+) -> Option<PortalAudience> {
+    if let Some((_, audience)) = products.iter().find(|(product_host, _)| product_host == host) {
+        return Some(PortalAudience::Product(audience.clone()));
+    }
+    let holding = policy.holdings.iter().find(|holding| holding.host == host)?;
+    let mut parts = holding.audience.splitn(4, ':');
+    if parts.next() == Some("holding")
+        && parts.next() == Some(policy.environment.as_str())
+        && parts.next() == Some(holding_id)
+        && parts.next() == Some(host)
+    {
+        return Some(PortalAudience::Holding(holding.audience.clone()));
+    }
+    None
+}
+
+#[derive(Clone)]
+struct VerifiedCustomer {
+    actor: PortalCustomerActor,
+    session: PortalSessionProof,
+    token: String,
+    host: String,
+    headers: HeaderMap,
+    audience: PortalAudience,
+}
+
+struct HoldingSession<'c> {
+    headers: &'c HeaderMap,
+    policy: &'c AccountPolicy,
+    holdings: &'c ConfiguredHoldingRegistry,
+    holding_id: &'c HoldingId,
 }
 
 struct SessionVerifier<'c> {
     connection: &'c mut PgConnection,
     proof: Option<PortalSessionProof>,
+    holding: Option<HoldingSession<'c>>,
 }
 impl PortalSessionVerifier for SessionVerifier<'_> {
     type Error = TxError;
@@ -161,7 +230,24 @@ impl PortalSessionVerifier for SessionVerifier<'_> {
                 audience: request.audience,
                 environment: request.environment,
             };
-            let proof = verify_portal_session(&mut *self.connection, &read, now).await?;
+            let holding = self.holding.as_ref().map(|check| {
+                (check.headers, check.policy, check.holdings, check.holding_id)
+            });
+            let proof = match holding {
+                Some((headers, policy, holdings, holding_id)) => {
+                    verify_holding_portal_session(
+                        &mut *self.connection,
+                        &read,
+                        headers,
+                        policy,
+                        holdings,
+                        holding_id,
+                        now,
+                    )
+                    .await?
+                }
+                None => verify_portal_session(&mut *self.connection, &read, now).await?,
+            };
             if let Some(proof) = &proof { self.proof = Some(proof.clone()); }
             Ok(proof.map(|p| PortalSessionEvidence {
                 session_id: p.session_id, user_id: p.user_id, email: p.email,
@@ -175,10 +261,14 @@ impl PortalSessionVerifier for SessionVerifier<'_> {
 struct ProveCustomer<'a> {
     control: &'a DatabasePool,
     holding: &'a DatabasePool,
-    audience: Option<&'a str>,
+    audience: &'a PortalAudience,
+    host: &'a str,
+    headers: &'a HeaderMap,
+    policy: &'a AccountPolicy,
+    holdings: Option<&'a ConfiguredHoldingRegistry>,
     token: &'a str,
     environment: &'a str,
-    holding_id: &'a str,
+    holding_id: &'a HoldingId,
     holding_slug: &'a str,
     now: i64,
 }
@@ -186,38 +276,90 @@ struct ProveCustomer<'a> {
 async fn prove_customer(
     input: ProveCustomer<'_>,
 ) -> Result<(PortalCustomerProof, PortalSessionProof, String), UnitError> {
-    let ProveCustomer { control, holding, audience, token, environment, holding_id, holding_slug, now } = input;
-    let mut control_conn = control.raw().acquire().await.map_err(|_| UnitError::from(unavailable()))?;
-    let mut holding_conn = holding.raw().acquire().await.map_err(|_| UnitError::from(unavailable()))?;
-    let request = PortalCustomerRequest { token, audience, environment, holding_id, holding_slug };
-    let mut verifier = SessionVerifier { connection: &mut control_conn, proof: None };
-    let mut enrollment = PgPortalEnrollment::new(&mut holding_conn);
+    let ProveCustomer { control, holding, audience, host, headers, policy, holdings, token, environment, holding_id, holding_slug, now } = input;
+    let mut control_tx = control.raw().begin().await.map_err(|_| UnitError::from(unavailable()))?;
+    let mut holding_tx = holding.raw().begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE").await.map_err(|_| UnitError::from(unavailable()))?;
+    let request = PortalCustomerRequest {
+        token,
+        audience: audience.request(host),
+        environment,
+        holding_id: holding_id.as_str(),
+        holding_slug,
+    };
+    let check = match audience {
+        PortalAudience::Holding(_) => Some(HoldingSession {
+            headers,
+            policy,
+            holdings: holdings.ok_or_else(|| UnitError::from(session_required()))?,
+            holding_id,
+        }),
+        PortalAudience::Product(_) => None,
+    };
+    let mut verifier = SessionVerifier { connection: &mut *control_tx, proof: None, holding: check };
+    let mut enrollment = PgPortalEnrollment::new(&mut *holding_tx);
     let proof = resolve_portal_customer(&mut verifier, &mut enrollment, &request, now).await?;
     let session = verifier.proof.clone().ok_or_else(|| UnitError::from(session_required()))?;
-    if session.expires_at <= now || proof.holding_id.as_deref() != Some(holding_id) {
+    if session.expires_at <= now || proof.holding_id.as_deref() != Some(holding_id.as_str()) {
         return Err(session_required().into());
     }
     let name = sqlx::query_scalar::<_, String>(
         "SELECT display_name FROM holding_bindings WHERE holding_id=$1 AND slug=$2 AND status='active'",
-    ).bind(holding_id).bind(holding_slug).fetch_optional(&mut *control_conn).await
-        .ok().flatten().unwrap_or_else(|| holding_slug.to_owned());
+    ).bind(holding_id.as_str()).bind(holding_slug).fetch_optional(&mut *control_tx).await?
+        .unwrap_or_else(|| holding_slug.to_owned());
+    holding_tx.commit().await.map_err(|_| UnitError::from(unavailable()))?;
+    control_tx.commit().await.map_err(|_| UnitError::from(unavailable()))?;
     Ok((proof, session, name))
 }
 
-async fn reprove(
-    control: &DatabasePool,
-    token: &str,
-    audience: Option<&str>,
-    environment: &str,
-    session: &PortalSessionProof,
+struct Reprove<'a> {
+    control: &'a DatabasePool,
+    policy: &'a AccountPolicy,
+    holdings: Option<&'a ConfiguredHoldingRegistry>,
+    holding_id: &'a HoldingId,
+    token: &'a str,
+    host: &'a str,
+    headers: &'a HeaderMap,
+    audience: &'a PortalAudience,
+    environment: &'a str,
+    session: &'a PortalSessionProof,
     now: i64,
-) -> Result<(), UnitError> {
-    let mut conn = control.raw().acquire().await.map_err(|_| UnitError::from(unavailable()))?;
-    let read = PortalSessionReadRequest { token, audience, environment };
-    require_current_portal_session(&mut conn, &read, session, now).await.map_err(|e| match e {
-        TxError::Business(_) => UnitError::from(session_changed()),
-        TxError::Persistence(_) => UnitError::from(unavailable()),
-    })?;
+}
+
+async fn reprove(input: Reprove<'_>) -> Result<(), UnitError> {
+    let Reprove { control, policy, holdings, holding_id, token, host, headers, audience, environment, session, now } = input;
+    fn changed(e: TxError) -> UnitError {
+        match e {
+            TxError::Business(_) => UnitError::from(session_changed()),
+            TxError::Persistence(_) => UnitError::from(unavailable()),
+        }
+    }
+    let mut tx = control.raw().begin().await.map_err(|_| UnitError::from(unavailable()))?;
+    match audience {
+        PortalAudience::Product(product) => {
+            let read = PortalSessionReadRequest { token, audience: Some(product.as_str()), environment };
+            require_current_portal_session(&mut *tx, &read, session, now).await.map_err(changed)?;
+        }
+        PortalAudience::Holding(_) => {
+            let holdings = holdings.ok_or_else(|| UnitError::from(session_required()))?;
+            let read = PortalSessionReadRequest { token, audience: Some(host), environment };
+            let current = verify_holding_portal_session(
+                &mut *tx, &read, headers, policy, holdings, holding_id, now,
+            )
+            .await
+            .map_err(changed)?;
+            let current = current.filter(|current| {
+                current.session_id == session.session_id
+                    && current.user_id == session.user_id
+                    && current.email.eq_ignore_ascii_case(&session.email)
+                    && current.email_verified
+                    && current.expires_at > now
+            });
+            if current.is_none() {
+                return Err(session_changed().into());
+            }
+        }
+    }
+    tx.commit().await.map_err(|_| UnitError::from(unavailable()))?;
     Ok(())
 }
 
@@ -531,6 +673,7 @@ pub struct CustomerPortalBackend<C: Clock + Send + Sync + 'static> {
     control: DatabasePool,
     holding: DatabasePool,
     policy: Arc<AccountPolicy>,
+    holdings: Option<Arc<ConfiguredHoldingRegistry>>,
     clock: Arc<C>,
     holding_id: HoldingId,
     holding_slug: String,
@@ -538,44 +681,67 @@ pub struct CustomerPortalBackend<C: Clock + Send + Sync + 'static> {
 }
 impl<C: Clock + Send + Sync + 'static> CustomerPortalBackend<C> {
     pub fn new(control: DatabasePool, holding: DatabasePool, policy: Arc<AccountPolicy>, clock: Arc<C>, holding_id: HoldingId, holding_slug: String) -> Self {
+        Self::build(control, holding, policy, None, clock, holding_id, holding_slug)
+    }
+    pub fn new_with_holdings(control: DatabasePool, holding: DatabasePool, policy: Arc<AccountPolicy>, holdings: Arc<ConfiguredHoldingRegistry>, clock: Arc<C>, holding_id: HoldingId, holding_slug: String) -> Self {
+        Self::build(control, holding, policy, Some(holdings), clock, holding_id, holding_slug)
+    }
+    fn build(control: DatabasePool, holding: DatabasePool, policy: Arc<AccountPolicy>, holdings: Option<Arc<ConfiguredHoldingRegistry>>, clock: Arc<C>, holding_id: HoldingId, holding_slug: String) -> Self {
         let products = policy.products.iter()
             .filter(|p| p.holding_id == holding_id)
             .map(|p| (p.host.clone(), p.audience.clone())).collect();
-        Self { control, holding, policy, clock, holding_id, holding_slug, products }
+        Self { control, holding, policy, holdings, clock, holding_id, holding_slug, products }
     }
-    fn audience(&self, host: &str) -> Option<String> {
-        self.products.iter().find(|(h, _)| h == host).map(|(_, a)| a.clone())
+    fn audience(&self, host: &str) -> Option<PortalAudience> {
+        portal_audience(&self.policy, self.holding_id.as_str(), &self.products, host)
     }
-    async fn actor(&self, host: &str, headers: &HeaderMap, now: i64) -> Result<(PortalCustomerActor, PortalSessionProof, String, Option<String>), UnitError> {
+    async fn actor(&self, host: &str, headers: &HeaderMap, now: i64) -> Result<VerifiedCustomer, UnitError> {
         let token = cookie_token(headers)?;
-        let audience = self.audience(host);
+        let audience = self.audience(host).ok_or_else(|| UnitError::from(session_required()))?;
+        if matches!(audience, PortalAudience::Holding(_)) && self.holdings.is_none() {
+            return Err(session_required().into());
+        }
         let environment = self.policy.environment.clone();
         let (proof, session, name) = prove_customer(ProveCustomer {
             control: &self.control,
             holding: &self.holding,
-            audience: audience.as_deref(),
+            audience: &audience,
+            host,
+            headers,
+            policy: &self.policy,
+            holdings: self.holdings.as_deref(),
             token: &token,
             environment: &environment,
-            holding_id: self.holding_id.as_str(),
+            holding_id: &self.holding_id,
             holding_slug: &self.holding_slug,
             now,
         }).await?;
         let actor = PortalCustomerActor::new(proof.user_id.clone(), proof.email.clone(), Some(PortalHolding {
             id: self.holding_id.as_str().to_owned(), slug: self.holding_slug.clone(), name,
         }))?;
-        Ok((actor, session, token, audience))
+        Ok(VerifiedCustomer {
+            actor,
+            session,
+            token,
+            host: host.to_owned(),
+            headers: headers.clone(),
+            audience,
+        })
     }
     fn catalogue() -> Result<CommercialCatalogue, UnitError> {
         current_package_catalogue().map_err(|_| UnitError::from(unavailable()))
     }
     #[allow(clippy::too_many_arguments)]
     async fn run_command_once(
-        &self, actor: PortalCustomerActor, input: PortalCommandInput, key: String,
-        hash: String, id: String, now: i64, session: PortalSessionProof,
-        token: String, audience: Option<String>, mode: PackageEnforcementMode, prod: bool,
+        &self, verified: VerifiedCustomer, input: PortalCommandInput, key: String,
+        hash: String, id: String, now: i64, mode: PackageEnforcementMode, prod: bool,
     ) -> Result<PortalCommandOutcome, UnitError> {
+        let VerifiedCustomer { actor, session, token, host, headers, audience } = verified;
         let environment = self.policy.environment.clone();
         let control = self.control.clone();
+        let policy = self.policy.clone();
+        let holdings = self.holdings.clone();
+        let holding_ref = self.holding_id.clone();
         let clock = self.clock.clone();
         let catalogue = Self::catalogue()?;
         let holding_id = self.holding_id.as_str().to_owned();
@@ -587,9 +753,14 @@ impl<C: Clock + Send + Sync + 'static> CustomerPortalBackend<C> {
             let id = id.clone();
             let session = session.clone();
             let token = token.clone();
+            let host = host.clone();
+            let headers = headers.clone();
             let audience = audience.clone();
             let environment = environment.clone();
             let control = control.clone();
+            let policy = policy.clone();
+            let holdings = holdings.clone();
+            let holding_ref = holding_ref.clone();
             let clock = clock.clone();
             let holding_id = holding_id.clone();
             Box::pin(async move {
@@ -602,7 +773,19 @@ impl<C: Clock + Send + Sync + 'static> CustomerPortalBackend<C> {
                     let outcome = customer_portal_command(&actor, &input, &key, &hash, &id, now, &mut unit).await?;
                     unit.finish_authorize().await?;
                     drop(unit);
-                    reprove(&control, &token, audience.as_deref(), &environment, &session, clock.now().get()).await?;
+                    reprove(Reprove {
+                        control: &control,
+                        policy: &policy,
+                        holdings: holdings.as_deref(),
+                        holding_id: &holding_ref,
+                        token: &token,
+                        host: &host,
+                        headers: &headers,
+                        audience: &audience,
+                        environment: &environment,
+                        session: &session,
+                        now: clock.now().get(),
+                    }).await?;
                     Ok(outcome)
                 }.await;
                 result.map_err(PgTransactionError::Business)
@@ -623,22 +806,36 @@ impl<C: Clock + Send + Sync + 'static> CustomerPortalHttpBackend for CustomerPor
         Box::pin(async move {
             let result: Result<CustomerPortalProjection, UnitError> = async {
                 let now = self.clock.now().get();
-                let (actor, session, token, audience) = self.actor(request.host, request.headers, now).await?;
+                let verified = self.actor(request.host, request.headers, now).await?;
                 let mode = mode()?;
                 let prod = production();
                 let read_id = format!("customer-read-{}", uuid::Uuid::new_v4());
                 let environment = self.policy.environment.clone();
                 let control = self.control.clone();
+                let policy = self.policy.clone();
+                let holdings = self.holdings.clone();
+                let holding_ref = self.holding_id.clone();
                 let clock = self.clock.clone();
+                let actor = verified.actor.clone();
+                let session = verified.session.clone();
+                let token = verified.token.clone();
+                let host = verified.host.clone();
+                let headers = verified.headers.clone();
+                let audience = verified.audience.clone();
                 let catalogue = Self::catalogue()?;
                 let holding_id = self.holding_id.as_str().to_owned();
                 PgUnitOfWork::new(self.holding.clone()).run_once(TransactionOptions::default(), move |connection| {
                     let actor = actor.clone();
                     let session = session.clone();
                     let token = token.clone();
+                    let host = host.clone();
+                    let headers = headers.clone();
                     let audience = audience.clone();
                     let environment = environment.clone();
                     let control = control.clone();
+                    let policy = policy.clone();
+                    let holdings = holdings.clone();
+                    let holding_ref = holding_ref.clone();
                     let clock = clock.clone();
                     Box::pin(async move {
                       let result: Result<CustomerPortalProjection, UnitError> = async move {
@@ -671,7 +868,19 @@ impl<C: Clock + Send + Sync + 'static> CustomerPortalHttpBackend for CustomerPor
                             }
                         }
                         drop(unit);
-                        reprove(&control, &token, audience.as_deref(), &environment, &session, clock.now().get()).await?;
+                        reprove(Reprove {
+                            control: &control,
+                            policy: &policy,
+                            holdings: holdings.as_deref(),
+                            holding_id: &holding_ref,
+                            token: &token,
+                            host: &host,
+                            headers: &headers,
+                            audience: &audience,
+                            environment: &environment,
+                            session: &session,
+                            now: clock.now().get(),
+                        }).await?;
                         Ok(projection)
                       }.await;
                       result.map_err(PgTransactionError::Business)
@@ -685,18 +894,18 @@ impl<C: Clock + Send + Sync + 'static> CustomerPortalHttpBackend for CustomerPor
         Box::pin(async move {
             let result: Result<PortalCommandOutcome, UnitError> = async {
                 let now = self.clock.now().get();
-                let (actor, session, token, audience) = self.actor(request.host, request.headers, now).await?;
+                let verified = self.actor(request.host, request.headers, now).await?;
                 let mode = mode()?;
                 let prod = production();
                 let input = request.input.clone().normalized()?;
-                let hash = request_hash(&actor, &input);
+                let hash = request_hash(&verified.actor, &input);
                 let id = format!("customer-portal-action-{}", uuid::Uuid::new_v4());
                 let key = request.key.to_owned();
                 // 23505 from the record/purchase inserts: the unit rolled
                 // back; rerun the whole command exactly once (TS parity).
                 let mut attempts = 0;
                 loop {
-                    match self.run_command_once(actor.clone(), input.clone(), key.clone(), hash.clone(), id.clone(), now, session.clone(), token.clone(), audience.clone(), mode, prod).await {
+                    match self.run_command_once(verified.clone(), input.clone(), key.clone(), hash.clone(), id.clone(), now, mode, prod).await {
                         Ok(outcome) => break Ok(outcome),
                         Err(e) if e.unique_violation() && attempts == 0 => attempts += 1,
                         Err(e) => break Err(e),
@@ -756,30 +965,31 @@ impl<C: Clock + Send + Sync + 'static> PortalQuickAccessAuthority
                 .get(&(request.host.to_owned(), request.holding_slug.to_owned()))
                 .ok_or_else(quick_access_not_found)?;
             let now = backend.clock.now().get();
-            let (actor, session, _token, audience) = backend
+            let verified = backend
                 .actor(request.host, request.headers, now)
                 .await
                 .map_err(UnitError::business)?;
-            let mut conn = backend
+            let mut tx = backend
                 .control
                 .raw()
-                .acquire()
+                .begin()
                 .await
                 .map_err(|_| unavailable())?;
             let context_key = holding_binding_id(
-                &mut conn,
+                &mut *tx,
                 backend.holding_id.as_str(),
                 &backend.holding_slug,
             )
             .await?;
+            tx.commit().await.map_err(|_| unavailable())?;
             Ok(PortalQuickAccessVerified {
                 actor: PortalQuickAccessActor {
-                    user_id: actor.user_id,
-                    email: actor.email,
-                    session_id: session.session_id,
+                    user_id: verified.actor.user_id,
+                    email: verified.actor.email,
+                    session_id: verified.session.session_id,
                 },
                 context_key,
-                audience,
+                audience: Some(verified.audience.stored().to_owned()),
                 environment: Some(backend.policy.environment.clone()),
             })
         })
@@ -938,6 +1148,93 @@ impl PortalQuickAccessPreferenceStore for CustomerPortalQuickAccessStore {
                 version: saved.version,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_identity_access_server::public::{HoldingOrigin, ProductOrigin};
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn policy() -> AccountPolicy {
+        AccountPolicy {
+            account_origin: "https://account.example.test".into(),
+            account_host: "account.example.test".into(),
+            environment: "development".into(),
+            require_email_verification: false,
+            holdings: vec![
+                HoldingOrigin {
+                    origin: "https://acme.example.test".into(),
+                    host: "acme.example.test".into(),
+                    audience: "holding:development:h001:acme.example.test".into(),
+                },
+                HoldingOrigin {
+                    origin: "https://other.example.test".into(),
+                    host: "other.example.test".into(),
+                    audience: "holding:development:h002:other.example.test".into(),
+                },
+            ],
+            products: vec![ProductOrigin {
+                origin: "https://portal.example.test".into(),
+                host: "portal.example.test".into(),
+                audience: "portal".into(),
+                holding_id: HoldingId::new("h001").unwrap(),
+            }],
+        }
+    }
+
+    fn products() -> Vec<(String, String)> {
+        vec![("portal.example.test".into(), "portal".into())]
+    }
+
+    fn cookies(values: &[&str]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(
+                HeaderName::from_static("cookie"),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn holding_and_product_hosts_resolve_exact_audiences() {
+        let policy = policy();
+        assert_eq!(
+            portal_audience(&policy, "h001", &products(), "acme.example.test"),
+            Some(PortalAudience::Holding(
+                "holding:development:h001:acme.example.test".into()
+            ))
+        );
+        assert_eq!(
+            portal_audience(&policy, "h001", &products(), "portal.example.test"),
+            Some(PortalAudience::Product("portal".into()))
+        );
+        assert_eq!(portal_audience(&policy, "h001", &products(), "other.example.test"), None);
+        assert_eq!(portal_audience(&policy, "h001", &products(), "account.example.test"), None);
+        assert_eq!(portal_audience(&policy, "h001", &products(), "unknown.example.test"), None);
+        assert_eq!(portal_audience(&policy, "h002", &products(), "acme.example.test"), None);
+    }
+
+    #[test]
+    fn product_cookie_requires_one_nonempty_value() {
+        assert_eq!(
+            cookie_token(&cookies(&["theme=dark; __Host-erpx-product=tok-1"])).unwrap(),
+            "tok-1"
+        );
+        for headers in [
+            cookies(&[]),
+            cookies(&["theme=dark"]),
+            cookies(&["__Host-erpx-product="]),
+            cookies(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+            cookies(&["__Host-erpx-product=tok-1", "__Host-erpx-product=tok-1"]),
+        ] {
+            let error = cookie_token(&headers).unwrap_err();
+            assert_eq!(error.code, "CUSTOMER_PORTAL_SESSION_REQUIRED");
+            assert_eq!(error.kind, FailureKind::Unauthenticated);
+        }
     }
 }
 

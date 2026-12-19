@@ -13638,10 +13638,11 @@ async fn assemble_checked(
                         });
                     if portal_configured {
                         let customer_portal_backend =
-                            Arc::new(crate::customer_portal::CustomerPortalBackend::new(
+                            Arc::new(crate::customer_portal::CustomerPortalBackend::new_with_holdings(
                                 pools[0].clone(),
                                 pools[i + 1].clone(),
                                 config.policy.clone(),
+                                config.holdings_registry.clone(),
                                 Arc::new(SharedClock(clock.clone())),
                                 holding.registration.holding_id.clone(),
                                 holding.registration.slug.clone(),
