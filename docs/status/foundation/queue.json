@@ -268,7 +268,8 @@
       "evidence": "delivery/p07-menu.md",
       "resources": [
         "modules/agent/server"
-      ]
+      ],
+      "integrated": true
     },
     {
       "id": "P07-REVIEW",
