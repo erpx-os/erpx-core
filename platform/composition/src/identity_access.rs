@@ -278,7 +278,7 @@ fn directory_operation_route_access(
     };
     WorkAuthorizationRequest {
         permission,
-        module: Some("iam".into()),
+        module: Some("identity_access".into()),
         destination: "iam".into(),
         api: true,
     }
@@ -506,7 +506,7 @@ fn technology_route_access(command: &TechnologyHttpCommand) -> WorkAuthorization
     };
     WorkAuthorizationRequest {
         permission,
-        module: Some("iam".into()),
+        module: Some("identity_access".into()),
         destination: "technology".into(), // D2-A; D2-B would be "iam"
         api: true,
     }
@@ -529,7 +529,7 @@ fn management_route_access(command: &UserManagementHttpCommand) -> WorkAuthoriza
     };
     WorkAuthorizationRequest {
         permission,
-        module: Some("iam".into()),
+        module: Some("identity_access".into()),
         destination: "iam".into(),
         api: true,
     }
@@ -673,7 +673,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
     fn access_read() -> WorkAuthorizationRequest {
         WorkAuthorizationRequest {
             permission: "iam.read".into(),
-            module: Some("iam".into()),
+            module: Some("identity_access".into()),
             destination: "iam".into(),
             api: true,
         }
@@ -682,7 +682,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
     fn access_manage() -> WorkAuthorizationRequest {
         WorkAuthorizationRequest {
             permission: "iam.manage".into(),
-            module: Some("iam".into()),
+            module: Some("identity_access".into()),
             destination: "iam".into(),
             api: true,
         }
@@ -691,6 +691,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
     fn input<Input>(
         &self,
         input: Input,
+        mutation: bool,
     ) -> impl FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
@@ -701,7 +702,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
             if request.company_id != company {
                 return Err(scope());
             }
-            request.mutation = false;
+            request.mutation = mutation;
             Ok(request)
         }
     }
@@ -722,7 +723,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
             .execute_with_sources_deferred(
                 host,
                 proof,
-                self.input(input),
+                self.input(input, false),
                 Self::access_read(),
                 IdentityAccessSources,
                 move |connection, current| {
@@ -771,7 +772,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
             .execute_with_sources_deferred(
                 host,
                 proof,
-                self.input(input),
+                self.input(input, true),
                 Self::access_manage(),
                 IdentityAccessSources,
                 move |connection, current| {
@@ -841,7 +842,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 input,
                 WorkAuthorizationRequest {
                     permission: RELATIONSHIP_MANAGE_PERMISSION.into(),
-                    module: Some("iam".into()),
+                    module: Some("people_payroll".into()),
                     destination: "iam".into(),
                     api: true,
                 },
@@ -940,7 +941,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 input,
                 WorkAuthorizationRequest {
                     permission: ACCESS_APPLY_PERMISSION.into(),
-                    module: Some("iam".into()),
+                    module: Some("identity_access".into()),
                     destination: "iam".into(),
                     api: true,
                 },
@@ -1422,7 +1423,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 input,
                 WorkAuthorizationRequest {
                     permission: "iam.directory.apply".into(),
-                    module: Some("iam".into()),
+                    module: Some("identity_access".into()),
                     destination: "technology".into(),
                     api: true,
                 },
@@ -1732,7 +1733,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                         "iam.roles.manage".into(),
                         "iam.review".into(),
                     ]),
-                    module: Some("iam".into()),
+                    module: Some("identity_access".into()),
                     destination: "iam".into(),
                     api: true,
                 },
@@ -1846,7 +1847,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                         "organization.manage".into(),
                         "iam.directory.apply".into(),
                     ]),
-                    module: Some("iam".into()),
+                    module: Some("identity_access".into()),
                     destination: "technology".into(),
                     api: true,
                 },
@@ -2337,7 +2338,7 @@ impl<C: Clock + Send + Sync + 'static> IamAssignmentHttpBackend for IdentityAcce
         request: IamAssignmentHttpRequest<'a>,
     ) -> IamAssignmentHttpFuture<'a, IamAssignmentHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, mut selection) = self.context(request.headers)?;
             match request.command {
                 IamAssignmentHttpCommand::Workspace => self
                     .service
@@ -2349,6 +2350,7 @@ impl<C: Clock + Send + Sync + 'static> IamAssignmentHttpBackend for IdentityAcce
                     input,
                     idempotency_key,
                 } => {
+                    selection.expected = Some(Self::expected(request.headers)?);
                     let key = CommandKey::new(idempotency_key)?;
                     self.service
                         .revoke(
@@ -2453,5 +2455,36 @@ mod tests {
             assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
             assert_eq!(error.kind, FailureKind::Conflict);
         }
+    }
+
+    #[test]
+    fn iam_surface_requirements_use_the_catalogue_module() {
+        let directory = directory_operation_route_access(&DirectoryOperationHttpCommand::Read);
+        assert_eq!(directory.module.as_deref(), Some("identity_access"));
+        let technology = technology_route_access(&TechnologyHttpCommand::Overview);
+        assert_eq!(technology.module.as_deref(), Some("identity_access"));
+        let management = management_route_access(&UserManagementHttpCommand::Read);
+        assert_eq!(management.module.as_deref(), Some("identity_access"));
+        assert_eq!(
+            IdentityAccessService::<FixedClock>::access_read()
+                .module
+                .as_deref(),
+            Some("identity_access")
+        );
+        assert_eq!(
+            IdentityAccessService::<FixedClock>::access_manage()
+                .module
+                .as_deref(),
+            Some("identity_access")
+        );
+    }
+
+    #[test]
+    fn no_requirement_in_this_file_uses_the_legacy_iam_module() {
+        let source = include_str!("identity_access.rs");
+        let legacy = concat!("Some(\"iam", "\".into())");
+        assert!(!source.contains(legacy));
+        let catalogue = concat!("Some(\"identity", "_access\".into())");
+        assert!(source.contains(catalogue));
     }
 }

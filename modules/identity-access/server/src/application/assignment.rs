@@ -478,6 +478,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_expected_version_conflicts_without_committing() {
+        for expected_version in [2, 99] {
+            let mut repo = base("company");
+            let stale = AssignmentRevocation {
+                expected_version,
+                reason: "Administrator action".into(),
+            };
+            let error = revoke_assignment(
+                &mut repo,
+                &actor(&["iam.manage"], false),
+                &key(),
+                "assignment-target",
+                &stale,
+                NOW,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(code(&error), "ASSIGNMENT_CHANGED");
+            assert!(repo.committed.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_read_needs_no_expected_stamps() {
+        let mut repo = base("company");
+        let value = assignment_workspace(&mut repo, &actor(&["iam.read"], false), NOW)
+            .await
+            .unwrap();
+        assert_eq!(value["assignments"], json!([]));
+        assert_eq!(value["roles"], json!([]));
+        assert_eq!(value["evaluatedAt"], NOW);
+        assert_eq!(value["currentAssignmentId"], "assignment-actor");
+    }
+
+    #[tokio::test]
     async fn holding_actor_still_requires_the_row_company() {
         let mut repo = base("other-company");
         let error = revoke_assignment(

@@ -564,6 +564,18 @@ mod tests {
             meta("finance.read", "finance", None, PermissionAvailability::Live),
             meta("sales.read", "sales", None, PermissionAvailability::Live),
             meta(
+                "iam.read",
+                "identity_access",
+                None,
+                PermissionAvailability::Live,
+            ),
+            meta(
+                "iam.access.apply",
+                "identity_access",
+                None,
+                PermissionAvailability::Live,
+            ),
+            meta(
                 "scoped.read",
                 "inventory",
                 Some(vec!["branch", "department"]),
@@ -692,6 +704,16 @@ mod tests {
         )
     }
 
+    fn owner_facts(assigned: Vec<&str>) -> EffectiveAuthorityFacts {
+        authority(
+            "holding_owner",
+            2,
+            vec!["iam.read", "iam.access.apply"],
+            selection("holding_owner", assigned, None, None),
+            false,
+        )
+    }
+
     fn work_request() -> WorkContextRequest {
         WorkContextRequest {
             holding_id: HoldingId::new("holding-1").unwrap(),
@@ -769,6 +791,64 @@ mod tests {
         assert_eq!(context.modules(), ["inventory"]);
     }
 
+    fn catalogue_authorize(
+        facts: EffectiveAuthorityFacts,
+        access: &WorkAuthorizationRequest,
+    ) -> AuthorizedWorkContext {
+        let catalog = PermissionCatalog::new(vec![
+            meta("inventory.read", "inventory", None, PermissionAvailability::Live),
+            meta(
+                "catalogue.read",
+                "catalogue",
+                None,
+                PermissionAvailability::Live,
+            ),
+        ])
+        .unwrap();
+        match authorize_effective_work_tagged(&work_request(), access, facts, &catalog, &modules(), NOW) {
+            Ok(context) => context,
+            Err(InitialAdmissionFailure::PermissionRequired(error))
+            | Err(InitialAdmissionFailure::Other(error)) => panic!("denied: {}", error.code),
+        }
+    }
+
+    #[test]
+    fn catalogue_read_grants_catalogue_permission_and_module_stamps() {
+        let facts = authority(
+            "counter",
+            2,
+            vec!["inventory.read", "catalogue.read"],
+            selection("counter", vec!["inventory"], None, None),
+            false,
+        );
+        let access = access_req(
+            WorkPermissionRequirement::Exact("catalogue.read".into()),
+            Some("catalogue"),
+            "/catalogue",
+            true,
+        );
+        let context = catalogue_authorize(facts, &access);
+        assert!(context.has_permission("catalogue.read"));
+        assert_eq!(context.modules(), ["inventory", "catalogue"]);
+    }
+
+    #[test]
+    fn without_catalogue_read_context_stamps_are_unchanged() {
+        let access = access_req(
+            WorkPermissionRequirement::Exact("inventory.read".into()),
+            Some("inventory"),
+            "/inventory",
+            true,
+        );
+        let context = catalogue_authorize(happy_facts(), &access);
+        assert!(!context.has_permission("catalogue.read"));
+        assert_eq!(
+            context.permissions.iter().cloned().collect::<Vec<_>>(),
+            ["inventory.read"]
+        );
+        assert_eq!(context.modules(), ["inventory"]);
+    }
+
     #[test]
     fn module_not_granted_denied_despite_held_permission() {
         let access = access_req(
@@ -778,6 +858,37 @@ mod tests {
             true,
         );
         assert_eq!(denied(happy_facts(), &access), "MODULE_UNAVAILABLE");
+    }
+
+    #[test]
+    fn holding_owner_with_identity_access_module_passes_people_grants_gate() {
+        let access = access_req(
+            WorkPermissionRequirement::Exact("iam.access.apply".into()),
+            Some("identity_access"),
+            "iam",
+            true,
+        );
+        let context = admitted(owner_facts(vec!["identity_access", "finance"]), &access);
+        assert!(context.has_permission("iam.access.apply"));
+        assert!(context.modules().contains(&"identity_access".to_string()));
+    }
+
+    #[test]
+    fn role_without_identity_access_module_still_module_unavailable() {
+        let access = access_req(
+            WorkPermissionRequirement::Exact("iam.access.apply".into()),
+            Some("identity_access"),
+            "iam",
+            true,
+        );
+        assert_eq!(
+            denied(owner_facts(vec!["people_payroll", "collaboration"]), &access),
+            "MODULE_UNAVAILABLE"
+        );
+        assert_eq!(
+            denied(owner_facts(vec!["iam"]), &access),
+            "MODULE_UNAVAILABLE"
+        );
     }
 
     #[test]
