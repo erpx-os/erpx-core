@@ -56096,6 +56096,30 @@
       ]
     },
     {
+      "id": "identity_access.edge-sso-proxy.unit",
+      "lane": "unit",
+      "owner": "identity_access",
+      "modules": [
+        "identity_access"
+      ],
+      "files": [
+        "tests/unit/identity_access/edge-sso-proxy.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Dev edge SSO delegation and header-strip behavior guard the holding sign-in path; retain it in every PR baseline."
+      },
+      "apps": [
+        "account",
+        "admin"
+      ]
+    },
+    {
       "id": "identity_access.front-push-path.unit",
       "lane": "unit",
       "owner": "identity_access",
