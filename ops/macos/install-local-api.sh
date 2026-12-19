@@ -11,6 +11,7 @@ LAN=""
 LAN_DAYS=""
 DBPORT_RAW=""
 READS=0
+JOBS=0
 BIN="/usr/local/bin/erpx-server"
 LOAD=0
 DRY=0
@@ -151,6 +152,7 @@ Usage: install-local-api.sh [options]
   --binary PATH        erpx-server binary (default: /usr/local/bin/erpx-server)
   --database-port N    Owned cluster port: 5432 (default) or ephemeral 49152-65535
   --read-databases     Also create separate control/holding read databases (4-DB setup)
+  --jobs-roles         Also create jobs roles and databases-jobs.json in the data home (opt-in)
   --label LABEL        LaunchAgent label (default: com.erpx.local-api)
   --plist-dir DIR      LaunchAgent plist directory (default: ~/Library/LaunchAgents)
   --web-bundle-dir DIR Web bundle root written as webBundleDir in private.json (optional)
@@ -239,6 +241,39 @@ seed() {
   printf 'SEEDED: holding_bindings h001/local in %s (idempotent)\n' "$CTL_DB"
 }
 
+has_mig() {
+  local t=""
+  t="$(psql -h "$SOCK" -p "$DBPORT" -U postgres -d "$1" -tAc "SELECT 1 FROM information_schema.tables WHERE table_name='erpx_migrations'" 2>/dev/null || true)"
+  [ "$t" = "1" ]
+}
+
+grant_jobs() {
+  psql -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -v ON_ERROR_STOP=1 -c "GRANT CONNECT ON DATABASE \"$1\" TO \"$2\"" >/dev/null
+  if ! has_mig "$1"; then
+    printf 'DEFERRED: jobs schema grants on %s for %s (erpx_migrations absent; granted after first server start and on re-run)\n' "$1" "$2"
+    return 0
+  fi
+  {
+    printf 'GRANT USAGE ON SCHEMA public TO "%s";\n' "$2"
+    printf 'GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO "%s";\n' "$2"
+    printf 'GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO "%s";\n' "$2"
+    printf 'GRANT SELECT ON erpx_migrations TO "%s";\n' "$2"
+  } | psql -h "$SOCK" -p "$DBPORT" -U postgres -d "$1" -v ON_ERROR_STOP=1 >/dev/null
+  printf 'GRANTED: jobs grants for %s on %s (CONNECT, USAGE, DML on tables/sequences, SELECT erpx_migrations)\n' "$2" "$1"
+}
+
+grant_jobs_all() {
+  [ "$JOBS" = 1 ] || return 0
+  grant_jobs "$CTL_DB" "$CTL_JOBS_ROLE"
+  grant_jobs "$HLD_DB" "$HLD_JOBS_ROLE"
+  if [ "$RC" = 1 ]; then
+    grant_jobs "$CTL_READ_DB" "$CTL_READ_JOBS_ROLE"
+  fi
+  if [ "$RH" = 1 ]; then
+    grant_jobs "$HLD_READ_DB" "$HLD_READ_JOBS_ROLE"
+  fi
+}
+
 mkrole() {
   local found="" sql=""
   found="$(psql -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname='$(sqesc "$1")'")"
@@ -274,6 +309,7 @@ while [ $# -gt 0 ]; do
     --lan-days) dup "$1"; val "$1" "${2:-}"; LAN_DAYS="$2"; shift 2 ;;
     --database-port) dup "$1"; val "$1" "${2:-}"; DBPORT_RAW="$2"; shift 2 ;;
     --read-databases) dup "$1"; READS=1; shift ;;
+    --jobs-roles) dup "$1"; JOBS=1; shift ;;
     --label) dup "$1"; val "$1" "${2:-}"; LABEL="$2"; shift 2 ;;
     --plist-dir) dup "$1"; val "$1" "${2:-}"; PST_DIR="$2"; shift 2 ;;
     --web-bundle-dir) dup "$1"; val "$1" "${2:-}"; WEB="$2"; shift 2 ;;
@@ -482,6 +518,11 @@ CTL_READ_DB="erpx_local_control_read"
 HLD_READ_DB="erpx_local_holding_read"
 CTL_READ_ROLE="${CTL_READ_DB}_app"
 HLD_READ_ROLE="${HLD_READ_DB}_app"
+CTL_JOBS_ROLE="${CTL_DB}_jobs"
+HLD_JOBS_ROLE="${HLD_DB}_jobs"
+CTL_READ_JOBS_ROLE="${CTL_READ_DB}_jobs"
+HLD_READ_JOBS_ROLE="${HLD_READ_DB}_jobs"
+JMAN="$DH/databases-jobs.json"
 SDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 TPL="$SDIR/com.erpx.local-api.plist"
 [ -f "$TPL" ] || die "plist template not found: $TPL"
@@ -506,15 +547,32 @@ fi
 if [ -f "$CRT" ] && [ -f "$KEY" ]; then
   have_crt=1
 fi
+have_jman=0
+if [ -f "$JMAN" ]; then
+  have_jman=1
+fi
 
 dh_busy=0
 if [ -d "$DH" ]; then
   for e in $(ls -A "$DH" 2>/dev/null || true); do
     case "$e" in
-      logs|pg-socket|pgdata|secrets.env|private.json|.erpx-local-cluster|lan.crt|lan.key) ;;
+      logs|pg-socket|pgdata|secrets.env|private.json|.erpx-local-cluster|lan.crt|lan.key|web-bundle|databases-jobs.json) ;;
       *) dh_busy=1 ;;
     esac
   done
+fi
+
+web_bad=0
+web_adopted=0
+if [ -e "$DH/web-bundle" ] || [ -L "$DH/web-bundle" ]; then
+  if [ -d "$DH/web-bundle" ] && [ ! -L "$DH/web-bundle" ]; then
+    if [ -z "$WEB" ] && [ "$have_cfg" = 0 ]; then
+      WEB="$DH/web-bundle"
+      web_adopted=1
+    fi
+  else
+    web_bad=1
+  fi
 fi
 
 cfg_listen=""
@@ -737,6 +795,36 @@ if [ "$VER" = 1 ]; then
         vbad "holding-read password missing or malformed in $SEC"
       fi
     fi
+    if [ "$JOBS" = 1 ]; then
+      cjp="$(sed -n 's/^ERPX_LOCAL_CONTROL_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
+      if hexpw "$cjp"; then
+        vok "control-jobs password shape in $SEC (64 hex, value not printed)"
+      else
+        vbad "control-jobs password missing or malformed in $SEC"
+      fi
+      hjp="$(sed -n 's/^ERPX_LOCAL_HOLDING_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
+      if hexpw "$hjp"; then
+        vok "holding-jobs password shape in $SEC (64 hex, value not printed)"
+      else
+        vbad "holding-jobs password missing or malformed in $SEC"
+      fi
+      if [ "$cfg_rc" = 1 ]; then
+        crjp="$(sed -n 's/^ERPX_LOCAL_CONTROL_READ_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
+        if hexpw "$crjp"; then
+          vok "control-read-jobs password shape in $SEC (64 hex, value not printed)"
+        else
+          vbad "control-read-jobs password missing or malformed in $SEC"
+        fi
+      fi
+      if [ "$cfg_rh" = 1 ]; then
+        hrjp="$(sed -n 's/^ERPX_LOCAL_HOLDING_READ_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
+        if hexpw "$hrjp"; then
+          vok "holding-read-jobs password shape in $SEC (64 hex, value not printed)"
+        else
+          vbad "holding-read-jobs password missing or malformed in $SEC"
+        fi
+      fi
+    fi
   else
     vbad "secrets file missing: $SEC"
   fi
@@ -871,6 +959,65 @@ if [ "$VER" = 1 ]; then
   else
     vwarn "owned cluster is not running (no postmaster.pid); start it with pg_ctl -D \"$PGD\" -l \"$LOGD/postgres.log\" -w start before bootstrapping the api agent"
   fi
+  if [ -e "$DH/web-bundle" ] || [ -L "$DH/web-bundle" ]; then
+    if [ -d "$DH/web-bundle" ] && [ ! -L "$DH/web-bundle" ]; then
+      vok "pre-placed web bundle is a non-symlink directory: $DH/web-bundle"
+    else
+      vbad "pre-placed web bundle is not a non-symlink directory: $DH/web-bundle; the installer would refuse it"
+    fi
+  fi
+  if [ "$JOBS" = 1 ]; then
+    if [ -f "$JMAN" ]; then
+      vok "jobs manifest exists: $JMAN"
+      jm="$(modep "$JMAN")"
+      if [ "$jm" = "600" ]; then
+        vok "jobs manifest mode 0600"
+      else
+        vbad "jobs manifest mode is ${jm:-unknown}, expected 0600"
+      fi
+      if grep -q '"version": 1' "$JMAN"; then
+        vok "jobs manifest version 1"
+      else
+        vbad "jobs manifest has no version 1: $JMAN"
+      fi
+    else
+      vbad "jobs manifest missing: $JMAN (run the installer with --jobs-roles)"
+    fi
+    if [ -f "$SEC" ] && [ -f "$PGD/postmaster.pid" ] && psql -h "$SOCK" -p "$DBPORT" -U postgres -d postgres -tAc 'SELECT 1' >/dev/null 2>&1; then
+      cjp="$(sed -n 's/^ERPX_LOCAL_CONTROL_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
+      if hexpw "$cjp" && vlogin "$CTL_JOBS_ROLE" "$cjp"; then
+        vok "control jobs role logs in over TCP: $CTL_JOBS_ROLE"
+      else
+        vbad "control jobs role cannot log in over TCP: $CTL_JOBS_ROLE"
+      fi
+      hjp="$(sed -n 's/^ERPX_LOCAL_HOLDING_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
+      if hexpw "$hjp" && vlogin "$HLD_JOBS_ROLE" "$hjp"; then
+        vok "holding jobs role logs in over TCP: $HLD_JOBS_ROLE"
+      else
+        vbad "holding jobs role cannot log in over TCP: $HLD_JOBS_ROLE"
+      fi
+      if [ "$cfg_rc" = 1 ]; then
+        crjp="$(sed -n 's/^ERPX_LOCAL_CONTROL_READ_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
+        if hexpw "$crjp" && vlogin "$CTL_READ_JOBS_ROLE" "$crjp"; then
+          vok "control-read jobs role logs in over TCP: $CTL_READ_JOBS_ROLE"
+        else
+          vbad "control-read jobs role cannot log in over TCP: $CTL_READ_JOBS_ROLE"
+        fi
+      fi
+      if [ "$cfg_rh" = 1 ]; then
+        hrjp="$(sed -n 's/^ERPX_LOCAL_HOLDING_READ_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
+        if hexpw "$hrjp" && vlogin "$HLD_READ_JOBS_ROLE" "$hrjp"; then
+          vok "holding-read jobs role logs in over TCP: $HLD_READ_JOBS_ROLE"
+        else
+          vbad "holding-read jobs role cannot log in over TCP: $HLD_READ_JOBS_ROLE"
+        fi
+      fi
+    else
+      vwarn "jobs role logins not probed (secrets file, running cluster or socket unavailable)"
+    fi
+  elif [ -f "$JMAN" ]; then
+    vwarn "jobs manifest present but no --jobs-roles was given to compare: $JMAN"
+  fi
   if [ "$vf" = 0 ]; then
     printf 'VERIFY: all checks passed for %s\n' "$DH"
     exit 0
@@ -967,6 +1114,13 @@ if [ "$dh_busy" = 1 ] && [ "$have_mark" = 0 ] && [ "$have_cfg" = 0 ] && [ "$have
     die "data home contains entries that are not ERPX Local files; refusing to adopt it (choose an empty or new --data-home, or remove the unrelated entries manually): $DH"
   fi
 fi
+if [ "$web_bad" = 1 ]; then
+  if [ "$DRY" = 1 ]; then
+    printf 'DRY-RUN: WARN planned data home check would fail, pre-placed web bundle is not a non-symlink directory: %s\n' "$DH/web-bundle"
+  else
+    die "pre-placed web bundle $DH/web-bundle is not a non-symlink directory; refusing (remove it or replace it with a real directory, or pass --web-bundle-dir PATH)"
+  fi
+fi
 
 if [ "$DRY" = 1 ]; then
   printf 'DRY-RUN: plan for data home %s (nothing will be executed)\n' "$DH"
@@ -980,6 +1134,9 @@ if [ "$DRY" = 1 ]; then
     printf 'DRY-RUN: SKIPPED port ownership check; ERPX Local marker present at %s\n' "$MARK"
   fi
   printf 'DRY-RUN: would create %s (mode 0700), %s and %s\n' "$DH" "$LOGD" "$SOCK"
+  if [ "$web_adopted" = 1 ]; then
+    printf 'DRY-RUN: would adopt pre-placed web bundle %s as webBundleDir (no --web-bundle-dir given)\n' "$WEB"
+  fi
   if [ "$have_sec" = 1 ]; then
     printf 'DRY-RUN: SKIPPED password generation; %s exists\n' "$SEC"
     if [ "$RC" = 1 ] && ! grep -q '^ERPX_LOCAL_CONTROL_READ_PASSWORD=' "$SEC"; then
@@ -987,6 +1144,20 @@ if [ "$DRY" = 1 ]; then
     fi
     if [ "$RH" = 1 ] && ! grep -q '^ERPX_LOCAL_HOLDING_READ_PASSWORD=' "$SEC"; then
       printf 'DRY-RUN: would add a missing holding-read password to %s (recovered from %s when present)\n' "$SEC" "$CFG"
+    fi
+    if [ "$JOBS" = 1 ]; then
+      if ! grep -q '^ERPX_LOCAL_CONTROL_JOBS_PASSWORD=' "$SEC"; then
+        printf 'DRY-RUN: would add a missing control-jobs password to %s\n' "$SEC"
+      fi
+      if ! grep -q '^ERPX_LOCAL_HOLDING_JOBS_PASSWORD=' "$SEC"; then
+        printf 'DRY-RUN: would add a missing holding-jobs password to %s\n' "$SEC"
+      fi
+      if [ "$RC" = 1 ] && ! grep -q '^ERPX_LOCAL_CONTROL_READ_JOBS_PASSWORD=' "$SEC"; then
+        printf 'DRY-RUN: would add a missing control-read-jobs password to %s\n' "$SEC"
+      fi
+      if [ "$RH" = 1 ] && ! grep -q '^ERPX_LOCAL_HOLDING_READ_JOBS_PASSWORD=' "$SEC"; then
+        printf 'DRY-RUN: would add a missing holding-read-jobs password to %s\n' "$SEC"
+      fi
     fi
   elif [ "$have_cfg" = 1 ]; then
     printf 'DRY-RUN: SKIPPED password generation; would reuse values from %s into %s\n' "$CFG" "$SEC"
@@ -996,6 +1167,9 @@ if [ "$DRY" = 1 ]; then
     else
       printf 'DRY-RUN: would generate two passwords (openssl rand -hex 32) into %s (mode 0600, never printed)\n' "$SEC"
     fi
+  fi
+  if [ "$JOBS" = 1 ] && [ "$have_sec" = 0 ]; then
+    printf 'DRY-RUN: would include jobs passwords in %s (mode 0600, never printed)\n' "$SEC"
   fi
   if [ "$have_pgd" = 1 ]; then
     printf 'DRY-RUN: SKIPPED initdb; cluster data exists at %s\n' "$PGD"
@@ -1013,6 +1187,16 @@ if [ "$DRY" = 1 ]; then
   if [ "$RH" = 1 ]; then
     printf 'DRY-RUN: would create role %s LOGIN NOCREATEDB NOCREATEROLE if absent (password from %s)\n' "$HLD_READ_ROLE" "$SEC"
   fi
+  if [ "$JOBS" = 1 ]; then
+    printf 'DRY-RUN: would create role %s LOGIN NOCREATEDB NOCREATEROLE if absent (password from %s)\n' "$CTL_JOBS_ROLE" "$SEC"
+    printf 'DRY-RUN: would create role %s LOGIN NOCREATEDB NOCREATEROLE if absent (password from %s)\n' "$HLD_JOBS_ROLE" "$SEC"
+    if [ "$RC" = 1 ]; then
+      printf 'DRY-RUN: would create role %s LOGIN NOCREATEDB NOCREATEROLE if absent (password from %s)\n' "$CTL_READ_JOBS_ROLE" "$SEC"
+    fi
+    if [ "$RH" = 1 ]; then
+      printf 'DRY-RUN: would create role %s LOGIN NOCREATEDB NOCREATEROLE if absent (password from %s)\n' "$HLD_READ_JOBS_ROLE" "$SEC"
+    fi
+  fi
   printf 'DRY-RUN: would create database %s OWNER %s if absent\n' "$CTL_DB" "$CTL_ROLE"
   printf 'DRY-RUN: would create database %s OWNER %s if absent\n' "$HLD_DB" "$HLD_ROLE"
   if [ "$RC" = 1 ]; then
@@ -1025,6 +1209,15 @@ if [ "$DRY" = 1 ]; then
     printf 'DRY-RUN: would verify all roles log in over TCP with passwords from %s and all databases are owned by their roles\n' "$SEC"
   else
     printf 'DRY-RUN: would verify both roles log in over TCP with passwords from %s and both databases are owned by their roles\n' "$SEC"
+  fi
+  if [ "$JOBS" = 1 ]; then
+    printf 'DRY-RUN: would verify jobs roles log in over TCP with passwords from %s\n' "$SEC"
+    if [ "$have_jman" = 1 ]; then
+      printf 'DRY-RUN: SKIPPED jobs manifest write; %s exists and is never overwritten\n' "$JMAN"
+    else
+      printf 'DRY-RUN: would write jobs manifest %s (mode 0600, version 1, slot h001; never overwrites an existing manifest)\n' "$JMAN"
+    fi
+    printf 'DRY-RUN: would grant jobs roles CONNECT (in postgres), USAGE ON SCHEMA public, SELECT/INSERT/UPDATE/DELETE ON ALL TABLES, USAGE/SELECT ON ALL SEQUENCES and SELECT ON erpx_migrations in each database once erpx_migrations exists (DEFERRED like the seed until first server start, re-granted on re-run)\n'
   fi
   if [ -n "$LAN" ]; then
     if [ "$have_crt" = 1 ]; then
@@ -1109,11 +1302,18 @@ umask 077
 mkdir -p "$DH" "$LOGD" "$SOCK"
 chmod 700 "$DH" "$LOGD" "$SOCK"
 printf 'READY: data home %s (mode 0700)\n' "$DH"
+if [ "$web_adopted" = 1 ]; then
+  printf 'ADOPTED: pre-placed web bundle %s as webBundleDir (no --web-bundle-dir given)\n' "$WEB"
+fi
 
 cpw=""
 hpw=""
 crpw=""
 hrpw=""
+cjpw=""
+hjpw=""
+crjpw=""
+hrjpw=""
 if [ "$have_sec" = 1 ]; then
   printf 'SKIPPED: %s exists; reusing passwords\n' "$SEC"
   cpw="$(sed -n 's/^ERPX_LOCAL_CONTROL_PASSWORD=//p' "$SEC" | head -n 1)"
@@ -1150,6 +1350,52 @@ if [ "$have_sec" = 1 ]; then
       printf 'WROTE: holding-read password appended to %s (0600, value never printed)\n' "$SEC"
     fi
   fi
+  if [ "$JOBS" = 1 ]; then
+    cjpw="$(sed -n 's/^ERPX_LOCAL_CONTROL_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
+    if hexpw "$cjpw"; then
+      :
+    elif grep -q '^ERPX_LOCAL_CONTROL_JOBS_PASSWORD=' "$SEC"; then
+      die "secrets file has a malformed control-jobs password (expected 64 hex chars); refusing: $SEC"
+    else
+      cjpw="$(openssl rand -hex 32)"
+      printf 'ERPX_LOCAL_CONTROL_JOBS_PASSWORD=%s\n' "$cjpw" >> "$SEC"
+      printf 'WROTE: control-jobs password appended to %s (0600, value never printed)\n' "$SEC"
+    fi
+    hjpw="$(sed -n 's/^ERPX_LOCAL_HOLDING_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
+    if hexpw "$hjp"; then
+      :
+    elif grep -q '^ERPX_LOCAL_HOLDING_JOBS_PASSWORD=' "$SEC"; then
+      die "secrets file has a malformed holding-jobs password (expected 64 hex chars); refusing: $SEC"
+    else
+      hjpw="$(openssl rand -hex 32)"
+      printf 'ERPX_LOCAL_HOLDING_JOBS_PASSWORD=%s\n' "$hjpw" >> "$SEC"
+      printf 'WROTE: holding-jobs password appended to %s (0600, value never printed)\n' "$SEC"
+    fi
+    if [ "$RC" = 1 ]; then
+      crjpw="$(sed -n 's/^ERPX_LOCAL_CONTROL_READ_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
+      if hexpw "$crjpw"; then
+        :
+      elif grep -q '^ERPX_LOCAL_CONTROL_READ_JOBS_PASSWORD=' "$SEC"; then
+        die "secrets file has a malformed control-read-jobs password (expected 64 hex chars); refusing: $SEC"
+      else
+        crjpw="$(openssl rand -hex 32)"
+        printf 'ERPX_LOCAL_CONTROL_READ_JOBS_PASSWORD=%s\n' "$crjpw" >> "$SEC"
+        printf 'WROTE: control-read-jobs password appended to %s (0600, value never printed)\n' "$SEC"
+      fi
+    fi
+    if [ "$RH" = 1 ]; then
+      hrjpw="$(sed -n 's/^ERPX_LOCAL_HOLDING_READ_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
+      if hexpw "$hrjpw"; then
+        :
+      elif grep -q '^ERPX_LOCAL_HOLDING_READ_JOBS_PASSWORD=' "$SEC"; then
+        die "secrets file has a malformed holding-read-jobs password (expected 64 hex chars); refusing: $SEC"
+      else
+        hrjpw="$(openssl rand -hex 32)"
+        printf 'ERPX_LOCAL_HOLDING_READ_JOBS_PASSWORD=%s\n' "$hrjpw" >> "$SEC"
+        printf 'WROTE: holding-read-jobs password appended to %s (0600, value never printed)\n' "$SEC"
+      fi
+    fi
+  fi
 else
   if [ "$have_cfg" = 1 ]; then
     cpw="$(sed -n 's|.*erpx_local_control_app:\([^@]*\)@127\.0\.0\.1:[0-9]*/erpx_local_control".*|\1|p' "$CFG" | head -n 1)"
@@ -1174,6 +1420,16 @@ else
         hrpw="$(openssl rand -hex 32)"
       fi
     fi
+    if [ "$JOBS" = 1 ]; then
+      cjpw="$(openssl rand -hex 32)"
+      hjpw="$(openssl rand -hex 32)"
+      if [ "$RC" = 1 ]; then
+        crjpw="$(openssl rand -hex 32)"
+      fi
+      if [ "$RH" = 1 ]; then
+        hrjpw="$(openssl rand -hex 32)"
+      fi
+    fi
     sec_msg="RECOVERED: passwords extracted from existing $CFG into $SEC (0600)"
   else
     cpw="$(openssl rand -hex 32)"
@@ -1183,6 +1439,16 @@ else
     fi
     if [ "$RH" = 1 ]; then
       hrpw="$(openssl rand -hex 32)"
+    fi
+    if [ "$JOBS" = 1 ]; then
+      cjpw="$(openssl rand -hex 32)"
+      hjpw="$(openssl rand -hex 32)"
+      if [ "$RC" = 1 ]; then
+        crjpw="$(openssl rand -hex 32)"
+      fi
+      if [ "$RH" = 1 ]; then
+        hrjpw="$(openssl rand -hex 32)"
+      fi
     fi
     sec_msg="WROTE: $SEC (0600, values never printed)"
   fi
@@ -1196,6 +1462,16 @@ else
     fi
     if [ "$RH" = 1 ]; then
       printf 'ERPX_LOCAL_HOLDING_READ_PASSWORD=%s\n' "$hrpw"
+    fi
+    if [ "$JOBS" = 1 ]; then
+      printf 'ERPX_LOCAL_CONTROL_JOBS_PASSWORD=%s\n' "$cjpw"
+      printf 'ERPX_LOCAL_HOLDING_JOBS_PASSWORD=%s\n' "$hjpw"
+      if [ "$RC" = 1 ]; then
+        printf 'ERPX_LOCAL_CONTROL_READ_JOBS_PASSWORD=%s\n' "$crjpw"
+      fi
+      if [ "$RH" = 1 ]; then
+        printf 'ERPX_LOCAL_HOLDING_READ_JOBS_PASSWORD=%s\n' "$hrjpw"
+      fi
     fi
   } > "$stmp"
   chmod 600 "$stmp"
@@ -1239,6 +1515,16 @@ fi
 if [ "$RH" = 1 ]; then
   mkrole "$HLD_READ_ROLE" "$hrpw"
 fi
+if [ "$JOBS" = 1 ]; then
+  mkrole "$CTL_JOBS_ROLE" "$cjpw"
+  mkrole "$HLD_JOBS_ROLE" "$hjpw"
+  if [ "$RC" = 1 ]; then
+    mkrole "$CTL_READ_JOBS_ROLE" "$crjpw"
+  fi
+  if [ "$RH" = 1 ]; then
+    mkrole "$HLD_READ_JOBS_ROLE" "$hrjpw"
+  fi
+fi
 mkdb "$CTL_DB" "$CTL_ROLE"
 mkdb "$HLD_DB" "$HLD_ROLE"
 if [ "$RC" = 1 ]; then
@@ -1259,6 +1545,56 @@ if [ "$RC" = 1 ] || [ "$RH" = 1 ]; then
   printf 'VERIFIED: all roles log in over TCP; all databases owned by their roles\n'
 else
   printf 'VERIFIED: both roles log in over TCP; both databases owned by their roles\n'
+fi
+if [ "$JOBS" = 1 ]; then
+  vlogin "$CTL_JOBS_ROLE" "$cjpw" || die "role $CTL_JOBS_ROLE cannot log in over TCP (127.0.0.1:$DBPORT) with the password in $SEC; the database role password has drifted, update it from $SEC (ALTER ROLE) or restore the matching secrets file"
+  vlogin "$HLD_JOBS_ROLE" "$hjpw" || die "role $HLD_JOBS_ROLE cannot log in over TCP (127.0.0.1:$DBPORT) with the password in $SEC; the database role password has drifted, update it from $SEC (ALTER ROLE) or restore the matching secrets file"
+  if [ "$RC" = 1 ]; then
+    vlogin "$CTL_READ_JOBS_ROLE" "$crjpw" || die "role $CTL_READ_JOBS_ROLE cannot log in over TCP (127.0.0.1:$DBPORT) with the password in $SEC; the database role password has drifted, update it from $SEC (ALTER ROLE) or restore the matching secrets file"
+  fi
+  if [ "$RH" = 1 ]; then
+    vlogin "$HLD_READ_JOBS_ROLE" "$hrjpw" || die "role $HLD_READ_JOBS_ROLE cannot log in over TCP (127.0.0.1:$DBPORT) with the password in $SEC; the database role password has drifted, update it from $SEC (ALTER ROLE) or restore the matching secrets file"
+  fi
+  printf 'VERIFIED: jobs roles log in over TCP\n'
+  grant_jobs_all
+fi
+
+if [ "$JOBS" = 1 ]; then
+  if [ -f "$JMAN" ]; then
+    printf 'SKIPPED: jobs manifest exists; never overwritten: %s\n' "$JMAN"
+  else
+    ctljurl="postgres://${CTL_JOBS_ROLE}:${cjpw}@127.0.0.1:${DBPORT}/${CTL_DB}"
+    hldjurl="postgres://${HLD_JOBS_ROLE}:${hjpw}@127.0.0.1:${DBPORT}/${HLD_DB}"
+    crjurl="$ctljurl"
+    hrjurl="$hldjurl"
+    if [ "$RC" = 1 ]; then
+      crjurl="postgres://${CTL_READ_JOBS_ROLE}:${crjpw}@127.0.0.1:${DBPORT}/${CTL_READ_DB}"
+    fi
+    if [ "$RH" = 1 ]; then
+      hrjurl="postgres://${HLD_READ_JOBS_ROLE}:${hrjpw}@127.0.0.1:${DBPORT}/${HLD_READ_DB}"
+    fi
+    jtmp="$JMAN.tmp.$$"
+    rm -f "$jtmp"
+    {
+      printf '{\n'
+      printf '  "version": 1,\n'
+      printf '  "databases": {\n'
+      printf '    "CONTROL_DB": "%s",\n' "$ctljurl"
+      printf '    "CONTROL_READ_DB": "%s",\n' "$crjurl"
+      printf '    "HOLDING_H001_DB": "%s",\n' "$hldjurl"
+      printf '    "HOLDING_H001_READ_DB": "%s"\n' "$hrjurl"
+      printf '  },\n'
+      printf '  "slots": [{"id": "h001", "write": "HOLDING_H001_DB", "read": "HOLDING_H001_READ_DB", "files": "HOLDING_H001_FILES"}]\n'
+      printf '}\n'
+    } > "$jtmp"
+    chmod 600 "$jtmp"
+    if ! ln "$jtmp" "$JMAN"; then
+      rm -f "$jtmp"
+      die "jobs manifest appeared during install; refusing to overwrite it: $JMAN (re-run; existing manifest is always preserved)"
+    fi
+    rm -f "$jtmp"
+    printf 'WROTE: %s (0600, version 1)\n' "$JMAN"
+  fi
 fi
 
 if [ -n "$LAN" ]; then
@@ -1372,6 +1708,7 @@ else
 fi
 
 seed
+grant_jobs_all
 
 mkdir -p "$PST_DIR"
 ptmp="$(mktemp "$PST_DIR/.$LABEL.plist.XXXXXX")"
@@ -1400,6 +1737,7 @@ if [ "$LOAD" = 1 ]; then
       sleep 1
     done
     seed
+    grant_jobs_all
   else
     warn "launchctl bootstrap failed (agent may already be loaded with an older plist)"
     warn "to (re)load run: launchctl bootout gui/$U_ID/$LABEL; launchctl bootstrap gui/$U_ID \"$PST\""
@@ -1417,6 +1755,9 @@ if [ "$emit_dbport" = 1 ]; then
 fi
 if [ "$RC" = 1 ] || [ "$RH" = 1 ]; then
   printf '  read databases: control=%s holding=%s\n' "$CTL_READ_DB" "$HLD_READ_DB"
+fi
+if [ "$JOBS" = 1 ]; then
+  printf '  jobs manifest: %s (jobs LaunchAgent/loop management stays manual: erpx-server jobs --loop --database-manifest "%s")\n' "$JMAN" "$JMAN"
 fi
 if [ -n "$LAN" ]; then
   if [ -n "$EXPIRY" ]; then
