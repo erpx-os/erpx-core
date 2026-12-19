@@ -891,7 +891,12 @@ pub async fn learning_course<R: LearningReadRepository + Send>(
     if row.company_id != actor.company_id.as_str() {
         return Err(course_not_found().into());
     }
-    Ok(course_json(actor, &row, &[]))
+    let assignments = validate_assignments(
+        actor,
+        repository.assignments(actor, true).await?,
+        true,
+    )?;
+    Ok(course_json(actor, &row, &assignments))
 }
 
 pub async fn learning_detail<R: LearningReadRepository>(
@@ -1699,6 +1704,7 @@ mod tests {
     struct ByIdRead {
         course: Option<CourseRow>,
         assignment: Option<AssignmentRow>,
+        assignments: Vec<AssignmentRow>,
     }
 
     impl LearningReadRepository for ByIdRead {
@@ -1725,7 +1731,8 @@ mod tests {
             _actor: &'a LearningActor,
             _personal: bool,
         ) -> LearningFuture<'a, Vec<AssignmentRow>, Self::Error> {
-            Box::pin(async { Ok(Vec::new()) })
+            let assignments = self.assignments.clone();
+            Box::pin(async move { Ok(assignments) })
         }
 
         fn people<'a>(
@@ -1771,6 +1778,7 @@ mod tests {
         let mut stub = ByIdRead {
             course: Some(course_row()),
             assignment: None,
+            assignments: Vec::new(),
         };
         let value = learning_course(&mut stub, &actor(), "course-1", NOW)
             .await
@@ -1805,6 +1813,7 @@ mod tests {
         let mut stub = ByIdRead {
             course: None,
             assignment: Some(assignment_row("assigned", None)),
+            assignments: Vec::new(),
         };
         let mut scoped_actor = actor();
         scoped_actor.branch_id = Some(
@@ -1868,6 +1877,7 @@ mod tests {
         let mut stub = ByIdRead {
             course: Some(course_row()),
             assignment: Some(assignment_row("in_progress", None)),
+            assignments: Vec::new(),
         };
         let course = learning_course(&mut stub, &actor(), "course-1", NOW)
             .await
@@ -1901,5 +1911,32 @@ mod tests {
             .expect("foreign detail read succeeds");
         assert_eq!(detail["canReadDocuments"], json!(false));
         assert_eq!(detail["canManageDocuments"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn course_read_grants_learner_documents_only_on_assigned_published_course() {
+        let mut published = course_row();
+        published.status = "published".to_owned();
+        published.reviewed_by = Some("reviewer-1".to_owned());
+        published.reviewed_at = Some(NOW - 50);
+        let mut stub = ByIdRead {
+            course: Some(published.clone()),
+            assignment: None,
+            assignments: vec![assignment_row("assigned", None)],
+        };
+        let assigned = learning_course(&mut stub, &actor(), "course-1", NOW)
+            .await
+            .expect("assigned course read succeeds");
+        assert_eq!(assigned["can_read_documents"], json!(true));
+        assert_eq!(assigned["can_manage_documents"], json!(false));
+
+        let mut other_course = published;
+        other_course.id = "course-2".to_owned();
+        stub.course = Some(other_course);
+        let unassigned = learning_course(&mut stub, &actor(), "course-2", NOW)
+            .await
+            .expect("unassigned course read succeeds");
+        assert_eq!(unassigned["can_read_documents"], json!(false));
+        assert_eq!(unassigned["can_manage_documents"], json!(false));
     }
 }
