@@ -475,7 +475,7 @@ impl<T: Transport> HttpReservationChangePort<T> {
                 if blocked.contains(&lower.as_str()) {
                     return false;
                 }
-                !(self.context.is_some() && CTX_HEADERS.contains(&lower.as_str()))
+                !CTX_HEADERS.contains(&lower.as_str())
             })
             .cloned()
             .collect();
@@ -1282,6 +1282,56 @@ mod tests {
         let sent: Value = serde_json::from_str(body).expect("sent body");
         assert_eq!(sent["operation"], "reservation.change");
         assert_eq!(sent["reservationId"], "res1");
+    }
+
+    #[test]
+    fn http_without_context_strips_caller_stamp_headers() {
+        let fake = Fake {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: (
+                200,
+                r#"{"data":{"id":"res1","propertyId":"prop1","version":4},"context":{}}"#.to_owned(),
+            ),
+        };
+        let port = HttpReservationChangePort::new(
+            "https://api.example.test/",
+            "acme",
+            "https://acme.example.test",
+            vec![
+                ("x-erpx-context-company".to_owned(), "forged".to_owned()),
+                ("x-erpx-context-revision".to_owned(), "99".to_owned()),
+                ("x-erpx-context-assignment".to_owned(), "forged".to_owned()),
+                (
+                    "x-erpx-context-assignment-version".to_owned(),
+                    "99".to_owned(),
+                ),
+                ("x-erpx-workspace-branch".to_owned(), "forged".to_owned()),
+                (
+                    "x-erpx-workspace-department".to_owned(),
+                    "forged".to_owned(),
+                ),
+                ("x-custom".to_owned(), "keep".to_owned()),
+            ],
+            None,
+            fake.clone(),
+        )
+        .expect("port");
+        let cmd = command();
+        run(port.reservation_change(&cmd, "change-key-0001")).expect("receipt");
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1);
+        let headers = &calls[0].1;
+        for seen in CTX_HEADERS {
+            assert!(
+                headers.iter().all(|(name, _)| !name.eq_ignore_ascii_case(seen)),
+                "caller stamp header leaked: {seen}"
+            );
+        }
+        assert!(
+            headers
+                .iter()
+                .any(|(name, value)| name == "x-custom" && value == "keep")
+        );
     }
 
     #[test]
