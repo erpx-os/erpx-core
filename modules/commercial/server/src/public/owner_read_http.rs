@@ -5,9 +5,7 @@
 //! static owner SELECT; no caller SQL is accepted and no TypeScript fallback
 //! exists. The returned SELECT is executed by the caller on its own unit, so
 //! caller filters and `FOR UPDATE` stay inside the caller's transaction.
-use crate::domain::owner_read::{
-    PURCHASE_CAPABILITY_PREDICATE_EVAL, invalid, is_owner_read, statement, unavailable,
-};
+use crate::domain::owner_read::{invalid, is_owner_read};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -32,15 +30,6 @@ impl OwnerReadResponse {
     }
 }
 
-pub struct OwnerReadPlanRequest<'a> {
-    pub host: &'a str,
-    pub holding_slug: &'a str,
-    pub headers: &'a HeaderMap,
-    pub kind: String,
-    pub values: Vec<serde_json::Value>,
-    pub sql: String,
-}
-
 pub trait OwnerReadBackend: Send + Sync {
     fn read<'a>(&'a self, kind: &'a str) -> OwnerReadFuture<'a, OwnerReadResponse>;
 
@@ -55,13 +44,6 @@ pub trait OwnerReadBackend: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Option<OwnerReadResponse>, BusinessError>> + Send + 'a>>
     {
         Box::pin(async move { Ok(None) })
-    }
-
-    fn plan_execute<'a>(
-        &'a self,
-        _request: OwnerReadPlanRequest<'a>,
-    ) -> OwnerReadFuture<'a, OwnerReadResponse> {
-        Box::pin(async move { Err(unavailable()) })
     }
 }
 
@@ -222,7 +204,6 @@ async fn read(
         if request.uri().query().is_some() {
             return Err(malformed());
         }
-        let headers = request.headers().clone();
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| malformed())?;
@@ -231,63 +212,23 @@ async fn read(
             .get("kind")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(malformed)?;
-        let values = body
-            .get("values")
-            .and_then(serde_json::Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let values = match body.get("values") {
+            None => Vec::new(),
+            Some(value) => value.as_array().cloned().ok_or_else(malformed)?,
+        };
         if values.len() > 64 {
             return Err(malformed());
         }
         if let Some(reply) = target.backend.plan_dynamic(kind, &values).await? {
-            if kind == PURCHASE_CAPABILITY_PREDICATE_EVAL {
-                return Ok(reply);
-            }
-            let data = reply.value();
-            let sql = data
-                .get("sql")
-                .and_then(serde_json::Value::as_str)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(malformed)?
-                .to_owned();
-            let binds = data
-                .get("values")
-                .and_then(serde_json::Value::as_array)
-                .cloned()
-                .ok_or_else(malformed)?;
-            if binds.len() > 64 {
-                return Err(malformed());
-            }
-            return target
-                .backend
-                .plan_execute(OwnerReadPlanRequest {
-                    host: &target.host,
-                    holding_slug: &target.holding_slug,
-                    headers: &headers,
-                    kind: kind.to_owned(),
-                    values: binds,
-                    sql,
-                })
-                .await;
+            return Ok(reply);
         }
         if !is_owner_read(kind) {
             return Err(malformed());
         }
-        let sql = statement(kind).ok_or_else(malformed)?;
-        if values.len() != sql.matches('?').count() {
+        if !values.is_empty() {
             return Err(malformed());
         }
-        target
-            .backend
-            .plan_execute(OwnerReadPlanRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &headers,
-                kind: kind.to_owned(),
-                values,
-                sql: sql.to_owned(),
-            })
-            .await
+        target.backend.read(kind).await
     }
     .await;
     match result {
@@ -301,7 +242,7 @@ mod tests {
     use super::*;
     use crate::domain::owner_read::{
         PURCHASE_CAPABILITY_PREDICATE_EVAL, PROJECTION_PRINCIPAL_EVENTS_EVAL, USAGE_METER,
-        plan_dynamic as domain_plan_dynamic, statement,
+        plan_dynamic as domain_plan_dynamic, statement, unavailable,
     };
 
     #[test]
@@ -331,13 +272,16 @@ mod tests {
         assert!(!unavailable().code.is_empty());
     }
 
-    struct Probe {
-        seen: Arc<std::sync::Mutex<Vec<String>>>,
-    }
+    struct Probe;
 
     impl OwnerReadBackend for Probe {
-        fn read<'a>(&'a self, _kind: &'a str) -> OwnerReadFuture<'a, OwnerReadResponse> {
-            Box::pin(async move { Err(missing()) })
+        fn read<'a>(&'a self, kind: &'a str) -> OwnerReadFuture<'a, OwnerReadResponse> {
+            Box::pin(async move {
+                let sql = statement(kind).ok_or_else(invalid)?;
+                Ok(OwnerReadResponse {
+                    data: serde_json::json!({"sql": sql}),
+                })
+            })
         }
 
         fn plan_dynamic<'a>(
@@ -350,23 +294,6 @@ mod tests {
                 Ok(domain_plan_dynamic(kind, values).map(|(sql, binds)| OwnerReadResponse {
                     data: serde_json::json!({"sql": sql, "values": binds}),
                 }))
-            })
-        }
-
-        fn plan_execute<'a>(
-            &'a self,
-            request: OwnerReadPlanRequest<'a>,
-        ) -> OwnerReadFuture<'a, OwnerReadResponse> {
-            Box::pin(async move {
-                self.seen.lock().unwrap().push(format!(
-                    "{}|{}|{}",
-                    request.kind,
-                    request.sql,
-                    serde_json::to_string(&request.values).unwrap()
-                ));
-                Ok(OwnerReadResponse {
-                    data: serde_json::json!({"rows": [{"id": "company-1"}]}),
-                })
             })
         }
     }
@@ -399,13 +326,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn owner_read_route_executes_through_backend_with_full_payload() {
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    async fn owner_read_route_plans_through_backend_with_full_payload() {
         let router = commercial_owner_read_router(vec![OwnerReadTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
-            backend: Arc::new(Probe { seen: seen.clone() }),
+            backend: Arc::new(Probe),
         }])
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -419,16 +345,17 @@ mod tests {
                 addr,
                 "acme",
                 "https://acme.example.test",
-                r#"{"kind":"purchase.facts","values":["company-1","company-1"]}"#,
+                r#"{"kind":"purchase.facts"}"#,
             ),
         )
         .await;
         assert_eq!(status, 200);
-        assert_eq!(body["data"]["rows"][0]["id"], "company-1");
-        assert_eq!(seen.lock().unwrap().len(), 1);
-        assert!(seen.lock().unwrap()[0].starts_with("purchase.facts|SELECT COALESCE"));
-        assert!(seen.lock().unwrap()[0].contains("company_id=?"));
-        assert!(seen.lock().unwrap()[0].contains(r#"["company-1","company-1"]"#));
+        assert!(body["data"]["sql"]
+            .as_str()
+            .is_some_and(|sql| sql.starts_with("SELECT COALESCE")));
+        assert!(body["data"]["sql"]
+            .as_str()
+            .is_some_and(|sql| sql.contains("company_id=?")));
         let (status, body) = http(
             addr,
             post(
@@ -440,11 +367,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert_eq!(body["data"]["rows"][0]["id"], "company-1");
-        assert_eq!(seen.lock().unwrap().len(), 2);
-        assert!(seen.lock().unwrap()[1].starts_with("projection.principal-events-eval|"));
-        assert!(seen.lock().unwrap()[1].contains("IN (?,?)"));
-        assert!(seen.lock().unwrap()[1].contains(r#"[1000,"user-1","user-2"]"#));
+        assert!(body["data"]["sql"]
+            .as_str()
+            .is_some_and(|sql| sql.contains("IN (?,?)")));
+        assert_eq!(body["data"]["values"], serde_json::json!([1000, "user-1", "user-2"]));
         let (status, body) = http(
             addr,
             post(
@@ -457,7 +383,7 @@ mod tests {
         .await;
         assert_eq!(status, 200);
         assert!(body["data"]["sql"].as_str().is_some_and(|sql| !sql.is_empty()));
-        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert_eq!(body["data"]["values"], serde_json::json!([]));
         let forbidden = http(
             addr,
             post(
@@ -497,7 +423,6 @@ mod tests {
         )
         .await;
         assert_eq!(wrong_arity.0, 422);
-        assert_eq!(seen.lock().unwrap().len(), 2);
         let _ = server.abort();
         assert_eq!(PROJECTION_PRINCIPAL_EVENTS_EVAL, "projection.principal-events-eval");
         assert_eq!(
@@ -507,11 +432,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn owner_read_route_fails_closed_without_a_mounted_backend() {
+    async fn owner_read_route_fails_closed_when_backend_unavailable() {
         struct Noop;
         impl OwnerReadBackend for Noop {
             fn read<'a>(&'a self, _kind: &'a str) -> OwnerReadFuture<'a, OwnerReadResponse> {
-                Box::pin(async move { Err(missing()) })
+                Box::pin(async move { Err(unavailable()) })
             }
         }
         let router = commercial_owner_read_router(vec![OwnerReadTarget {
