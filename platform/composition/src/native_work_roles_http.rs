@@ -124,10 +124,12 @@ pub(crate) fn native_work_roles_router_with_selection<C: Clock + Send + Sync + '
             get(initialize::<C>),
         );
     let router = if public_assignment_selection {
-        router.route(
-            "/api/v1/holdings/{holding_slug}/assignments/active",
-            get(read_active::<C>).post(select_active::<C>),
-        )
+        router
+            .route(
+                "/api/v1/holdings/{holding_slug}/assignments/active",
+                get(read_active::<C>).post(select_active::<C>),
+            )
+            .route("/launch", get(launch_get::<C>).post(launch_post::<C>))
     } else {
         router
     };
@@ -1016,6 +1018,388 @@ async fn run<C: Clock + Send + Sync + 'static>(
         },
     }
 }
+fn pct_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                let hex = |b: u8| -> Option<u8> {
+                    match b {
+                        b'0'..=b'9' => Some(b - b'0'),
+                        b'a'..=b'f' => Some(b - b'a' + 10),
+                        b'A'..=b'F' => Some(b - b'A' + 10),
+                        _ => None,
+                    }
+                };
+                if i + 2 >= bytes.len() {
+                    return None;
+                }
+                out.push(hex(bytes[i + 1])? * 16 + hex(bytes[i + 2])?);
+                i += 3;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+fn launch_target(value: &str) -> Option<String> {
+    if value.is_empty() || value.len() > 2000 || !value.starts_with('/') || value.starts_with("//") {
+        return None;
+    }
+    if value.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return None;
+    }
+    let decoded = pct_decode(value)?;
+    if decoded.starts_with("//") || decoded.bytes().any(|b| b == b'\\' || b < 0x20 || b == 0x7f) {
+        return None;
+    }
+    let path_end = value.find(['?', '#']).unwrap_or(value.len());
+    let path = &value[..path_end];
+    if path.contains('\\') {
+        return None;
+    }
+    let bytes = path.as_bytes();
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = bytes[i + 1].to_ascii_lowercase();
+            let lo = bytes[i + 2].to_ascii_lowercase();
+            if (hi == b'2' && lo == b'f')
+                || (hi == b'5' && lo == b'c')
+                || ((hi == b'0' || hi == b'1') && bytes[i + 2].is_ascii_hexdigit())
+            {
+                return None;
+            }
+        }
+        i += 1;
+    }
+    let url = url::Url::parse(&format!("https://erpx.invalid{value}")).ok()?;
+    if url.origin().ascii_serialization() != "https://erpx.invalid" {
+        return None;
+    }
+    let mut segments = url.path().split('/');
+    if segments.next() != Some("") || segments.next() != Some("holdings") {
+        return None;
+    }
+    if segments.next().is_none_or(|slug| slug.is_empty()) {
+        return None;
+    }
+    let mut out = url.path().to_owned();
+    if let Some(query) = url.query() {
+        out.push('?');
+        out.push_str(query);
+    }
+    if let Some(fragment) = url.fragment() {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    Some(out)
+}
+fn launch_slug(next: &str) -> Option<String> {
+    let path_end = next.find(['?', '#']).unwrap_or(next.len());
+    let mut segments = next[..path_end].split('/');
+    if segments.next() != Some("") || segments.next() != Some("holdings") {
+        return None;
+    }
+    pct_decode(segments.next()?)
+}
+fn launch_input(query: Option<&str>) -> Option<(CompanyId, String)> {
+    let mut company: Option<String> = None;
+    let mut next: Option<String> = None;
+    for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        match key.as_ref() {
+            "companyId" if company.is_none() => company = Some(value.into_owned()),
+            "next" if next.is_none() => next = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    let company = company?;
+    if company.is_empty() || company.len() > 128 {
+        return None;
+    }
+    Some((CompanyId::new(company.as_str()).ok()?, launch_target(&next?)?))
+}
+fn launch_query(path: &str, company: &str, next: &str, notice: bool) -> String {
+    let mut query = String::new();
+    {
+        let mut ser = url::form_urlencoded::Serializer::new(&mut query);
+        ser.append_pair("companyId", company);
+        ser.append_pair("next", next);
+        if notice {
+            ser.append_pair("notice", "access-changed");
+        }
+    }
+    format!("{path}?{query}")
+}
+fn launch_error(status: StatusCode, code: &str, message: &str) -> Response {
+    secured((status, Json(serde_json::json!({"error": {"code": code, "message": message}}))).into_response())
+}
+fn launch_status(kind: FailureKind) -> StatusCode {
+    match kind {
+        FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
+        FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
+        FailureKind::Forbidden => StatusCode::FORBIDDEN,
+        FailureKind::NotFound => StatusCode::NOT_FOUND,
+        FailureKind::Conflict => StatusCode::CONFLICT,
+        FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+fn launch_redirect(location: &str) -> Response {
+    match HeaderValue::from_str(location) {
+        Ok(value) => secured((StatusCode::SEE_OTHER, [(header::LOCATION, value)]).into_response()),
+        Err(_) => launch_error(StatusCode::BAD_REQUEST, "INVALID_PRODUCT_WORKSPACE", "Select a valid product workspace."),
+    }
+}
+fn launch_fail(error: PgTransactionError<BusinessError>, html: bool, company: &str, next: &str, origin: Option<&str>) -> Response {
+    match error {
+        PgTransactionError::Business(e) => {
+            if e.code == "INVALID_PRODUCT_WORKSPACE" {
+                return launch_error(StatusCode::BAD_REQUEST, &e.code, &e.message);
+            }
+            let status = launch_status(e.kind);
+            if html && matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
+                if let Some(origin) = origin {
+                    return launch_redirect(&format!("{origin}{}", launch_query("/choose-work-role", company, next, true)));
+                }
+            }
+            launch_error(status, &e.code, &e.message)
+        }
+        PgTransactionError::Persistence(_) => launch_error(StatusCode::INTERNAL_SERVER_ERROR, "WORK_ROLE_UNAVAILABLE", "The work role selection is unavailable."),
+    }
+}
+async fn launch_execute<C: Clock + Send + Sync + 'static>(
+    s: &Arc<RoleState<C>>,
+    headers: &HeaderMap,
+    company: &CompanyId,
+    next: &str,
+    action: WorkRoleAction,
+    mutation: bool,
+    check_origin: bool,
+) -> (Option<String>, Result<native_work_roles::NativeWorkRoleState, PgTransactionError<BusinessError>>) {
+    let host = match unique_request_header(headers, "host") {
+        Ok(Some(host)) => host.to_owned(),
+        Ok(None) => return (None, Err(missing().into())),
+        Err(error) => return (None, Err(error.into())),
+    };
+    let inbound = match parse_inbound_account_request(&s.policy, headers) {
+        Ok(inbound) => inbound,
+        Err(error) => return (None, Err(error.into())),
+    };
+    if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+        return (None, Err(missing().into()));
+    }
+    let expected = inbound.expected_origin().to_owned();
+    if check_origin {
+        let origin = match unique_request_header(headers, "origin") {
+            Ok(origin) => origin,
+            Err(error) => return (Some(expected), Err(error.into())),
+        };
+        let ok = if mutation {
+            origin == Some(expected.as_str())
+        } else {
+            origin.is_none() || origin == Some(expected.as_str())
+        };
+        if !ok {
+            return (Some(expected), Err(BusinessError::new(FailureKind::Forbidden, "ORIGIN_FORBIDDEN", "Use the application origin.").into()));
+        }
+    }
+    let binding = match s.registry.expected_for_audience(inbound.audience()) {
+        Ok(binding) => binding,
+        Err(error) => return (Some(expected), Err(error.into())),
+    };
+    if launch_slug(next).as_deref() != Some(binding.slug.as_str()) {
+        return (Some(expected), Err(BusinessError::new(FailureKind::InvalidInput, "INVALID_PRODUCT_WORKSPACE", "Select a valid product workspace.").into()));
+    }
+    let target = match s.targets.get(&(host.clone(), binding.slug.clone())) {
+        Some(target) => target,
+        None => return (Some(expected), Err(missing().into())),
+    };
+    let (branch_slug, department_slug) = match s.scopes.slugs(headers) {
+        Ok(slugs) => slugs,
+        Err(error) => return (Some(expected), Err(error.into())),
+    };
+    let state = native_work_roles::execute(
+        &target.inspector,
+        &host,
+        inbound.into_proof(),
+        HoldingWorkspaceRequest {
+            company_id: company.clone(),
+            branch_slug,
+            department_slug,
+            expected: None,
+            mutation,
+        },
+        s.clock.clone(),
+        action,
+    )
+    .await;
+    (Some(expected), state)
+}
+async fn launch_get<C: Clock + Send + Sync + 'static>(
+    State(s): State<Arc<RoleState<C>>>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    let headers = parts.headers;
+    let Some((company, next)) = launch_input(parts.uri.query()) else {
+        return launch_error(StatusCode::BAD_REQUEST, "INVALID_PRODUCT_WORKSPACE", "Select a valid product workspace.");
+    };
+    let html = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/html"));
+    let (origin, result) = launch_execute(&s, &headers, &company, &next, WorkRoleAction::Initialize, false, true).await;
+    match result {
+        Ok(state) => {
+            let selected = state.valid
+                && state.selection.as_ref().is_some_and(|sel| {
+                    state
+                        .options
+                        .iter()
+                        .any(|option| Some(option.id.as_str()) == sel.assignment_id.as_deref() && sel.assignment_version == Some(option.version))
+                });
+            if selected {
+                let Some(origin) = origin else {
+                    return launch_error(StatusCode::INTERNAL_SERVER_ERROR, "WORK_ROLE_UNAVAILABLE", "The work role selection is unavailable.");
+                };
+                let mut response = launch_redirect(&format!("{origin}{next}"));
+                match selection_cookie(&format!("erpx_company_{}", state.holding_id), &state.company_id, 31_536_000) {
+                    Ok(cookie) => {
+                        response.headers_mut().append(header::SET_COOKIE, cookie);
+                        response
+                    }
+                    Err(error) => launch_error(StatusCode::UNPROCESSABLE_ENTITY, &error.code, &error.message),
+                }
+            } else if state.options.is_empty() {
+                launch_fail(
+                    BusinessError::new(FailureKind::Forbidden, "PRODUCT_ROLE_REQUIRED", "None of your current roles can open this product page in this workspace.").into(),
+                    html,
+                    company.as_str(),
+                    &next,
+                    origin.as_deref(),
+                )
+            } else if let Some(origin) = origin {
+                launch_redirect(&format!("{origin}{}", launch_query("/choose-work-role", company.as_str(), &next, false)))
+            } else {
+                launch_error(StatusCode::INTERNAL_SERVER_ERROR, "WORK_ROLE_UNAVAILABLE", "The work role selection is unavailable.")
+            }
+        }
+        Err(error) => launch_fail(error, html, company.as_str(), &next, origin.as_deref()),
+    }
+}
+struct LaunchForm {
+    company: String,
+    next: String,
+    assignment: String,
+    version: i64,
+    revision: i64,
+}
+fn launch_form(bytes: &[u8]) -> Result<LaunchForm, BusinessError> {
+    let invalid = || BusinessError::invalid("VALIDATION_FAILED", "Invalid input.");
+    let mut fields: BTreeMap<String, String> = BTreeMap::new();
+    for (key, value) in url::form_urlencoded::parse(bytes) {
+        if fields.insert(key.into_owned(), value.into_owned()).is_some() {
+            return Err(BusinessError::invalid("INVALID_FORM", "Submit one work role choice."));
+        }
+    }
+    if fields.keys().any(|k| !matches!(k.as_str(), "companyId" | "next" | "assignmentId" | "assignmentVersion" | "revision")) {
+        return Err(invalid());
+    }
+    let company = fields.remove("companyId").filter(|v| !v.is_empty() && v.len() <= 128).ok_or_else(invalid)?;
+    let next = fields.remove("next").filter(|v| !v.is_empty()).ok_or_else(invalid)?;
+    let assignment = fields.remove("assignmentId").filter(|v| !v.is_empty() && v.len() <= 128).ok_or_else(invalid)?;
+    let version = fields
+        .remove("assignmentVersion")
+        .ok_or_else(invalid)?
+        .parse::<i64>()
+        .ok()
+        .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+        .ok_or_else(invalid)?;
+    let revision = fields
+        .remove("revision")
+        .ok_or_else(invalid)?
+        .parse::<i64>()
+        .ok()
+        .filter(|n| (0..9_007_199_254_740_991).contains(n))
+        .ok_or_else(invalid)?;
+    Ok(LaunchForm { company, next, assignment, version, revision })
+}
+async fn launch_post<C: Clock + Send + Sync + 'static>(
+    State(s): State<Arc<RoleState<C>>>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let headers = parts.headers;
+    let inbound = match parse_inbound_account_request(&s.policy, &headers) {
+        Ok(inbound) => inbound,
+        Err(error) => return launch_error(launch_status(error.kind), &error.code, &error.message),
+    };
+    if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+        return launch_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found.");
+    }
+    let expected = inbound.expected_origin().to_owned();
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let null_nav = origin == "null"
+        && headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) == Some("same-origin")
+        && headers.get("sec-fetch-mode").and_then(|v| v.to_str().ok()) == Some("navigate")
+        && headers.get("sec-fetch-dest").and_then(|v| v.to_str().ok()) == Some("document");
+    if origin != expected && !null_nav {
+        return launch_error(StatusCode::FORBIDDEN, "ORIGIN_FORBIDDEN", "Choose a work role from this product.");
+    }
+    let form_ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
+    if !form_ct {
+        return launch_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "FORM_REQUIRED", "Submit the work role form.");
+    }
+    let bytes = match to_bytes(body, 8192).await {
+        Ok(bytes) => bytes,
+        Err(_) => return launch_error(StatusCode::PAYLOAD_TOO_LARGE, "REQUEST_TOO_LARGE", "The work role request is too large."),
+    };
+    let form = match launch_form(&bytes) {
+        Ok(form) => form,
+        Err(error) => return launch_error(launch_status(error.kind), &error.code, &error.message),
+    };
+    let (company, next) = match (CompanyId::new(form.company.as_str()).ok(), launch_target(&form.next)) {
+        (Some(company), Some(next)) => (company, next),
+        _ => return launch_error(StatusCode::BAD_REQUEST, "INVALID_PRODUCT_WORKSPACE", "Select a valid product workspace."),
+    };
+    let assignment = match AssignmentId::new(form.assignment.as_str()) {
+        Ok(assignment) => assignment,
+        Err(error) => return launch_error(launch_status(error.kind), &error.code, &error.message),
+    };
+    let action = WorkRoleAction::Select {
+        assignment,
+        expected_version: Some(form.version),
+        revision: form.revision,
+        remember: true,
+    };
+    let (origin, result) = launch_execute(&s, &headers, &company, &next, action, true, false).await;
+    match result {
+        Ok(_) => match origin {
+            Some(origin) => launch_redirect(&format!("{origin}{}", launch_query("/launch", company.as_str(), &next, false))),
+            None => launch_error(StatusCode::INTERNAL_SERVER_ERROR, "WORK_ROLE_UNAVAILABLE", "The work role selection is unavailable."),
+        },
+        Err(error) => {
+            let status = match &error {
+                PgTransactionError::Business(e) => launch_status(e.kind),
+                PgTransactionError::Persistence(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            if matches!(status, StatusCode::FORBIDDEN | StatusCode::CONFLICT) {
+                if let Some(origin) = &origin {
+                    return launch_redirect(&format!("{origin}{}", launch_query("/choose-work-role", company.as_str(), &next, true)));
+                }
+            }
+            launch_fail(error, false, company.as_str(), &next, origin.as_deref())
+        }
+    }
+}
 fn secured(mut response: Response) -> Response {
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
@@ -1167,5 +1551,50 @@ mod tests {
         assert_eq!(resolved(None, &pairs, "h001"), Some("co-one".to_owned()));
         assert_eq!(resolved(None, &pairs, "h002"), Some("co-two".to_owned()));
         assert_eq!(resolved(None, &pairs, "h003"), None);
+    }
+    #[test]
+    fn launch_target_accepts_holding_paths() {
+        assert_eq!(super::launch_target("/holdings/acme/home"), Some("/holdings/acme/home".to_owned()));
+        assert_eq!(
+            super::launch_target("/holdings/acme/branches/main/sales?x=1#top"),
+            Some("/holdings/acme/branches/main/sales?x=1#top".to_owned())
+        );
+    }
+    #[test]
+    fn launch_target_rejects_open_redirects() {
+        for value in [
+            "https://evil.example/x",
+            "//evil.example/x",
+            "/%2f%2fevil.example",
+            "/%5cevil",
+            "/platform/acme/home",
+            "/holdings/",
+            "/holdings//x",
+            "/",
+            "/a b",
+            "/holdings/acme/%zz",
+            "holdings/acme/home",
+        ] {
+            assert_eq!(super::launch_target(value), None, "{value}");
+        }
+    }
+    #[test]
+    fn launch_chooser_encodes_query() {
+        assert_eq!(
+            super::launch_query("/choose-work-role", "co1", "/holdings/acme/home?x=1&y=2", true),
+            "/choose-work-role?companyId=co1&next=%2Fholdings%2Facme%2Fhome%3Fx%3D1%26y%3D2&notice=access-changed"
+        );
+    }
+    #[test]
+    fn launch_form_reads_the_triple() {
+        let form = super::launch_form(b"companyId=co1&next=%2Fholdings%2Facme%2Fhome&assignmentId=a1&assignmentVersion=3&revision=2").unwrap();
+        assert_eq!((form.company.as_str(), form.assignment.as_str(), form.version, form.revision), ("co1", "a1", 3, 2));
+    }
+    #[test]
+    fn launch_form_rejects_bad_shapes() {
+        assert!(super::launch_form(b"companyId=co1&companyId=co2&next=%2Fholdings%2Facme%2Fhome&assignmentId=a1&assignmentVersion=3&revision=2").is_err());
+        assert!(super::launch_form(b"companyId=co1&next=%2Fholdings%2Facme%2Fhome&assignmentId=a1&assignmentVersion=3&revision=2&admin=1").is_err());
+        assert!(super::launch_form(b"companyId=co1&next=%2Fholdings%2Facme%2Fhome&assignmentId=a1&assignmentVersion=0&revision=2").is_err());
+        assert!(super::launch_form(b"companyId=co1&next=%2Fholdings%2Facme%2Fhome&assignmentId=a1&assignmentVersion=3").is_err());
     }
 }
