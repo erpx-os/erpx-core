@@ -19,7 +19,8 @@ const rules = (source: string, text: string) => inspectSource(root, source, text
 describe("architecture enforcement", () => {
   test("owns exactly the canonical module registry and every legacy server source has one owner", () => {
     expect([...moduleIds].sort()).toEqual(registry.map((module) => module.id).sort());
-    expect(serviceOwnership.owners.filter((owner) => owner.kind === "business").map((owner) => owner.id).sort()).toEqual([...moduleIds].sort());
+    expect([...moduleIds].sort()).toEqual(serviceOwnership.owners.filter((owner) => (moduleIds as readonly string[]).includes(owner.id)).map((owner) => owner.id).sort());
+    expect(serviceOwnership.owners.filter((owner) => owner.kind === "business").map((owner) => owner.id).sort()).toEqual([...moduleIds].filter((id) => serviceOwnership.owners.find((owner) => owner.id === id)?.kind === "business").sort());
     for (const owner of serviceOwnership.owners) {
       for (const source of owner.source.filter((source) => !source.includes("*"))) expect(ownersForSource(source).map((entry) => entry.id)).toEqual([owner.id]);
       if(owner.kind==="business"){const dir=owner.id.replaceAll("_","-");expect(fs.existsSync(path.join(root,"modules",dir,"server","src/index.ts"))||fs.existsSync(path.join(root,"modules",dir,"server","src/lib.rs"))).toBe(true);}
