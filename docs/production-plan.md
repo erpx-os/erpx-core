@@ -4,9 +4,9 @@
 
 ## Foundation
 
-Use the [Foundation Dev Container](../.devcontainer/foundation/README.md#contributor-quickstart) for the lead and every worker now. P03-DEV owns the [scoped infrastructure migration](status/foundation/contracts/operations.md#erpx-development-infrastructure-migration). Start with the [master goal](../GOAL.md) and [Muse handoff](status/foundation/delivery/muse-handoff.md). A single Muse Ember 1.1 lead coordinates parallel Muse Ember 1.1 subagents through P08 when the owner invokes the goal. Follow the [continuous delivery procedure](../GOAL.md#execution-loop) across phase boundaries.
+Start with the [combined goal and WIP](../GOAL.md) and check the [latest handoff](status/foundation/delivery/muse-handoff.md). On the operator Mac, run the lead, all workers and application workloads natively. Keep only PostgreSQL, MinIO, Nginx and Cloudflare Tunnel in Docker under the [four-service policy](../GOAL.md#four-service-policy). P03-DEV retains the [migration safeguards](status/foundation/contracts/operations.md#erpx-development-infrastructure-migration). One owner-invoked Muse Ember 1.1 lead coordinates direct native Ember 1.1 children through P08 using the [continuous delivery procedure](../GOAL.md#execution-loop).
 
-The active delivery track on `codex/erpx-dioxus-foundation` is [ERPX 1.5](status/foundation/README.md). Use its [task register](status/foundation/queue.json) for this branch and the original migration ledger for historical evidence. Migration completion and production acceptance remain unverified. The migration instructions below govern work on `codex/rust-backend-migration`.
+The active delivery track on `codex/erpx-dioxus-foundation` is [ERPX 1.5](status/foundation/README.md). Use the [Community Roadmap](https://github.com/orgs/erpx-os/projects/1) for live task state. The old queue and migration ledger are historical evidence. Migration completion and production acceptance remain unverified. The migration instructions below govern work on `codex/rust-backend-migration`.
 
 <a id="rust-migration-current"></a>
 

@@ -1,5 +1,7 @@
 # Foundation Handoff
 
+For the current Foundation branch follow the [combined goal and WIP](../../../../GOAL.md) and [latest handoff](muse-handoff.md). Use the [Community Roadmap](https://github.com/orgs/erpx-os/projects/1) as the sole live tracker. The P00 and P01 procedures below describe the original migration. Do not replay their container, local claim or board synchronization instructions.
+
 ## P00-WIP
 
 The Git base is the full commit in [queue.json](../queue.json) after merging PR 1. Review history only, using `bun scripts/testing/rust-migration-work.ts status --json` and `bun scripts/testing/rust-migration-work.ts validate`. New work uses only the Foundation queue on this base. Registry revision 52054: the previous coordinator, muse-lead generation 367, holds no work. The reservation external-wip-2026-11-10 has been released. An expired lease does not reassign work. Do not seize the queue or overwrite existing evidence.
@@ -14,6 +16,8 @@ The Git base is the full commit in [queue.json](../queue.json) after merging PR 
 | Live systems | Preserve dev 3100, private production 3101, and PostgreSQL 5432. Do not modify staging or run full acceptance |
 
 ## P01-QUEUE
+
+**Historical procedure only.** Current grants use the [native Mac policy](../../../../GOAL.md#four-service-policy) and [GitHub ownership rules](../../../../GOAL.md#execution-loop).
 
 Include the verified Foundation Compose context, key, service and focused command in each grant. See [Dev Container first](../../../../GOAL.md#dev-container-first). Git decides status. The Muse Ember 1.1 lead reads the latest HEAD and checks the diff before claiming. Specify worker and resources as folder-path names or resource names, identical on every machine. Use canonical lowercase names such as `modules/pos` and `db/pos-fixture`; never use aliases. Use validated local claim commits in this single checkout. Do not coordinate parallel clones. Push reviewed milestones with `[skip ci]` and defer CI to the [final CI gate](../../../../GOAL.md#parallel-work-and-final-ci-policy).
 

@@ -1,6 +1,8 @@
 # ERPX development environment
 
-One guide for contributors and the operator. The Foundation Linux workspace is the default for all repository work. Cloudflare is operator-only and is not a prerequisite for Foundation work.
+The Foundation Linux workspace is available for contributors. Contributors do not need Cloudflare credentials.
+
+On the operator Mac, follow the [four-service policy](../../GOAL.md#four-service-policy). The [database and object store](../../ops/containers/mac-development.md) run in Docker alongside [Nginx and Cloudflare Tunnel](../../ops/cloudflare/erpx-local/README.md). Keep the tunnel and Nginx together. The ERPX gateway, API, jobs, development tools, workers, builds and tests run directly on macOS. Skip the contributor container setup on this Mac.
 
 Status boundaries:
 
@@ -162,7 +164,7 @@ An isolated rehearsal copied the ten development databases into a network-isolat
 ## Runbooks and references
 
 - [Foundation workspace manual](../../.devcontainer/foundation/README.md#contributor-quickstart) — first run, cache volumes, measurement protocol, host matrix.
-- [GOAL.md](../../GOAL.md#dev-container-first) — Dev Container first policy, lead and worker boundaries, final CI policy.
+- [GOAL.md](../../GOAL.md) — current goal, working changes, operator services, worker boundaries and final CI policy.
 - [AGENTS.md](../../AGENTS.md) — port safety, staging boundary, secrets, and end-of-work availability rules.
 - [Local development](../development.md) — existing host gateway installation during migration; do not start duplicates.
 - [Holding development routing](../../ops/macos/holding-development.md) — registered hosts, gateway behavior, tombstone hosts.

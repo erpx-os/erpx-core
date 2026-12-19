@@ -1,5 +1,9 @@
 # Muse Code handoff for ERPX Foundation 1.5
 
+## Current entry point
+
+Use the [combined Ember goal and local WIP](../../../../GOAL.md) for this checkout. The [four-service policy](../../../../GOAL.md#four-service-policy) keeps PostgreSQL, MinIO, Nginx and Cloudflare Tunnel in Docker. All other work runs natively on macOS. Preserve the shared Nginx and tunnel network. Direct native Ember 1.1 children inherit the same policy. The dated checkpoint below records the transfer and its evidence.
+
 ## Active takeover — 2026-12-19 — Codex to Muse Ember 1.1
 
 Take over the existing checkout as the sole lead. This section supersedes the historical execution instructions below. The owner paused Codex for handoff. Resume from local WIP on `codex/erpx-dioxus-foundation`. The last code milestone is `f9e13cbbf6`, verified on origin. This handoff is a subsequent docs commit. Use English for code, tasks and docs, Thai for owner updates. Do not add code comments.
@@ -33,11 +37,11 @@ The cohort consists of P05-{family}-{02,03,04,05} for APPS, ASSETS, CRM, CUSTOME
 
 ### Execution rules
 
-Use native macOS and the shared default Cargo target. Keep existing ERPX Docker PostgreSQL, MinIO and tunnel infrastructure. Do not prune or resize, touch other profiles or use reserved ports. Serialize heavy Cargo and isolated database jobs. Protect disk and memory. Use adaptive, direct `muse exec --model muse-ember-1.1` workers, one task per lane, up to 64, at least 85% implementation when eligible. No nested delegation. Refill on exit. Queue overlapping writers, separate review from authorship, and give each worker explicit files and resources. Scratch workers must never run git apply from inside the repository. The lead alone stages, integrates, pushes and edits GitHub. Run targeted compile, security, integrity and conflict checks during development. Defer broad regression, E2E, TypeScript parity and CI until near P08 unless necessary for safe cutover. Push milestones with [skip ci] to the current foundation branch, verify the remote SHA and update the board with specific evidence. Preserve a truthful list of unmet external gates.
+Use native macOS and the shared default Cargo target. Keep existing ERPX PostgreSQL, MinIO, Nginx and Cloudflare Tunnel containers. Do not prune or resize, touch other profiles or use reserved ports. Serialize heavy Cargo and isolated database jobs. Protect disk and memory. Use adaptive, direct native Ember 1.1 subagents, one task per lane, up to 64, at least 85% implementation when eligible. No nested delegation. Refill on exit. Queue overlapping writers, separate review from authorship, and give each worker explicit files and resources. Scratch workers must never run git apply from inside the repository. The lead alone stages, integrates, pushes and edits GitHub. Run targeted compile, security, integrity and conflict checks during development. Defer broad regression, E2E, TypeScript parity and CI until near P08 unless necessary for safe cutover. Push milestones with [skip ci] to the current foundation branch, verify the remote SHA and update the board with specific evidence. Preserve a truthful list of unmet external gates.
 
 ## Historical instructions and receipts
 
-The following material is retained for provenance. Use the active takeover above for execution.
+The following material is retained for provenance. Use the combined goal above for execution. Earlier Dev Container and CLI worker directives are historical.
 
 On every resume, apply [Dev Container first](../../../../GOAL.md#dev-container-first) to all grants. Continue the [P03 infrastructure checklist](p03.md#container-first-rollout) from evidence. No private data belongs in this handoff. For current Foundation execution follow the [parallel work and final CI policy](../../../../GOAL.md#parallel-work-and-final-ci-policy). The lead pushes each reviewed milestone with `[skip ci]` and verifies its remote SHA. Use focused checks until the integrated P08 candidate, then push the final verified candidate without the skip marker. Earlier CI and push procedures are historical.
 

@@ -4,7 +4,7 @@ Use the [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) and
 
 ## Start here
 
-Start in the [shared Foundation workspace](../../../.devcontainer/foundation/README.md#contributor-quickstart) and apply the [container policy](../../../GOAL.md#dev-container-first) to all workers. Read the [master goal](../../../GOAL.md) and [handoff and latest resume evidence](delivery/muse-handoff.md) before assigning any new work.
+For the operator Mac, start with the [combined master goal and WIP](../../../GOAL.md) and check [newer handoff evidence](delivery/muse-handoff.md). Follow the [four-service policy](../../../GOAL.md#four-service-policy) for every worker. Other contributors can use the [shared Foundation workspace](../../../.devcontainer/foundation/README.md#contributor-quickstart).
 
 Open [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) for reviewed deliverables and the next task. See the [verification record](delivery/verification.md) for checks and remaining migration work. P00–P02 cover discovery, project structure and contract design. Track the [P03 runtime transition](delivery/p03.md) separately. A completed design does not certify a product, a production rollout or the remaining migration work.
 
