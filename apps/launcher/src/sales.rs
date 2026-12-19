@@ -3,7 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_sales_product_ui::{
     FollowupList, FollowupRecord, HttpSalesPort, InvoiceSettlement, OrderList, OrderRecord,
-    PricingList, PricingRecord, QuoteList, QuoteRecord, SalesCustomers, SalesHome, SalesPort,
+    PostingSettings, PricingList, PricingRecord, QuoteList, QuoteRecord, SalesCustomers,
+    SalesHome, SalesPort,
     SalesReturns, ServiceCatalogue,
 };
 
@@ -31,10 +32,11 @@ enum Screen {
     Customers,
     Returns,
     Settlement,
+    PostingSettings,
 }
 
 impl Screen {
-    fn all() -> [Screen; 13] {
+    fn all() -> [Screen; 14] {
         [
             Screen::Home,
             Screen::Quotes,
@@ -49,6 +51,7 @@ impl Screen {
             Screen::Customers,
             Screen::Returns,
             Screen::Settlement,
+            Screen::PostingSettings,
         ]
     }
 
@@ -67,6 +70,7 @@ impl Screen {
             Screen::Customers => "sal-customers",
             Screen::Returns => "sal-returns",
             Screen::Settlement => "sal-settlement",
+            Screen::PostingSettings => "sal-posting",
         }
     }
 
@@ -85,6 +89,7 @@ impl Screen {
             Screen::Customers => "Customers",
             Screen::Returns => "Returns",
             Screen::Settlement => "Invoice settlement",
+            Screen::PostingSettings => "Posting settings",
         }
     }
 }
@@ -388,6 +393,11 @@ fn InvoiceSettlementView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn PostingSettingsView(port: Port, slug: String) -> Element {
+    PostingSettings(port.0, slug)
+}
+
+#[component]
 pub fn SalesStandalone() -> Element {
     let stand = crate::select::stand("SALES");
     let fallback = match crate::select::context_checked("SALES") {
@@ -574,6 +584,11 @@ pub fn SalesStandalone() -> Element {
                 InvoiceSettlementView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::PostingSettings => rsx! {
+            div { key: "{active.key()}",
+                PostingSettingsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { aria_label: "Sales screens",
@@ -602,7 +617,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 14);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -895,5 +910,19 @@ mod tests {
         assert!(checked < port && derived < port && resolved < gate_at);
         assert!(mount.contains("Workspace unavailable"));
         assert!(mount.contains("Configuration unavailable"));
+    }
+
+    #[test]
+    fn standalone_mounts_posting_settings_behind_the_gate() {
+        let source = include_str!("sales.rs");
+        let start = source.find("pub fn SalesStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let at = mount.find("PostingSettingsView").expect("mounted view");
+        assert!(gate_at < at, "PostingSettingsView must mount behind the gate");
+        assert_eq!(Screen::PostingSettings.key(), "sal-posting");
+        assert_eq!(Screen::PostingSettings.label(), "Posting settings");
     }
 }
