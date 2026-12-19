@@ -774,6 +774,10 @@ impl Fake {
                 directory_manage: true,
                 iam_roles_manage: true,
                 iam_review: true,
+                automation_cross_company_manage: false,
+                modules: Vec::new(),
+                scope_kind: None,
+                deployment_edition: None,
                 role: Some("admin".to_owned()),
             },
             fail: None,
@@ -792,6 +796,10 @@ impl Fake {
             directory_manage: false,
             iam_roles_manage: false,
             iam_review: false,
+            automation_cross_company_manage: false,
+            modules: Vec::new(),
+            scope_kind: None,
+            deployment_edition: None,
             role: Some("viewer".to_owned()),
         };
         fake
@@ -876,6 +884,10 @@ impl Fake {
                 directory_manage: true,
                 iam_roles_manage: true,
                 iam_review: true,
+                automation_cross_company_manage: false,
+                modules: Vec::new(),
+                scope_kind: None,
+                deployment_edition: None,
                 role: Some("admin".to_owned()),
             },
             fail: None,
@@ -1513,6 +1525,32 @@ fn iam_workspace_platform_admin_renders_user_access_form() {
     assert_lacks(&rendered, "cannot change user access");
     assert!(rendered.tags.iter().any(|tag| tag == "input"));
     assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn iam_workspace_shows_automation_boundary_denied_without_permission() {
+    let rendered = render(iam_workspace_root, props(Fake::view_only(), ""));
+    assert_has(&rendered, "Cross-company automation");
+    assert_has(&rendered, "automation.cross_company.manage");
+    assert_has(&rendered, "Not effective");
+    assert_has(&rendered, "is not effective for this role");
+    assert_lacks(&rendered, "can manage automatic cross-company actions");
+}
+
+#[test]
+fn iam_workspace_shows_automation_boundary_granted_with_permission_and_module() {
+    let mut fake = Fake::sample();
+    fake.access.automation_cross_company_manage = true;
+    fake.access.modules = vec!["identity_access".to_owned()];
+    fake.access.scope_kind = Some("holding".to_owned());
+    fake.access.deployment_edition = Some("enterprise".to_owned());
+    let rendered = render(iam_workspace_root, props(fake, ""));
+    assert_has(&rendered, "Cross-company automation");
+    assert_has(&rendered, "Effective");
+    assert_has(&rendered, "Available");
+    assert_has(&rendered, "holding");
+    assert_has(&rendered, "can manage automatic cross-company actions");
+    assert_lacks(&rendered, "is not effective for this role");
 }
 
 #[test]

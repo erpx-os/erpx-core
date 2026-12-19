@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_admin_product_ui::port::{
-    Access, AccountInvitation, AdminError, AdminPort, Agent, AgentAction, AgentChange,
+    AUTOMATION_CROSS_COMPANY_MANAGE, AUTOMATION_MANAGE_MODULE, Access, AccountInvitation,
+    AdminError, AdminPort, Agent, AgentAction, AgentChange,
     AgentVersion, Assignment, AssignmentChange, BillingAccount, BillingAudit, BillingCost,
     BillingCostDraft,
     BillingEnrollment, BillingInvoice, BillingJob, BillingPeriod, BillingPlan, BillingWorkspace,
@@ -36,7 +37,8 @@ use erpx_admin_product_ui::screens::{
     invite_draft, invite_key, invite_line, invite_ready, invitation_change_line,
     invitation_manage_note, invitation_note, invitation_retry_key, invitation_retry_note,
     invitation_revoke_key, invitation_revoke_note, invitation_row, invitation_rows,
-    iam_user_note, iam_user_restore_key, iam_user_rows, iam_user_sessions_key,
+    automation_boundary_rows, automation_manage_note, iam_user_note, iam_user_restore_key,
+    iam_user_rows, iam_user_sessions_key,
     iam_user_suspend_key, iam_user_version, invocation_row, pool_action_key, pool_action_note,
     pool_create_key, pool_create_note, pool_create_ready, pool_members, pool_row, replay_held,
     readiness_review_key, readiness_review_note, readiness_revoke_key, readiness_revoke_note,
@@ -908,6 +910,10 @@ fn manage_access() -> Access {
         directory_manage: true,
         iam_roles_manage: true,
         iam_review: true,
+        automation_cross_company_manage: false,
+        modules: Vec::new(),
+        scope_kind: None,
+        deployment_edition: None,
         role: Some("holding_owner".to_owned()),
     }
 }
@@ -923,6 +929,10 @@ fn access_manage_gates_split_ai_and_iam() {
         directory_manage: false,
         iam_roles_manage: false,
         iam_review: false,
+        automation_cross_company_manage: false,
+        modules: Vec::new(),
+        scope_kind: None,
+        deployment_edition: None,
         role: Some("it_admin".to_owned()),
     };
     let ai_only = Access {
@@ -934,6 +944,10 @@ fn access_manage_gates_split_ai_and_iam() {
         directory_manage: false,
         iam_roles_manage: false,
         iam_review: false,
+        automation_cross_company_manage: false,
+        modules: Vec::new(),
+        scope_kind: None,
+        deployment_edition: None,
         role: Some("holding_owner".to_owned()),
     };
     assert_eq!(
@@ -1289,6 +1303,10 @@ fn http_access_is_captured_from_the_context_envelope() {
             directory_manage: false,
             iam_roles_manage: false,
             iam_review: false,
+            automation_cross_company_manage: false,
+            modules: Vec::new(),
+            scope_kind: None,
+            deployment_edition: None,
             role: Some("holding_owner".to_owned()),
         }
     );
@@ -1309,9 +1327,92 @@ fn http_access_is_captured_from_the_context_envelope() {
             directory_manage: false,
             iam_roles_manage: false,
             iam_review: false,
+            automation_cross_company_manage: false,
+            modules: Vec::new(),
+            scope_kind: None,
+            deployment_edition: None,
             role: Some("viewer".to_owned()),
         }
     );
+}
+
+#[test]
+fn http_access_captures_automation_permission_module_and_scope() {
+    let body = SESSION_BODY.replace(
+        r#""context":{}"#,
+        r#""context":{"permissions":["automation.cross_company.manage"],"modules":["identity_access","finance.read"],"assignmentScopeKind":"holding","edition":"enterprise","role":"holding_owner"}"#,
+    );
+    assert_ne!(body, SESSION_BODY);
+    let port = http(Rec::new(200, &body));
+    let _ = run(port.get_session("s-1")).expect("session read");
+    let access = run(port.access()).expect("access");
+    assert!(access.automation_cross_company_manage);
+    assert!(access.can_automation_cross_company_manage());
+    assert_eq!(access.scope_kind.as_deref(), Some("holding"));
+    assert_eq!(access.deployment_edition.as_deref(), Some("enterprise"));
+    let community_body = SESSION_BODY.replace(
+        r#""context":{}"#,
+        r#""context":{"permissions":["finance.write"],"modules":["identity_access"],"assignmentScopeKind":"branch","role":"it_admin"}"#,
+    );
+    let port = http(Rec::new(200, &community_body));
+    let _ = run(port.get_session("s-1")).expect("session read");
+    let access = run(port.access()).expect("access");
+    assert!(!access.automation_cross_company_manage);
+    assert!(!access.can_automation_cross_company_manage());
+    assert_eq!(access.scope_kind.as_deref(), Some("branch"));
+    let bogus_scope = SESSION_BODY.replace(
+        r#""context":{}"#,
+        r#""context":{"permissions":["automation.cross_company.manage"],"modules":["identity_access"],"assignmentScopeKind":"planet","role":"holding_owner"}"#,
+    );
+    let port = http(Rec::new(200, &bogus_scope));
+    let _ = run(port.get_session("s-1")).expect("session read");
+    let access = run(port.access()).expect("access");
+    assert!(access.can_automation_cross_company_manage());
+    assert_eq!(access.scope_kind, None);
+    assert_eq!(
+        AUTOMATION_CROSS_COMPANY_MANAGE,
+        "automation.cross_company.manage"
+    );
+    assert_eq!(AUTOMATION_MANAGE_MODULE, "identity_access");
+}
+
+#[test]
+fn automation_boundary_requires_permission_and_module() {
+    let granted = Access {
+        automation_cross_company_manage: true,
+        modules: vec!["identity_access".to_owned()],
+        scope_kind: Some("holding".to_owned()),
+        deployment_edition: Some("enterprise".to_owned()),
+        ..Access::none()
+    };
+    assert_eq!(automation_manage_note(&granted), None);
+    let permission_only = Access {
+        automation_cross_company_manage: true,
+        ..Access::none()
+    };
+    let note = automation_manage_note(&permission_only).expect("module boundary must deny");
+    assert!(note.contains(AUTOMATION_MANAGE_MODULE), "{note}");
+    let module_only = Access {
+        modules: vec!["identity_access".to_owned()],
+        ..Access::none()
+    };
+    let note = automation_manage_note(&module_only).expect("permission boundary must deny");
+    assert!(note.contains(AUTOMATION_CROSS_COMPANY_MANAGE), "{note}");
+    assert!(automation_manage_note(&Access::none()).is_some());
+    let rows = automation_boundary_rows(&granted);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].id, AUTOMATION_CROSS_COMPANY_MANAGE);
+    assert_eq!(rows[0].amount, "Effective");
+    assert_eq!(rows[1].amount, "Available");
+    assert_eq!(rows[2].sub, "holding");
+    assert_eq!(rows[3].sub, "enterprise");
+    assert_eq!(rows[3].amount, "Enterprise");
+    let rows = automation_boundary_rows(&Access::none());
+    assert_eq!(rows[0].amount, "Not effective");
+    assert_eq!(rows[1].amount, "Unavailable");
+    assert_eq!(rows[2].sub, "Not reported");
+    assert_eq!(rows[3].sub, "Not reported");
+    assert_eq!(rows[3].amount, "");
 }
 
 #[test]
@@ -1362,6 +1463,10 @@ fn session_action_notes_gate_by_role_and_state() {
                     directory_manage: false,
                     iam_roles_manage: false,
                     iam_review: false,
+                    automation_cross_company_manage: false,
+                    modules: Vec::new(),
+                    scope_kind: None,
+                    deployment_edition: None,
                     role: Some("viewer".to_owned()),
                 },
                 &active,
@@ -3279,6 +3384,10 @@ fn http_get_iam_workspace_reads_assignments_and_roles() {
             directory_manage: false,
             iam_roles_manage: true,
             iam_review: true,
+            automation_cross_company_manage: false,
+            modules: Vec::new(),
+            scope_kind: None,
+            deployment_edition: None,
             role: Some("it_admin".to_owned()),
         }
     );
@@ -3598,6 +3707,10 @@ fn iam_helpers_gate_by_role_and_state_and_key_is_deterministic() {
                 directory_manage: false,
                 iam_roles_manage: false,
                 iam_review: false,
+                automation_cross_company_manage: false,
+                modules: Vec::new(),
+                scope_kind: None,
+                deployment_edition: None,
                 role: Some("viewer".to_owned()),
             },
             &active,
@@ -5153,6 +5266,10 @@ fn http_get_technology_workspace_reads_applications_and_operations() {
             directory_manage: false,
             iam_roles_manage: false,
             iam_review: false,
+            automation_cross_company_manage: false,
+            modules: Vec::new(),
+            scope_kind: None,
+            deployment_edition: None,
             role: Some("it_admin".to_owned()),
         }
     );
@@ -5650,6 +5767,10 @@ fn tech_helpers_gate_by_role_and_state_and_key_is_deterministic() {
             directory_manage: true,
             iam_roles_manage: false,
             iam_review: false,
+            automation_cross_company_manage: false,
+            modules: Vec::new(),
+            scope_kind: None,
+            deployment_edition: None,
             role: Some("it_admin".to_owned()),
         })
         .as_deref(),

@@ -46,6 +46,9 @@ pub struct Session {
 pub const INVOCATION_LIMIT: usize = 50;
 pub const SESSION_LIMIT: usize = 100;
 
+pub const AUTOMATION_CROSS_COMPANY_MANAGE: &str = "automation.cross_company.manage";
+pub const AUTOMATION_MANAGE_MODULE: &str = "identity_access";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Access {
     pub ai_read: bool,
@@ -56,6 +59,10 @@ pub struct Access {
     pub directory_manage: bool,
     pub iam_roles_manage: bool,
     pub iam_review: bool,
+    pub automation_cross_company_manage: bool,
+    pub modules: Vec<String>,
+    pub scope_kind: Option<String>,
+    pub deployment_edition: Option<String>,
     pub role: Option<String>,
 }
 
@@ -82,6 +89,14 @@ impl Access {
 
     pub fn can_directory_apply(&self) -> bool {
         self.directory_apply
+    }
+
+    pub fn can_automation_cross_company_manage(&self) -> bool {
+        self.automation_cross_company_manage
+            && self
+                .modules
+                .iter()
+                .any(|module| module == AUTOMATION_MANAGE_MODULE)
     }
 
     pub fn is_holding_owner(&self) -> bool {
@@ -4240,6 +4255,24 @@ fn access_of_body(body: &str) -> Option<Access> {
     let context = root.get("context")?;
     let permissions = context.get("permissions")?.as_array()?;
     let has = |name: &str| permissions.iter().any(|item| item.as_str() == Some(name));
+    let modules = context
+        .get("modules")
+        .and_then(Value::as_array)
+        .filter(|items| items.len() <= 512)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .filter(|value| text(value, 200) && !value.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<String>>()
+        })
+        .unwrap_or_default();
+    let scope_kind = req_text(context, "assignmentScopeKind", 200)
+        .filter(|value| !value.is_empty())
+        .filter(|value| matches!(value.as_str(), "holding" | "branch" | "department"));
+    let deployment_edition = req_text(context, "edition", 200)
+        .filter(|value| matches!(value.as_str(), "community" | "enterprise"));
     Some(Access {
         ai_read: has("records.read"),
         iam_read: has("iam.read"),
@@ -4249,6 +4282,10 @@ fn access_of_body(body: &str) -> Option<Access> {
         directory_manage: has("iam.directory.manage"),
         iam_roles_manage: has("iam.roles.manage"),
         iam_review: has("iam.review"),
+        automation_cross_company_manage: has(AUTOMATION_CROSS_COMPANY_MANAGE),
+        modules,
+        scope_kind,
+        deployment_edition,
         role: req_text(context, "role", 200).filter(|value| !value.is_empty()),
     })
 }

@@ -6,7 +6,8 @@ use dioxus::prelude::*;
 use erpx_client::wire::command_key as wire_command_key;
 
 use crate::port::{
-    Access, AccountInvitation, AdminError, AdminPort, Agent, AgentAction, AgentChange,
+    AUTOMATION_CROSS_COMPANY_MANAGE, AUTOMATION_MANAGE_MODULE, Access, AccountInvitation,
+    AdminError, AdminPort, Agent, AgentAction, AgentChange,
     AgentVersion, Assignment, AssignmentChange, BILLING_REASON_LIMIT, BRAND_REASON_LIMIT,
     BillingChange, BillingCost, BillingCostDraft, BillingInvoice, BillingPeriod,
     BillingWorkspace, BrandCategory, BrandChange, BrandDraft, BrandIdentity, BrandLock,
@@ -650,6 +651,67 @@ pub fn iam_user_note(access: &Access) -> Option<String> {
                 .to_owned(),
         )
     }
+}
+
+pub fn automation_manage_note(access: &Access) -> Option<String> {
+    if access.can_automation_cross_company_manage() {
+        None
+    } else {
+        Some(format!(
+            "Cross-company automation management is not effective for this role. It needs the {AUTOMATION_CROSS_COMPANY_MANAGE} permission, which the server admits only in an Enterprise deployment, and the {AUTOMATION_MANAGE_MODULE} module."
+        ))
+    }
+}
+
+pub fn automation_boundary_rows(access: &Access) -> Vec<Row> {
+    vec![
+        Row {
+            id: AUTOMATION_CROSS_COMPANY_MANAGE.to_owned(),
+            title: "Manage automatic cross-company actions".to_owned(),
+            sub: AUTOMATION_CROSS_COMPANY_MANAGE.to_owned(),
+            amount: if access.automation_cross_company_manage {
+                "Effective".to_owned()
+            } else {
+                "Not effective".to_owned()
+            },
+        },
+        Row {
+            id: AUTOMATION_MANAGE_MODULE.to_owned(),
+            title: "Module".to_owned(),
+            sub: AUTOMATION_MANAGE_MODULE.to_owned(),
+            amount: if access
+                .modules
+                .iter()
+                .any(|module| module == AUTOMATION_MANAGE_MODULE)
+            {
+                "Available".to_owned()
+            } else {
+                "Unavailable".to_owned()
+            },
+        },
+        Row {
+            id: "scope".to_owned(),
+            title: "Selected scope".to_owned(),
+            sub: access.scope_kind.as_deref().unwrap_or("Not reported").to_owned(),
+            amount: String::new(),
+        },
+        Row {
+            id: "edition".to_owned(),
+            title: "Deployment edition".to_owned(),
+            sub: access
+                .deployment_edition
+                .as_deref()
+                .unwrap_or("Not reported")
+                .to_owned(),
+            amount: if access.deployment_edition.as_deref() == Some("enterprise") {
+                "Enterprise".to_owned()
+            } else if access.deployment_edition.as_deref() == Some("community") {
+                "Community".to_owned()
+            } else {
+                String::new()
+            },
+        },
+    ]
 }
 
 pub fn iam_user_rows(workspace: &IamWorkspace) -> Vec<Row> {
@@ -5321,6 +5383,13 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
                         );
                         rsx! {
                             {iam_workspace_view(page)}
+                            h2 { class: "ad-h2", "Cross-company automation" }
+                            {row_list(&automation_boundary_rows(access))}
+                            if let Some(note) = automation_manage_note(access) {
+                                p { class: "ad-muted", role: "status", "{note}" }
+                            } else {
+                                p { class: "ad-muted", role: "status", "This role can manage automatic cross-company actions in this deployment." }
+                            }
                             h2 { class: "ad-h2", "Users" }
                             if users.is_empty() {
                                 p { class: "ad-muted", "No users in this workspace." }

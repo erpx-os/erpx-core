@@ -2,7 +2,8 @@ pub mod port;
 pub mod screens;
 
 pub use port::{
-    Access, AccountInvitation, AdminError, AdminPort, Agent, AgentAction, AgentChange,
+    AUTOMATION_CROSS_COMPANY_MANAGE, AUTOMATION_MANAGE_MODULE, Access, AccountInvitation,
+    AdminError, AdminPort, Agent, AgentAction, AgentChange,
     AgentVersion, Assignment, AssignmentChange, BILLING_AUDIT_LIMIT, BILLING_LIMIT,
     BILLING_REASON_LIMIT,
     BILLING_VERSION_LIMIT, BRAND_HISTORY_LIMIT, BRAND_LIMIT, BRAND_REASON_LIMIT,
@@ -50,6 +51,7 @@ pub use screens::{
     TechnologyWorkspaceScreen, UsageSection, UsageWorkspaceScreen, VersionRecord, View,
     agent_action_key, agent_action_note,
     agent_create_key, agent_create_ready, agent_row, assignment_action_key,
+    automation_boundary_rows, automation_manage_note,
     assignment_action_note, billing_audit_row, billing_complete_key, billing_complete_note,
     billing_cost_note, billing_cost_row, billing_delete_key, billing_invoice_row, billing_money,
     billing_period_row, billing_reason_ready, billing_record_key, billing_record_note,
