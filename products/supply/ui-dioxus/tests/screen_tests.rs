@@ -315,6 +315,123 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
+fn stamp_values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+    headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+        .collect()
+}
+
+const STAMP_NAMES: [&str; 9] = [
+    "x-erpx-context-company",
+    "x-erpx-context-assignment",
+    "x-erpx-context-revision",
+    "x-erpx-context-assignment-version",
+    "x-erpx-workspace-branch",
+    "x-erpx-workspace-department",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+];
+
+const OWNER_NAMES: [&str; 8] = [
+    "x-erpx-context-user",
+    "x-erpx-context-permissions",
+    "x-erpx-context-modules",
+    "x-erpx-context-expires-at",
+    "x-erpx-context-branch-id",
+    "x-erpx-context-department-id",
+    "x-erpx-context-branch",
+    "x-erpx-context-department",
+];
+
+fn stamped_ctx() -> Context {
+    ctx()
+        .with_module("supply")
+        .with_destination("supply")
+        .with_proof("__Host-erpx-product=abc123")
+}
+
+fn forged_headers() -> Vec<(String, String)> {
+    vec![
+        ("x-erpx-context-company".to_owned(), "null".to_owned()),
+        ("x-erpx-context-assignment".to_owned(), "null".to_owned()),
+        ("x-erpx-context-revision".to_owned(), "null".to_owned()),
+        (
+            "x-erpx-context-assignment-version".to_owned(),
+            "null".to_owned(),
+        ),
+        ("x-erpx-workspace-branch".to_owned(), "branch-evil".to_owned()),
+        (
+            "x-erpx-workspace-department".to_owned(),
+            "department-evil".to_owned(),
+        ),
+        ("x-erpx-context-module".to_owned(), "evil".to_owned()),
+        ("x-erpx-context-destination".to_owned(), "evil".to_owned()),
+        ("x-erpx-context-proof".to_owned(), "forged".to_owned()),
+        ("X-ERPX-CONTEXT-USER".to_owned(), "user-evil".to_owned()),
+        (
+            "x-erpx-context-permissions".to_owned(),
+            "finance.write".to_owned(),
+        ),
+        ("x-erpx-context-modules".to_owned(), "inventory".to_owned()),
+        ("x-erpx-context-expires-at".to_owned(), "9999999999999".to_owned()),
+        ("x-erpx-context-branch-id".to_owned(), "branch-evil".to_owned()),
+        (
+            "x-erpx-context-department-id".to_owned(),
+            "department-evil".to_owned(),
+        ),
+        ("x-erpx-context-branch".to_owned(), "branch-evil".to_owned()),
+        (
+            "x-erpx-context-department".to_owned(),
+            "department-evil".to_owned(),
+        ),
+    ]
+}
+
+fn assert_no_stamps(headers: &[(String, String)]) {
+    for name in STAMP_NAMES.iter().chain(OWNER_NAMES.iter()) {
+        assert!(stamp_values(headers, name).is_empty(), "{name}");
+    }
+}
+
+fn assert_signed_in_stamps(headers: &[(String, String)]) {
+    for (name, want) in [
+        ("x-erpx-context-company", "co1"),
+        ("x-erpx-context-assignment", "asg1"),
+        ("x-erpx-context-revision", "7"),
+        ("x-erpx-context-assignment-version", "3"),
+        ("x-erpx-workspace-branch", "bkk"),
+        ("x-erpx-context-module", "supply"),
+        ("x-erpx-context-destination", "supply"),
+        ("x-erpx-context-proof", "__Host-erpx-product=abc123"),
+    ] {
+        assert_eq!(stamp_values(headers, name), vec![want], "{name}");
+    }
+    for name in [
+        "x-erpx-workspace-department",
+        "x-erpx-context-user",
+        "x-erpx-context-permissions",
+        "x-erpx-context-modules",
+        "x-erpx-context-expires-at",
+        "x-erpx-context-branch-id",
+        "x-erpx-context-department-id",
+        "x-erpx-context-branch",
+        "x-erpx-context-department",
+    ] {
+        assert!(stamp_values(headers, name).is_empty(), "{name}");
+    }
+    for (name, value) in headers {
+        if STAMP_NAMES
+            .iter()
+            .any(|seen| seen.eq_ignore_ascii_case(name))
+        {
+            assert!(!value.is_empty() && value != "null", "{name}");
+        }
+    }
+}
+
 fn posted_body(call: &(String, String, Vec<(String, String)>)) -> serde_json::Value {
     let body = call.0.strip_prefix("POST ").expect("post call");
     serde_json::from_str(body).expect("post body json")
@@ -402,6 +519,126 @@ fn http_list_rfqs_request_shape() {
     );
     assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
     assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn signed_in_stamps_present_once_on_read_and_write() {
+    let read_rec = Rec::new(
+        200,
+        r#"{"data":{"rfqs":[],"products":[],"warehouses":[],"suppliers":[],"currency":"THB"}}"#,
+    );
+    let read_port = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        read_rec.clone(),
+    )
+    .with_context(stamped_ctx());
+    run(read_port.list_rfqs()).expect("page");
+    let read_calls = read_rec.calls();
+    assert_eq!(read_calls.len(), 1);
+    assert_signed_in_stamps(&read_calls[0].2);
+    let lines = vec![("prod1".to_owned(), "12.5".to_owned())];
+    let input = create_input(
+        "New chairs quote",
+        "wh1",
+        "2027-02-01",
+        "Demand from facilities team",
+        &lines,
+    );
+    let write_rec = Rec::new(201, r#"{"data":{"id":"rfq-new-1","version":1}}"#);
+    let write_port = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        write_rec.clone(),
+    )
+    .with_context(stamped_ctx());
+    run(write_port.create_rfq(&input, "supply-rfq-stamp-key-1")).expect("created rfq");
+    let write_calls = write_rec.calls();
+    assert_eq!(write_calls.len(), 1);
+    assert_signed_in_stamps(&write_calls[0].2);
+}
+
+#[test]
+fn forged_and_null_stamps_never_reach_transport_without_context() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"rfqs":[],"products":[],"warehouses":[],"suppliers":[],"currency":"THB"}}"#,
+    );
+    let port = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        forged_headers(),
+        rec.clone(),
+    );
+    run(port.list_rfqs()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_no_stamps(&calls[0].2);
+}
+
+#[test]
+fn forged_stamps_are_replaced_by_signed_in_context() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"rfqs":[],"products":[],"warehouses":[],"suppliers":[],"currency":"THB"}}"#,
+    );
+    let mut headers = forged_headers();
+    headers.push(("x-erpx-context-company".to_owned(), "co-evil".to_owned()));
+    let port = HttpSupplyPort::new("http://127.0.0.1:4100", "acme", headers, rec.clone())
+        .with_context(stamped_ctx());
+    run(port.list_rfqs()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_signed_in_stamps(&calls[0].2);
+}
+
+#[test]
+fn unstamped_port_sends_no_stamps_and_401_maps_to_unauthorized() {
+    let rec = Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    );
+    let port = HttpSupplyPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+    let err = run(port.list_rfqs()).expect_err("signed out read must fail");
+    assert_eq!(err, SupplyError::Unauthorized);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_no_stamps(&calls[0].2);
+}
+
+#[test]
+fn plain_404_surfaces_stay_errors_not_none() {
+    let plain = || http(Rec::new(404, "Not Found"));
+    assert_eq!(
+        run(plain().list_availability()).expect_err("availability plain 404"),
+        SupplyError::NotFound
+    );
+    assert_eq!(
+        run(plain().list_stock_counts()).expect_err("counts plain 404"),
+        SupplyError::NotFound
+    );
+    assert_eq!(
+        run(plain().list_transfers()).expect_err("transfers plain 404"),
+        SupplyError::NotFound
+    );
+    assert_eq!(
+        run(plain().list_transits()).expect_err("transit plain 404"),
+        SupplyError::NotFound
+    );
+    assert_eq!(
+        run(plain().get_stock_count_detail("cnt9")).expect_err("count detail plain 404"),
+        SupplyError::NotFound
+    );
+    assert_eq!(
+        run(plain().get_transfer("tr9")).expect_err("transfer detail plain 404"),
+        SupplyError::NotFound
+    );
+    assert_eq!(
+        run(plain().get_transit_detail("transit9")).expect_err("transit detail plain 404"),
+        SupplyError::NotFound
+    );
 }
 
 #[test]
