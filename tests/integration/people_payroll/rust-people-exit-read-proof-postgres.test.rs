@@ -1,5 +1,6 @@
 use erpx_people_payroll_server::public::native_people_list::{
-    ListPeopleQuery, PgPeopleListRead, list_people,
+    ListFuture, ListPeopleQuery, PeopleListScope, PgPeopleListPurchase, PgPeopleListRead,
+    list_people,
 };
 use erpx_people_payroll_server::public::payroll_run::{
     PayrollCommandActor, payroll_run_detail_on,
@@ -9,19 +10,17 @@ use erpx_people_payroll_server::public::payroll_summary::{
     payroll_summary,
 };
 use erpx_platform_runtime_server::public::postgres::{
-    DatabaseConfig, DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, PoolLimits,
-    TransactionOptions, connect_pool, load_migrations, migrate_database,
+    DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork,
+    TransactionOptions, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, HoldingId, RecordId, TimestampMillis,
 };
 use serde_json::Value;
-use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgConnectOptions};
-use std::{
-    str::FromStr,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
-};
+#[path = "../../support/rust-postgres.rs"]
+mod fixture;
+use sqlx::PgConnection;
+use std::sync::Arc;
 
 const NOW: TimestampMillis = TimestampMillis::new(1_800_000_000_000);
 
@@ -188,96 +187,46 @@ async fn detail_value(
     }
 }
 
+struct TestPeopleListPurchase;
+
+impl PgPeopleListPurchase for TestPeopleListPurchase {
+    fn inspect<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _scope: &'a PeopleListScope,
+    ) -> ListFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 async fn people_rows(
     pool: &DatabasePool,
     query: ListPeopleQuery,
 ) -> Result<Vec<erpx_people_payroll_server::public::native_people_list::PersonListRow>, BusinessError>
 {
-    let reader = PgPeopleListRead::new(pool.clone());
+    let context = PeopleListScope {
+        host: "people-list-read-proof.test".into(),
+        holding_slug: "people-list-read-proof".into(),
+        company_id: query.company.clone(),
+        assignment_id: "people-list-read-proof-assignment".into(),
+        revision: 1,
+        assignment_version: 1,
+        branch_slug: query.branch.clone(),
+        department_slug: query.department.clone(),
+    };
+    let mut query = query;
+    query.scope = Some(context);
+    let reader =
+        PgPeopleListRead::with_purchase(pool.clone(), Arc::new(TestPeopleListPurchase));
     list_people(&reader, &query).await
 }
 
 fn with_database<F, Fut>(test: F)
 where
-    F: FnOnce(DatabasePool) -> Fut,
-    Fut: std::future::Future<Output = ()>,
+    F: FnOnce(DatabasePool) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
 {
-    sqlx::test_block_on(async move {
-        let admin_url = std::env::var("ERPX_TEST_ADMIN_URL")
-            .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
-        let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
-        assert_eq!(admin_options.get_host(), "127.0.0.1");
-        assert_eq!(admin_options.get_port(), 5432);
-        assert_eq!(admin_options.get_database(), Some("postgres"));
-        assert_eq!(admin_options.get_username(), "erpx_test_admin");
-        let mut admin = PgConnection::connect_with(&admin_options)
-            .await
-            .expect("test administrator unavailable");
-        static NEXT_DATABASE: AtomicU64 = AtomicU64::new(0);
-        let token = format!(
-            "{}{}{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            NEXT_DATABASE.fetch_add(1, Ordering::SeqCst)
-        );
-        let name = format!("erpx_dev_rust_peopleexit_{token}");
-        let lease = format!("erpx-rust-people-exit-test:{token}");
-        sqlx::raw_sql(AssertSqlSafe(format!(
-            "CREATE DATABASE \"{name}\" TEMPLATE template0"
-        )))
-        .execute(&mut admin)
-        .await
-        .unwrap();
-        sqlx::raw_sql(AssertSqlSafe(format!(
-            "REVOKE CONNECT ON DATABASE \"{name}\" FROM PUBLIC; COMMENT ON DATABASE \"{name}\" IS '{lease}'"
-        )))
-        .execute(&mut admin)
-        .await
-        .unwrap();
-        let config = DatabaseConfig::from_options(admin_options.clone().database(&name)).unwrap();
-        let pool = connect_pool(
-            &config,
-            PoolLimits {
-                max_connections: 2,
-                acquire_timeout: Duration::from_secs(5),
-            },
-        )
-        .await
-        .unwrap();
-        test(pool.clone()).await;
-        pool.close().await;
-        let ownership = sqlx::query(
-            "SELECT pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=$1",
-        )
-        .bind(&name)
-        .fetch_one(&mut admin)
-        .await
-        .unwrap();
-        assert_eq!(ownership.get::<String, _>("owner"), "erpx_test_admin");
-        assert_eq!(ownership.get::<String, _>("lease"), lease);
-        for attempt in 0..30 {
-            match sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
-                .execute(&mut admin)
-                .await
-            {
-                Ok(_) => break,
-                Err(error)
-                    if error.as_database_error().and_then(|e| e.code()).as_deref()
-                        == Some("55006")
-                        && attempt < 29 =>
-                {
-                    std::thread::sleep(Duration::from_millis(100))
-                }
-                Err(error) => panic!(
-                    "owned test database cleanup failed (SQLSTATE {:?})",
-                    error.as_database_error().and_then(|e| e.code())
-                ),
-            }
-        }
-    });
+    sqlx::test_block_on(fixture::with_database(2, test));
 }
 
 #[test]
@@ -765,6 +714,38 @@ fn people_list_read_allowed_denied_missing_and_reread() {
                 .await,
                 FailureKind::InvalidInput,
                 "PEOPLE_PAYROLL_PEOPLE_LIST_REQUEST_INVALID",
+            );
+            denied_business(
+                list_people(
+                    &PgPeopleListRead::new(pool.clone()),
+                    &ListPeopleQuery::new("company", None, None, None, None),
+                )
+                .await,
+                FailureKind::Unavailable,
+                "PEOPLE_PAYROLL_PEOPLE_LIST_READ_UNAVAILABLE",
+            );
+            let mut mismatched = ListPeopleQuery::new("company", None, None, None, None);
+            mismatched.scope = Some(PeopleListScope {
+                host: "people-list-read-proof.test".into(),
+                holding_slug: "people-list-read-proof".into(),
+                company_id: "foreign".into(),
+                assignment_id: "people-list-read-proof-assignment".into(),
+                revision: 1,
+                assignment_version: 1,
+                branch_slug: None,
+                department_slug: None,
+            });
+            denied_business(
+                list_people(
+                    &PgPeopleListRead::with_purchase(
+                        pool.clone(),
+                        Arc::new(TestPeopleListPurchase),
+                    ),
+                    &mismatched,
+                )
+                .await,
+                FailureKind::Conflict,
+                "WORK_CONTEXT_CHANGED",
             );
             sqlx::query("UPDATE hr_people SET legal_name='Zebra person' WHERE id='person-owner'")
                 .execute(pool.raw())

@@ -1125,6 +1125,22 @@ async fn native_legal_http_reads_and_commands_through_postgres() {
 
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, "acme.example.test".parse().unwrap());
+        headers.insert(
+            header::HeaderName::from_static("x-erpx-context-company"),
+            "company".parse().unwrap(),
+        );
+        headers.insert(
+            header::HeaderName::from_static("x-erpx-context-assignment"),
+            "assignment".parse().unwrap(),
+        );
+        headers.insert(
+            header::HeaderName::from_static("x-erpx-context-revision"),
+            "1".parse().unwrap(),
+        );
+        headers.insert(
+            header::HeaderName::from_static("x-erpx-context-assignment-version"),
+            "1".parse().unwrap(),
+        );
         let response = service
             .register(
                 "acme.example.test",
