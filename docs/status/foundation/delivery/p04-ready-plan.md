@@ -241,6 +241,12 @@ Receipts were taken by the scoped-clean method: pinned graph-content SHAs, clean
 - **Lane 116 pinned PASS at graph-content `776553f403`** (in HEAD ancestry): Blitz wasm 50,035,016 B, sha256 `6f76115e…`; DOM wasm 41,172,667 B, sha256 `b1decda6…`; static serve byte-identical to the pinned builds; DOM keyboard drive PASS. This proves the pinned builds serve byte-identical and the DOM keyboard path drives; it proves no C4–C8 real-build runtime row (no leased database, no gateway session in that lane).
 - **Lane 109 DOM PASS at `94c871bd29`**: DOM renderer pass at that pinned commit, by the same scoped-clean method. Renderer-only scope; it closes no C5–C8 build row by itself.
 
+#### G0 part-1 receipts at HEAD `f265204faf` (lane 190, 2026-12-19)
+
+- **C2/C3/C4-server leased rerun PASS** (harness B): `work_context_postgres_login` 3/3 (branch C2, holding C3, expiry C4-server through `PgWorkContextReader`) + `work_context_postgres` 2/2. C2/C3 convert from proven-carried to freshly proven.
+- **C1 both shapes PASS**: development-config (leased harness DB, 45 Control receipts): create exit 0, second-create and pre-existing refusals `FIRST_ADMIN_EXISTS` with unchanged counts, plus `FIRST_ADMIN_PASSWORD_REQUIRED` / absolute-path guards. Local install shape (disposable lane PG, binary self-applied 45 Control + 430 HoldingWrite): create exit 0, identical refusals.
+- **C10 bundle leg PASS (prep)**: configured install with `webBundleDir` serving `/blitz/` and `/dom/` 200 with assets, `/api/ready` 200. Blocked remainders: health 503 on unwired scanner/preview envs; native↔web round trip and schema zero-write refusal need a launched client with a retained synthetic credential (G0 part-2 lane).
+
 ### Evidence still needed — the path to certification
 
 Lane 93's list, in the order the G0 rerun consumes it. Certification (moving `P04-SHELL`/`P04-LOCAL` to `done` and certifying `P04-READY`) requires every item recorded at one HEAD by the G0 rerun; carried receipts below are re-run, not re-cited.
