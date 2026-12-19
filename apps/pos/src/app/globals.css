@@ -27,6 +27,7 @@
 @source "../../../../modules/agent/server/src/public/native-agent-workspace.ts";
 @source "../../../../modules/agent/server/src/public/social-ai-source-locks.ts";
 @source "../../../../modules/agent/ui/src/components/agent-governance-console.tsx";
+@source "../../../../modules/agent/ui/src/components/menu-permission-impact.tsx";
 @source "../../../../modules/assets/server/src/adapters/attachment-purchases.ts";
 @source "../../../../modules/assets/server/src/adapters/attachment-read.ts";
 @source "../../../../modules/assets/server/src/adapters/attachments-operational-facts.ts";
