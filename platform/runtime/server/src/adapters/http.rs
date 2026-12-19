@@ -319,6 +319,9 @@ pub trait HealthSource: Send + Sync + 'static {
     fn api_range(&self) -> (i64, i64) {
         (1, 1)
     }
+    fn restore_barrier_pending(&self) -> bool {
+        false
+    }
 }
 
 fn now_ms() -> i64 {
@@ -1103,7 +1106,8 @@ async fn health(State(state): State<FoundationState>) -> Response {
     }
 
     let billing_ready = billing.scan_ready && (!enabled || billing.reconciliation_ready);
-    let ready = app_ready && jobs.ready && migration.ready && billing_ready;
+    let ready =
+        app_ready && jobs.ready && migration.ready && billing_ready && !source.restore_barrier_pending();
     let code = if ready {
         StatusCode::OK
     } else {
@@ -1111,7 +1115,8 @@ async fn health(State(state): State<FoundationState>) -> Response {
     };
     let schema = source.client_schema().await;
     let (api_min, api_max) = source.api_range();
-    let writes_allowed = schema.ready && migration.ready && !failed;
+    let writes_allowed =
+        schema.ready && migration.ready && !failed && !source.restore_barrier_pending();
     (
         code,
         [(header::CACHE_CONTROL, "no-store")],
@@ -1153,6 +1158,7 @@ async fn ready(State(state): State<FoundationState>) -> impl IntoResponse {
         ),
         Err(_) => (false, Vec::new(), None),
     };
+    let is_ready = is_ready && !state.health.restore_barrier_pending();
     let status = if is_ready {
         StatusCode::OK
     } else {

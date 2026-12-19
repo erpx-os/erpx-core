@@ -4069,6 +4069,7 @@ struct LocalHealthSource {
     control_read_files: Arc<Vec<MigrationFile>>,
     holding_write_files: Arc<Vec<MigrationFile>>,
     holding_read_files: Arc<Vec<MigrationFile>>,
+    restore_barrier: Arc<RestoreBarrierGate>,
 }
 
 impl HealthSource for LocalHealthSource {
@@ -4149,6 +4150,9 @@ impl HealthSource for LocalHealthSource {
             ];
             pool_client_schema(&tracks).await
         })
+    }
+    fn restore_barrier_pending(&self) -> bool {
+        self.restore_barrier.pending()
     }
 }
 
@@ -6425,6 +6429,176 @@ impl PairTransportConfiguration {
     }
 }
 
+const RESTORE_BARRIER_CONFIG_ENV: &str = "ERPX_RESTORE_BARRIER_CONFIG";
+const RESTORE_BARRIER_CONFIGURATION_INVALID: &str =
+    "PRIVATE_API_RESTORE_BARRIER_CONFIGURATION_INVALID";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RestoreBarrierDocument {
+    pair_id: String,
+    holding_id: String,
+    company_id: String,
+    connected_installation_id: String,
+    backup_at: i64,
+    authoritative_database_url: String,
+    authoritative_database: String,
+    authoritative_role: String,
+}
+
+struct RestoreBarrierProbe {
+    request: erpx_identity_access_server::public::field_sharing::RestoreBarrierRequest,
+    connected: erpx_identity_access_server::public::field_sharing::InstallationId,
+    restored: DatabasePool,
+    authoritative_url: String,
+}
+
+struct RestoreBarrierGate {
+    pending: std::sync::atomic::AtomicBool,
+    misconfigured: bool,
+    probes: Vec<RestoreBarrierProbe>,
+    clock: Arc<dyn Clock + Send + Sync>,
+}
+
+impl RestoreBarrierGate {
+    fn pending(&self) -> bool {
+        self.pending.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    async fn recheck(&self) -> bool {
+        let pending = self.misconfigured
+            || restore_barrier_probes_pending(&self.probes, self.clock.now().get()).await;
+        self.pending.store(pending, std::sync::atomic::Ordering::SeqCst);
+        pending
+    }
+}
+
+fn restore_barrier_pending_error() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "RESTORE_BARRIER_PENDING",
+        "Pending revocations after the backup have not been re-applied yet.",
+    )
+}
+
+async fn restore_barrier_gate(
+    State(gate): State<Arc<RestoreBarrierGate>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if gate.pending() && gate.recheck().await {
+        let error = restore_barrier_pending_error();
+        let status = match error.kind {
+            FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
+            FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
+            FailureKind::Forbidden => StatusCode::FORBIDDEN,
+            FailureKind::NotFound => StatusCode::NOT_FOUND,
+            FailureKind::Conflict => StatusCode::CONFLICT,
+            FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        return (
+            status,
+            Json(serde_json::json!({"error": {"code": error.code, "message": error.message}})),
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
+async fn restore_barrier_probes_pending(probes: &[RestoreBarrierProbe], now: i64) -> bool {
+    for probe in probes {
+        if restore_barrier_probe_pending(probe, now).await {
+            return true;
+        }
+    }
+    false
+}
+
+async fn restore_barrier_probe_pending(probe: &RestoreBarrierProbe, now: i64) -> bool {
+    let limits = PoolLimits {
+        max_connections: 1,
+        acquire_timeout: Duration::from_secs(5),
+    };
+    let authoritative_config = match DatabaseConfig::from_url(&probe.authoritative_url) {
+        Ok(authoritative_config) => authoritative_config,
+        Err(_) => return true,
+    };
+    let authoritative = match erpx_platform_runtime_server::public::postgres::connect_pool(
+        &authoritative_config,
+        limits,
+    )
+    .await
+    {
+        Ok(authoritative) => authoritative,
+        Err(_) => return true,
+    };
+    let pending = restore_barrier_verify(probe, now, &authoritative).await;
+    authoritative.close().await;
+    pending
+}
+
+async fn restore_barrier_verify(
+    probe: &RestoreBarrierProbe,
+    now: i64,
+    authoritative: &DatabasePool,
+) -> bool {
+    use erpx_identity_access_server::public::field_sharing::{
+        FieldSharingAuthoritativeSource, PgFieldSharing, require_restored_state_current,
+    };
+    use sqlx::Connection as _;
+    let mut source_connection = match authoritative.raw().acquire().await {
+        Ok(source_connection) => source_connection,
+        Err(_) => return true,
+    };
+    let mut restored_connection = match probe.restored.raw().acquire().await {
+        Ok(restored_connection) => restored_connection,
+        Err(_) => return true,
+    };
+    let mut transaction = match (&mut *restored_connection)
+        .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY")
+        .await
+    {
+        Ok(transaction) => transaction,
+        Err(_) => return true,
+    };
+    let source = FieldSharingAuthoritativeSource::new(
+        &mut *source_connection,
+        probe.request.pair_id.clone(),
+        probe.request.holding_id.clone(),
+        probe.request.company_id.clone(),
+        probe.connected.clone(),
+    );
+    let mut repository = PgFieldSharing::with_authoritative_source(&mut transaction, source);
+    let result = require_restored_state_current(&mut repository, &probe.request, now).await;
+    drop(repository);
+    let _ = transaction.rollback().await;
+    result.is_err()
+}
+
+fn restore_barrier_documents_from_env() -> Option<Result<Vec<RestoreBarrierDocument>, ()>> {
+    restore_barrier_documents_from_var(std::env::var(RESTORE_BARRIER_CONFIG_ENV))
+}
+
+fn restore_barrier_documents_from_var(
+    value: Result<String, std::env::VarError>,
+) -> Option<Result<Vec<RestoreBarrierDocument>, ()>> {
+    match value {
+        Ok(raw) => Some(restore_barrier_documents_from_json(&raw)),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => Some(Err(())),
+    }
+}
+
+fn restore_barrier_documents_from_json(raw: &str) -> Result<Vec<RestoreBarrierDocument>, ()> {
+    let documents: Vec<RestoreBarrierDocument> = serde_json::from_str(raw).map_err(|_| ())?;
+    if documents.is_empty()
+        || documents.len() > crate::pair_command_transport::REPLAY_POLL_MAX_PAIRS
+    {
+        return Err(());
+    }
+    Ok(documents)
+}
+
 const PAIR_DETACH_PIN_CONFIGURATION_INVALID: &str =
     "PRIVATE_API_PAIR_DETACH_PIN_CONFIGURATION_INVALID";
 const PAIR_DETACH_PIN_CONFIG_ENV: &str = "ERPX_PAIR_DETACH_PIN_CONFIG";
@@ -6810,6 +6984,14 @@ impl PairReplayWorkerHandle {
         backend: Arc<crate::pair_command_transport::PairCommandBackend>,
         configuration: &PairTransportConfiguration,
     ) -> Result<Option<Self>, &'static str> {
+        Self::start_with_restore_barrier(backend, configuration, None)
+    }
+
+    pub fn start_with_restore_barrier(
+        backend: Arc<crate::pair_command_transport::PairCommandBackend>,
+        configuration: &PairTransportConfiguration,
+        barrier: Option<Arc<RestoreBarrierGate>>,
+    ) -> Result<Option<Self>, &'static str> {
         if !configuration.is_enabled() {
             return Ok(None);
         }
@@ -6821,24 +7003,38 @@ impl PairReplayWorkerHandle {
         let poll_fn: Box<dyn FnMut() -> PairReplayPollFuture + Send + 'static> = Box::new(
             move || -> PairReplayPollFuture {
                 let backend = backend.clone();
+                let barrier = barrier.clone();
                 Box::pin(async move {
                     let now = SystemAccountClock.now().get();
-                    let (report, errors) = backend
-                        .poll_configured_pair_queues_on_recovery_isolated(&poll_config, now)
-                        .await?;
-                    let mut first_error: Option<BusinessError> = None;
-                    for (pair_id, error) in errors {
-                        eprintln!(
-                            "pair replay worker poll failed for pair {pair_id}: {}",
-                            error.code
-                        );
-                        if first_error.is_none() {
-                            first_error = Some(error);
+                    let barrier_pending = match &barrier {
+                        Some(gate) => gate.pending() && gate.recheck().await,
+                        None => false,
+                    };
+                    if barrier_pending {
+                        Ok(crate::pair_command_transport::PairReplayPollAllReport {
+                            trigger: erpx_identity_access_server::public::field_sharing::QueuedReplayTrigger::NetworkRecovered,
+                            reports: BTreeMap::new(),
+                            remaining_queued: 0,
+                            budget_exhausted: false,
+                        })
+                    } else {
+                        let (report, errors) = backend
+                            .poll_configured_pair_queues_on_recovery_isolated(&poll_config, now)
+                            .await?;
+                        let mut first_error: Option<BusinessError> = None;
+                        for (pair_id, error) in errors {
+                            eprintln!(
+                                "pair replay worker poll failed for pair {pair_id}: {}",
+                                error.code
+                            );
+                            if first_error.is_none() {
+                                first_error = Some(error);
+                            }
                         }
-                    }
-                    match first_error {
-                        Some(error) => Err(error),
-                        None => Ok(report),
+                        match first_error {
+                            Some(error) => Err(error),
+                            None => Ok(report),
+                        }
                     }
                 })
             },
@@ -8336,6 +8532,80 @@ async fn assemble_checked(
     let pair_transport = PairTransportConfiguration::from_env()?;
     let pair_detach_pins = pair_detach_pins_from_env()?;
     let detach_proof_pins = detach_proof::approver_pins_from_env()?;
+    let restore_gate = {
+        let mut probes = Vec::new();
+        let mut misconfigured = false;
+        match restore_barrier_documents_from_env() {
+            None => {}
+            Some(Err(())) => misconfigured = true,
+            Some(Ok(documents)) => {
+                let mut pair_ids = BTreeSet::new();
+                for document in documents {
+                    let pair_id = erpx_platform_shared_server::public::RecordId::new(
+                        document.pair_id.clone(),
+                    );
+                    let holding = config
+                        .holdings
+                        .iter()
+                        .enumerate()
+                        .find(|(_, holding)| {
+                            holding.registration.holding_id.as_str() == document.holding_id
+                        });
+                    let distinct = holding.is_some_and(|(_, holding)| {
+                        holding
+                            .database
+                            .durable_identity()
+                            .map(|(name, _)| name.as_str() != document.authoritative_database.as_str())
+                            .unwrap_or(false)
+                    });
+                    match (pair_id, holding) {
+                        (Ok(pair_id), Some((index, _)))
+                            if distinct
+                                && document.backup_at > 0
+                                && !document.authoritative_role.is_empty()
+                                && pair_ids.insert(pair_id.clone()) =>
+                        {
+                            match (
+                                HoldingId::new(document.holding_id.clone()),
+                                CompanyId::new(document.company_id.clone()),
+                                erpx_identity_access_server::public::field_sharing::InstallationId::new(document.connected_installation_id.clone()),
+                                pools.get(index + 1),
+                            ) {
+                                (
+                                    Ok(holding_id),
+                                    Ok(company_id),
+                                    Ok(connected),
+                                    Some(restored),
+                                ) => probes.push(RestoreBarrierProbe {
+                                    request: erpx_identity_access_server::public::field_sharing::RestoreBarrierRequest {
+                                        pair_id,
+                                        holding_id,
+                                        company_id,
+                                        backup_at: document.backup_at,
+                                    },
+                                    connected,
+                                    restored: restored.clone(),
+                                    authoritative_url: document.authoritative_database_url.clone(),
+                                }),
+                                _ => misconfigured = true,
+                            }
+                        }
+                        _ => misconfigured = true,
+                    }
+                }
+            }
+        }
+        if misconfigured {
+            eprintln!("{RESTORE_BARRIER_CONFIGURATION_INVALID}");
+        }
+        Arc::new(RestoreBarrierGate {
+            pending: std::sync::atomic::AtomicBool::new(misconfigured),
+            misconfigured,
+            probes,
+            clock: clock.clone(),
+        })
+    };
+    restore_gate.recheck().await;
     let mut pair_worker: Option<PairReplayWorkerHandle> = None;
     let writers = config
         .holdings
@@ -8459,6 +8729,7 @@ async fn assemble_checked(
             control_read_files: Arc::new(control_read_files),
             holding_write_files: Arc::new(holding_files.clone()),
             holding_read_files: Arc::new(holding_read_files),
+            restore_barrier: restore_gate.clone(),
         };
         if operator_data_dir.is_some() {
             foundation_router_without_ready_with_health(source)
@@ -19909,7 +20180,11 @@ if !finance_payment_export_stub_targets.is_empty() {
                 .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?
                 .with_detach_pins(pair_detach_pins),
             );
-            pair_worker = PairReplayWorkerHandle::start(pair_backend.clone(), &pair_transport)?;
+            pair_worker = PairReplayWorkerHandle::start_with_restore_barrier(
+                pair_backend.clone(),
+                &pair_transport,
+                Some(restore_gate.clone()),
+            )?;
             let pair_verify_backend = Arc::new(crate::pair_pos_verify::PosPairVerifyBackend::new(
                 agent_pools.clone(),
                 pair_backend.clone(),
@@ -19940,11 +20215,19 @@ if !finance_payment_export_stub_targets.is_empty() {
                     config.policy.clone(),
                     Arc::new(FinanceJournalReadScopeHeaders),
                 )
-                .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
+                .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?
+                .layer(middleware::from_fn_with_state(
+                    restore_gate.clone(),
+                    restore_barrier_gate,
+                )),
             );
-            router = router.merge(crate::pair_command_transport::pair_command_router(
-                pair_backend.clone(),
-            ));
+            router = router.merge(
+                crate::pair_command_transport::pair_command_router(pair_backend.clone())
+                    .layer(middleware::from_fn_with_state(
+                        restore_gate.clone(),
+                        restore_barrier_gate,
+                    )),
+            );
             #[cfg(feature = "existing-business")]
             if let Some(local) = config.installation.as_ref() {
                 if config.holdings.len() == 1 {
@@ -19967,29 +20250,46 @@ if !finance_payment_export_stub_targets.is_empty() {
                         )
                         .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
                     );
-                    router = router.merge(pos_pair_submit_router(PosPairSubmitState {
-                        authorizer,
-                        policy: config.policy.clone(),
-                        backend: pair_backend.clone(),
-                        pool: holding_pool,
-                        holding_id,
-                        local_installation_id,
-                    }));
+                    router = router.merge(
+                        pos_pair_submit_router(PosPairSubmitState {
+                            authorizer,
+                            policy: config.policy.clone(),
+                            backend: pair_backend.clone(),
+                            pool: holding_pool,
+                            holding_id,
+                            local_installation_id,
+                        })
+                        .layer(middleware::from_fn_with_state(
+                            restore_gate.clone(),
+                            restore_barrier_gate,
+                        )),
+                    );
                 }
             }
-            router = router.merge(crate::pair_command_transport::pair_detach_router(
-                pair_backend,
-            ));
-            router = router.merge(detach_proof::detach_proof_router(Arc::new(
-                detach_proof::DetachProofBackend::new(
-                    agent_pools.clone(),
-                    detach_proof_pins.clone(),
-                    config
-                        .installation
-                        .as_ref()
-                        .map(crate::pair_command_transport::PairInstallationIdentity::from_local),
+            router = router.merge(
+                crate::pair_command_transport::pair_detach_router(pair_backend).layer(
+                    middleware::from_fn_with_state(
+                        restore_gate.clone(),
+                        restore_barrier_gate,
+                    ),
                 ),
-            )));
+            );
+            router = router.merge(
+                detach_proof::detach_proof_router(Arc::new(
+                    detach_proof::DetachProofBackend::new(
+                        agent_pools.clone(),
+                        detach_proof_pins.clone(),
+                        config
+                            .installation
+                            .as_ref()
+                            .map(crate::pair_command_transport::PairInstallationIdentity::from_local),
+                    ),
+                ))
+                .layer(middleware::from_fn_with_state(
+                    restore_gate.clone(),
+                    restore_barrier_gate,
+                )),
+            );
             let generation_backend = Arc::new(
                 crate::agent_menu_generation::MenuGenerationHttpBackendImpl::new(
                     agent_pools.clone(),
