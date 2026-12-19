@@ -76,6 +76,8 @@ pub fn view<'a, T>(value: Option<&'a Result<T, ItError>>) -> View<'a, T> {
 pub fn error_line(error: &ItError) -> String {
     match error {
         ItError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        ItError::Denied(message) if !message.trim().is_empty() => message.clone(),
+        ItError::Denied(_) => "Permission denied.".to_owned(),
         ItError::NotFound => "That record was not found.".to_owned(),
         ItError::Unavailable(message) => message.clone(),
         ItError::Invalid(message) => message.clone(),
@@ -400,7 +402,7 @@ fn probe_grant<T>(value: Option<&Result<T, ItError>>) -> Grant {
     match value {
         None => Grant::Pending,
         Some(Ok(_)) => Grant::Granted,
-        Some(Err(ItError::Unauthorized | ItError::NotFound)) => Grant::Denied,
+        Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => Grant::Denied,
         Some(Err(_)) => Grant::Unknown,
     }
 }
@@ -941,6 +943,12 @@ fn write_fail_block(error: &ItError, check: Callback<()>) -> Element {
                     onclick: move |_| check.call(()),
                     "Reload and check"
                 }
+            }
+        },
+        ItError::Denied(_) => rsx! {
+            div { class: "it-load-error",
+                p { class: "it-error", role: "alert", "{error_line(error)}" }
+                p { class: "it-muted", "This attempt was rejected and not saved. Your access does not permit this change." }
             }
         },
         ItError::Conflict(message) => rsx! {
@@ -5476,6 +5484,10 @@ mod suite_tests {
         assert_eq!(approval_grant(Some(&Ok(queue))), Grant::Granted);
         assert_eq!(
             approval_grant(Some(&Err(ItError::Unauthorized))),
+            Grant::Denied
+        );
+        assert_eq!(
+            approval_grant(Some(&Err(ItError::Denied("no".to_owned())))),
             Grant::Denied
         );
         assert_eq!(approval_grant(Some(&Err(ItError::NotFound))), Grant::Denied);

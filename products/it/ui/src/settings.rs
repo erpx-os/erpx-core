@@ -502,7 +502,7 @@ pub fn settings_grant(data: Option<&Result<SettingsData, ItError>>) -> crate::sc
     match data {
         None => crate::screens::Grant::Pending,
         Some(Ok(_)) => crate::screens::Grant::Granted,
-        Some(Err(ItError::Unauthorized | ItError::NotFound)) => crate::screens::Grant::Denied,
+        Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => crate::screens::Grant::Denied,
         Some(Err(_)) => crate::screens::Grant::Unknown,
     }
 }

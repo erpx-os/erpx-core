@@ -333,6 +333,7 @@ pub struct AccessReceipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ItError {
     Unauthorized,
+    Denied(String),
     NotFound,
     Unavailable(String),
     Invalid(String),
@@ -344,6 +345,7 @@ impl fmt::Display for ItError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ItError::Unauthorized => write!(f, "unauthorized"),
+            ItError::Denied(message) => write!(f, "denied: {message}"),
             ItError::NotFound => write!(f, "not found"),
             ItError::Unavailable(message) => write!(f, "unavailable: {message}"),
             ItError::Invalid(message) => write!(f, "invalid request: {message}"),
@@ -1337,7 +1339,8 @@ impl<T: Transport> HttpItPort<T> {
 fn map_status(status: u16, body: &str) -> ItError {
     let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
     match status {
-        401 | 403 => ItError::Unauthorized,
+        401 => ItError::Unauthorized,
+        403 => ItError::Denied(message),
         404 => ItError::NotFound,
         400 | 422 => ItError::Invalid(message),
         409 => ItError::Conflict(message),
@@ -3343,6 +3346,10 @@ mod revoke_tests {
             ItError::Unavailable("http 503".to_owned())
         );
         assert_eq!(map_status(401, ""), ItError::Unauthorized);
+        assert_eq!(
+            map_status(403, "{\"error\":{\"message\":\"no access\"}}"),
+            ItError::Denied("no access".to_owned())
+        );
     }
 }
 
@@ -4086,7 +4093,7 @@ mod agent_tests {
         assert_eq!(missing, Err(ItError::NotFound));
         let denied = run(http(rec_at(403, r#"{"error":{"message":"denied"}}"#, ""))
             .get_approval_evidence("expense", "exp-1"));
-        assert_eq!(denied, Err(ItError::Unauthorized));
+        assert_eq!(denied, Err(ItError::Denied("denied".to_owned())));
         let down = run(
             HttpItPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Down)
                 .get_approval_evidence("expense", "exp-1"),
@@ -4101,7 +4108,7 @@ mod agent_tests {
         assert_eq!(missing, Ok(None));
         let denied = run(http(rec_at(403, "", r#"{"error":{"message":"denied"}}"#))
             .get_agent_record(AgentKind::Session, "sess-1"));
-        assert_eq!(denied, Err(ItError::Unauthorized));
+        assert_eq!(denied, Err(ItError::Denied("denied".to_owned())));
         let down = run(
             HttpItPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Down)
                 .get_agent_record(AgentKind::Invocation, "inv-1"),

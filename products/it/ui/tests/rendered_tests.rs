@@ -955,6 +955,39 @@ fn entry_list_unauthorized_shows_sign_in() {
 }
 
 #[test]
+fn entry_list_denied_shows_permission_message_without_sign_in() {
+    let rendered = render(
+        entry_list_root,
+        props(
+            Fake::failing(ItError::Denied(
+                "This module is unavailable for the current role.".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "This module is unavailable for the current role.");
+    assert_lacks(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "session has expired");
+    assert_lacks(&rendered, "Ada");
+}
+
+#[test]
+fn approval_list_denied_shows_permission_message_without_sign_in() {
+    let rendered = render(
+        approval_root,
+        props(
+            Fake::failing(ItError::Denied(
+                "This module is unavailable for the current role.".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "This module is unavailable for the current role.");
+    assert_lacks(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "session has expired");
+}
+
+#[test]
 fn entry_record_unavailable_shows_error() {
     let rendered = render(
         entry_record_root,

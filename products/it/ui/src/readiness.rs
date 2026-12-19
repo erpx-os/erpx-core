@@ -1752,13 +1752,13 @@ mod tests {
     }
 
     #[test]
-    fn forbidden_maps_to_unauthorized_and_conflict_stays_conflict() {
+    fn forbidden_maps_to_denied_and_conflict_stays_conflict() {
         let denied = Rec::new(
             403,
             r#"{"error":{"code":"COMPANY_READINESS_ACCESS_REQUIRED","message":"denied"}}"#,
         );
         let err = run(port(denied).readiness()).expect_err("denied");
-        assert!(matches!(err, ItError::Unauthorized));
+        assert_eq!(err, ItError::Denied("denied".to_owned()));
         let conflict = Rec::new(
             409,
             r#"{"error":{"code":"FEATURE_ROLLOUT_VERSION_CONFLICT","message":"stale"}}"#,

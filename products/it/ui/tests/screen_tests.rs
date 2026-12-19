@@ -569,6 +569,20 @@ fn error_lines_and_retry_flags() {
 }
 
 #[test]
+fn denied_renders_server_message_without_sign_in() {
+    let denied = ItError::Denied("This module is unavailable for the current role.".to_owned());
+    let line = error_line(&denied);
+    assert_eq!(line, "This module is unavailable for the current role.");
+    assert!(!line.to_lowercase().contains("sign"));
+    assert!(!retryable(&denied));
+    assert_eq!(
+        error_line(&ItError::Denied(String::new())),
+        "Permission denied."
+    );
+    assert!(error_line(&ItError::Unauthorized).contains("Sign-in required"));
+}
+
+#[test]
 fn mock_failure_surfaces_error() {
     let mut mock = Mock::sample();
     mock.fail = Some(ItError::Unavailable("down".to_owned()));
@@ -759,7 +773,7 @@ fn http_get_assignment_transport_failure_is_unavailable() {
 }
 
 #[test]
-fn http_unauthorized_maps_to_error() {
+fn http_auth_statuses_split() {
     let port = http(Rec::new(
         401,
         r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
@@ -770,8 +784,22 @@ fn http_unauthorized_maps_to_error() {
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
-    let err = run(port.get_entry("person:p-1")).expect_err("must be unauthorized");
-    assert_eq!(err, ItError::Unauthorized);
+    let err = run(port.get_entry("person:p-1")).expect_err("must be denied");
+    assert_eq!(err, ItError::Denied("No access".to_owned()));
+}
+
+#[test]
+fn http_403_module_unavailable_is_denied_with_server_message() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"MODULE_UNAVAILABLE","message":"This module is unavailable for the current role."}}"#,
+    ));
+    let err = run(port.list_entries(None)).expect_err("403 must fail");
+    assert_eq!(
+        err,
+        ItError::Denied("This module is unavailable for the current role.".to_owned())
+    );
+    assert!(!error_line(&err).to_lowercase().contains("sign"));
 }
 
 #[test]
@@ -877,16 +905,16 @@ fn http_get_assignment_list_not_found_is_error() {
 }
 
 #[test]
-fn http_assignment_reads_denied_are_unauthorized() {
+fn http_assignment_reads_denied_are_denied() {
     let rec = Rec::new(
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     );
     let port = http(rec.clone());
     let err = run(port.list_assignments()).expect_err("denied list must fail");
-    assert_eq!(err, ItError::Unauthorized);
+    assert_eq!(err, ItError::Denied("No access".to_owned()));
     let err = run(port.get_assignment("as-1")).expect_err("denied read must fail");
-    assert_eq!(err, ItError::Unauthorized);
+    assert_eq!(err, ItError::Denied("No access".to_owned()));
     assert_eq!(rec.calls().len(), 2);
 }
 
@@ -1212,7 +1240,7 @@ fn denied_http() -> (HttpItPort<Rec>, Rec) {
 fn agents_and_snapshot_surfaces_carry_context() {
     let (port, rec) = denied_http();
     let err = run(port.list_agents()).expect_err("must be denied");
-    assert_eq!(err, ItError::Unauthorized);
+    assert_eq!(err, ItError::Denied("No access".to_owned()));
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
@@ -1223,7 +1251,7 @@ fn agents_and_snapshot_surfaces_carry_context() {
 
     let (port, rec) = denied_http();
     let err = run(port.get_access_snapshot()).expect_err("must be denied");
-    assert_eq!(err, ItError::Unauthorized);
+    assert_eq!(err, ItError::Denied("No access".to_owned()));
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
@@ -1397,7 +1425,7 @@ fn http_it_port_revoke_executive_share_delegates() {
 }
 
 #[test]
-fn http_it_port_revoke_executive_share_denied_is_unauthorized() {
+fn http_it_port_revoke_executive_share_denied_is_denied() {
     use erpx_it_product_ui::executive::share_revoke_key;
     let rec = PostRec::new(
         403,
@@ -1416,7 +1444,7 @@ fn http_it_port_revoke_executive_share_denied_is_unauthorized() {
         &share_revoke_key("report-9", "share-9"),
     ))
     .expect_err("denied must fail");
-    assert_eq!(err, ItError::Unauthorized);
+    assert_eq!(err, ItError::Denied("No access".to_owned()));
 }
 
 fn agent_assign() -> erpx_it_product_ui::port::AgentAssign {
@@ -1513,7 +1541,7 @@ fn http_revoke_agent_assignment_transport_failure_is_uncertain() {
 }
 
 #[test]
-fn http_revoke_agent_assignment_denied_is_unauthorized() {
+fn http_revoke_agent_assignment_denied_is_denied() {
     use erpx_it_product_ui::port::agent_revoke_key;
     let assign = agent_assign();
     let rec = PostRec::new(
@@ -1524,7 +1552,7 @@ fn http_revoke_agent_assignment_denied_is_unauthorized() {
     let key = agent_revoke_key(&assign, "No longer needed");
     let err = run(port.revoke_agent_assignment(&assign, "No longer needed", &key))
         .expect_err("denied must fail");
-    assert_eq!(err, ItError::Unauthorized);
+    assert_eq!(err, ItError::Denied("ai.manage required".to_owned()));
 }
 
 #[test]
@@ -1787,14 +1815,14 @@ fn http_revoke_assignment_validation_never_sends_and_server_400_is_invalid() {
 }
 
 #[test]
-fn http_revoke_assignment_forbidden_is_unauthorized() {
+fn http_revoke_assignment_forbidden_is_denied() {
     let assign = sample_assignment();
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
     let port = wport(rec.clone());
     let key = revoke_key(&assign, "Left the company");
     assert_eq!(
         run(port.revoke_assignment(&assign, "Left the company", &key)),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("No access".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -1884,13 +1912,13 @@ fn http_preview_access_change_validation_never_sends_and_server_400_is_invalid()
 }
 
 #[test]
-fn http_preview_access_change_forbidden_is_unauthorized() {
+fn http_preview_access_change_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
     let port = wport(rec.clone());
     let change = access_change();
     assert_eq!(
         run(port.preview_access_change(&change)),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("No access".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -1967,13 +1995,13 @@ fn http_apply_access_change_validation_never_sends_and_server_400_is_invalid() {
 }
 
 #[test]
-fn http_apply_access_change_forbidden_is_unauthorized() {
+fn http_apply_access_change_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
     let port = wport(rec.clone());
     let token = "123e4567-e89b-42d3-a456-426614174000";
     assert_eq!(
         run(port.apply_access_change(token, "it-access-apply-key-1")),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("No access".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -2038,13 +2066,13 @@ fn http_ai_discover_server_validation_is_invalid() {
 }
 
 #[test]
-fn http_ai_discover_forbidden_is_unauthorized() {
+fn http_ai_discover_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
     let port = wport(rec.clone());
     let input = ai_discovery();
     assert_eq!(
         run(port.ai_discover(&input)),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("No access".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -2145,13 +2173,13 @@ fn http_ai_save_validation_never_sends_and_server_400_is_invalid() {
 }
 
 #[test]
-fn http_ai_save_forbidden_is_unauthorized() {
+fn http_ai_save_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "ai.manage required"));
     let port = wport(rec.clone());
     let input = ai_input();
     assert_eq!(
         run(port.ai_save(None, &input, "ai-admin-save-key-1")),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("ai.manage required".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -2233,12 +2261,12 @@ fn http_ai_test_validation_never_sends_and_server_400_is_invalid() {
 }
 
 #[test]
-fn http_ai_test_forbidden_is_unauthorized() {
+fn http_ai_test_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "ai.manage required"));
     let port = wport(rec.clone());
     assert_eq!(
         run(port.ai_test("ai-1", 4, "ai-admin-test-key-1")),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("ai.manage required".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -2315,12 +2343,12 @@ fn http_ai_activate_validation_never_sends_and_server_400_is_invalid() {
 }
 
 #[test]
-fn http_ai_activate_forbidden_is_unauthorized() {
+fn http_ai_activate_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "ai.manage required"));
     let port = wport(rec.clone());
     assert_eq!(
         run(port.ai_activate("ai-1", 4, "ai-admin-activate-key-1")),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("ai.manage required".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -2407,12 +2435,12 @@ fn http_ai_set_disabled_validation_never_sends_and_server_400_is_invalid() {
 }
 
 #[test]
-fn http_ai_set_disabled_forbidden_is_unauthorized() {
+fn http_ai_set_disabled_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "ai.manage required"));
     let port = wport(rec.clone());
     assert_eq!(
         run(port.ai_set_disabled("ai-1", 6, true, false, "ai-admin-disable-key-1")),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("ai.manage required".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -2500,13 +2528,13 @@ fn http_ai_select_validation_never_sends_and_server_400_is_invalid() {
 }
 
 #[test]
-fn http_ai_select_forbidden_is_unauthorized() {
+fn http_ai_select_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "ai.manage required"));
     let port = wport(rec.clone());
     let input = ai_selection();
     assert_eq!(
         run(port.ai_select(&input, "ai-admin-select-key-1")),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("ai.manage required".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -2579,13 +2607,13 @@ fn http_save_notification_preferences_validation_never_sends_and_server_400_is_i
 }
 
 #[test]
-fn http_save_notification_preferences_forbidden_is_unauthorized() {
+fn http_save_notification_preferences_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
     let port = wport(rec.clone());
     let input = push_input();
     assert_eq!(
         run(port.save_notification_preferences(&input, &save_key(&input))),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("No access".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -2659,12 +2687,12 @@ fn http_create_executive_report_validation_never_sends_and_server_400_is_invalid
 }
 
 #[test]
-fn http_create_executive_report_forbidden_is_unauthorized() {
+fn http_create_executive_report_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
     let port = wport(rec.clone());
     assert_eq!(
         run(port.create_executive_report("Sales report", &create_key("Sales report"))),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("No access".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -2760,13 +2788,13 @@ fn http_preview_executive_share_validation_never_sends_and_server_400_is_invalid
 }
 
 #[test]
-fn http_preview_executive_share_forbidden_is_unauthorized() {
+fn http_preview_executive_share_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
     let port = wport(rec.clone());
     let req = share_req();
     assert_eq!(
         run(port.preview_executive_share(&req)),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("No access".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -2851,13 +2879,13 @@ fn http_share_executive_report_validation_never_sends_and_server_400_is_invalid(
 }
 
 #[test]
-fn http_share_executive_report_forbidden_is_unauthorized() {
+fn http_share_executive_report_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
     let port = wport(rec.clone());
     let req = share_req();
     assert_eq!(
         run(port.share_executive_report(&req, &share_key(&req))),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("No access".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -3031,14 +3059,14 @@ fn http_set_pilot_rollout_validation_never_sends_and_server_400_is_invalid() {
 }
 
 #[test]
-fn http_set_pilot_rollout_forbidden_is_unauthorized() {
+fn http_set_pilot_rollout_forbidden_is_denied() {
     let rec = PostRec::new(403, &err_json("FORBIDDEN", "No access"));
     let port = wport(rec.clone());
     let feature = pilot_feature();
     let key = rollout_key(&feature, "pilot", "Hotel pilot starts");
     assert_eq!(
         run(port.set_pilot_rollout(&feature, "pilot", "Hotel pilot starts", &key)),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("No access".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
 }
@@ -3144,12 +3172,15 @@ fn http_list_directory_empty_has_no_rows() {
 }
 
 #[test]
-fn http_list_directory_denied_is_unauthorized() {
-    for status in [401u16, 403] {
+fn http_list_directory_auth_split() {
+    for (status, want) in [
+        (401u16, ItError::Unauthorized),
+        (403, ItError::Denied("No access".to_owned())),
+    ] {
         let rec = Rec::new(status, r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#);
         let port = http(rec.clone());
         let result = run(port.list_directory());
-        assert_eq!(result, Err(ItError::Unauthorized));
+        assert_eq!(result, Err(want));
         let probes = Probes {
             directory: Some(&result),
             ..Default::default()
@@ -3467,10 +3498,13 @@ fn http_directory_writes_validation_stays_local() {
 fn http_directory_writes_denied_and_conflict() {
     let job = sample_retry_job();
     let key = dir_retry_key(&job);
-    for status in [401u16, 403] {
+    for (status, want) in [
+        (401u16, ItError::Unauthorized),
+        (403, ItError::Denied("No access".to_owned())),
+    ] {
         let rec = PostRec::new(status, &err_json("FORBIDDEN", "No access"));
         let port = wport(rec);
-        assert_eq!(run(port.retry_job(&job, &key)), Err(ItError::Unauthorized));
+        assert_eq!(run(port.retry_job(&job, &key)), Err(want));
     }
     let rec = PostRec::new(409, &err_json("CONNECTION_CHANGED", "The connection changed."));
     let port = wport(rec);
@@ -3706,12 +3740,15 @@ fn http_list_resources_empty_has_no_rows() {
 }
 
 #[test]
-fn http_list_resources_denied_is_unauthorized() {
-    for status in [401u16, 403] {
+fn http_list_resources_auth_split() {
+    for (status, want) in [
+        (401u16, ItError::Unauthorized),
+        (403, ItError::Denied("No access".to_owned())),
+    ] {
         let rec = Rec::new(status, r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#);
         let port = http(rec.clone());
         let result = run(port.list_resources());
-        assert_eq!(result, Err(ItError::Unauthorized));
+        assert_eq!(result, Err(want));
         let probes = Probes {
             resources: Some(&result),
             ..Default::default()
@@ -3911,12 +3948,15 @@ fn http_resources_retry_validation_stays_local() {
 fn http_resources_retry_denied_and_conflict() {
     let operation = sample_retry_operation();
     let key = res_retry_key(&operation);
-    for status in [401u16, 403] {
+    for (status, want) in [
+        (401u16, ItError::Unauthorized),
+        (403, ItError::Denied("No access".to_owned())),
+    ] {
         let rec = PostRec::new(status, &err_json("FORBIDDEN", "No access"));
         let port = wport(rec);
         assert_eq!(
             run(port.retry_operation(&operation, &key)),
-            Err(ItError::Unauthorized)
+            Err(want)
         );
     }
     let rec = PostRec::new(409, &err_json("PROVISIONING_CHANGED", "The operation changed."));
@@ -4139,12 +4179,15 @@ fn http_list_settings_empty_has_no_rows() {
 }
 
 #[test]
-fn http_list_settings_denied_is_unauthorized() {
-    for status in [401u16, 403] {
+fn http_list_settings_auth_split() {
+    for (status, want) in [
+        (401u16, ItError::Unauthorized),
+        (403, ItError::Denied("No access".to_owned())),
+    ] {
         let rec = Rec::new(status, r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#);
         let port = http(rec.clone());
         let result = run(port.list_settings());
-        assert_eq!(result, Err(ItError::Unauthorized));
+        assert_eq!(result, Err(want));
         let probes = Probes {
             settings: Some(&result),
             ..Default::default()
@@ -4382,7 +4425,7 @@ fn http_settings_propose_denied_and_conflict() {
     let port = wport(rec.clone());
     assert_eq!(
         run(port.propose_mapping(&proposal, &key)),
-        Err(ItError::Unauthorized)
+        Err(ItError::Denied("No access".to_owned()))
     );
     assert_eq!(rec.calls().len(), 1);
     let rec = PostRec::new(

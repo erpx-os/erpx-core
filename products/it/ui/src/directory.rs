@@ -1624,7 +1624,7 @@ pub fn directory_grant(data: Option<&Result<DirectoryData, ItError>>) -> crate::
     match data {
         None => crate::screens::Grant::Pending,
         Some(Ok(_)) => crate::screens::Grant::Granted,
-        Some(Err(ItError::Unauthorized | ItError::NotFound)) => crate::screens::Grant::Denied,
+        Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => crate::screens::Grant::Denied,
         Some(Err(_)) => crate::screens::Grant::Unknown,
     }
 }
@@ -3649,7 +3649,9 @@ mod tests {
         );
         assert_eq!(
             run(denied.save_connection(&input, &key)),
-            Err(ItError::Unauthorized)
+            Err(ItError::Denied(
+                "Directory manage permission is required.".to_owned()
+            ))
         );
         let conflict = HttpDirectoryPort::new(
             "http://127.0.0.1:4100",

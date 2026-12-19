@@ -1676,6 +1676,12 @@ fn write_fail_block(error: &ItError, check: Callback<()>) -> Element {
                 }
             }
         },
+        ItError::Denied(_) => rsx! {
+            div { class: "it-load-error",
+                p { class: "it-error", role: "alert", "{error_line(error)}" }
+                p { class: "it-muted", "This attempt was rejected and not saved. Your access does not permit this change." }
+            }
+        },
         ItError::Conflict(message) => rsx! {
             div { class: "it-load-error",
                 p { class: "it-error", role: "alert", "This changed since it was loaded. Reload the current state, then review again." }
@@ -3799,7 +3805,7 @@ mod tests {
             &share_revoke_key("report-1", "share-1"),
         ))
         .expect_err("denied must fail");
-        assert_eq!(err, ItError::Unauthorized);
+        assert_eq!(err, ItError::Denied("No access".to_owned()));
         let missing = Rec::new(404, r#"{"error":{"code":"NOT_FOUND","message":"Gone"}}"#);
         let err = run(http(missing).revoke_share(
             "report-1",

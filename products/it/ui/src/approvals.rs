@@ -336,7 +336,8 @@ impl<T: Transport + Send + Sync> ApprovalPort for HttpApprovalPort<T> {
 pub(crate) fn map_status(status: u16, body: &str) -> ItError {
     let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
     match status {
-        401 | 403 => ItError::Unauthorized,
+        401 => ItError::Unauthorized,
+        403 => ItError::Denied(message),
         404 => ItError::NotFound,
         400 | 422 => ItError::Invalid(message),
         409 => ItError::Conflict(message),
@@ -854,6 +855,8 @@ pub fn error_line(error: &ItError) -> String {
 pub(crate) fn error_line_with(error: &ItError, sign_in: &str, not_found: &str) -> String {
     match error {
         ItError::Unauthorized => sign_in.to_owned(),
+        ItError::Denied(message) if !message.trim().is_empty() => message.clone(),
+        ItError::Denied(_) => "Permission denied.".to_owned(),
         ItError::NotFound => not_found.to_owned(),
         ItError::Unavailable(message) => message.clone(),
         ItError::Invalid(message) => message.clone(),
@@ -1846,7 +1849,7 @@ mod tests {
         };
         let cases = [
             (401, ItError::Unauthorized),
-            (403, ItError::Unauthorized),
+            (403, ItError::Denied("denied".to_owned())),
             (404, ItError::NotFound),
             (409, ItError::Conflict("changed".to_owned())),
             (422, ItError::Invalid("ineligible".to_owned())),
@@ -1854,7 +1857,8 @@ mod tests {
         ];
         for (status, want) in cases {
             let message = match &want {
-                ItError::Conflict(text) | ItError::Invalid(text) | ItError::Unavailable(text) => {
+                ItError::Conflict(text) | ItError::Invalid(text) | ItError::Unavailable(text)
+                | ItError::Denied(text) => {
                     text.clone()
                 }
                 _ => "denied".to_owned(),

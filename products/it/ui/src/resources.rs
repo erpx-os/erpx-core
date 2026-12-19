@@ -688,7 +688,7 @@ pub fn resources_grant(data: Option<&Result<ResourcesData, ItError>>) -> crate::
     match data {
         None => crate::screens::Grant::Pending,
         Some(Ok(_)) => crate::screens::Grant::Granted,
-        Some(Err(ItError::Unauthorized | ItError::NotFound)) => crate::screens::Grant::Denied,
+        Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => crate::screens::Grant::Denied,
         Some(Err(_)) => crate::screens::Grant::Unknown,
     }
 }
@@ -1571,7 +1571,7 @@ mod tests {
     }
 
     #[test]
-    fn http_apply_denied_is_unauthorized() {
+    fn http_apply_denied_is_denied() {
         let rec = Rec::new(
             403,
             r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
@@ -1579,10 +1579,10 @@ mod tests {
         let port = http(rec);
         let input = sample_input();
         let key = res_apply_key(&input, "tok-1");
-        assert!(matches!(
+        assert_eq!(
             run(port.apply_provisioning(&input, "tok-1", &key)),
-            Err(ItError::Unauthorized)
-        ));
+            Err(ItError::Denied("No access".to_owned()))
+        );
     }
 
     #[test]

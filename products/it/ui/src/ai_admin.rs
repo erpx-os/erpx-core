@@ -2677,7 +2677,7 @@ mod ai_admin_tests {
     fn status_and_error_mapping() {
         assert_eq!(
             map_status(403, r#"{"error":{"message":"no"}}"#),
-            ItError::Unauthorized
+            ItError::Denied("no".to_owned())
         );
         assert_eq!(
             map_status(409, r#"{"error":{"message":"stale"}}"#),
