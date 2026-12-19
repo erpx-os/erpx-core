@@ -24,7 +24,7 @@ Views that GitHub only supports in the web UI (the fifteen named roadmap, board,
 
 ## Foundation execution environment
 
-Dev Container first applies immediately to the lead and every worker. Follow [GOAL.md](GOAL.md#dev-container-first) and the [shared workspace manual](.devcontainer/foundation/README.md#contributor-quickstart). Run repository work in the Foundation Linux workspace via Compose exec. Only necessary host orchestration, secure transport and native macOS tasks may use the host. Document each exception. Provision missing tools in shared container layers. Keep the demo separate. Read [the operator procedure](docs/status/foundation/contracts/operations.md#erpx-development-infrastructure-migration) before migrating any service or data. Existing host availability rules still apply during transition. Never start duplicate gateways. Ordinary grants use workspace A; the isolated harness B exception is defined in GOAL.md.
+On macOS, run new development, builds and tests on the host. Use Docker only for isolated PostgreSQL and MinIO dependencies. Let existing container lanes finish safely and refill each free slot with eligible native work. Preserve existing gateways, tunnels, data and WIP. Never duplicate or interrupt live services. Follow [the execution policy](GOAL.md#dev-container-first) and [the migration safeguards](docs/status/foundation/contracts/operations.md#erpx-development-infrastructure-migration).
 
 ## Development with AI agents
 
