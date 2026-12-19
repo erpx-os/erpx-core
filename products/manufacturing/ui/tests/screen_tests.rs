@@ -37,8 +37,8 @@ use erpx_manufacturing_product_ui::screens::{
     prep_note, prep_receipt_ok, profile_decision_actions, profile_options, profiles_note,
     proposed_count, qty, qty_text_ok, reason_ok, rec_review_actions, rec_review_note,
     reserve_expiry, resource_access_ok, resource_create_receipt_ok, resource_note, resource_rows,
-    resource_update_receipt_ok, retryable, review_actions, scenario_cancel_note, scenario_rows,
-    scenario_totals, selection_draft, spec_review_note, spec_rows,
+    resource_update_receipt_ok, retryable, review_access_ok, review_actions, scenario_cancel_note,
+    scenario_rows, scenario_totals, selection_draft, spec_review_note, spec_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -2788,7 +2788,13 @@ fn access_gating_helpers_follow_server_permissions() {
         role: None,
     };
     assert!(create_note(&writer, "specifications").is_none());
-    assert!(spec_review_note(&writer, "draft").is_none());
+    assert!(!review_access_ok(&writer));
+    assert!(spec_review_note(&writer, "draft")
+        .expect("writer spec review note")
+        .contains("records.review"));
+    assert!(rec_review_note(&writer, "proposed")
+        .expect("writer rec review note")
+        .contains("records.write"));
     assert_eq!(
         allowed_order_actions(&writer, "planned"),
         vec!["reserve", "cancel"]
@@ -2820,6 +2826,9 @@ fn access_gating_helpers_follow_server_permissions() {
     assert!(order_note(&reviewer, "pass-qc").is_none());
     assert!(order_note(&reviewer, "fail-qc").is_none());
     assert!(create_note(&reviewer, "planning scenarios").is_some());
+    assert!(!review_access_ok(&reviewer));
+    assert!(spec_review_note(&reviewer, "draft").is_some());
+    assert!(rec_review_note(&reviewer, "proposed").is_some());
     let full = Access {
         read: true,
         write: true,
@@ -2832,6 +2841,8 @@ fn access_gating_helpers_follow_server_permissions() {
     );
     assert!(order_note(&full, "scrap").is_none());
     assert!(scenario_cancel_note(&full, "calculated").is_none());
+    assert!(review_access_ok(&full));
+    assert!(spec_review_note(&full, "draft").is_none());
     assert!(rec_review_note(&full, "proposed").is_none());
 }
 

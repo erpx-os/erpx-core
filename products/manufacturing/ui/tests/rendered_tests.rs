@@ -466,6 +466,17 @@ impl Fake {
         fake
     }
 
+    fn writer() -> Self {
+        let mut fake = Self::sample();
+        fake.access = Access {
+            read: true,
+            write: true,
+            review: false,
+            role: Some("planner".to_owned()),
+        };
+        fake
+    }
+
     fn failing(error: ManufacturingError) -> Self {
         let mut fake = Self::sample();
         fake.fail = Some(error);
@@ -827,6 +838,17 @@ fn spec_record_readonly_hides_review() {
 }
 
 #[test]
+fn spec_record_writer_without_review_hides_review() {
+    let out = render(spec, props(Fake::writer(), "spec2"));
+    assert_has(&out, "Widget B");
+    assert_has(&out, "cannot review it");
+    assert_has(&out, "records.write");
+    assert_has(&out, "records.review");
+    assert_lacks(&out, "Approve specification");
+    assert_lacks(&out, "Reject specification");
+}
+
+#[test]
 fn spec_record_renders_forbidden() {
     let out = render(
         spec,
@@ -916,6 +938,15 @@ fn scenario_record_readonly_hides_review_and_cancel() {
     assert_lacks(&out, "Approve recommendation");
     assert_lacks(&out, "Reject recommendation");
     assert_lacks(&out, "Cancel scenario");
+}
+
+#[test]
+fn scenario_record_writer_without_review_hides_review() {
+    let out = render(scenario, props(Fake::writer(), "scn1"));
+    assert_has(&out, "rec1");
+    assert_has(&out, "cannot review it");
+    assert_lacks(&out, "Approve recommendation");
+    assert_lacks(&out, "Reject recommendation");
 }
 
 #[test]

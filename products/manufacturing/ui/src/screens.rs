@@ -602,23 +602,27 @@ pub fn create_note(access: &Access, label: &str) -> Option<String> {
     }
 }
 
+pub fn review_access_ok(access: &Access) -> bool {
+    access.can_write() && access.can_review()
+}
+
 pub fn spec_review_note(access: &Access, state: &str) -> Option<String> {
-    if review_actions(state).is_empty() || access.can_write() {
+    if review_actions(state).is_empty() || review_access_ok(access) {
         None
     } else {
         Some(
-            "Your role can view this specification but cannot review it. Reviewing needs the records.write permission."
+            "Your role can view this specification but cannot review it. Reviewing needs both the records.write and records.review permissions."
                 .to_owned(),
         )
     }
 }
 
 pub fn rec_review_note(access: &Access, state: &str) -> Option<String> {
-    if rec_review_actions(state).is_empty() || access.can_write() {
+    if rec_review_actions(state).is_empty() || review_access_ok(access) {
         None
     } else {
         Some(
-            "Your role can view this recommendation but cannot review it. Reviewing needs the records.write permission."
+            "Your role can view this recommendation but cannot review it. Reviewing needs both the records.write and records.review permissions."
                 .to_owned(),
         )
     }
@@ -2958,7 +2962,7 @@ fn recommendation_panel(
     let reject_version = rec.version;
     rsx! {
         {recommendation_detail(&rec)}
-        if !rec_review_actions(&rec.state).is_empty() && access.can_write() {
+        if !rec_review_actions(&rec.state).is_empty() && review_access_ok(&access) {
             div { class: "mfg-review",
                 label { class: "mfg-label", for: "{input_id}",
                     "Review reason"
@@ -3373,7 +3377,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                             if let Some(note) = spec_review_note(&list_access, &spec.state) {
                                 p { class: "mfg-muted", "{note}" }
                             }
-                            if !review_actions(&spec.state).is_empty() && list_access.can_write() {
+                            if !review_actions(&spec.state).is_empty() && review_access_ok(&list_access) {
                                 div { class: "mfg-review",
                                     label { class: "mfg-label", for: "mfg-review-reason",
                                         "Review reason"
@@ -3909,7 +3913,7 @@ pub fn SpecRecord(
                         if let Some(note) = spec_review_note(&access_now, &spec.state) {
                             p { class: "mfg-muted", "{note}" }
                         }
-                        if !review_actions(&spec.state).is_empty() && access_now.can_write() {
+                        if !review_actions(&spec.state).is_empty() && review_access_ok(&access_now) {
                             div { class: "mfg-review",
                                 label { class: "mfg-label", for: "mfg-record-reason",
                                     "Review reason"
