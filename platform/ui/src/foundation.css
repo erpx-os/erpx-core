@@ -720,6 +720,46 @@ body {
 .fx-list a.fx-btn {
   margin-top: 6px;
 }
+.fx-skel {
+  display: block;
+  border-radius: 999px;
+  background: var(--fx-card-2);
+  animation: fx-skel-pulse 1.2s ease-in-out infinite alternate;
+}
+.fx-skel-label {
+  width: 38%;
+  height: 12px;
+  margin-top: 6px;
+}
+.fx-skel-value {
+  width: 30%;
+  height: 30px;
+  margin-top: 10px;
+}
+.fx-skel-title {
+  width: 64%;
+  height: 23px;
+  margin-top: 10px;
+}
+.fx-skel-caption {
+  width: 52%;
+  height: 12px;
+  margin-top: 10px;
+}
+.fx-skel-row {
+  display: block;
+  height: 44px;
+  border-radius: var(--fx-radius-md);
+  background: var(--fx-card-2);
+  animation: fx-skel-pulse 1.2s ease-in-out infinite alternate;
+}
+.fx-skel-tile {
+  pointer-events: none;
+}
+@keyframes fx-skel-pulse {
+  from { opacity: .45; }
+  to { opacity: 1; }
+}
 @keyframes fx-rise {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -792,7 +832,10 @@ body {
   .fx-close,
   .fx-card,
   .fx-choice,
-  .fx-signin {
+  .fx-signin,
+  .fx-skel,
+  .fx-skel-row {
+    border: 1px solid ButtonText;
     border-color: ButtonText;
   }
   .fx-tile-active,
@@ -812,7 +855,9 @@ body {
   .fx-root .fx-hero-inner,
   .fx-root .fx-tile,
   .fx-root .fx-backdrop,
-  .fx-root .fx-drawer {
+  .fx-root .fx-drawer,
+  .fx-root .fx-skel,
+  .fx-root .fx-skel-row {
     animation: none;
   }
   .fx-root .fx-tile:active:not(:disabled),

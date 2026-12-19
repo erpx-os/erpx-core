@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use crate::aurora::{Aurora, EmptyState, RetryState};
+use crate::aurora::{Aurora, EmptyState, LoadingState, RetryState};
 
 const CSS: &str = include_str!("foundation.css");
 const REVIEW_ID: &str = "fx-review";
@@ -3070,6 +3070,83 @@ fn live_inbox() -> (
         || wrapped.work_error().is_some_and(is_denial_message);
     apply_company_selector(wrapped.work_context(), wrapped.session_expired(), denied);
     (wrapped, error, slug, held)
+}
+
+type InboxState = (
+    erpx_client::Inbox<erpx_client::HttpInbox<Live>>,
+    Option<String>,
+    String,
+    Option<erpx_client::Context>,
+);
+
+fn live_inbox_shell() -> InboxState {
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    match live_config() {
+        Ok(config) => {
+            let slug = config.slug.clone();
+            let mut http = erpx_client::HttpInbox::new(
+                config.base.clone(),
+                slug.clone(),
+                headers,
+                client_transport(config.fingerprint.clone()),
+            )
+            .with_requested_company(stored_company_selector());
+            if let Some(context) = live_context() {
+                http = http.with_context(context);
+            }
+            (erpx_client::Inbox::new(http), None, slug, None)
+        }
+        Err(_) => {
+            let http = erpx_client::HttpInbox::new(
+                default_base(),
+                String::new(),
+                headers,
+                blocked_transport(String::new()),
+            );
+            (erpx_client::Inbox::new(http), None, String::new(), None)
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn frame<F: FnMut(f64) + 'static>(callback: F) {
+    use web_sys::wasm_bindgen::closure::Closure;
+    use web_sys::wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let closure = Closure::wrap(Box::new(callback) as Box<dyn FnMut(f64)>);
+    if window
+        .request_animation_frame(closure.as_ref().unchecked_ref())
+        .is_ok()
+    {
+        std::mem::forget(closure);
+    }
+}
+
+fn defer_after_paints(run: impl FnOnce() + 'static) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if web_sys::window().is_none() {
+            run();
+            return;
+        }
+        let mut run = Some(run);
+        frame(move |_| {
+            frame(move |_| {
+                if let Some(run) = run.take() {
+                    run();
+                }
+            });
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        run();
+    }
 }
 
 #[derive(Clone)]
@@ -17204,8 +17281,86 @@ fn AgentPanel(port: AgentPort, slug: String) -> Element {
 
 #[component]
 pub fn FoundationScreen() -> Element {
-    let state = use_signal(live_inbox);
+    let mut state = use_signal(live_inbox_shell);
+    let mut loading = use_signal(|| true);
+    use_effect(move || {
+        if !*loading.read() {
+            return;
+        }
+        defer_after_paints(move || {
+            *state.write() = live_inbox();
+            loading.set(false);
+        });
+    });
+    if *loading.read() {
+        rsx! { InboxLoading {} }
+    } else {
+        rsx! { FoundationBody { state } }
+    }
+}
+
+#[component]
+fn FoundationBody(state: Signal<InboxState>) -> Element {
     screen(state)
+}
+
+#[component]
+fn InboxLoading() -> Element {
+    rsx! {
+        div { class: "fx-root",
+            style { "{CSS}" }
+            header { class: "fx-hero",
+                Aurora {}
+                div { class: "fx-hero-inner",
+                    div { class: "fx-top",
+                        strong { class: "fx-brand", i { aria_hidden: "true" } "ERPX" }
+                    }
+                    p { class: "fx-eyebrow", "Shell workspace" }
+                    h1 { class: "fx-title", "My inbox" }
+                }
+            }
+            section { class: "fx-tiles", aria_label: "Task summary", aria_busy: "true",
+                div { class: "fx-tile fx-skel-tile", aria_hidden: "true",
+                    span { class: "fx-skel fx-skel-label" }
+                    span { class: "fx-skel fx-skel-value" }
+                    span { class: "fx-skel fx-skel-caption" }
+                }
+                div { class: "fx-tile fx-skel-tile", aria_hidden: "true",
+                    span { class: "fx-skel fx-skel-label" }
+                    span { class: "fx-skel fx-skel-value" }
+                    span { class: "fx-skel fx-skel-caption" }
+                }
+                div { class: "fx-tile fx-skel-tile", aria_hidden: "true",
+                    span { class: "fx-skel fx-skel-label" }
+                    span { class: "fx-skel fx-skel-value" }
+                    span { class: "fx-skel fx-skel-caption" }
+                }
+            }
+            main { class: "fx-main",
+                section { class: "fx-card", aria_label: "Inbox", aria_busy: "true",
+                    div { class: "fx-inbox-head",
+                        h2 { class: "fx-h2", "Tasks" }
+                    }
+                    LoadingState {
+                        label: "Loading tasks…".to_owned(),
+                        detail: Some("Fetching your inbox from the server.".to_owned()),
+                    }
+                    ul { class: "fx-list", aria_hidden: "true",
+                        li { class: "fx-skel-row" }
+                        li { class: "fx-skel-row" }
+                        li { class: "fx-skel-row" }
+                    }
+                }
+                section { class: "fx-card", aria_label: "Selected task", aria_busy: "true",
+                    div { aria_hidden: "true",
+                        span { class: "fx-skel fx-skel-label" }
+                        span { class: "fx-skel fx-skel-title" }
+                        span { class: "fx-skel fx-skel-caption" }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn screen<P: erpx_client::InboxPort + 'static>(
@@ -18484,6 +18639,24 @@ mod tests {
 
     fn ids(rows: &[Row]) -> Vec<u64> {
         rows.iter().map(|row| row.id).collect()
+    }
+
+    #[test]
+    fn foundation_screen_paints_loading_before_live_inbox() {
+        let source = include_str!("foundation.rs");
+        let start = source.find("pub fn FoundationScreen").expect("screen");
+        let rest = &source[start..];
+        let end = rest.find("fn screen<").expect("body");
+        let view = &rest[..end];
+        assert!(view.contains("live_inbox_shell"));
+        assert!(view.contains("defer_after_paints"));
+        assert!(view.contains("InboxLoading"));
+        assert!(view.contains("FoundationBody"));
+        let css = include_str!("foundation.css");
+        assert!(css.contains(".fx-skel"));
+        assert!(css.contains("@keyframes fx-skel-pulse"));
+        let motion = css.find("prefers-reduced-motion").expect("motion");
+        assert!(css[motion..].contains(".fx-skel"));
     }
 
     fn counts(rows: &[Row]) -> (usize, usize, usize) {
