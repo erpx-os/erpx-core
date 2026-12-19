@@ -1130,6 +1130,20 @@ fn people_held_context(
     live.or(held)
 }
 
+fn people_key(held: &Option<erpx_client::Context>) -> String {
+    held.as_ref().map_or_else(String::new, |c| {
+        format!(
+            "{}/{}/{}/{}/{}/{}",
+            c.company(),
+            c.assignment(),
+            c.revision(),
+            c.assignment_version(),
+            c.branch().unwrap_or_default(),
+            c.department().unwrap_or_default()
+        )
+    })
+}
+
 fn link_exhausted(pages: usize) -> bool {
     pages >= LINK_PAGE_LIMIT
 }
@@ -1379,6 +1393,7 @@ fn refresh_task_ctx<P: erpx_client::InboxPort + 'static>(
                     .is_err_and(|message| is_denial_message(message))
                 || inbox.0.work_error().is_some_and(is_denial_message),
         );
+        inbox.3 = inbox.0.context().cloned();
         result
     };
     match result {
@@ -17581,6 +17596,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let it = it_port.read().clone();
     let people_on = people_active(area_now.as_deref(), &sections, &tiles);
     let people = people_port.read().clone();
+    let people_stamp = people_key(&people_bound.read().clone());
     let supply_on = supply_active(area_now.as_deref(), &sections, &tiles);
     let supply = supply_port.read().clone();
     let learn_on = learn_active(area_now.as_deref(), &sections, &tiles);
@@ -18040,7 +18056,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     ItPanel { port: it.clone(), slug: panel_slug.clone() }
                 }
                 if people_on {
-                    PeoplePanel { port: people.clone(), slug: panel_slug.clone() }
+                    div { key: "people-{people_stamp}",
+                        PeoplePanel { port: people.clone(), slug: panel_slug.clone() }
+                    }
                 }
                 if supply_on {
                     SupplyPanel { port: supply.clone(), slug: panel_slug.clone() }
