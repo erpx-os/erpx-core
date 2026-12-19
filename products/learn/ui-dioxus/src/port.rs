@@ -761,6 +761,7 @@ pub enum LearnError {
     Unauthorized,
     PackageRequired,
     NotFound,
+    Conflict(String),
     Unavailable(String),
     Invalid(String),
 }
@@ -771,6 +772,7 @@ impl fmt::Display for LearnError {
             LearnError::Unauthorized => write!(f, "unauthorized"),
             LearnError::PackageRequired => write!(f, "package required"),
             LearnError::NotFound => write!(f, "not found"),
+            LearnError::Conflict(message) => write!(f, "conflict: {message}"),
             LearnError::Unavailable(message) => write!(f, "unavailable: {message}"),
             LearnError::Invalid(message) => write!(f, "invalid request: {message}"),
         }
@@ -1107,7 +1109,7 @@ pub trait LearnPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 11] = [
+const CTX_HEADERS: [&str; 13] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
@@ -1119,6 +1121,8 @@ const CTX_HEADERS: [&str; 11] = [
     "x-erpx-context-module",
     "x-erpx-context-destination",
     "x-erpx-context-proof",
+    "x-erpx-context-user",
+    "x-erpx-context-permissions",
 ];
 
 pub struct HttpLearnPort<T: Transport> {
@@ -1693,6 +1697,7 @@ impl FetchError {
             } => match status {
                 401 | 403 => LearnError::Unauthorized,
                 404 => LearnError::NotFound,
+                409 => LearnError::Conflict(message),
                 400 | 422 => LearnError::Invalid(message),
                 _ => LearnError::Unavailable(message),
             },

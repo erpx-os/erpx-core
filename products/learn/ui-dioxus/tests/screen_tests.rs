@@ -579,6 +579,47 @@ fn unstamped_port_sends_no_stamps_and_401_maps_to_unauthorized() {
 }
 
 #[test]
+fn http_work_context_changed_read_is_conflict_not_retryable() {
+    let rec = Rec::new(
+        409,
+        r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"Your work role changed. Reload and review before submitting."}}"#,
+    );
+    let port = http(rec);
+    let err = run(port.list_courses()).expect_err("stale context read must fail");
+    assert_eq!(
+        err,
+        LearnError::Conflict(
+            "Your work role changed. Reload and review before submitting.".to_owned()
+        )
+    );
+    assert_eq!(
+        error_line(&err),
+        "Your work role changed. Reload and review before submitting."
+    );
+    assert!(!retryable(&err));
+    assert!(!replay_held(&Some("draft"), Some(&err)));
+}
+
+#[test]
+fn http_conflict_on_write_is_conflict_not_unavailable() {
+    let rec = Rec::posting(
+        409,
+        r#"{"error":{"code":"LEARNING_STATE_CHANGED","message":"The course changed. Reload and review before submitting."}}"#,
+    );
+    let port = http(rec);
+    let err = run(port.create_course(&new_course_request(), "learn-course-key-1"))
+        .expect_err("conflicting write must fail");
+    assert_eq!(
+        err,
+        LearnError::Conflict(
+            "The course changed. Reload and review before submitting.".to_owned()
+        )
+    );
+    assert!(!retryable(&err));
+    assert!(!replay_held(&Some("draft"), Some(&err)));
+}
+
+#[test]
 fn http_list_assignments_parse_page() {
     let rec = Rec::new(200, WS_BODY);
     let port = http(rec.clone());
@@ -1936,6 +1977,28 @@ fn http_get_worker_startup_request_and_parse() {
         "http://127.0.0.1:4100/api/v1/holdings/acme/people/learning-worker-startup"
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_worker_actor_constructor_spoof_stripped() {
+    let rec = Rec::new(200, &worker_view_body("placement-required"));
+    let port = HttpLearnPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-user".to_owned(), "spoofed".to_owned()),
+            (
+                "x-erpx-context-permissions".to_owned(),
+                "people.manage".to_owned(),
+            ),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    run(port.get_worker_startup(&WorkerSelection::default())).expect("worker view");
+    let calls = rec.calls();
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-permissions"), None);
 }
 
 #[test]

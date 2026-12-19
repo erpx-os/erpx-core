@@ -70,6 +70,7 @@ pub fn error_line(error: &LearnError) -> String {
         LearnError::Unauthorized => SIGN_IN_TEXT.to_owned(),
         LearnError::PackageRequired => PACKAGE_TEXT.to_owned(),
         LearnError::NotFound => "That record was not found.".to_owned(),
+        LearnError::Conflict(message) => message.clone(),
         LearnError::Unavailable(message) => message.clone(),
         LearnError::Invalid(message) => message.clone(),
     }
