@@ -738,6 +738,7 @@ impl<T: Transport> HttpMenuEditorPort<T> {
                 !name.eq_ignore_ascii_case("origin")
                     && !name.eq_ignore_ascii_case("content-type")
                     && !name.eq_ignore_ascii_case("idempotency-key")
+                    && !name.to_ascii_lowercase().starts_with("x-erpx-context-")
             })
             .cloned()
             .collect();
@@ -1520,6 +1521,41 @@ mod tests {
         assert!(valid_command_key(
             header(headers, "idempotency-key").expect("key")
         ));
+    }
+
+    #[test]
+    fn send_headers_strip_context_claims_but_keep_selector_cookie_and_derived_origin() {
+        let stub = Stub::new(vec![reply(200, &generation_reply())]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("x-erpx-context-company".to_owned(), "forged".to_owned()),
+                ("X-ERPX-Context-Actor".to_owned(), "forged".to_owned()),
+                (
+                    "x-erpx-requested-company".to_owned(),
+                    "co-acme".to_owned(),
+                ),
+                ("cookie".to_owned(), "session=1".to_owned()),
+                ("origin".to_owned(), "https://evil.example".to_owned()),
+            ],
+            stub,
+        );
+        run(port.generate(&GenerateInput {
+            source: source(),
+            instruction: "Draft".to_owned(),
+            synthetic_row_count: None,
+        }))
+        .expect("generation record");
+        let calls = seen.calls.lock().expect("calls");
+        let headers = &calls[0].2;
+        assert!(headers
+            .iter()
+            .all(|(name, _)| !name.to_ascii_lowercase().starts_with("x-erpx-context-")));
+        assert_eq!(header(headers, "x-erpx-requested-company"), Some("co-acme"));
+        assert_eq!(header(headers, "cookie"), Some("session=1"));
+        assert_eq!(header(headers, "origin"), Some("http://127.0.0.1:4100"));
     }
 
     #[test]

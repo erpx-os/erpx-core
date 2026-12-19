@@ -919,6 +919,30 @@ pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct PortRef(Arc<dyn MenuEditorPort>);
+
+impl PartialEq for PortRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn GenerateView(port: PortRef) -> Element {
+    GeneratePanel(port.0)
+}
+
+#[component]
+fn ReviewView(port: PortRef) -> Element {
+    PendingReviewPanel(port.0)
+}
+
+#[component]
+fn SubmissionsView(port: PortRef) -> Element {
+    SubmissionsPanel(port.0)
+}
+
 #[allow(non_snake_case)]
 pub fn MenuEditor(port: Arc<dyn MenuEditorPort>, holding_slug: String) -> Element {
     rsx! {
@@ -927,9 +951,9 @@ pub fn MenuEditor(port: Arc<dyn MenuEditorPort>, holding_slug: String) -> Elemen
                 p { class: "me-muted", "Supplementary menus · {holding_slug}" }
                 h1 { "Supplementary menu editor" }
             }
-            { GeneratePanel(port.clone()) }
-            { PendingReviewPanel(port.clone()) }
-            { SubmissionsPanel(port) }
+            GenerateView { port: PortRef(port.clone()) }
+            ReviewView { port: PortRef(port.clone()) }
+            SubmissionsView { port: PortRef(port) }
         }
     }
 }
@@ -1160,5 +1184,34 @@ mod tests {
             receipt_line(&receipt),
             "shift-record · v2 · ext_shift_records"
         );
+    }
+
+    struct Fake;
+
+    impl MenuEditorPort for Fake {}
+
+    #[derive(Clone, PartialEq)]
+    struct EditorProps {
+        port: PortRef,
+    }
+
+    fn editor_root(props: EditorProps) -> Element {
+        MenuEditor(props.port.0, "acme".to_owned())
+    }
+
+    #[test]
+    fn menu_editor_mounts_all_three_panels() {
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            editor_root,
+            EditorProps {
+                port: PortRef(Arc::new(Fake)),
+            },
+        );
+        let mutations = dom.rebuild_to_vec();
+        let text = format!("{mutations:?}");
+        assert!(text.contains("Supplementary menu editor"));
+        assert!(text.contains("Generate a supplementary menu draft"));
+        assert!(text.contains("Pending menu review"));
+        assert!(text.contains("Menu submissions"));
     }
 }
