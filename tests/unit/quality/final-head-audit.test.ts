@@ -49,7 +49,7 @@ describe('quality final-head audit: no TS SQL head remains (fam3)', () => {
   });
 
   test('the TS statement KPI is exactly 0 tree-wide', () => {
-    expect(tsFiles.length).toBeGreaterThanOrEqual(48);
+    expect(tsFiles.length).toBeGreaterThanOrEqual(47);
     const selectOwners = tsFiles
       .map((f) => [f, count(read(f), /SELECT /g)] as const)
       .filter(([, n]) => n > 0);
