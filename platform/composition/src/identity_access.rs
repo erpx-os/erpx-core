@@ -90,14 +90,14 @@ use erpx_identity_access_server::public::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest, WorkPermissionRequirement,
     },
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
+    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
 };
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -115,6 +115,14 @@ fn scope() -> BusinessError {
 
 fn not_found() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_CONTEXT_CHANGED",
+        "Your work role changed. Reload and review before submitting.",
+    )
 }
 
 fn unavailable() -> BusinessError {
@@ -2152,6 +2160,28 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessBackend<C> {
             },
         ))
     }
+
+    fn expected(headers: &HeaderMap) -> Result<ExpectedWorkSelection, BusinessError> {
+        Ok(ExpectedWorkSelection {
+            revision: unique_request_header(headers, "x-erpx-context-revision")?
+                .ok_or_else(changed)?
+                .parse()
+                .map_err(|_| changed())?,
+            assignment_id: AssignmentId::new(
+                unique_request_header(headers, "x-erpx-context-assignment")
+                    .map_err(|_| changed())?
+                    .ok_or_else(changed)?,
+            )
+            .map_err(|_| changed())?,
+            assignment_version: unique_request_header(
+                headers,
+                "x-erpx-context-assignment-version",
+            )?
+            .ok_or_else(changed)?
+            .parse()
+            .map_err(|_| changed())?,
+        })
+    }
 }
 
 impl<C: Clock + Send + Sync + 'static> UserManagementHttpBackend for IdentityAccessBackend<C> {
@@ -2265,7 +2295,8 @@ impl<C: Clock + Send + Sync + 'static> PeopleGrantsHttpBackend for IdentityAcces
         request: PeopleGrantsHttpRequest<'a>,
     ) -> PeopleGrantsHttpFuture<'a, PeopleGrantsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, mut selection) = self.context(request.headers)?;
+            selection.expected = Some(Self::expected(request.headers)?);
             let (reply, delivery) = self
                 .service
                 .people_grants_command(request.host, proof, move || Ok(selection), request.command)
@@ -2344,4 +2375,56 @@ impl<C: Clock + Send + Sync + 'static> PositionGpoHttpBackend for IdentityAccess
 #[allow(dead_code)]
 fn _router(targets: Vec<IamAssignmentHttpTarget>) -> Result<axum::Router, BusinessError> {
     erpx_identity_access_server::public::assignment_http::iam_assignment_http_router(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::HeaderValue;
+    use erpx_platform_shared_server::public::TimestampMillis;
+
+    struct FixedClock;
+    impl Clock for FixedClock {
+        fn now(&self) -> TimestampMillis {
+            TimestampMillis::new(0)
+        }
+    }
+
+    fn stamped(revision: Option<&str>, assignment: Option<&str>, version: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-revision", revision),
+            ("x-erpx-context-assignment", assignment),
+            ("x-erpx-context-assignment-version", version),
+        ] {
+            if let Some(value) = value {
+                headers.insert(name, HeaderValue::from_str(value).unwrap());
+            }
+        }
+        headers
+    }
+
+    #[test]
+    fn expected_captures_the_current_selection_stamps() {
+        let headers = stamped(Some("7"), Some("grant-a"), Some("3"));
+        let expected = IdentityAccessBackend::<FixedClock>::expected(&headers).unwrap();
+        assert_eq!(expected.revision, 7);
+        assert_eq!(expected.assignment_id, AssignmentId::new("grant-a").unwrap());
+        assert_eq!(expected.assignment_version, 3);
+    }
+
+    #[test]
+    fn expected_rejects_missing_or_invalid_stamps_as_changed() {
+        for headers in [
+            stamped(None, Some("grant-a"), Some("3")),
+            stamped(Some("7"), None, Some("3")),
+            stamped(Some("7"), Some("grant-a"), None),
+            stamped(Some("seven"), Some("grant-a"), Some("3")),
+            stamped(Some("7"), Some("grant-a"), Some("three")),
+        ] {
+            let error = IdentityAccessBackend::<FixedClock>::expected(&headers).unwrap_err();
+            assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+    }
 }

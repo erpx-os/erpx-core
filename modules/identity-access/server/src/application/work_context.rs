@@ -333,6 +333,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mutation_requires_current_expected_stamps() {
+        let mut current = Port::new(snapshot(WorkScopeKind::Branch, Some("branch")));
+        assert!(
+            inspect_current_work_selection(&mut current, &FixedClock, &request())
+                .await
+                .is_ok()
+        );
+        let mut missing = request();
+        missing.expected = None;
+        let mut stale_revision = request();
+        stale_revision.expected.as_mut().unwrap().revision = 6;
+        let mut stale_assignment = request();
+        stale_assignment.expected.as_mut().unwrap().assignment_id =
+            AssignmentId::new("other-grant").unwrap();
+        let mut stale_version = request();
+        stale_version.expected.as_mut().unwrap().assignment_version = 2;
+        for candidate in [missing, stale_revision, stale_assignment, stale_version] {
+            let mut port = Port::new(snapshot(WorkScopeKind::Branch, Some("branch")));
+            let error = inspect_current_work_selection(&mut port, &FixedClock, &candidate)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+    }
+
+    #[tokio::test]
     async fn expired_login_session_is_refused_without_a_snapshot() {
         for session_expires_at in [999, 1_000] {
             let mut request = request();
