@@ -13,7 +13,9 @@ use erpx_platform_composition::{
     talent_detail_browser::{TalentDetailBrowserTarget, talent_detail_browser_layer},
 };
 use erpx_platform_shared_server::public::{Clock, HoldingId};
-use erpx_talent_server::public::native_talent_detail::{TalentDetailTarget, router_for_holdings};
+use erpx_talent_server::public::native_talent_detail::{
+    TalentDetailBrowserAuthorization, TalentDetailTarget, router_for_holdings,
+};
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tower::ServiceExt;
@@ -118,13 +120,16 @@ async fn translator_derives_actor_and_confines_company() {
             )
             .unwrap(),
         );
-        let owner = router_for_holdings(vec![(
-            TalentDetailTarget {
-                host: HOST.into(),
-                holding_slug: "acme".into(),
-            },
-            pool.clone(),
-        )])
+        let owner = router_for_holdings(
+            TalentDetailBrowserAuthorization::authorized_by_browser_layer(),
+            vec![(
+                TalentDetailTarget {
+                    host: HOST.into(),
+                    holding_slug: "acme".into(),
+                },
+                pool.clone(),
+            )],
+        )
         .unwrap();
         let router = talent_detail_browser_layer(
             owner,
