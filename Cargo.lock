@@ -2572,6 +2572,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "erpx-platform-shared-server",
+ "futures-util",
+ "hyper",
+ "hyper-util",
  "tokio",
  "tower",
  "url",

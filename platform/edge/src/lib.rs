@@ -15,7 +15,9 @@ use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use url::{Host, Url};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -350,7 +352,30 @@ pub struct UpstreamRequest {
 pub struct UpstreamResponse {
     pub status: StatusCode,
     pub headers: HeaderMap,
-    pub body: Vec<u8>,
+    pub body: axum::body::Body,
+}
+
+pub struct UpgradeStream {
+    pub read: Pin<Box<dyn AsyncRead + Send>>,
+    pub write: Pin<Box<dyn AsyncWrite + Send>>,
+}
+
+pub struct UpgradeResponse {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: axum::body::Body,
+    pub stream: Option<UpgradeStream>,
+}
+
+impl From<UpstreamResponse> for UpgradeResponse {
+    fn from(upstream: UpstreamResponse) -> Self {
+        Self {
+            status: upstream.status,
+            headers: upstream.headers,
+            body: upstream.body,
+            stream: None,
+        }
+    }
 }
 
 pub trait Exchange: Send + Sync {
@@ -358,6 +383,22 @@ pub trait Exchange: Send + Sync {
         &'a self,
         request: UpstreamRequest,
     ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>>;
+
+    fn call_upgrade<'a>(
+        &'a self,
+        request: UpstreamRequest,
+    ) -> Pin<Box<dyn Future<Output = io::Result<UpgradeResponse>> + Send + 'a>> {
+        Box::pin(async move {
+            let upstream = self.call(request).await?;
+            if upstream.status == StatusCode::SWITCHING_PROTOCOLS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "upstream upgrade unsupported",
+                ));
+            }
+            Ok(UpgradeResponse::from(upstream))
+        })
+    }
 }
 
 const CF_CONNECTING_IP: &str = "cf-connecting-ip";
@@ -539,6 +580,45 @@ fn filtered(headers: &HeaderMap) -> HeaderMap {
     result
 }
 
+fn is_upgrade_request(headers: &HeaderMap) -> bool {
+    let has_upgrade = headers
+        .get_all(header::UPGRADE)
+        .iter()
+        .any(|value| value.to_str().is_ok_and(|value| !value.trim().is_empty()));
+    has_upgrade
+        && headers.get_all(header::CONNECTION).iter().any(|value| {
+            value.to_str().is_ok_and(|value| {
+                value
+                    .split(',')
+                    .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+            })
+        })
+}
+
+fn filtered_upgrade_request(headers: &HeaderMap) -> HeaderMap {
+    let mut result = filtered(headers);
+    result.remove(header::CONTENT_LENGTH);
+    result.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+    for value in headers.get_all(header::UPGRADE).iter() {
+        result.append(header::UPGRADE, value.clone());
+    }
+    result
+}
+
+fn filtered_upgrade_response(headers: &HeaderMap, fallback: Option<&HeaderValue>) -> HeaderMap {
+    let mut result = filtered(headers);
+    result.remove(header::CONTENT_LENGTH);
+    result.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+    if headers.contains_key(header::UPGRADE) {
+        for value in headers.get_all(header::UPGRADE).iter() {
+            result.append(header::UPGRADE, value.clone());
+        }
+    } else if let Some(value) = fallback {
+        result.insert(header::UPGRADE, value.clone());
+    }
+    result
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TcpUpstream {
     pub host: String,
@@ -671,37 +751,188 @@ where
     }
 }
 
-async fn read_chunked<R>(reader: &mut R) -> io::Result<Vec<u8>>
-where
-    R: AsyncBufRead + Unpin,
-{
-    let mut body: Vec<u8> = Vec::new();
-    loop {
-        let line = read_line_bounded(reader, 65536).await?;
-        let text = String::from_utf8_lossy(&line);
-        let size_text = text.trim().split(';').next().unwrap_or("");
-        let size = usize::from_str_radix(size_text, 16)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk size"))?;
-        if size == 0 {
+enum Framing {
+    Empty,
+    Chunked,
+    Length(usize),
+    Close,
+}
+
+fn framing_of(method: &Method, status: StatusCode, headers: &HeaderMap) -> io::Result<Framing> {
+    if *method == Method::HEAD
+        || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
+    {
+        return Ok(Framing::Empty);
+    }
+    if headers
+        .get_all(header::TRANSFER_ENCODING)
+        .iter()
+        .any(|value| {
+            value
+                .to_str()
+                .is_ok_and(|value| value.to_ascii_lowercase().contains("chunked"))
+        })
+    {
+        return Ok(Framing::Chunked);
+    }
+    if let Some(length) = headers.get(header::CONTENT_LENGTH) {
+        let length: usize = length
+            .to_str()
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad content-length"))?;
+        return Ok(Framing::Length(length));
+    }
+    Ok(Framing::Close)
+}
+
+struct RecvStream {
+    rx: tokio::sync::mpsc::Receiver<io::Result<axum::body::Bytes>>,
+}
+
+impl futures_util::Stream for RecvStream {
+    type Item = io::Result<axum::body::Bytes>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+type BodySender = tokio::sync::mpsc::Sender<io::Result<axum::body::Bytes>>;
+
+async fn emit(tx: &BodySender, bytes: Vec<u8>) -> bool {
+    tx.send(Ok(axum::body::Bytes::from(bytes))).await.is_ok()
+}
+
+async fn pump_inner(
+    reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
+    framing: Framing,
+    tx: &BodySender,
+) -> io::Result<()> {
+    match framing {
+        Framing::Empty => Ok(()),
+        Framing::Chunked => loop {
+            let line = read_line_bounded(reader, 65536).await?;
+            let text = String::from_utf8_lossy(&line);
+            let size_text = text.trim().split(';').next().unwrap_or("");
+            let size = usize::from_str_radix(size_text, 16)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk size"))?;
+            if size == 0 {
+                loop {
+                    let trailer = read_line_bounded(reader, 65536).await?;
+                    let count = trailer.len();
+                    if count == 0 || trailer == b"\r\n" || trailer == b"\n" {
+                        break;
+                    }
+                }
+                return Ok(());
+            }
+            let mut remaining = size;
+            while remaining > 0 {
+                let take = remaining.min(16384);
+                let mut chunk = vec![0u8; take];
+                reader.read_exact(&mut chunk).await?;
+                if !emit(tx, chunk).await {
+                    return Ok(());
+                }
+                remaining -= take;
+            }
+            let mut crlf = [0u8; 2];
+            reader.read_exact(&mut crlf).await?;
+        },
+        Framing::Length(mut remaining) => {
+            while remaining > 0 {
+                let take = remaining.min(16384);
+                let mut chunk = vec![0u8; take];
+                reader.read_exact(&mut chunk).await?;
+                if !emit(tx, chunk).await {
+                    return Ok(());
+                }
+                remaining -= take;
+            }
+            Ok(())
+        }
+        Framing::Close => {
+            let mut buffer = vec![0u8; 16384];
             loop {
-                let trailer = read_line_bounded(reader, 65536).await?;
-                let count = trailer.len();
-                if count == 0 || trailer == b"\r\n" || trailer == b"\n" {
-                    break;
+                let count = reader.read(&mut buffer).await?;
+                if count == 0 {
+                    return Ok(());
+                }
+                if !emit(tx, buffer[..count].to_vec()).await {
+                    return Ok(());
                 }
             }
-            return Ok(body);
         }
-        let mut remaining = size;
-        while remaining > 0 {
-            let take = remaining.min(16384);
-            let mut chunk = vec![0u8; take];
-            reader.read_exact(&mut chunk).await?;
-            body.extend_from_slice(&chunk);
-            remaining -= take;
+    }
+}
+
+async fn pump(
+    mut reader: BufReader<tokio::net::tcp::OwnedReadHalf>,
+    framing: Framing,
+    tx: BodySender,
+) {
+    if let Err(error) = pump_inner(&mut reader, framing, &tx).await {
+        let _ = tx.send(Err(error)).await;
+    }
+}
+
+fn streamed_body(
+    reader: BufReader<tokio::net::tcp::OwnedReadHalf>,
+    framing: Framing,
+) -> axum::body::Body {
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    tokio::spawn(async move {
+        pump(reader, framing, tx).await;
+    });
+    axum::body::Body::from_stream(RecvStream { rx })
+}
+
+impl TcpUpstream {
+    async fn connect_write(
+        &self,
+        request: UpstreamRequest,
+        upgrade: bool,
+    ) -> io::Result<(
+        BufReader<tokio::net::tcp::OwnedReadHalf>,
+        tokio::net::tcp::OwnedWriteHalf,
+    )> {
+        let stream = tokio::net::TcpStream::connect((self.host.as_str(), self.port)).await?;
+        let (read_half, mut writer) = stream.into_split();
+        let chunked = !upgrade && !request.headers.contains_key(header::CONTENT_LENGTH);
+        let mut head: Vec<u8> = Vec::new();
+        head.extend_from_slice(
+            format!("{} {} HTTP/1.1\r\n", request.method, request.path_and_query).as_bytes(),
+        );
+        if !request.headers.contains_key(header::HOST) {
+            let authority = if self.host.contains(':') {
+                format!("[{}]:{}", self.host, self.port)
+            } else {
+                format!("{}:{}", self.host, self.port)
+            };
+            head.extend_from_slice(format!("host: {authority}\r\n").as_bytes());
         }
-        let mut crlf = [0u8; 2];
-        reader.read_exact(&mut crlf).await?;
+        for (name, value) in &request.headers {
+            head.extend_from_slice(name.as_str().as_bytes());
+            head.extend_from_slice(b": ");
+            head.extend_from_slice(value.as_bytes());
+            head.extend_from_slice(b"\r\n");
+        }
+        if chunked {
+            head.extend_from_slice(b"transfer-encoding: chunked\r\n");
+        }
+        if upgrade {
+            head.extend_from_slice(b"\r\n");
+        } else {
+            head.extend_from_slice(b"connection: close\r\n\r\n");
+        }
+        writer.write_all(&head).await?;
+        let mut body = request.body;
+        write_body(&mut writer, &mut body, chunked).await?;
+        Ok((BufReader::new(read_half), writer))
     }
 }
 
@@ -711,35 +942,8 @@ impl Exchange for TcpUpstream {
         request: UpstreamRequest,
     ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>> {
         Box::pin(async move {
-            let stream = tokio::net::TcpStream::connect((self.host.as_str(), self.port)).await?;
-            let (read_half, mut write_half) = stream.into_split();
-            let chunked = !request.headers.contains_key(header::CONTENT_LENGTH);
-            let mut head: Vec<u8> = Vec::new();
-            head.extend_from_slice(
-                format!("{} {} HTTP/1.1\r\n", request.method, request.path_and_query).as_bytes(),
-            );
-            if !request.headers.contains_key(header::HOST) {
-                let authority = if self.host.contains(':') {
-                    format!("[{}]:{}", self.host, self.port)
-                } else {
-                    format!("{}:{}", self.host, self.port)
-                };
-                head.extend_from_slice(format!("host: {authority}\r\n").as_bytes());
-            }
-            for (name, value) in &request.headers {
-                head.extend_from_slice(name.as_str().as_bytes());
-                head.extend_from_slice(b": ");
-                head.extend_from_slice(value.as_bytes());
-                head.extend_from_slice(b"\r\n");
-            }
-            if chunked {
-                head.extend_from_slice(b"transfer-encoding: chunked\r\n");
-            }
-            head.extend_from_slice(b"connection: close\r\n\r\n");
-            write_half.write_all(&head).await?;
-            let mut body = request.body;
-            write_body(&mut write_half, &mut body, chunked).await?;
-            let mut reader = BufReader::new(read_half);
+            let method = request.method.clone();
+            let (mut reader, mut writer) = self.connect_write(request, false).await?;
             let (status, headers) = read_head(&mut reader).await?;
             if status == StatusCode::SWITCHING_PROTOCOLS {
                 return Err(io::Error::new(
@@ -747,48 +951,44 @@ impl Exchange for TcpUpstream {
                     "upstream upgrade unsupported",
                 ));
             }
-            let no_body = request.method == Method::HEAD
-                || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED);
-            let body = if no_body {
-                Vec::new()
-            } else if headers
-                .get_all(header::TRANSFER_ENCODING)
-                .iter()
-                .any(|value| {
-                    value
-                        .to_str()
-                        .is_ok_and(|value| value.to_ascii_lowercase().contains("chunked"))
-                })
-            {
-                read_chunked(&mut reader).await?
-            } else if let Some(length) = headers.get(header::CONTENT_LENGTH) {
-                let length: usize = length
-                    .to_str()
-                    .ok()
-                    .and_then(|value| value.trim().parse().ok())
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidData, "bad content-length")
-                    })?;
-                let mut body: Vec<u8> = Vec::new();
-                let mut remaining = length;
-                while remaining > 0 {
-                    let take = remaining.min(16384);
-                    let mut chunk = vec![0u8; take];
-                    reader.read_exact(&mut chunk).await?;
-                    body.extend_from_slice(&chunk);
-                    remaining -= take;
-                }
-                body
-            } else {
-                let mut body: Vec<u8> = Vec::new();
-                reader.read_to_end(&mut body).await?;
-                body
-            };
-            drop(write_half);
+            let body = streamed_body(reader, framing_of(&method, status, &headers)?);
+            let _ = writer.shutdown().await;
             Ok(UpstreamResponse {
                 status,
                 headers,
                 body,
+            })
+        })
+    }
+
+    fn call_upgrade<'a>(
+        &'a self,
+        request: UpstreamRequest,
+    ) -> Pin<Box<dyn Future<Output = io::Result<UpgradeResponse>> + Send + 'a>> {
+        Box::pin(async move {
+            let method = request.method.clone();
+            let (mut reader, mut writer) = self.connect_write(request, true).await?;
+            let (status, headers) = read_head(&mut reader).await?;
+            if status != StatusCode::SWITCHING_PROTOCOLS {
+                let body = streamed_body(reader, framing_of(&method, status, &headers)?);
+                let _ = writer.shutdown().await;
+                return Ok(UpgradeResponse {
+                    status,
+                    headers,
+                    body,
+                    stream: None,
+                });
+            }
+            let leftover = reader.buffer().to_vec();
+            let read = Box::pin(std::io::Cursor::new(leftover).chain(reader.into_inner()));
+            Ok(UpgradeResponse {
+                status,
+                headers,
+                body: axum::body::Body::empty(),
+                stream: Some(UpgradeStream {
+                    read,
+                    write: Box::pin(writer),
+                }),
             })
         })
     }
@@ -841,7 +1041,29 @@ fn signed_proof(
     )
 }
 
-async fn forward(State(state): State<Arc<ForwardState>>, request: Request) -> Response {
+fn plain_response(status: StatusCode, headers: &HeaderMap, body: axum::body::Body) -> Response {
+    let mut builder = axum::http::Response::builder().status(status);
+    for (name, value) in filtered(headers).iter() {
+        builder = builder.header(name.clone(), value.clone());
+    }
+    match builder.body(body) {
+        Ok(response) => response,
+        Err(_) => bad_gateway(),
+    }
+}
+
+fn switching_response(headers: &HeaderMap, fallback: Option<HeaderValue>) -> Response {
+    let mut builder = axum::http::Response::builder().status(StatusCode::SWITCHING_PROTOCOLS);
+    for (name, value) in filtered_upgrade_response(headers, fallback.as_ref()).iter() {
+        builder = builder.header(name.clone(), value.clone());
+    }
+    match builder.body(axum::body::Body::empty()) {
+        Ok(response) => response,
+        Err(_) => bad_gateway(),
+    }
+}
+
+async fn forward(State(state): State<Arc<ForwardState>>, mut request: Request) -> Response {
     let method = request.method().clone();
     let path_and_query = request
         .uri()
@@ -879,7 +1101,18 @@ async fn forward(State(state): State<Arc<ForwardState>>, request: Request) -> Re
         });
         Some((name, ip, proof))
     });
-    let mut headers = filtered(request.headers());
+    let upgrade = is_upgrade_request(request.headers());
+    let on_upgrade = if upgrade {
+        Some(hyper::upgrade::on(&mut request))
+    } else {
+        None
+    };
+    let client_upgrade = request.headers().get(header::UPGRADE).cloned();
+    let mut headers = if upgrade {
+        filtered_upgrade_request(request.headers())
+    } else {
+        filtered(request.headers())
+    };
     if let Some((name, ip, proof)) = asserted {
         headers.insert(
             HeaderName::from_static(name),
@@ -892,24 +1125,59 @@ async fn forward(State(state): State<Arc<ForwardState>>, request: Request) -> Re
             );
         }
     }
+    let body = if upgrade {
+        axum::body::Body::empty()
+    } else {
+        request.into_body()
+    };
     let exchange_request = UpstreamRequest {
         method,
         path_and_query,
         headers,
-        body: request.into_body(),
+        body,
     };
+    if upgrade {
+        return match state.exchange.call_upgrade(exchange_request).await {
+            Ok(upgraded) => {
+                if let Some(upstream) = upgraded.stream {
+                    if let Some(on_upgrade) = on_upgrade {
+                        tokio::spawn(async move {
+                            if let Ok(upgraded) = on_upgrade.await {
+                                let (mut client_read, mut client_write) =
+                                    tokio::io::split(hyper_util::rt::TokioIo::new(upgraded));
+                                let UpgradeStream {
+                                    read: mut upstream_read,
+                                    write: mut upstream_write,
+                                } = upstream;
+                                let _ = tokio::try_join!(
+                                    async move {
+                                        let copied =
+                                            tokio::io::copy(&mut client_read, &mut upstream_write)
+                                                .await;
+                                        let _ = upstream_write.shutdown().await;
+                                        copied
+                                    },
+                                    async move {
+                                        let copied =
+                                            tokio::io::copy(&mut upstream_read, &mut client_write)
+                                                .await;
+                                        let _ = client_write.shutdown().await;
+                                        copied
+                                    },
+                                );
+                            }
+                        });
+                    }
+                    switching_response(&upgraded.headers, client_upgrade)
+                } else {
+                    plain_response(upgraded.status, &upgraded.headers, upgraded.body)
+                }
+            }
+            Err(_) => bad_gateway(),
+        };
+    }
     match state.exchange.call(exchange_request).await {
-        Ok(upstream) => {
-            let mut builder = axum::http::Response::builder().status(upstream.status);
-            let response_headers = filtered(&upstream.headers);
-            for (name, value) in response_headers.iter() {
-                builder = builder.header(name.clone(), value.clone());
-            }
-            match builder.body(axum::body::Body::from(upstream.body)) {
-                Ok(response) => response,
-                Err(_) => bad_gateway(),
-            }
-        }
+        Ok(upstream) => plain_response(upstream.status, &upstream.headers, upstream.body),
         Err(_) => bad_gateway(),
     }
 }
@@ -1336,12 +1604,32 @@ fn web_refused(method: &Method) -> UpstreamResponse {
     UpstreamResponse {
         status: StatusCode::NOT_FOUND,
         headers: response.headers().clone(),
-        body: if *method == Method::HEAD {
+        body: axum::body::Body::from(if *method == Method::HEAD {
             Vec::new()
         } else {
             b"Not Found\n".to_vec()
-        },
+        }),
     }
+}
+
+fn web_scrubbed(mut request: UpstreamRequest, prefix: &str) -> UpstreamRequest {
+    request.path_and_query = scrub_web_target(&web_target(&request.path_and_query, prefix));
+    request.headers.remove(header::COOKIE);
+    request.headers.remove(header::AUTHORIZATION);
+    request
+        .headers
+        .remove(HeaderName::from_static("x-erpx-context-proof"));
+    request
+        .headers
+        .remove(HeaderName::from_static(EDGE_PROOF_HEADER));
+    request
+        .headers
+        .remove(HeaderName::from_static(CF_CONNECTING_IP));
+    request
+        .headers
+        .remove(HeaderName::from_static(PUBLIC_IP_HEADER));
+    request.headers.remove(header::REFERER);
+    request
 }
 
 pub struct Cutover {
@@ -1408,22 +1696,7 @@ impl Cutover {
         if !matches!(request.method, Method::GET | Method::HEAD) {
             return Ok(web_refused(&request.method));
         }
-        request.path_and_query = scrub_web_target(&web_target(&request.path_and_query, prefix));
-        request.headers.remove(header::COOKIE);
-        request.headers.remove(header::AUTHORIZATION);
-        request
-            .headers
-            .remove(HeaderName::from_static("x-erpx-context-proof"));
-        request
-            .headers
-            .remove(HeaderName::from_static(EDGE_PROOF_HEADER));
-        request
-            .headers
-            .remove(HeaderName::from_static(CF_CONNECTING_IP));
-        request
-            .headers
-            .remove(HeaderName::from_static(PUBLIC_IP_HEADER));
-        request.headers.remove(header::REFERER);
+        request = web_scrubbed(request, prefix);
         let target = request.path_and_query.clone();
         let content_type = web_content_type(&target);
         let no_cache = web_no_cache(&target);
@@ -1483,6 +1756,41 @@ impl Cutover {
             }
         }
     }
+
+    async fn dispatch_upgrade(
+        &self,
+        host: &str,
+        request: UpstreamRequest,
+    ) -> io::Result<UpgradeResponse> {
+        match select_web_route(host, &request.path_and_query) {
+            WebRoute::Rejected => Ok(web_refused(&request.method).into()),
+            WebRoute::Bundle(prefix) => match &self.web {
+                None => self.fallback.call_upgrade(request).await,
+                Some(web) => {
+                    if !matches!(request.method, Method::GET | Method::HEAD) {
+                        return Ok(web_refused(&request.method).into());
+                    }
+                    web.call_upgrade(web_scrubbed(request, prefix)).await
+                }
+            },
+            WebRoute::Legacy => {
+                let route = select_route_with_identity(
+                    host,
+                    &request.method,
+                    &request.path_and_query,
+                    &request.headers,
+                    self.identity
+                        .as_ref()
+                        .is_some_and(|identity| identity.activated()),
+                );
+                let exchange: &Arc<dyn Exchange> = match route {
+                    Route::Native => &self.native,
+                    Route::Fallback => &self.fallback,
+                };
+                exchange.call_upgrade(request).await
+            }
+        }
+    }
 }
 
 impl Exchange for Cutover {
@@ -1515,6 +1823,64 @@ impl Exchange for Cutover {
                 }
             } else {
                 self.dispatch(&host, request).await
+            }
+        })
+    }
+
+    fn call_upgrade<'a>(
+        &'a self,
+        request: UpstreamRequest,
+    ) -> Pin<Box<dyn Future<Output = io::Result<UpgradeResponse>> + Send + 'a>> {
+        Box::pin(async move {
+            let host_count = request.headers.get_all(header::HOST).iter().count();
+            let host = if host_count == 1 {
+                request
+                    .headers
+                    .get(header::HOST)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned()
+            } else {
+                String::new()
+            };
+            if self.account_recovery && self.web.is_some() {
+                match select_account_recovery_route(&host, &request.path_and_query) {
+                    AccountRecoveryRoute::Page => {
+                        if !matches!(request.method, Method::GET | Method::HEAD) {
+                            return Ok(web_refused(&request.method).into());
+                        }
+                        let web = self.web.clone().expect("checked above");
+                        let mut upgraded = web
+                            .call_upgrade(web_scrubbed(request, ACCOUNT_RECOVERY_BUNDLE))
+                            .await?;
+                        if upgraded.stream.is_none() {
+                            upgraded.headers.insert(
+                                header::CACHE_CONTROL,
+                                HeaderValue::from_static("private, no-store"),
+                            );
+                            upgraded.headers.insert(
+                                header::REFERRER_POLICY,
+                                HeaderValue::from_static("no-referrer"),
+                            );
+                            upgraded.headers.insert(
+                                header::X_CONTENT_TYPE_OPTIONS,
+                                HeaderValue::from_static("nosniff"),
+                            );
+                        }
+                        Ok(upgraded)
+                    }
+                    AccountRecoveryRoute::Asset(prefix) => {
+                        if !matches!(request.method, Method::GET | Method::HEAD) {
+                            return Ok(web_refused(&request.method).into());
+                        }
+                        let web = self.web.clone().expect("checked above");
+                        web.call_upgrade(web_scrubbed(request, prefix)).await
+                    }
+                    AccountRecoveryRoute::Rejected => Ok(web_refused(&request.method).into()),
+                    AccountRecoveryRoute::Legacy => self.dispatch_upgrade(&host, request).await,
+                }
+            } else {
+                self.dispatch_upgrade(&host, request).await
             }
         })
     }
@@ -1896,7 +2262,7 @@ mod tests {
                 Ok(UpstreamResponse {
                     status,
                     headers,
-                    body: bytes.to_vec(),
+                    body: axum::body::Body::from(bytes.to_vec()),
                 })
             })
         }
@@ -2258,15 +2624,21 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn tcp_upstream_rejects_lying_content_length_without_huge_allocation() {
+    async fn tcp_upstream_streams_lying_content_length_as_body_error() {
         let (upstream, handle) = spawn_raw_upstream(
             b"HTTP/1.1 200 OK\r\ncontent-length: 18446744073709551615\r\n\r\nx".to_vec(),
         )
         .await;
-        let result =
-            tokio::time::timeout(std::time::Duration::from_secs(10), call_tcp(upstream)).await;
+        let collected = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let response = call_tcp(upstream).await?;
+            axum::body::to_bytes(response.body, usize::MAX)
+                .await
+                .map(|bytes| bytes.to_vec())
+                .map_err(io::Error::other)
+        })
+        .await;
         handle.abort();
-        assert!(result.expect("upstream call timed out").is_err());
+        assert!(collected.expect("upstream call timed out").is_err());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2279,6 +2651,252 @@ mod tests {
             tokio::time::timeout(std::time::Duration::from_secs(10), call_tcp(upstream)).await;
         handle.abort();
         assert!(result.expect("upstream call timed out").is_err());
+    }
+
+    async fn serve_edge(upstream: TcpUpstream) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, proxy(Arc::new(upstream)))
+                .await
+                .unwrap();
+        });
+        (address, handle)
+    }
+
+    async fn read_raw_head(socket: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut data: Vec<u8> = Vec::new();
+        let mut buffer = [0u8; 1024];
+        while !data.windows(4).any(|window| window == b"\r\n\r\n") {
+            let count = socket.read(&mut buffer).await.unwrap();
+            assert!(count > 0);
+            data.extend_from_slice(&buffer[..count]);
+        }
+        String::from_utf8_lossy(&data).into_owned()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn streaming_chunks_arrive_before_upstream_finishes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let upstream_handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = read_raw_head(&mut socket).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n5\r\nfirst\r\n")
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            socket.write_all(b"6\r\nsecond\r\n").await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            socket.write_all(b"5\r\nthird\r\n0\r\n\r\n").await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+        let upstream = TcpUpstream {
+            host: "127.0.0.1".into(),
+            port,
+        };
+        let (address, edge_handle) = serve_edge(upstream).await;
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(
+                b"GET /events HTTP/1.1\r\nhost: acme.jesadakorn.com\r\nconnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let mut received = String::new();
+        let mut first_at: Option<std::time::Duration> = None;
+        let mut buffer = [0u8; 1024];
+        while !received.contains("third") {
+            let count =
+                tokio::time::timeout(std::time::Duration::from_secs(5), client.read(&mut buffer))
+                    .await
+                    .expect("stream read timed out")
+                    .unwrap();
+            assert!(count > 0);
+            received.push_str(&String::from_utf8_lossy(&buffer[..count]));
+            if first_at.is_none() && received.contains("first") {
+                first_at = Some(started.elapsed());
+            }
+        }
+        let total_at_third = started.elapsed();
+        let lowered = received.to_ascii_lowercase();
+        assert!(lowered.contains("transfer-encoding: chunked"), "{received}");
+        assert!(
+            lowered.contains("content-type: text/event-stream"),
+            "{received}"
+        );
+        assert!(received.contains("first") && received.contains("second"));
+        assert!(
+            first_at.unwrap() < std::time::Duration::from_millis(500),
+            "first chunk buffered: {received}"
+        );
+        assert!(
+            total_at_third >= std::time::Duration::from_millis(500),
+            "upstream delays were not exercised"
+        );
+        drop(client);
+        edge_handle.abort();
+        upstream_handle.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn websocket_upgrade_relays_both_ways_and_propagates_close() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let seen_head = Arc::new(std::sync::Mutex::new(String::new()));
+        let saw_eof = Arc::new(std::sync::Mutex::new(false));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let upstream_seen = seen_head.clone();
+        let upstream_eof = saw_eof.clone();
+        let upstream_handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let head = read_raw_head(&mut socket).await;
+            *upstream_seen.lock().unwrap() = head;
+            socket
+                .write_all(b"HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: xyz\r\n\r\n")
+                .await
+                .unwrap();
+            let mut hello = [0u8; 5];
+            socket.read_exact(&mut hello).await.unwrap();
+            assert_eq!(&hello, b"hello");
+            socket.write_all(b"world").await.unwrap();
+            let mut buffer = [0u8; 1024];
+            loop {
+                match socket.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            *upstream_eof.lock().unwrap() = true;
+            let _ = socket.write_all(b"goodbye").await;
+            let _ = socket.shutdown().await;
+        });
+        let upstream = TcpUpstream {
+            host: "127.0.0.1".into(),
+            port,
+        };
+        let (address, edge_handle) = serve_edge(upstream).await;
+        let sequence = async {
+            let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+            client
+                .write_all(b"GET /ws HTTP/1.1\r\nhost: acme.jesadakorn.com\r\nconnection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-key: abc123\r\nsec-websocket-version: 13\r\n\r\n")
+                .await
+                .unwrap();
+            let head = read_raw_head(&mut client).await;
+            let lowered = head.to_ascii_lowercase();
+            assert!(lowered.contains("101 switching protocols"), "{head}");
+            assert!(lowered.contains("sec-websocket-accept: xyz"), "{head}");
+            assert!(lowered.contains("connection: upgrade"), "{head}");
+            client.write_all(b"hello").await.unwrap();
+            let mut received = String::new();
+            let mut buffer = [0u8; 1024];
+            while !received.contains("world") {
+                let count = client.read(&mut buffer).await.unwrap();
+                assert!(count > 0);
+                received.push_str(&String::from_utf8_lossy(&buffer[..count]));
+            }
+            client.shutdown().await.unwrap();
+            let mut tail = String::new();
+            loop {
+                let count = client.read(&mut buffer).await.unwrap();
+                if count == 0 {
+                    break;
+                }
+                tail.push_str(&String::from_utf8_lossy(&buffer[..count]));
+            }
+            assert!(tail.contains("goodbye"), "{tail}");
+            tail
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), sequence)
+            .await
+            .expect("upgrade sequence timed out");
+        upstream_handle.await.unwrap();
+        edge_handle.abort();
+        let lowered = seen_head.lock().unwrap().to_ascii_lowercase();
+        assert!(lowered.contains("upgrade: websocket"), "{lowered}");
+        assert!(lowered.contains("sec-websocket-key: abc123"), "{lowered}");
+        assert!(lowered.contains("connection: upgrade"), "{lowered}");
+        assert!(!lowered.contains("connection: close"), "{lowered}");
+        assert!(*saw_eof.lock().unwrap());
+    }
+
+    #[test]
+    fn upgrade_detection_requires_connection_token() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        assert!(!is_upgrade_request(&headers));
+        headers.insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+        assert!(!is_upgrade_request(&headers));
+        headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+        assert!(is_upgrade_request(&headers));
+        headers.insert(
+            header::CONNECTION,
+            HeaderValue::from_static("keep-alive, upgrade"),
+        );
+        assert!(is_upgrade_request(&headers));
+        let mut bare = HeaderMap::new();
+        bare.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+        assert!(!is_upgrade_request(&bare));
+    }
+
+    #[test]
+    fn upgrade_filters_preserve_handshake_and_drop_framing() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_static("acme.jesadakorn.com"),
+        );
+        headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        headers.insert(
+            HeaderName::from_static("sec-websocket-key"),
+            HeaderValue::from_static("abc123"),
+        );
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("5"));
+        headers.insert(header::COOKIE, HeaderValue::from_static("session=abc"));
+        let out = filtered_upgrade_request(&headers);
+        assert_eq!(out[header::CONNECTION].to_str().unwrap(), "Upgrade");
+        assert_eq!(out[header::UPGRADE].to_str().unwrap(), "websocket");
+        assert_eq!(out["sec-websocket-key"].to_str().unwrap(), "abc123");
+        assert_eq!(out[header::COOKIE].to_str().unwrap(), "session=abc");
+        assert!(!out.contains_key(header::CONTENT_LENGTH));
+        let mut response = HeaderMap::new();
+        response.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+        response.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        response.insert(
+            HeaderName::from_static("sec-websocket-accept"),
+            HeaderValue::from_static("xyz"),
+        );
+        response.insert(header::CONTENT_LENGTH, HeaderValue::from_static("3"));
+        let out = filtered_upgrade_response(&response, None);
+        assert_eq!(out[header::CONNECTION].to_str().unwrap(), "Upgrade");
+        assert_eq!(out["sec-websocket-accept"].to_str().unwrap(), "xyz");
+        assert!(!out.contains_key(header::CONTENT_LENGTH));
+    }
+
+    #[tokio::test]
+    async fn plain_http_with_upgrade_header_but_no_token_stays_buffered() {
+        let (router, calls) = proxied();
+        let request = HttpRequest::builder()
+            .method(Method::GET)
+            .uri("/echo")
+            .header(header::HOST, "acme.jesadakorn.com")
+            .header(header::CONNECTION, "keep-alive")
+            .header(header::UPGRADE, "h2c")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(response.headers()["x-echo-upgrade"].to_str().unwrap(), "-");
+        assert_eq!(
+            response.headers()["x-echo-connection"].to_str().unwrap(),
+            "-"
+        );
     }
 
     fn cookie_headers(values: &[&str]) -> HeaderMap {
@@ -2444,7 +3062,7 @@ mod tests {
                 Ok(UpstreamResponse {
                     status: StatusCode::OK,
                     headers: HeaderMap::new(),
-                    body: self.body.as_bytes().to_vec(),
+                    body: axum::body::Body::from(self.body),
                 })
             })
         }
@@ -2663,7 +3281,7 @@ mod tests {
                 Ok(UpstreamResponse {
                     status: self.status,
                     headers,
-                    body: b"web".to_vec(),
+                    body: axum::body::Body::from(b"web".to_vec()),
                 })
             })
         }
@@ -3138,7 +3756,7 @@ mod tests {
                 Ok(UpstreamResponse {
                     status: StatusCode::OK,
                     headers,
-                    body: b"web".to_vec(),
+                    body: axum::body::Body::from(b"web".to_vec()),
                 })
             })
         }
@@ -3373,7 +3991,7 @@ mod tests {
                 Ok(UpstreamResponse {
                     status: StatusCode::OK,
                     headers: HeaderMap::new(),
-                    body: b"recorded".to_vec(),
+                    body: axum::body::Body::from(b"recorded".to_vec()),
                 })
             })
         }
