@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_pms_product_ui::{
-    Cashier, DocumentRecord, GuestAccounts, Guests, Housekeeping, HttpPmsPort, Inventory,
+    Cashier, DocumentRecord, GuestAccounts, Guests, Housekeeping, HttpPmsPort, Import, Inventory,
     NightAudit, PmsHome, PmsPort, Reports, ReservationRecord, Reservations, RoomList, RoomRecord,
     Settings, StayList, StayRecord, Today,
 };
@@ -35,10 +35,11 @@ enum Screen {
     Inventory,
     Reports,
     Settings,
+    Import,
 }
 
 impl Screen {
-    fn all() -> [Screen; 17] {
+    fn all() -> [Screen; 18] {
         [
             Screen::Home,
             Screen::Today,
@@ -57,6 +58,7 @@ impl Screen {
             Screen::Inventory,
             Screen::Reports,
             Screen::Settings,
+            Screen::Import,
         ]
     }
 
@@ -79,6 +81,7 @@ impl Screen {
             Screen::Inventory => "pms-inventory",
             Screen::Reports => "pms-reports",
             Screen::Settings => "pms-settings",
+            Screen::Import => "pms-import",
         }
     }
 
@@ -101,6 +104,7 @@ impl Screen {
             Screen::Inventory => "Inventory",
             Screen::Reports => "Reports",
             Screen::Settings => "Settings",
+            Screen::Import => "Import",
         }
     }
 }
@@ -391,6 +395,11 @@ fn SettingsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn ImportView(port: Port, slug: String) -> Element {
+    Import(port.0, slug)
+}
+
+#[component]
 pub fn PmsStandalone() -> Element {
     let stand = crate::select::stand("PMS");
     let fallback = crate::select::context("PMS");
@@ -561,6 +570,11 @@ pub fn PmsStandalone() -> Element {
                 SettingsView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::Import => rsx! {
+            div { key: "{active.key()}",
+                ImportView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { class: "pms-nav", aria_label: "PMS screens",
@@ -589,7 +603,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 17);
+        assert_eq!(all.len(), 18);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -745,5 +759,19 @@ mod screen_tests {
         assert_eq!(Screen::Inventory.label(), "Inventory");
         assert_eq!(Screen::Reports.label(), "Reports");
         assert_eq!(Screen::Settings.label(), "Settings");
+    }
+
+    #[test]
+    fn standalone_mounts_import_behind_the_gate() {
+        let source = include_str!("pms.rs");
+        let start = source.find("pub fn PmsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let at = mount.find("ImportView").expect("mounted view");
+        assert!(gate_at < at, "ImportView must mount behind the gate");
+        assert_eq!(Screen::Import.key(), "pms-import");
+        assert_eq!(Screen::Import.label(), "Import");
     }
 }
