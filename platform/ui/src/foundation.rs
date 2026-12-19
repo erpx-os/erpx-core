@@ -1046,7 +1046,7 @@ fn link_stale(bound: Option<&LinkStamp>, now: Option<&LinkStamp>) -> bool {
     matches!((bound, now), (Some(bound), Some(now)) if bound != now)
 }
 
-fn mfg_stale(bound: Option<&str>, now: Option<&str>) -> bool {
+fn ports_stale(bound: Option<&str>, now: Option<&str>) -> bool {
     bound != now
 }
 
@@ -16419,32 +16419,28 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         }
     });
     let choice_message = use_signal(|| None::<String>);
-    let finance_port = use_signal(|| live_finance_port(state.read().3.clone()));
-    let sales_port = use_signal(|| live_sales_port(state.read().3.clone()));
+    let mut finance_port = use_signal(|| live_finance_port(state.read().3.clone()));
+    let mut sales_port = use_signal(|| live_sales_port(state.read().3.clone()));
     let mut assets_port = use_signal(|| live_assets_port(state.read().3.clone()));
-    let mut assets_bound = use_signal(|| None::<String>);
-    let pos_port = use_signal(|| live_pos_port(state.read().3.clone()));
+    let mut pos_port = use_signal(|| live_pos_port(state.read().3.clone()));
     let mut projects_port = use_signal(|| live_projects_port(state.read().3.clone()));
-    let mut proj_bound = use_signal(|| None::<String>);
-    let support_port = use_signal(|| live_support_port(state.read().3.clone()));
+    let mut support_port = use_signal(|| live_support_port(state.read().3.clone()));
     let mut manufacturing_port = use_signal(|| live_manufacturing_port(state.read().3.clone()));
-    let mut mfg_bound = use_signal(|| None::<String>);
-    let pms_port = use_signal(|| live_pms_port(state.read().3.clone()));
-    let crm_port = use_signal(|| live_crm_port(state.read().3.clone()));
-    let customer_port = use_signal(|| live_customer_port(state.read().3.clone()));
-    let legal_port = use_signal(|| live_legal_port(state.read().3.clone()));
-    let portal_port = use_signal(|| live_portal_port(state.read().3.clone()));
+    let mut pms_port = use_signal(|| live_pms_port(state.read().3.clone()));
+    let mut crm_port = use_signal(|| live_crm_port(state.read().3.clone()));
+    let mut customer_port = use_signal(|| live_customer_port(state.read().3.clone()));
+    let mut legal_port = use_signal(|| live_legal_port(state.read().3.clone()));
+    let mut portal_port = use_signal(|| live_portal_port(state.read().3.clone()));
     let mut it_port = use_signal(|| live_it_port(state.read().3.clone()));
-    let mut it_bound = use_signal(|| None::<String>);
-    let people_port = use_signal(|| live_people_port(state.read().3.clone()));
-    let supply_port = use_signal(|| live_supply_port(state.read().3.clone()));
-    let learn_port = use_signal(|| live_learn_port(state.read().3.clone()));
-    let recruit_port = use_signal(|| live_recruit_port(state.read().3.clone()));
+    let mut people_port = use_signal(|| live_people_port(state.read().3.clone()));
+    let mut supply_port = use_signal(|| live_supply_port(state.read().3.clone()));
+    let mut learn_port = use_signal(|| live_learn_port(state.read().3.clone()));
+    let mut recruit_port = use_signal(|| live_recruit_port(state.read().3.clone()));
     let mut service_port = use_signal(|| live_service_port(state.read().3.clone()));
-    let mut svc_bound = use_signal(|| None::<String>);
-    let apps_port = use_signal(|| live_apps_port(state.read().3.clone()));
-    let booking_port = use_signal(|| live_booking_port(state.read().3.clone()));
-    let agent_port = use_signal(|| live_agent_port(state.read().3.clone()));
+    let mut apps_port = use_signal(|| live_apps_port(state.read().3.clone()));
+    let mut booking_port = use_signal(|| live_booking_port(state.read().3.clone()));
+    let mut agent_port = use_signal(|| live_agent_port(state.read().3.clone()));
+    let mut ports_bound = use_signal(|| None::<String>);
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -16673,30 +16669,30 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         apply_company_selector(work_now.as_ref(), expired_now, denied_now);
         let confirmed_now = company_selector();
         let held_now = held_for_selector(held_now, confirmed_now.as_deref());
-        let assets_now = assets_bound.read().clone();
-        if mfg_stale(assets_now.as_deref(), confirmed_now.as_deref()) {
-            assets_bound.set(confirmed_now.clone());
+        let bound_now = ports_bound.read().clone();
+        if ports_stale(bound_now.as_deref(), confirmed_now.as_deref()) {
+            ports_bound.set(confirmed_now);
+            finance_port.set(live_finance_port(held_now.clone()));
+            sales_port.set(live_sales_port(held_now.clone()));
             assets_port.set(live_assets_port(held_now.clone()));
-        }
-        let proj_now = proj_bound.read().clone();
-        if mfg_stale(proj_now.as_deref(), confirmed_now.as_deref()) {
-            proj_bound.set(confirmed_now.clone());
+            pos_port.set(live_pos_port(held_now.clone()));
             projects_port.set(live_projects_port(held_now.clone()));
-        }
-        let bound_now = mfg_bound.read().clone();
-        if mfg_stale(bound_now.as_deref(), confirmed_now.as_deref()) {
-            mfg_bound.set(confirmed_now.clone());
+            support_port.set(live_support_port(held_now.clone()));
             manufacturing_port.set(live_manufacturing_port(held_now.clone()));
-        }
-        let it_now = it_bound.read().clone();
-        if mfg_stale(it_now.as_deref(), confirmed_now.as_deref()) {
-            it_bound.set(confirmed_now.clone());
+            pms_port.set(live_pms_port(held_now.clone()));
+            crm_port.set(live_crm_port(held_now.clone()));
+            customer_port.set(live_customer_port(held_now.clone()));
+            legal_port.set(live_legal_port(held_now.clone()));
+            portal_port.set(live_portal_port(held_now.clone()));
             it_port.set(live_it_port(held_now.clone()));
-        }
-        let svc_now = svc_bound.read().clone();
-        if mfg_stale(svc_now.as_deref(), confirmed_now.as_deref()) {
-            svc_bound.set(confirmed_now);
-            service_port.set(live_service_port(held_now));
+            people_port.set(live_people_port(held_now.clone()));
+            supply_port.set(live_supply_port(held_now.clone()));
+            learn_port.set(live_learn_port(held_now.clone()));
+            recruit_port.set(live_recruit_port(held_now.clone()));
+            service_port.set(live_service_port(held_now.clone()));
+            apps_port.set(live_apps_port(held_now.clone()));
+            booking_port.set(live_booking_port(held_now.clone()));
+            agent_port.set(live_agent_port(held_now));
         }
     });
     let work = state.read().0.work_context().cloned();
@@ -20953,7 +20949,7 @@ mod tests {
     }
 
     #[test]
-    fn manufacturing_port_rebuilds_when_confirmed_company_changes() {
+    fn shell_ports_rebuild_when_confirmed_company_changes() {
         let work = work_context(true, &["manufacturing.bom"]).with_company(
             Some("co-acme".to_owned()),
             Some("acme".to_owned()),
@@ -20964,11 +20960,11 @@ mod tests {
         assert_eq!(confirmed.as_deref(), Some("co-acme"));
         let mut bound = None::<String>;
         let mut port = live_manufacturing_port(None);
-        assert!(mfg_stale(bound.as_deref(), confirmed.as_deref()));
+        assert!(ports_stale(bound.as_deref(), confirmed.as_deref()));
         bound.clone_from(&confirmed);
         port = live_manufacturing_port(None);
         let held = port.clone();
-        assert!(!mfg_stale(bound.as_deref(), confirmed.as_deref()));
+        assert!(!ports_stale(bound.as_deref(), confirmed.as_deref()));
         assert!(port == held);
         let switched_work = work_context(true, &["manufacturing.bom"]).with_company(
             Some("co-northstar".to_owned()),
@@ -20978,9 +20974,18 @@ mod tests {
         let switched = selector_next(Some(&switched_work), false, false, 1700000000000)
             .and_then(|next| confirmed_live(&next, 1700000000000));
         assert_eq!(switched.as_deref(), Some("co-northstar"));
-        assert!(mfg_stale(bound.as_deref(), switched.as_deref()));
+        assert!(ports_stale(bound.as_deref(), switched.as_deref()));
         let rebuilt = live_manufacturing_port(None);
         assert!(port != rebuilt);
+        let old_context =
+            erpx_client::Context::new("co-acme", "as-7", 42, 3, None, None).expect("held");
+        assert_eq!(
+            held_for_selector(Some(old_context.clone()), switched.as_deref()),
+            None
+        );
+        assert!(live_finance_port(Some(old_context.clone())) != live_finance_port(None));
+        assert!(live_sales_port(Some(old_context.clone())) != live_sales_port(None));
+        assert!(live_people_port(Some(old_context.clone())) != live_people_port(None));
     }
 
     #[test]
