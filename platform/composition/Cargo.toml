@@ -832,6 +832,11 @@ path = "../../tests/integration/learning/rust-learn-exit-read-proof-postgres.tes
 required-features = ["existing-business"]
 
 [[test]]
+name = "supply_exit_read_proof_postgres"
+path = "../../tests/integration/procurement/rust-supply-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "executive_generation_queue_postgres"
 path = "../../tests/integration/shared.executive/rust-executive-generation-queue-postgres.test.rs"
 required-features = ["existing-business"]
