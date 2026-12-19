@@ -87,8 +87,6 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('finance catch-all invoices detail cutover', () => {
   it('returns the native service-invoice readback directly with no TypeScript fallback', () => {
-    // The TS catch-all route is deleted; the gateway pin routes the invoice
-    // detail directly to the Rust workspace mounts pinned below.
     expect(existsSync(resolve(root, routePath))).toBe(false);
   });
 

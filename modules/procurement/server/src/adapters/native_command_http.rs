@@ -304,10 +304,6 @@ fn read_command(value: Value) -> Result<NativeCommand, BusinessError> {
 /// Browser-facing caller-unit read/write plan. The kind is resolved against
 /// the Procurement native read or planned-write registry; the exact SQL is
 /// returned for the caller to prepare and run on its own already-open unit.
-/// Plain read kinds also execute in Rust through the target backend and
-/// carry their rows beside the planned statement; fragments and planned
-/// writes stay plan-only. No SQL is accepted from the wire and no write
-/// ledger is touched.
 async fn plan_read(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,

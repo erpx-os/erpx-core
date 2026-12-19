@@ -17,7 +17,6 @@ pub type ProjectMemberFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 pub trait ProjectMemberRepository: Send + Sync {
-    /// Ordered roster and project owner for one current Company project.
     fn roster<'a>(
         &'a self,
         scope: &'a ProjectMemberScope,
@@ -25,8 +24,6 @@ pub trait ProjectMemberRepository: Send + Sync {
 }
 
 /// Read-only query: no command key, receipt, audit or outbox write. The
-/// complete result is the retained `{user_id}[]` member roster plus the
-/// server-derived viewer proof for the scope-bound viewer.
 pub async fn read_project_members<R: ProjectMemberRepository>(
     scope: &ProjectMemberScope,
     repository: &R,

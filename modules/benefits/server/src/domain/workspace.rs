@@ -212,7 +212,6 @@ pub(crate) fn js_trim(value: &str) -> &str {
     })
 }
 
-/// The retained TypeScript `text` validator counts Unicode scalars and
 /// rejects exactly U+0000-U+001F and U+007F; keep the same bounds. Callers
 /// enforce their own minimum lengths.
 pub(crate) fn valid_text(value: &str, limit: usize) -> bool {

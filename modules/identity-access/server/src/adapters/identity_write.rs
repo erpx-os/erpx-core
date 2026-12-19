@@ -1233,8 +1233,6 @@ pub async fn execute(
         ),
     };
 
-    // CQRS command ledger: receipt claimed before execution, completed here,
-    // with audit + outbox in this same unit.
     let mut result = serde_json::json!({"kind": kind, "rows": rows});
     if !returning_rows.is_empty() {
         result["returning"] = serde_json::json!(returning_rows.clone());

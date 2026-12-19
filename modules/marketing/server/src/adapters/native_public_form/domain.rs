@@ -11,8 +11,6 @@ use serde_json::{Value, json};
 
 pub const MAX_ID_LEN: usize = 200;
 
-/// Text bounds of the retired TypeScript transport row gate, counted in
-/// Unicode scalars.
 pub const MAX_NAME_LEN: usize = 512;
 pub const MAX_TEXT_LEN: usize = 1_048_576;
 
@@ -167,8 +165,6 @@ mod tests {
             version: -1,
             ..row()
         }));
-        // Retired transport bounds (Unicode scalars): name 1..=512, the two
-        // JSON texts 1..=1Mi, and a JS-safe version. Each malformed row fails
         // closed as unavailable, exactly as `sourceRow` rejected it.
         assert!(!valid_row(&FormRow {
             name: String::new(),

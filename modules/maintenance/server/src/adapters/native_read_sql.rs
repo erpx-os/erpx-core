@@ -1,8 +1,6 @@
 //! Owner-owned SQL registry for the Maintenance read, guard, write and lock plans.
 //!
 //! The mounted `maintenance/command-plan` route resolves one closed kind to the
-//! exact fixed statement and executes it in Rust through the backend on the
-//! caller's unit, so no SQL is composed on the wire. A guard is a fixed boolean condition for the Workflow
 //! assertion writer; a write is an owner effect; a lock is a caller-unit lock.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

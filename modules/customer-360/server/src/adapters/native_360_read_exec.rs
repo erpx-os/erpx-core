@@ -1,6 +1,4 @@
 //! Native execution for the allow-listed Customer 360 timeline-metric
-//! reads (`RD_TIMELINE_METRIC_MONTH` / `RD_TIMELINE_METRIC_SOURCE`) and
-//! the portal package-obligations read (`RD_PORTAL_PACKAGE_OBLIGATIONS`).
 //!
 //! The read-plan route only *plans*: it returns the Rust-owned metric
 //! statement and TypeScript prepares/binds/executes it on the caller's
@@ -12,11 +10,6 @@
 //! Holding pool. No caller SQL is ever accepted; an unknown kind, a
 //! non-binary flag or a bind-count mismatch fails closed.
 //!
-//! The metric pair's sole caller holds no open write unit, so the pool
-//! route runs autocommit. The obligations read and the portal-actions
-//! sync lock also resolve here for caller-owned connections
-//! (`execute_read` / `execute_lock`); the lock never runs autocommit on
-//! the pool route. The support-purchase
 //! axis stays TypeScript-side (SPEC D-C); only its resulting binds cross
 //! the wire. The lead owns the composition mount line for the router.
 

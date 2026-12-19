@@ -1119,10 +1119,6 @@ async fn form_readiness_rows(
 }
 
 /// Owner-local [`MarketingWorkspacePorts`] preparation for the exact
-/// GET workspace branch: the branches, campaign-summary, campaign
-/// ledger and form-readiness slices run owner-locally on the caller's
-/// connection (above); the cross-owner slices (Finance cost sources,
-/// Files publications, commercial purchase envelope) delegate to the
 /// optional composition ports and fail closed while unbound, exactly
 /// like `UnboundWorkspacePorts`. `campaign_summary_enforced` is the
 /// commerce enforcement mode the retained route reads per call;
@@ -1136,7 +1132,6 @@ pub struct NativeR3WorkspacePorts {
 }
 
 impl NativeR3WorkspacePorts {
-    /// Owner-local slices run without delegates; cross-owner slices stay unbound.
     pub fn owner_local(campaign_summary_enforced: bool) -> Self {
         Self {
             campaign_summary_enforced,

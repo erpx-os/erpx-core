@@ -39,7 +39,6 @@
 //! as hints that the row exists.
 //!
 //! The `id` bound mirrors the existing Records source-record precedent
-//! (`validate_reference`): non-empty, no NUL, Unicode scalar count at
 //! most 180. JSON facts are validated by parsing; malformed retained
 //! JSON fails closed with `REQUEST_SOURCE_INVALID` rather than with a
 //! panic. No size cap is imposed beyond parsing: the RFQ guards compare

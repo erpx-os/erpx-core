@@ -1594,8 +1594,6 @@ async fn content_owner(
     }
 }
 
-/// Mirror of the retained route's zod `createSchema`: lengths are Unicode-scalar
-/// counts.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateSetBody {
@@ -1693,7 +1691,6 @@ async fn create_attachment_set(
 }
 
 /// Mirror of the retained bare route's zod schema: exact 13-owner and
-/// 7-media enums, Unicode-scalar length bounds, declared bytes 1..=10 MiB, and
 /// an optional positive `expectedVersion`. No unknown fields.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1932,8 +1929,6 @@ async fn set_upload_content(
     }
 }
 
-/// Mirror of the retained route's zod schema: `sourceLinkId` 1..=180 Unicode
-/// scalars, `caption` at most 1000, no unknown fields.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LinkBody {
@@ -2012,7 +2007,6 @@ async fn link_existing_attachment(
 /// Mirror of the retained reserve route's zod schema: `filename`
 /// 1..=255, `mediaType` 1..=100, `bytes` a positive int at most 10 MiB,
 /// optional `caption` at most 1000 and `supersedesLinkId` 1..=180, all
-/// Unicode-scalar counts. No unknown fields.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReserveFileBody {

@@ -2498,7 +2498,6 @@ mod tests {
             use crate::domain::ticket::{TicketCreate, plan_create};
             let actor = ticket_actor();
 
-            // General creation: triage row + create event + triage
             // notifications to eligible managers other than creator.
             let mut transaction = connection.begin().await.unwrap();
             let mut ports = PgTicketPorts::new(&mut transaction, "a-agent", "support-role", NOW);

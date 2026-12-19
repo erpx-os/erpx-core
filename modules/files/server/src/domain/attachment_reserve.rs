@@ -86,7 +86,6 @@ pub fn matches_recorded(
 }
 
 /// TS metadata bounds on the trimmed filename/caption: non-empty filename
-/// of at most 255 Unicode scalars, caption of at most 1000.
 pub fn assert_reserve_metadata(filename: &str, caption: Option<&str>) -> Result<(), BusinessError> {
     if filename.is_empty()
         || js_length(filename) > 255

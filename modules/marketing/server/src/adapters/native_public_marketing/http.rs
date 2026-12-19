@@ -204,10 +204,6 @@ async fn get_form(
     }
 }
 
-/// Retained route raw-field gate: the four text fields are trimmed and
-/// bounded by Unicode scalar count (min 2/3/3/2, max 160/2000/3000/120)
-/// and reject control characters. `campaignId` is not trimmed by the
-/// schema, so its gate reads the raw value.
 fn raw_field_gate(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), BusinessError> {

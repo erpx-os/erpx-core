@@ -13,8 +13,6 @@ use serde::Serialize;
 
 /// One visible project row. The field set mirrors the retained `ProjectRow`
 /// projection consumed by the staff detail route: no extra schema column is
-/// accepted. `is_owner` and `can_write` are the server-derived viewer proof
-/// for the authenticated actor bound by the read scope.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ProjectRow {
     pub id: String,

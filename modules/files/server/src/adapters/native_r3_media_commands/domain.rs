@@ -141,7 +141,6 @@ pub fn parse_order(value: &Value) -> Result<OrderInput, BusinessError> {
 }
 
 /// Exact Zod-equivalent body for POST /media-publications/{id}/revoke.
-/// The TS service re-checks the JS-trimmed reason at 3..=1000 Unicode scalars.
 pub fn parse_reason(value: &Value) -> Result<String, BusinessError> {
     let reason = value
         .as_object()

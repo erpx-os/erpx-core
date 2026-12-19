@@ -6,8 +6,6 @@
 //! the workflow `command_receipts` ledger like the release writes. Files
 //! attachment preparation behind the bind runs through the wired
 //! [`SystemEvidenceFilesPrepare`] port on this connection; the default
-//! port prepares through the Files owner and never advances the owner
-//! version without a prepared binding.
 
 use crate::adapters::native_system_evidence::application::{
     EvidencePrepare, SystemEvidenceFuture, SystemEvidencePorts, authorize_company_with_mfa,

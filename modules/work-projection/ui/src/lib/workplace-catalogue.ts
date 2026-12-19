@@ -37,7 +37,6 @@ export const workplaceStartActions = [
   { id: "plan", label: "Plan my day", path: "/home#plan", owner: "operations", objective: "Arrange your day around commitments and priorities." },
 ] as const;
 
-/** All 34 catalogue modules have a home; this never enables a feature. */
 export const workplaceModuleDestinations: Record<string, WorkplaceModuleDestination> = {
   brand: { categoryId: "administration", objective: "Draft, protect and publish the company's approved identity.", path: "settings?section=brand&tab=identity", aiSupport: "guide" },
   commercial: { categoryId: "administration", objective: "Review this company's usage and subscription.", path: "settings?section=usage", aiSupport: "guide" },

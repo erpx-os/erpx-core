@@ -1,7 +1,6 @@
 //! Native Assets read-plan axum ingress.
 //!
 //! Transport facts only: an exact registered Host/Holding target, browser
-//! Origin, a closed owner read kind and a bounded caller scope.
 use crate::adapters::native_read::{ReadScope, bind};
 use crate::public::native_read::{
     invalid, is_owner_guard, is_owner_lock, is_owner_predicate, is_owner_read,

@@ -43,8 +43,6 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('finance catch-all invoices edit/void cutover (row7)', () => {
   it('fails closed with no TypeScript fallback; the shadowed TS edit/void arms are deleted', () => {
-    // The TS catch-all route is deleted; the gateway pin routes sales-invoice
-    // edit/void directly to the Rust mounts pinned below.
     expect(existsSync(resolve(root, routePath))).toBe(false);
   });
 

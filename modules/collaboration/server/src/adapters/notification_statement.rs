@@ -7652,8 +7652,6 @@ mod tests {
             assert_eq!(planned.sql.matches('?').count(), values.len(), "{kind}");
             assert_eq!(planned.values.len(), values.len(), "{kind}");
         }
-        // Keyed scope predicates render after the field-push fence; binds
-        // keep caller order ahead of the optional tail binds.
         let kind = "inbox_candidates_unread_category_search_cursor";
         let values = vec![
             "[]",

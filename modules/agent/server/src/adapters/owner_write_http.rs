@@ -286,8 +286,6 @@ fn planned_read(kind: &str, values: &[Value]) -> Result<Value, BusinessError> {
 
 /// Browser-facing caller-unit read plan. The kind is resolved against the Agent
 /// native read registry; the exact SQL is returned for the caller to prepare
-/// and run on its own already-open unit. No SQL is accepted from the wire and
-/// no write ledger is touched.
 async fn read_plan(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,

@@ -46,8 +46,6 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('finance catch-all due-drafts POST cutover (OC347 step 1)', () => {
   it('fails closed with no TypeScript fallback; the TS schedule/decide arms and their imports are deleted', () => {
-    // The TS catch-all route is deleted; the gateway pin routes due-drafts
-    // directly to the Rust mounts pinned below.
     expect(existsSync(resolve(root, routePath))).toBe(false);
   });
 

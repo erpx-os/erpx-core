@@ -130,7 +130,6 @@ pub(crate) fn bind_fields(
     Ok(binds)
 }
 
-/// Bind `kind` using `scope`, preserving the exact registered SQL and order.
 pub fn bind(kind: &str, scope: &ReadScope<'_>) -> Result<BoundPlan, BusinessError> {
     let plan: &'static ReadPlan = native_read::plan(kind).ok_or_else(native_read::invalid)?;
     Ok(BoundPlan {

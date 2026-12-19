@@ -162,7 +162,6 @@ impl ProjectsCatchallBackend for DelegatingProjectsCatchallBackend {
                     value(&rows)
                 }
                 ProjectsCatchallReadKind::Detail(id) => {
-                    // TS order, awaited in turn: project, members, tasks, then a trusted recheck of the project leg.
                     let project = self.read.read_project(read_request(Some(id))).await?;
                     let scope =
                         ProjectMemberScope::new(&company, id).map_err(|_| request_invalid())?;

@@ -118,10 +118,6 @@ fn valid_slug(value: &str) -> bool {
 /// Resolve one read kind through the allow-listed planners. Dynamic built /
 /// engineering posting-entry kinds substitute the compiled artifact stamp in
 /// Rust; purchase-boundary dynamic kinds go through `plan_commerce_dynamic`;
-/// every other kind must resolve in the read registry (standalone scoped
-/// reads, guard predicates and schema probes) with its exact bind count.
-/// Unscoped source fragments never resolve for standalone execution: they
-/// carry no tenant scope and stay plan-only for composite embedding.
 /// The `G4 / migrate.commerce.residual-read-port` dotted kinds
 /// (`product.*`, `warehouse.*`, `warehouses.*`, `settings.*`) resolve through
 /// the owner-local residual registry (`public::native_read` plans) with the
@@ -726,7 +722,6 @@ pub fn router_for_holdings(
         .with_state(state))
 }
 
-/// Composition-facing constructor with a validated session port.
 pub fn router_for_holdings_with_session(
     targets: Vec<(CommerceReadTarget, DatabasePool)>,
     session: Arc<dyn CommerceReadSessionPort>,
@@ -737,7 +732,6 @@ pub fn router_for_holdings_with_session(
         .with_state(state))
 }
 
-/// Composition-facing constructor: one shared pool with a session port.
 pub fn router_with_session(
     pool: DatabasePool,
     targets: Vec<CommerceReadTarget>,

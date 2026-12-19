@@ -28,7 +28,6 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 pub const DRAIN_LIMIT: i64 = 2;
 /// Lease window in milliseconds, matching the retained `now + 90000`.
 pub const LEASE_WINDOW_MS: i64 = 90_000;
-/// Maximum accepted `request_id` filter length (Unicode scalar values).
 pub const MAX_REQUEST_ID: usize = 180;
 
 fn invalid(code: &'static str, message: &'static str) -> BusinessError {
@@ -70,7 +69,6 @@ pub fn transaction_required() -> BusinessError {
 /// Validate the optional `request_id` drain filter. `None` drains every due
 /// proposal; `Some` drains only that request. The bound mirrors the
 /// Records `validate_id` precedent (non-empty, no NUL, at most 180
-/// Unicode scalar values).
 pub fn validate_request_filter(request_id: Option<&str>) -> Result<Option<String>, BusinessError> {
     match request_id {
         None => Ok(None),

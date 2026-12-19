@@ -196,7 +196,6 @@ fn valid_title(value: &str) -> Option<String> {
         .then(|| title.to_owned())
 }
 
-/// Retained `listingSchema` currency rule: exactly three code points, then
 /// upper-cased into the owner `[A-Z]{3}` currency form.
 fn valid_listing_currency(value: &str) -> Option<String> {
     if value.chars().count() != 3 {

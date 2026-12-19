@@ -56,7 +56,6 @@ pub type PlatformOverviewFuture<'a, T> =
 
 /// Composition injects the overview backend (current authority scope,
 /// catalogue and owner unit). The owner Postgres reader below implements
-/// both reads on its per-Holding pool.
 pub trait PlatformOverviewRead: Send + Sync {
     fn companies<'a>(
         &'a self,

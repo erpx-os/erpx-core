@@ -46,7 +46,6 @@ fn invalid() -> BusinessError {
 }
 
 /// Context identities use the same bounded character set as the
-/// handover-acknowledgement read: never empty, at most 200 characters, no
 /// whitespace, SQL metacharacters or placeholders.
 fn validate_identity(value: &str) -> Result<(), BusinessError> {
     if value.is_empty()

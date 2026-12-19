@@ -66,8 +66,6 @@ afterEach(() => {
 
 describe('finance catch-all aging cutover', () => {
   it('removes the TypeScript owner execution from the catch-all branch', () => {
-    // The TS catch-all route is deleted; the gateway pin routes aging
-    // directly to the Rust mount exercised by the native client below.
     expect(existsSync(routePath)).toBe(false);
   });
 

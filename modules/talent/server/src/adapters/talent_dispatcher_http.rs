@@ -228,8 +228,6 @@ fn as_integral(value: Option<&Value>) -> Option<i64> {
         None
     }
 }
-/// Retained transport `text()` check: both bounds in Unicode scalar
-/// values, no trimming.
 fn text_within(value: Option<&Value>, minimum: usize, maximum: usize) -> bool {
     value.is_some_and(|item| {
         item.as_str()

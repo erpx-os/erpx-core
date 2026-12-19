@@ -142,7 +142,6 @@ pub fn presentation_value(
 
 /// Build the inner `data` object of the public GET response. The emitted
 /// identity fields take the Forms route's own row gate (bounded id, name
-/// and preview text in Unicode scalars, JS-safe version) and `preview` must
 /// parse as a non-array object; any malformed row fails closed as
 /// unavailable, exactly as the route rejected it. The application layer
 /// applies the stricter source-row gate (company/configuration) upstream.

@@ -1,10 +1,5 @@
-//! Owner registry for fixed Work read and lock plans.
 //!
 //! The existing `/work/owner-write` transport already reaches the Work owner
-//! crate. Plan kinds are resolved here and executed by the owner adapter on
-//! its open transaction; lock kinds execute on that transaction and reply
-//! with the affected count only. No
-//! caller-supplied SQL is admitted, except the
 //! four list-page fragment kinds: a validated server-composed inner fragment
 //! (never wire-client SQL) is spliced at the registered marker by
 //! `assembled_list_page_plan` after the empty/semicolon/comment guards and
@@ -234,7 +229,6 @@ pub fn plan(kind: &str, values: &[Value]) -> Option<Plan> {
     })
 }
 
-/// Scalar bound for a list-page inner fragment. Mirrored in the TS bridge and
 /// list-page dispatch guard; larger fragments keep the retained TS fallback.
 const LIST_PAGE_FRAGMENT_MAX_SCALARS: usize = 16_000;
 

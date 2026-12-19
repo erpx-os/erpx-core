@@ -327,7 +327,6 @@ fn is_js_whitespace(value: char) -> bool {
     )
 }
 
-/// Match the TypeScript writer's `reason.trim()` and Unicode-scalar length policy so a
 /// native retry is byte-for-byte the same audit payload.
 pub fn normalize_withdrawal_reason(raw: &str) -> Result<String, BusinessError> {
     let text = raw.trim_matches(is_js_whitespace);

@@ -9,7 +9,6 @@ use erpx_platform_shared_server::public::BusinessError;
 
 /// Maximum identifier length of the retired owner guard.
 pub const MAX_ID_LEN: usize = 200;
-/// Maximum Unicode scalars in a Branch display name.
 pub const MAX_NAME_LEN: usize = 2048;
 
 /// One active Branch guard row. Field names mirror the retired owner shape.

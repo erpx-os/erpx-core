@@ -243,7 +243,6 @@ fn decode(value: &str) -> Result<String, BusinessError> {
     String::from_utf8(decoded).map_err(|_| request_invalid())
 }
 
-/// Exact retained query shape: `sale`, `shift`, `q`, `tab`, `limit`, `cursor` and
 /// `finance`, each at most once, with the retained bounds. `finance` is
 /// the retained `1`/`0` source-mode flag (as on the backoffice parser);
 /// an empty `cursor` is no cursor, as in the retained paginator. Cursor

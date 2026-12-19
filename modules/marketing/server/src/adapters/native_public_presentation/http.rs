@@ -520,7 +520,6 @@ mod tests {
         assert!(render(&media("Mark", MAX_SAFE_VERSION + 1, "image/webp"))["media"]
             .get("revision")
             .is_none());
-        // Media type is omitted when empty, over 200 Unicode scalars, or when
         // it carries Cc control characters (including U+007F..U+009F).
         let omitted_types = [
             String::new(),

@@ -1144,7 +1144,6 @@ mod tests {
 
     #[test]
     fn thai_tax_id_check_digit_matches_retained_rule() {
-        // 010755500000 + check digit 7
         assert!(valid_thai_tax_id("0107555000007"));
         assert!(!valid_thai_tax_id("0107555000002"));
         assert!(!valid_thai_tax_id("0000000000000"));

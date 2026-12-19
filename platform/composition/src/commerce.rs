@@ -2040,8 +2040,6 @@ fn _router(targets: Vec<CommerceOrderHttpTarget>) -> Result<axum::Router, Busine
 
 // Commerce returns session port: the posting-prerequisites session
 // adapter (Holding work authorizer) projected onto the returns actor
-// facts. The PDA mount binds one shared Finance journal as both
-// journal and invoice ports.
 #[cfg(feature = "private-field-api")]
 use erpx_commerce_server::public::commerce_returns_backend::{
     CommerceReturnsActor, CommerceReturnsBackendFuture, CommerceReturnsSessionPort,

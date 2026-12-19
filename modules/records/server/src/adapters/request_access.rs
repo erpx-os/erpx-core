@@ -9,14 +9,6 @@
 //! `SQL_STAFF_COMPANY_AUTHORITY`, Organization `dept_auth_read_seat`
 //! / `dept_auth_read_legacy_head`, People `staffPeople` roster
 //! predicate), delegates superior override to the Workflow owner
-//! port, and proves the People Payroll spending/resource route
-//! derivations from Holding rows with the owner plan SQL verbatim
-//! (Identity workflow-role-users / identity-ids, Organization
-//! roster and active-department, People `staffPeople`). Policy
-//! route failures ride back as blocked reasons on the route fact,
-//! exactly as retained; only persistence failures propagate.
-//! [`NoEmployeeRequestAccessPorts`] stays the fail-loud default
-//! for an unbound composition.
 use crate::adapters::employee_request_work::read_employee_request_work_facts;
 use crate::application::request_access::{
     EmployeeRequestAccessPorts, RequestAccessOutcome, request_access,
@@ -1306,10 +1298,6 @@ fn not_available() -> Error {
 /// member without a designated/superior bypass, otherwise
 /// not-available when the actor has no relationship to the row.
 /// A granted access post-fills `team_name` from the retained
-/// detail-team read on this connection. Route facts resolve from
-/// Holding rows on this connection; policy route failures ride
-/// back as blocked reasons on the granted access, and only
-/// persistence failures propagate unchanged.
 pub async fn resolve_employee_request_access(
     connection: &mut PgConnection,
     actor: &EmployeeRequestAccessActor,

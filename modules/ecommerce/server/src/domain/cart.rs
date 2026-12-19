@@ -28,7 +28,6 @@ fn valid_version(value: i64) -> bool {
     value >= 1
 }
 
-/// Retained currency rule: exactly three code points, upper-cased.
 fn valid_cart_currency(value: &str) -> Option<String> {
     if value.chars().count() != 3 {
         return None;

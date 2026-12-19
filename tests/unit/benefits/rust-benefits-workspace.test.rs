@@ -1135,8 +1135,6 @@ fn benefit_plan_eligibility_code_retains_exact_scalar_identity() {
 
 #[test]
 fn benefit_plan_name_retains_exact_scalar_and_js_trim_identity() {
-    // Text bounds count Unicode scalars and reject exactly
-    // U+0000-U+001F and U+007F.
     for name in [
         "ก".repeat(160),
         "😀".repeat(160),
@@ -1166,7 +1164,6 @@ fn benefit_plan_name_retains_exact_scalar_and_js_trim_identity() {
 
 #[test]
 fn benefit_name_bounds_apply_to_provider_dependent_and_relationship_rows() {
-    // Provider shares the 160-scalar column bound; relationship uses 80.
     let mut value = plan("plan-provider", 20);
     value.provider = "😀".repeat(160);
     assert!(value.validate(&actor()).is_ok());

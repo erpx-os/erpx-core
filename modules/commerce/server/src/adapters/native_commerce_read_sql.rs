@@ -5805,7 +5805,6 @@ mod tests {
         );
     }
 
-    /// The order source-id lookup keeps its projection with a company bind.
     #[test]
     fn order_by_source_id_keeps_its_exact_literal() {
         let plan = read_statement(RD_ORDER_BY_SOURCE_ID).expect("source-id lookup");
@@ -6351,7 +6350,6 @@ mod tests {
         assert!(!plan.sql.contains(';'));
     }
 
-    /// The POS warehouse point read keeps its exact literal with a company bind.
     #[test]
     fn pos_warehouse_by_id_active_keeps_its_exact_literal() {
         let plan = read_statement(RD_POS_WAREHOUSE_BY_ID_ACTIVE).expect("pos warehouse point");
@@ -7259,7 +7257,6 @@ mod tests {
         }
     }
 
-    /// The command-id receipt image guard keeps its literal with a company bind.
     #[test]
     fn expense_receipt_source_image_keeps_its_exact_literal() {
         let statement = read_statement(RD_EXPENSE_RECEIPT_SOURCE_IMAGE)

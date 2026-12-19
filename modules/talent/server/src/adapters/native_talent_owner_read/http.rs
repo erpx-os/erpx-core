@@ -374,7 +374,6 @@ mod tests {
             "{\"kind\":\"talent_rd_candidate_source_image\",\"values\":[\"c\",\"co\"]}",
             "{\"kind\":\"talent_rd_candidate_source_image_file\",\"values\":[\"c\",\"company-1\"]}",
             "{\"kind\":\"talent_rd_offer_source_image_file\",\"values\":[\"o\",\"company-1\",null,null,null,null]}",
-            // Foreign company bind against the actor context.
             "{\"kind\":\"talent_rd_assignment_version\",\"values\":[\"assignment-1\",\"user-1\",\"company-2\",\"role-1\"]}",
             // Wrong bind count for an allow-listed kind.
             "{\"kind\":\"talent_rd_assignment_version\",\"values\":[\"assignment-1\"]}",

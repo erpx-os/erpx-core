@@ -7,8 +7,6 @@
 //! scope revision with the compiled software version) and
 //! `feature-release-reviewers` (the accepted-release predicate). This
 //! module renders that exact plan — lock kinds, assertion SQL and
-//! binds in TS order — and executes it on the caller's connection in
-//! the same order, failing closed when any assertion does not hold.
 //! A null release renders no plan (TS `[]`).
 
 use crate::adapters::native_lock_plan::{

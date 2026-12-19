@@ -41,8 +41,6 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('finance catch-all payables writes cutover (row6)', () => {
   it('fails closed with no TypeScript fallback; the shadowed TS payables arms are deleted', () => {
-    // The TS catch-all route is deleted; the gateway pins own the payables
-    // write routes pinned below.
     expect(existsSync(resolve(root, routePath))).toBe(false);
   });
 

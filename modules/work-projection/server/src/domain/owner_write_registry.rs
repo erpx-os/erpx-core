@@ -105,9 +105,6 @@ pub fn supported(kind: &str) -> bool {
 
 /// Calendar commands write the Holding calendar tables, not the Work read
 /// model. Composition uses this to select the same Holding pool as the native
-/// calendar read router instead of the projection read-model writer. The
-/// `wp_rd_`/`wp_lock_` plan kinds resolve against the same Holding tables, so
-/// executed reads and caller-unit locks route there too.
 pub fn is_calendar_write(kind: &str) -> bool {
     kind.starts_with("wp_cal_")
         || kind.starts_with("wp_inbox_")

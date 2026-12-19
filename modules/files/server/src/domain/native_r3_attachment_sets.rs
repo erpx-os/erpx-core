@@ -8,7 +8,6 @@
 //! target goes to the generic Files read (`nativeAttachmentSets`) or the
 //! retained TS `createAttachmentSet` writer. This module owns only the
 //! transport-independent facts of the generic arm: the zod `createSchema`
-//! bounds (Unicode-scalar lengths, component-kind enum, positive safe-integer
 //! version), the bounded list query, the exact registered-target shape and
 //! the multi-owner classification the route applies before the generic arm.
 //! No IO, no authority: the composition backend behind the adapter port
@@ -97,7 +96,6 @@ pub fn valid_key(key: &str) -> bool {
 /// Mirror of the retained route's zod `createSchema` plus the mounted
 /// transport validator: `targetType` 1..=80, `targetId` 1..=180,
 /// `componentKind` enum, optional `componentRef` at most 180, `purposeKey`
-/// 1..=80 (all Unicode scalars), `expectedTargetVersion` a positive
 /// safe integer. Every failure is the retained `422 VALIDATION_FAILED`.
 pub fn validate_create(
     target_type: &str,

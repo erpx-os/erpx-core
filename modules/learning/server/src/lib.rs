@@ -13,8 +13,6 @@
 //! consumption receipt writer/read model, and Files/Records evidence binding
 //! for completion/waiver certificates.
 //!
-//! Worker startup remains in the retained TypeScript owner until its native
-//! slice is implemented.
 mod adapters;
 mod application;
 mod domain;

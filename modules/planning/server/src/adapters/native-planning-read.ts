@@ -69,7 +69,6 @@ const executedRows = async <T>(kind: string, values: readonly unknown[]): Promis
   return plan.rows as T[];
 };
 
-/** Owner read returning all rows executed in Rust with the full payload. */
 export async function nativePlanningReadAll<T>(
   kind: string,
   values: readonly unknown[],
@@ -79,7 +78,6 @@ export async function nativePlanningReadAll<T>(
   return executedRows<T>(kind, values);
 }
 
-/** Owner read returning one row (retired `.first()` parity). */
 export async function nativePlanningReadFirst<T>(
   kind: string,
   values: readonly unknown[],
@@ -136,10 +134,6 @@ export function nativePlanningGuard(
   return descriptor as unknown as SqlStatement;
 }
 
-/** Plan one allow-listed fixed version step executed in Rust with the full
- * payload. The descriptor is synchronous so retained effect arrays keep
- * their shape; the owner route executes the single UPDATE in its own unit
- * and this descriptor reports its affected count without re-executing. */
 export function nativePlanningWrite(
   kind: string,
   values: readonly unknown[],

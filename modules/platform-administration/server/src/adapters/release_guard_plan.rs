@@ -7,10 +7,6 @@
 //! bridge imports the same file, selects one allow-listed kind and packages
 //! it through the unchanged Workflow assertion writer, so binds, lock order
 //! and transaction scope stay unchanged. The two PMS reviewers templates
-//! bind `software_version` canonically: callers pass the company bind and
-//! the payload appends the compiled artifact version (or the `FALSE`
-//! unbuilt arm with zero binds). Unknown kinds fail closed and no
-//! caller-supplied SQL is accepted.
 use crate::adapters::native_lock_plan::{bind_placeholder_count, bind_values, positional_sql};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -42,13 +38,9 @@ pub const PL_GUARD_RELEASE_CURRENCY: &str = "pl_guard_release_currency";
 pub const PL_GUARD_PMS_FEATURE_RELEASE: &str = "pl_guard_pms_feature_release";
 /// PMS legal feature-release guard at `(id, company_id, version, scope, software)`.
 pub const PL_GUARD_PMS_LEGAL_FEATURE_RELEASE: &str = "pl_guard_pms_legal_feature_release";
-/// PMS feature-reviewers guard at `(company_id, software_version)` built, `FALSE` unbuilt.
 pub const PL_GUARD_PMS_FEATURE_REVIEWERS: &str = "pl_guard_pms_feature_reviewers";
-/// PMS legal feature-reviewers guard at `(company_id, software_version)` built, `FALSE` unbuilt.
 pub const PL_GUARD_PMS_LEGAL_FEATURE_REVIEWERS: &str = "pl_guard_pms_legal_feature_reviewers";
 
-/// Legacy reviewers-template token. The contract now binds
-/// `software_version` canonically, so no template carries this token.
 pub const SOFTWARE_VERSION_TOKEN: &str = "{softwareVersion}";
 
 static GUARDS: OnceLock<BTreeMap<String, String>> = OnceLock::new();

@@ -99,8 +99,6 @@ fn valid_identifier(value: &str) -> bool {
     RecordId::new(value).is_ok()
 }
 
-/// Limits count Unicode scalars. Control rejection intentionally keeps the
-/// full `char::is_control` superset (including C1 controls), which the
 /// transport permits; the native read fails closed there instead.
 fn valid_text(value: &str, limit: usize) -> bool {
     let length = value.chars().count();

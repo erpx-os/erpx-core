@@ -72,7 +72,6 @@ fn invalid() -> BusinessError {
 }
 
 /// Path and context identities use the same bounded character set as other
-/// Operations owner reads: never empty, never longer than 200 characters, and no
 /// whitespace, SQL metacharacters or placeholders.
 fn validate_identity(value: &str) -> Result<(), BusinessError> {
     if value.is_empty()

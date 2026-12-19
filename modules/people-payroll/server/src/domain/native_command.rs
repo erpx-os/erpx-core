@@ -9,12 +9,10 @@ use serde_json::Value;
 
 /// Maximum positional values admitted on one command (matches the ingress).
 pub const MAX_VALUES: usize = 64;
-/// Maximum serialized size of a single bound value, counted in Unicode scalars.
 pub const MAX_VALUE_SCALARS: usize = 16 * 1024;
 /// Maximum serialized size of one guard-plan bind. The expense authority
 /// snapshot guard binds the full captured authority image, which grows with
 /// Company size and can approach the 64 KiB ingress body cap; write commands
-/// keep the stricter [`MAX_VALUE_SCALARS`] bound.
 pub const MAX_GUARD_VALUE_SCALARS: usize = 60 * 1024;
 /// Maximum follow-up statements carried by one fixed multi-statement command.
 pub const MAX_STATEMENTS: usize = 64;

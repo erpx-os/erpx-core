@@ -4,11 +4,6 @@
 //! `talent_hire_handoffs`) plus read-only application/requisition/candidate and
 //! IAM facts, the immutable People consumption receipt (read only) and the
 //! shared command receipt, audit and outbox tables. The Finance Money snapshot
-//! producer is composed by default (`PgTalentOffers::new`); only the explicit
-//! `without_money_snapshot` constructor fails closed with
-//! `TALENT_OFFER_MONEY_SNAPSHOT_UNAVAILABLE` before any row is written. The
-//! caller's serializable Holding transaction is required and no commit is
-//! performed here.
 use crate::application::offer::{
     OfferFuture, TalentHireHandoffReadRepository, TalentOfferCommandRepository,
 };

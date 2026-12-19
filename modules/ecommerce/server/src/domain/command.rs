@@ -125,7 +125,6 @@ pub fn cp_text(value: &str, limit: usize) -> bool {
 }
 
 /// UTF-16 code-unit length retained for source reviewer/title and receipt
-/// status fields, mirroring the retained TypeScript `.length` catalog read.
 pub(crate) fn utf16_len(value: &str) -> usize {
     value.encode_utf16().count()
 }

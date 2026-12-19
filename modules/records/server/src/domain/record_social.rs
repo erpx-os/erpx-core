@@ -1,6 +1,5 @@
 //! Portable Records mention policy.
 //!
-//! Owns the exact input shape, scalar bounds and positional write payload
 //! behind `record.mention`. Cross-owner principal resolution (eligibility and
 //! control-side display name), the record-version guard, transaction, command
 //! receipt, audit and outbox stay with composition. No SQL, HTTP or IO here.
@@ -228,7 +227,6 @@ pub fn guard_social_owner(module_id: &str, preview: bool) -> Result<(), Business
     Ok(())
 }
 
-/// `suggestionSchema`: string bounds count Unicode scalar values. Unknown keys
 /// are stripped by zod, so they are accepted here rather than rejected.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

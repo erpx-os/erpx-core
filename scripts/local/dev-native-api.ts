@@ -61,10 +61,6 @@ delete env.ERPX_BROWSER_SIMULATION_RUN_ID;
 
 const directory = resolve(root, ".scratch/dev");
 mkdirSync(directory, { recursive: true, mode: 0o700 });
-// Native Account SSO mounts only under accountBootstrap; omission keeps the
-// composition read-only boundary and the edge answers /sso/* with a generic
-// 404. Derive the SSO-enabled dev document (the parse finance gate requires
-// a read target) instead of editing the operator config in place.
 let accountSso = false;
 {
   let document: unknown;

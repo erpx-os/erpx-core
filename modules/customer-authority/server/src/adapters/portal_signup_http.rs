@@ -115,7 +115,6 @@ pub(crate) fn failure_response(failure: PortalSignupFailure) -> Response {
     }
 }
 
-/// Retained TS zod bounds, measured in Unicode scalars:
 /// name trimmed 1..=100, password 12..=200. Runs before any reservation, so a
 /// malformed body never consumes an enrollment attempt.
 pub(crate) fn bounded_name(value: Option<&Value>) -> Result<String, BusinessError> {

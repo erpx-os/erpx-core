@@ -32,13 +32,6 @@
 //!   bound probe fails closed), and `requestPageOptions` (service
 //!   scope replacement via the single active-staff read and
 //!   `inServiceWorkspace`; the 409 no-staff arm keeps the actor scope).
-//! - The people review detail ports (`expense_detail`,
-//!   `leave_detail`, `leave_evidence`) delegate to the People
-//!   Payroll owner reads on the authorizer's Holding connection with
-//!   the sealed actor projected onto the owner `DetailActor`. The
-//!   remaining detail ports (`task_detail`, `request_detail`,
-//!   `flow`) have no implementation yet and fail closed with an
-//!   explicit `Unavailable` error — never a fabricated fact.
 //!
 //! Binding for the lead: build one backend per registered Holding
 //! from that Holding's `HoldingWorkAuthorizer` (built exactly as the
@@ -102,9 +95,6 @@ fn unavailable() -> BusinessError {
     )
 }
 
-/// Fail-closed marker for the review detail ports without a bound
-/// owner implementation yet (records/workflow owner reads). A
-/// mounted router answers 503, never a fake detail.
 fn detail_unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,

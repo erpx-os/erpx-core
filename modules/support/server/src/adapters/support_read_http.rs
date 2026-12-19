@@ -126,9 +126,6 @@ fn selector_invalid() -> BusinessError {
     )
 }
 
-/// Parse only `id` / `orderId` (also spelled `order_id` by the Dioxus
-/// Support port), each at most once, bounded like the other owner-local
-/// read routers. Unknown or duplicated keys hide the route.
 fn parse_selectors(raw: Option<&str>) -> Result<ReadSelectors, BusinessError> {
     let mut selectors = ReadSelectors::default();
     let Some(raw) = raw.filter(|value| !value.is_empty()) else {

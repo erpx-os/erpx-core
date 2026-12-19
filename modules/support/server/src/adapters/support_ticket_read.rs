@@ -154,10 +154,6 @@ fn ticket_workspace_sql(permission: &str) -> String {
     )
 }
 
-/// Bounded ticket list in the selected Company/branch/department scope,
-/// carrying the full ticket record plus the same owner/order facts as the
-/// detail read so list consumers never render blank issue, resolution,
-/// owner, customer or order fields.
 pub async fn read_ticket_workspace(
     c: &mut PgConnection,
     scope: &SupportReadScope,

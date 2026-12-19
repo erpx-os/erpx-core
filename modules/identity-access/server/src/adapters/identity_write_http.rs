@@ -237,7 +237,6 @@ pub fn identity_write_router(targets: Vec<IdentityWriteTarget>) -> Result<Router
         })))
 }
 
-/// Company-keyed private route for internal callers; send Host, Origin and x-erpx-context-company headers.
 pub fn identity_write_company_router(
     companies: Vec<(String, Arc<dyn IdentityWriteBackend>)>,
 ) -> Result<Router, BusinessError> {

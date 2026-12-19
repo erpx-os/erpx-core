@@ -434,12 +434,6 @@ struct OwnerReadCommand {
     write: bool,
 }
 
-/// Execute an owner-owned caller-unit read, assertion or write. No SQL is
-/// accepted from the wire: the allow-listed `kind` resolves to the exact
-/// statement in the native Talent registry for the selected branch (read,
-/// guard or write), and the backend executes it with the full payload on its
-/// owner unit. Unknown targets stay not-found; unknown kinds and wrong bind
-/// counts stay malformed before any execution.
 async fn plan_read(
     State(state): State<Arc<TalentRequisitionHttpState>>,
     Path(slug): Path<String>,

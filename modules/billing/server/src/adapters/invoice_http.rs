@@ -783,7 +783,6 @@ mod tests {
         }
 
         // No action, no finalize and version 0 are the exact accepted defaults;
-        // a charset parameter is also accepted.
         {
             let (state, fake) = state();
             assert_error(

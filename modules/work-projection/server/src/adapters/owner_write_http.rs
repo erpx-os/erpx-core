@@ -251,7 +251,6 @@ async fn write(
         // The application envelope ({ok,kind,result,returning}) IS the data
         // payload: wrapping it again in a second {ok,kind,result} layer made
         // `data.result` the whole envelope instead of the owner result (the
-        // executed lock count / RETURNING row / read rows), breaking every
         // nativeOwnerWriteRow consumer. Single-wrap, like the settled
         // Commercial/POS/Collaboration owner-write routes.
         Ok(serde_json::json!({"data": result}))
@@ -338,7 +337,6 @@ mod tests {
     }
 
     /// Wire shape pin: `data` is the application envelope itself, so
-    /// `data.result` is the owner result ({affected} for lock kinds) that
     /// the TS `nativeOwnerWriteRow` client unwraps — no second envelope.
     #[tokio::test]
     async fn write_route_returns_single_wrapped_application_envelope() {

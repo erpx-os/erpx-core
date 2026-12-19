@@ -58,7 +58,6 @@ fn is_js_whitespace(value: char) -> bool {
     )
 }
 
-/// Zod `.trim()` + the service `note.trim()` and Unicode-scalar length policy.
 pub fn normalize_note(raw: &str) -> Result<String, BusinessError> {
     let note = raw.trim_matches(is_js_whitespace);
     let units = note.chars().count();

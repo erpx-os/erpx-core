@@ -275,10 +275,6 @@ fn strict_key(headers: &HeaderMap) -> Result<String, BusinessError> {
 
 /// Plan an owner-owned caller-unit read. The mounted customer-access router
 /// resolves the exact Holding target; the allow-listed read kind selects the
-/// exact statement in the owner read registry. A backend that executes
-/// receives the registered host, holding slug and caller headers and its
-/// rows join the full statement payload; otherwise the TypeScript caller
-/// prepares and executes on its own open unit. Reads carry no write ledger.
 /// Resolve every owner read the mounted command-plan route may plan: the
 /// general customer-access reads and the registered portal support/binding
 /// read plans. Both registries are closed and carry only fixed SELECT text;

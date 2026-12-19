@@ -3,10 +3,6 @@
 //!
 //! The Records owner executes the `(id, company_id)` statement on its Holding
 //! pool and returns the typed row plus `canOverride`. No SQL is planned for,
-//! or returned to, TypeScript. The staff verdict for a supplied actor runs
-//! through the `StaffOverrideCheck` port, bound by default to the owner
-//! PostgreSQL check; without an actor the boolean is the row-level
-//! department-step eligibility.
 
 mod application;
 mod domain;

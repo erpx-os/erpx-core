@@ -262,11 +262,6 @@ pub(crate) fn js_trim(value: &str) -> &str {
     })
 }
 
-/// Every Talent text bound counts Unicode scalar values (code points),
-/// not UTF-16 code units or UTF-8 bytes: command input (`jobTitle`,
-/// `description`, change `reason`) and persisted source rows
-/// (`validate_source`, event validation) share this one measure, which
-/// is also the measure the Dioxus Recruit port validates with.
 pub(crate) fn chars_len(value: &str) -> usize {
     value.chars().count()
 }

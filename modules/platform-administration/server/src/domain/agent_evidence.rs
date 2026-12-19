@@ -9,8 +9,6 @@ use serde::Serialize;
 
 pub const INVOCATION_LIMIT: usize = 50;
 pub const SESSION_LIMIT: usize = 100;
-/// Response-path identifier bound: at most 200 Unicode scalars, matching
-/// `RecordId` and the client render check instead of a looser 300.
 const ID_LIMIT: usize = 200;
 /// Response-path conversation-key bound (`text(value, 400)` on the client).
 const CONVERSATION_KEY_LIMIT: usize = 400;
@@ -172,9 +170,6 @@ pub fn not_found() -> BusinessError {
     )
 }
 
-/// Retained TypeScript transport `text()`: Unicode scalar count plus
-/// rejection of `[\u0000-\u001f\u007f]` (and only that set; C1 controls
-/// U+0080-U+009F pass on the client, unlike Rust `char::is_control`).
 fn transport_text(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.chars().count() <= max
@@ -191,7 +186,6 @@ fn optional_identifier(value: &Option<String>) -> bool {
     value.as_deref().is_none_or(identifier_text)
 }
 
-/// Retained TypeScript transport `messageText()`: Unicode scalar count plus
 /// rejection of `[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]`. Tab, LF and CR
 /// stay allowed so multi-line hold reasons and provider errors are not lost.
 fn message_text(value: &str) -> bool {

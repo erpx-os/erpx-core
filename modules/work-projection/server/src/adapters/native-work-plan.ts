@@ -71,7 +71,6 @@ function sqlResult<T>(rows: unknown[]): SqlResult<T> {
   return { results: rows as T[], success: true, meta: { changes: 0, duration: 0 } };
 }
 
-/** Execute one fixed owner read in Rust and return its full rows. */
 export async function nativeWorkAll<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[],
@@ -81,8 +80,6 @@ export async function nativeWorkAll<T = Record<string, unknown>>(
   return sqlResult<T>(await executedRows(kind, values, companyId));
 }
 
-/** Scalar bound for a list-page inner fragment; mirrors
- * `LIST_PAGE_FRAGMENT_MAX_SCALARS` in the Rust registry. */
 const WP_LIST_PAGE_FRAGMENT_MAX_SCALARS = 16_000;
 
 /** Validate a server-composed inner fragment for the list-page planner.
@@ -104,10 +101,6 @@ export function validListPageFragment(fragment: string): boolean {
   );
 }
 
-/** Execute one fragment read in Rust. The Rust owner splices the validated
- * fragment into its fixed template at the registered marker, executes the
- * assembled statement and returns its full rows; binds stay in caller order
- * (inner binds, cursor binds, limit). */
 export async function nativeWorkFragmentAll<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[],
@@ -119,7 +112,6 @@ export async function nativeWorkFragmentAll<T = Record<string, unknown>>(
   return sqlResult<T>(await executedRows(kind, [fragment, ...values], companyId));
 }
 
-/** Execute one fixed owner read in Rust and take the first row or column. */
 export async function nativeWorkFirst<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[],
@@ -134,7 +126,6 @@ export async function nativeWorkFirst<T = Record<string, unknown>>(
   return (value === undefined ? null : value) as T | null;
 }
 
-/** Execute one fixed lock in Rust and return an inert caller-batch statement. */
 export async function nativeWorkLock(
   kind: string,
   values: readonly unknown[],

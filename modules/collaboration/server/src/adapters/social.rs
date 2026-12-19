@@ -394,7 +394,6 @@ const FEED_PAGE_SQL: &str = "SELECT p.id,p.kind,p.author_id,p.author_name,p.body
            AND ($10::text IS NULL OR p.id=$10)
          ORDER BY p.created_at DESC,p.id DESC LIMIT $9";
 
-/// Feed rows plus the exact `has_more` signal needed by the HTTP cursor.
 pub async fn read_feed_page(
     c: &mut PgConnection,
     actor: &SocialActor,
