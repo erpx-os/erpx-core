@@ -2003,11 +2003,11 @@ mod tests {
         assert_eq!(error.code, "BILLING_OWNER_WRITE_INVALID");
     }
 
-    #[test]
-    fn owner_write_guard_accepts_allow_listed_kind_for_customer_holding() {
+    #[tokio::test]
+    async fn owner_write_guard_accepts_allow_listed_kind_for_customer_holding() {
         let command = BillingOwnerWriteInput {
             kind: "retain_customer".to_owned(),
-            values: vec![serde_json::json!("cust-1"), serde_json::json!("h001")],
+            values: vec![serde_json::json!("h001"), serde_json::json!("cust-1")],
             now: 1,
         };
         let holding = HoldingId::new("h001").unwrap();

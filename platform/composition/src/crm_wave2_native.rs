@@ -478,8 +478,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn crm_execute_router_rejects_empty_and_duplicate_targets() {
+    #[tokio::test]
+    async fn crm_execute_router_rejects_empty_and_duplicate_targets() {
         assert_eq!(
             crm_native_execute_router(vec![], BTreeMap::new(), BTreeMap::new())
                 .unwrap_err()

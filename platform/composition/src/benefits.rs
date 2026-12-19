@@ -1162,8 +1162,8 @@ mod tests {
         assert_eq!(configuration.company().as_str(), "company-1");
     }
 
-    #[test]
-    fn input_rejects_foreign_company_from_executed_read() {
+    #[tokio::test]
+    async fn input_rejects_foreign_company_from_executed_read() {
         let service = service();
         let filter = service.input(|| {
             Ok(HoldingWorkspaceRequest {
@@ -1179,8 +1179,8 @@ mod tests {
         assert_eq!(error.code, "BENEFITS_SCOPE_REQUIRED");
     }
 
-    #[test]
-    fn input_forces_executed_read_to_non_mutation() {
+    #[tokio::test]
+    async fn input_forces_executed_read_to_non_mutation() {
         let service = service();
         let filter = service.input(|| {
             Ok(HoldingWorkspaceRequest {
@@ -1196,8 +1196,8 @@ mod tests {
         assert_eq!(request.company_id.as_str(), "company-1");
     }
 
-    #[test]
-    fn backend_context_unknown_host_stays_not_found() {
+    #[tokio::test]
+    async fn backend_context_unknown_host_stays_not_found() {
         let backend = BenefitsBackend::new(
             Arc::new(policy()),
             Arc::new(NoSlugs),
