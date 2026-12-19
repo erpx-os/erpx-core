@@ -5,7 +5,7 @@ use crate::business_http::BusinessScopeSlugs;
 use erpx_identity_access_server::public::directory::DirectoryProviderRead;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     account_security::AccountMfaKeyring,
     directory::PostgresDirectory,
     directory_connection::{
@@ -101,16 +101,9 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionBackend<C> {
             ));
         }
         let (branch, department) = self.scopes.slugs(headers)?;
-        Ok((
-            inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.company.clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
-        ))
+        let workspace =
+            CapturedHoldingMutation::capture(headers, branch, department).resolve()?;
+        Ok((inbound.into_proof(), workspace))
     }
 
     async fn save(
