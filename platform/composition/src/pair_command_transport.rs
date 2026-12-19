@@ -6,15 +6,13 @@ use axum::{
     routing::{get, post},
 };
 use erpx_identity_access_server::public::field_sharing::{
-    CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus, CommandTransportOutcome,
-    DetachApproval,
-    DetachSuccessorProof, DetachWithClearanceOutcome, DetachWorkDisposition, DetachWorkItem,
-    DetachWorkKind, FieldClass, FieldPublication, FieldSharingError, FieldSharingKey,
-    InstallationPair, InstallationPairRepository,
+    CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus, CommandTarget,
+    CommandTransportOutcome, DetachApproval, DetachSuccessorProof, DetachWithClearanceOutcome,
+    DetachWorkDisposition, DetachWorkItem, DetachWorkKind, FieldClass, FieldPublication,
+    FieldSharingError, FieldSharingKey, InstallationPair, InstallationPairRepository,
     PairCommandRepository, PairCommandTransport, PairDirection, PairFuture, PairState,
-    PgFieldSharing, ProjectedField, PublicationRegistry, ReceiptOutcome, TransportReply,
-    admit_field_write, admits,
-    command_payload_hash, cross_company_forbidden, decide_field_sharing,
+    PgFieldSharing, ProjectedField, ReceiptOutcome, TransportReply, admit_field_write, admits,
+    command_payload_hash_targeted, cross_company_forbidden, decide_field_sharing,
     detach_installation_pair_with_clearance, field_not_registered, field_write_denied,
     fingerprint_mismatch, project_publication, transport_command_not_found, transport_invalid,
     validate_field_publications,
@@ -26,7 +24,7 @@ use erpx_identity_access_server::public::field_sharing_replay::{
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_catalog::SealKey;
+use erpx_catalog::{SealKey, VerifyingKey};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, RecordId, UserId};
 use rustls::client::danger::ServerCertVerifier;
 use serde::{Deserialize, Serialize};
@@ -377,6 +375,71 @@ pub struct PairCommandFieldWire {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct PairChargeTargetWire {
+    pub property_id: String,
+    pub account_id: String,
+    pub stay_id: String,
+}
+
+impl PairChargeTargetWire {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if proof_text(&self.property_id)
+            && proof_text(&self.account_id)
+            && proof_text(&self.stay_id)
+        {
+            Ok(())
+        } else {
+            Err(transport_invalid())
+        }
+    }
+}
+
+pub fn charge_target_domain(target: &PairChargeTargetWire) -> CommandTarget {
+    CommandTarget {
+        property_id: target.property_id.clone(),
+        account_id: target.account_id.clone(),
+        stay_id: target.stay_id.clone(),
+    }
+}
+
+pub fn domain_target_wire(target: &CommandTarget) -> PairChargeTargetWire {
+    PairChargeTargetWire {
+        property_id: target.property_id.clone(),
+        account_id: target.account_id.clone(),
+        stay_id: target.stay_id.clone(),
+    }
+}
+
+pub fn charge_payload_hash(
+    pair_id: &RecordId,
+    package_id: &str,
+    kind: &str,
+    purpose: &str,
+    fields: &[ProjectedField<i64>],
+    target: Option<&PairChargeTargetWire>,
+) -> Result<String, BusinessError> {
+    let domain_target = target.map(charge_target_domain);
+    command_payload_hash_targeted(
+        pair_id,
+        package_id,
+        kind,
+        purpose,
+        fields,
+        domain_target.as_ref(),
+    )
+}
+
+pub fn effective_charge_target(
+    envelope: &CommandEnvelope,
+    target: Option<&PairChargeTargetWire>,
+) -> Option<PairChargeTargetWire> {
+    target
+        .cloned()
+        .or_else(|| envelope.target.as_ref().map(domain_target_wire))
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct PairCommandEnvelopeWire {
     pub command_id: String,
     pub pair_id: String,
@@ -388,6 +451,8 @@ pub struct PairCommandEnvelopeWire {
     pub grant_revision: String,
     pub prepared_at: i64,
     pub fields: Vec<PairCommandFieldWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<PairChargeTargetWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seal: Option<String>,
 }
@@ -407,6 +472,13 @@ pub struct PairCommandReceiptWire {
 }
 
 pub fn envelope_wire(envelope: &CommandEnvelope) -> PairCommandEnvelopeWire {
+    envelope_wire_with_target(envelope, None)
+}
+
+pub fn envelope_wire_with_target(
+    envelope: &CommandEnvelope,
+    target: Option<&PairChargeTargetWire>,
+) -> PairCommandEnvelopeWire {
     PairCommandEnvelopeWire {
         command_id: envelope.command_id.clone(),
         pair_id: envelope.pair_id.as_str().to_owned(),
@@ -429,8 +501,20 @@ pub fn envelope_wire(envelope: &CommandEnvelope) -> PairCommandEnvelopeWire {
                 masked: field.masked,
             })
             .collect(),
+        target: target
+            .cloned()
+            .or_else(|| envelope.target.as_ref().map(domain_target_wire)),
         seal: None,
     }
+}
+
+pub fn validated_wire_target(
+    wire: &PairCommandEnvelopeWire,
+) -> Result<Option<PairChargeTargetWire>, BusinessError> {
+    if let Some(target) = &wire.target {
+        target.validate()?;
+    }
+    Ok(wire.target.clone())
 }
 
 pub fn envelope_from_wire(
@@ -460,6 +544,7 @@ pub fn envelope_from_wire(
                 masked: field.masked,
             })
             .collect(),
+        target: wire.target.as_ref().map(charge_target_domain),
     })
 }
 
@@ -494,8 +579,55 @@ pub fn receipt_from_wire(wire: &PairCommandReceiptWire) -> Result<CommandReceipt
 pub type PairOwnerFuture<'a> =
     Pin<Box<dyn Future<Output = (ReceiptOutcome, Option<String>)> + Send + 'a>>;
 
+pub const PAIR_CHARGE_TARGET_MISMATCH: &str = "PAIR_CHARGE_TARGET_MISMATCH";
+pub const PAIR_CHARGE_TARGET_UNSUPPORTED: &str = "PAIR_CHARGE_TARGET_UNSUPPORTED";
+pub const PAIR_CHARGE_TARGET_REQUIRED: &str = "PAIR_CHARGE_TARGET_REQUIRED";
+pub const PAIR_CHARGE_TARGET_SEAL_REQUIRED: &str = "PAIR_CHARGE_TARGET_SEAL_REQUIRED";
+
+fn charge_target_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        PAIR_CHARGE_TARGET_REQUIRED,
+        "A signed charge target is required.",
+    )
+}
+
+fn charge_target_mismatch() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        PAIR_CHARGE_TARGET_MISMATCH,
+        "The charge target changed for this command.",
+    )
+}
+
+fn charge_target_seal_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        PAIR_CHARGE_TARGET_SEAL_REQUIRED,
+        "A sealed charge target is required.",
+    )
+}
+
 pub trait PairCommandOwner: Send + Sync {
     fn execute<'a>(&'a self, envelope: &'a CommandEnvelope) -> PairOwnerFuture<'a>;
+
+    fn execute_addressed<'a>(
+        &'a self,
+        envelope: &'a CommandEnvelope,
+        target: Option<&'a PairChargeTargetWire>,
+    ) -> PairOwnerFuture<'a> {
+        match target {
+            None => self.execute(envelope),
+            Some(target) => {
+                let code = if target.validate().is_err() {
+                    transport_invalid().code.to_owned()
+                } else {
+                    PAIR_CHARGE_TARGET_UNSUPPORTED.to_owned()
+                };
+                Box::pin(async move { (ReceiptOutcome::Denied, Some(code)) })
+            }
+        }
+    }
 }
 
 pub struct DeniedPairCommandOwner;
@@ -545,10 +677,31 @@ impl ScopedPairCommandOwner {
     }
 }
 
+fn scoped_identity(envelope: &CommandEnvelope, target: Option<&PairChargeTargetWire>) -> String {
+    match target {
+        None => envelope.payload_hash.clone(),
+        Some(target) => format!(
+            "{}:{}",
+            envelope.payload_hash,
+            serde_json::to_string(target).unwrap_or_default()
+        ),
+    }
+}
+
 impl PairCommandOwner for ScopedPairCommandOwner {
     fn execute<'a>(&'a self, envelope: &'a CommandEnvelope) -> PairOwnerFuture<'a> {
+        self.execute_addressed(envelope, None)
+    }
+
+    fn execute_addressed<'a>(
+        &'a self,
+        envelope: &'a CommandEnvelope,
+        target: Option<&'a PairChargeTargetWire>,
+    ) -> PairOwnerFuture<'a> {
         Box::pin(async move {
-            if envelope.validate().is_err() {
+            if envelope.validate().is_err()
+                || target.is_some_and(|target| target.validate().is_err())
+            {
                 return (
                     ReceiptOutcome::Denied,
                     Some(transport_invalid().code.to_owned()),
@@ -561,9 +714,10 @@ impl PairCommandOwner for ScopedPairCommandOwner {
                 );
             };
             let owner = owner.clone();
+            let identity = scoped_identity(envelope, target);
             let mut seen = self.seen.lock().await;
-            if let Some((hash, outcome, reason)) = seen.get(&envelope.command_id) {
-                return if *hash == envelope.payload_hash {
+            if let Some((known, outcome, reason)) = seen.get(&envelope.command_id) {
+                return if *known == identity {
                     (*outcome, reason.clone())
                 } else {
                     (
@@ -572,10 +726,10 @@ impl PairCommandOwner for ScopedPairCommandOwner {
                     )
                 };
             }
-            let outcome = owner.execute(envelope).await;
+            let outcome = owner.execute_addressed(envelope, target).await;
             seen.insert(
                 envelope.command_id.clone(),
-                (envelope.payload_hash.clone(), outcome.0, outcome.1.clone()),
+                (identity, outcome.0, outcome.1.clone()),
             );
             outcome
         })
@@ -644,6 +798,7 @@ async fn destination_gate<R>(
     repo: &mut R,
     pair: &erpx_identity_access_server::public::field_sharing::InstallationPair,
     envelope: &CommandEnvelope,
+    target: Option<&PairChargeTargetWire>,
     now: i64,
 ) -> Result<(), FieldSharingError>
 where
@@ -654,6 +809,12 @@ where
         || pair.peer_company_id != pair.company_id
     {
         return Err(cross_company_forbidden().into());
+    }
+    if let Some(target) = target {
+        target.validate()?;
+        if envelope.kind != CHARGE_TO_ROOM_KIND {
+            return Err(transport_invalid().into());
+        }
     }
     if envelope.grant_revision != pair.grant_revision {
         return Err(BusinessError::new(
@@ -678,12 +839,13 @@ where
     if projected != envelope.fields {
         return Err(field_not_registered().into());
     }
-    let recomputed = command_payload_hash(
+    let recomputed = charge_payload_hash(
         &pair.id,
         &envelope.package_id,
         &envelope.kind,
         &envelope.purpose,
         &envelope.fields,
+        target,
     )?;
     if recomputed != envelope.payload_hash {
         return Err(transport_invalid().into());
@@ -727,6 +889,25 @@ pub async fn execute_pair_command_destination<R>(
 where
     R: PairCommandRepository<Error = FieldSharingError>,
 {
+    execute_pair_command_destination_addressed(
+        repo, owner, sender, local, pair_id, envelope, None, now,
+    )
+    .await
+}
+
+pub async fn execute_pair_command_destination_addressed<R>(
+    repo: &mut R,
+    owner: &dyn PairCommandOwner,
+    sender: &PairSenderIdentity,
+    local: Option<&PairInstallationIdentity>,
+    pair_id: &str,
+    envelope: &CommandEnvelope,
+    target: Option<&PairChargeTargetWire>,
+    now: i64,
+) -> Result<CommandReceipt, FieldSharingError>
+where
+    R: PairCommandRepository<Error = FieldSharingError>,
+{
     envelope.validate()?;
     if envelope.pair_id.as_str() != pair_id {
         return Err(transport_invalid().into());
@@ -736,11 +917,30 @@ where
         .await?
         .ok_or_else(|| -> FieldSharingError { pair_not_found().into() })?;
     authenticate_sender(&pair, sender, local)?;
+    if envelope.target.is_some()
+        && target.is_some_and(|param| {
+            envelope
+                .target
+                .as_ref()
+                .is_some_and(|env_target| &domain_target_wire(env_target) != param)
+        })
+    {
+        return Err(transport_invalid().into());
+    }
+    let effective_target = effective_charge_target(envelope, target);
     if let Some(existing) = repo.load_command_receipt(&envelope.command_id).await? {
         if existing.pair_id.as_str() != pair_id {
             return Err(transport_invalid().into());
         }
-        return Ok(existing);
+        if existing.payload_hash == envelope.payload_hash {
+            return Ok(existing);
+        }
+        let mut receipt = existing;
+        receipt.outcome = ReceiptOutcome::Conflicted;
+        receipt.reason = Some("PAIR_COMMAND_CONFLICTED".to_owned());
+        receipt.recorded_at = now;
+        receipt.checked_at = now;
+        return Ok(receipt);
     }
     let existing_intent = repo.load_command_intent(&envelope.command_id).await?;
     if let Some(stored) = existing_intent.as_ref().filter(|intent| {
@@ -776,15 +976,21 @@ where
         prepared_at: envelope.prepared_at,
         sent_at: Some(now),
         fields: envelope.fields.clone(),
+        target: effective_target.as_ref().map(charge_target_domain),
     };
     repo.save_command_intent(&intent).await?;
-    let (outcome, reason) = match destination_gate(repo, &pair, envelope, now).await {
-        Ok(()) => owner.execute(envelope).await,
-        Err(FieldSharingError::Business(error)) => {
-            (ReceiptOutcome::Denied, Some(error.code.to_owned()))
-        }
-        Err(error) => return Err(error),
-    };
+    let (outcome, reason) =
+        match destination_gate(repo, &pair, envelope, effective_target.as_ref(), now).await {
+            Ok(()) => {
+                owner
+                    .execute_addressed(envelope, effective_target.as_ref())
+                    .await
+            }
+            Err(FieldSharingError::Business(error)) => {
+                (ReceiptOutcome::Denied, Some(error.code.to_owned()))
+            }
+            Err(error) => return Err(error),
+        };
     let receipt = CommandReceipt {
         command_id: envelope.command_id.clone(),
         pair_id: envelope.pair_id.clone(),
@@ -1616,6 +1822,38 @@ pub trait PairCommandDestination: Send + Sync {
         now: i64,
     ) -> PairDestinationFuture<'a, CommandReceipt>;
 
+    fn execute_addressed<'a>(
+        &'a self,
+        pair_id: &'a str,
+        sender: &'a PairSenderIdentity,
+        envelope: &'a CommandEnvelope,
+        target: Option<&'a PairChargeTargetWire>,
+        now: i64,
+    ) -> PairDestinationFuture<'a, CommandReceipt> {
+        match target {
+            None => self.execute(pair_id, sender, envelope, now),
+            Some(target) => {
+                let code = if target.validate().is_err() {
+                    transport_invalid().code.to_owned()
+                } else {
+                    PAIR_CHARGE_TARGET_UNSUPPORTED.to_owned()
+                };
+                let receipt = CommandReceipt {
+                    command_id: envelope.command_id.clone(),
+                    pair_id: envelope.pair_id.clone(),
+                    package_id: envelope.package_id.clone(),
+                    kind: envelope.kind.clone(),
+                    payload_hash: envelope.payload_hash.clone(),
+                    outcome: ReceiptOutcome::Denied,
+                    reason: Some(code),
+                    recorded_at: now,
+                    checked_at: now,
+                };
+                Box::pin(async move { Ok(receipt) })
+            }
+        }
+    }
+
     fn lookup<'a>(
         &'a self,
         pair_id: &'a str,
@@ -1623,6 +1861,10 @@ pub trait PairCommandDestination: Send + Sync {
         sender: &'a PairSenderIdentity,
         now: i64,
     ) -> PairDestinationFuture<'a, Option<CommandReceipt>>;
+
+    fn charge_verifier(&self) -> Option<VerifyingKey> {
+        None
+    }
 }
 
 async fn seed_lookup<R>(
@@ -1657,6 +1899,8 @@ pub struct PairCommandBackend {
     local: Option<PairInstallationIdentity>,
     peers: BTreeMap<String, PairPeerDestination>,
     detach_pins: detach_auth::DetachPins,
+    sealant: Option<PairEnvelopeSealant>,
+    charge_verifier: Option<VerifyingKey>,
 }
 
 impl PairCommandBackend {
@@ -1672,11 +1916,23 @@ impl PairCommandBackend {
             local,
             peers,
             detach_pins: detach_auth::DetachPins::empty(),
+            sealant: None,
+            charge_verifier: None,
         }
     }
 
     pub fn with_detach_pins(mut self, pins: detach_auth::DetachPins) -> Self {
         self.detach_pins = pins;
+        self
+    }
+
+    pub fn with_charge_sealant(mut self, sealant: PairEnvelopeSealant) -> Self {
+        self.sealant = Some(sealant);
+        self
+    }
+
+    pub fn with_charge_verifier(mut self, verifier: VerifyingKey) -> Self {
+        self.charge_verifier = Some(verifier);
         self
     }
 
@@ -1695,7 +1951,19 @@ impl PairCommandBackend {
     }
 
     pub fn transport(&self) -> HttpPairCommandTransport {
-        HttpPairCommandTransport::new_pinned(self.peers.clone(), self.local.clone())
+        let transport =
+            HttpPairCommandTransport::new_pinned(self.peers.clone(), self.local.clone());
+        match &self.sealant {
+            Some(sealant) => transport.with_seal(sealant.clone()),
+            None => transport,
+        }
+    }
+
+    pub fn transport_with_charge_target(
+        &self,
+        target: PairChargeTargetWire,
+    ) -> HttpPairCommandTransport {
+        self.transport().with_charge_target(target)
     }
 
     pub async fn detach_preflight(
@@ -1944,6 +2212,9 @@ impl PairCommandBackend {
                         continue;
                     }
                 };
+            if let Some(sealant) = &self.sealant {
+                transport = transport.with_seal(sealant.clone());
+            }
             let intent_now = poll_command_now(now, started);
             let pair_owned = pair_id.to_owned();
             let intent_owned = intent.clone();
@@ -2150,11 +2421,26 @@ impl PairCommandBackend {
 }
 
 impl PairCommandDestination for PairCommandBackend {
+    fn charge_verifier(&self) -> Option<VerifyingKey> {
+        self.charge_verifier
+    }
+
     fn execute<'a>(
         &'a self,
         pair_id: &'a str,
         sender: &'a PairSenderIdentity,
         envelope: &'a CommandEnvelope,
+        now: i64,
+    ) -> PairDestinationFuture<'a, CommandReceipt> {
+        self.execute_addressed(pair_id, sender, envelope, None, now)
+    }
+
+    fn execute_addressed<'a>(
+        &'a self,
+        pair_id: &'a str,
+        sender: &'a PairSenderIdentity,
+        envelope: &'a CommandEnvelope,
+        target: Option<&'a PairChargeTargetWire>,
         now: i64,
     ) -> PairDestinationFuture<'a, CommandReceipt> {
         Box::pin(async move {
@@ -2164,6 +2450,7 @@ impl PairCommandDestination for PairCommandBackend {
             let sender = sender.clone();
             let envelope = envelope.clone();
             let pair_id = pair_id.to_owned();
+            let target = target.cloned();
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let owner = owner.clone();
@@ -2171,15 +2458,17 @@ impl PairCommandDestination for PairCommandBackend {
                     let sender = sender.clone();
                     let envelope = envelope.clone();
                     let pair_id = pair_id.clone();
+                    let target = target.clone();
                     Box::pin(async move {
                         let mut repo = PgFieldSharing::new(&mut *connection);
-                        execute_pair_command_destination(
+                        execute_pair_command_destination_addressed(
                             &mut repo,
                             owner.as_ref(),
                             &sender,
                             local.as_ref(),
                             &pair_id,
                             &envelope,
+                            target.as_ref(),
                             now,
                         )
                         .await
@@ -2465,8 +2754,8 @@ async fn peer_request(
     Ok((status, bytes))
 }
 
+#[derive(Clone)]
 pub struct PairEnvelopeSealant {
-    pub registries: BTreeMap<String, PublicationRegistry>,
     pub key: SealKey,
 }
 
@@ -2475,6 +2764,8 @@ pub struct HttpPairCommandTransport {
     identity: Option<PairInstallationIdentity>,
     known: BTreeMap<String, String>,
     sealant: Option<PairEnvelopeSealant>,
+    charge_target: Option<PairChargeTargetWire>,
+    charge_targets: BTreeMap<String, PairChargeTargetWire>,
 }
 
 impl HttpPairCommandTransport {
@@ -2500,7 +2791,26 @@ impl HttpPairCommandTransport {
             identity,
             known: BTreeMap::new(),
             sealant: None,
+            charge_target: None,
+            charge_targets: BTreeMap::new(),
         }
+    }
+
+    pub fn with_charge_target(mut self, target: PairChargeTargetWire) -> Self {
+        self.charge_target = Some(target);
+        self
+    }
+
+    pub fn set_charge_target(
+        &mut self,
+        target: PairChargeTargetWire,
+    ) -> Result<(), BusinessError> {
+        target.validate()?;
+        if self.sealant.is_none() {
+            return Err(charge_target_seal_required());
+        }
+        self.charge_target = Some(target);
+        Ok(())
     }
 
     pub fn with_seal(mut self, sealant: PairEnvelopeSealant) -> Self {
@@ -2535,20 +2845,64 @@ impl PairCommandTransport for HttpPairCommandTransport {
             destination.validate().map_err(FieldSharingError::from)?;
             let url = peer_url(&destination.base_url, &pair_id, None)?;
             let base_url = format!("{}/commands", url.trim_end_matches('/'));
-            let wire = match &self.sealant {
-                Some(sealant) => {
-                    let registry = sealant
-                        .registries
-                        .get(&pair_id)
-                        .ok_or_else(|| -> FieldSharingError { field_not_registered().into() })?;
-                    crate::pair_field_masking::seal_envelope(
-                        registry,
-                        envelope,
-                        now_millis(),
-                        &sealant.key,
-                    )
-                    .map_err(FieldSharingError::from)?
+            let configured_target = if envelope.kind == CHARGE_TO_ROOM_KIND {
+                self.charge_target.clone()
+            } else {
+                None
+            };
+            let target = if envelope.kind == CHARGE_TO_ROOM_KIND {
+                effective_charge_target(envelope, configured_target.as_ref())
+            } else {
+                None
+            };
+            if let Some(target) = &target {
+                target.validate().map_err(FieldSharingError::from)?;
+            }
+            if envelope.kind == CHARGE_TO_ROOM_KIND {
+                if let (Some(env_target), Some(configured)) = (&envelope.target, &configured_target)
+                {
+                    if domain_target_wire(env_target) != *configured {
+                        return Err(charge_target_mismatch().into());
+                    }
                 }
+                if target.is_some() && self.sealant.is_none() {
+                    return Err(charge_target_seal_required().into());
+                }
+                let known_target = self
+                    .charge_targets
+                    .get(&envelope.command_id)
+                    .cloned();
+                if known_target.is_some() && known_target.as_ref() != target.as_ref() {
+                    return Err(charge_target_mismatch().into());
+                }
+                if known_target.is_none() {
+                    if let Some(target) = &target {
+                        self.charge_targets
+                            .insert(envelope.command_id.clone(), target.clone());
+                    }
+                }
+                if let Some(target) = &target {
+                    let recomputed = charge_payload_hash(
+                        &envelope.pair_id,
+                        &envelope.package_id,
+                        &envelope.kind,
+                        &envelope.purpose,
+                        &envelope.fields,
+                        Some(target),
+                    )
+                    .map_err(FieldSharingError::from)?;
+                    if recomputed != envelope.payload_hash {
+                        return Err(transport_invalid().into());
+                    }
+                }
+            }
+            let wire = match &self.sealant {
+                Some(sealant) => crate::pair_field_masking::seal_wire_targeted(
+                    envelope,
+                    target.as_ref(),
+                    &sealant.key,
+                )
+                .map_err(FieldSharingError::from)?,
                 None => {
                     if envelope.fields.iter().any(|field| {
                         field.masked
@@ -2556,7 +2910,7 @@ impl PairCommandTransport for HttpPairCommandTransport {
                     }) {
                         return Err(transport_invalid().into());
                     }
-                    envelope_wire(envelope)
+                    envelope_wire_with_target(envelope, target.as_ref())
                 }
             };
             self.known
@@ -2656,12 +3010,35 @@ async fn execute_pair_command(
     }) {
         return error_response(transport_invalid());
     }
+    let (envelope, target) = if envelope.kind == CHARGE_TO_ROOM_KIND {
+        let Some(verifier) = backend.charge_verifier() else {
+            return error_response(destination_unavailable());
+        };
+        let (verified_envelope, verified_target) =
+            match crate::pair_field_masking::verify_sealed_envelope_targeted(&body, &verifier) {
+                Ok(verified) => verified,
+                Err(error) => return error_response(error),
+            };
+        if verified_envelope != envelope {
+            return error_response(transport_invalid());
+        }
+        match verified_target {
+            Some(target) => (verified_envelope, Some(target)),
+            None => return error_response(charge_target_required()),
+        }
+    } else {
+        let target = match validated_wire_target(&body) {
+            Ok(target) => target,
+            Err(error) => return error_response(error),
+        };
+        (envelope, target)
+    };
     let sender = match PairSenderIdentity::from_headers(&headers) {
         Ok(sender) => sender,
         Err(error) => return error_response(error),
     };
     match backend
-        .execute(&pair_id, &sender, &envelope, now_millis())
+        .execute_addressed(&pair_id, &sender, &envelope, target.as_ref(), now_millis())
         .await
     {
         Ok(receipt) => Json(receipt_wire(&receipt)).into_response(),
@@ -2788,10 +3165,11 @@ pub fn pair_detach_router(backend: Arc<PairCommandBackend>) -> Router {
 mod tests {
     use super::*;
     use erpx_identity_access_server::public::field_sharing::{
-        CommandInput, CommandStatus, FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition,
-        FieldSharingPolicy, InstallationId, InstallationPair, PairAppGrant, PairAppGrantState,
-        PairState, PublicationRegistry, PublishedField, SharingDisposition, SnapshotFreshness,
-        prepare_and_send_pair_command, verify_pair_command,
+        CommandInput, CommandStatus, FieldAccess, FieldAccessGrant, FieldClass,
+        FieldDisposition, FieldSharingPolicy, InstallationId, InstallationPair, PairAppGrant,
+        PairAppGrantState, PairState, PublicationRegistry, PublishedField, SharingDisposition,
+        SnapshotFreshness, command_payload_hash, prepare_and_send_pair_command,
+        verify_pair_command,
     };
     use erpx_identity_access_server::public::field_sharing_replay::{
         CentralCopyRetention, FieldRevocationTombstone,
@@ -2932,6 +3310,7 @@ mod tests {
             grant_revision: revision(),
             prepared_at: 200,
             fields,
+            target: None,
         }
     }
 
@@ -2951,6 +3330,44 @@ mod tests {
         }
     }
 
+    fn sender_key() -> SealKey {
+        use erpx_catalog::SealPort as _;
+        erpx_catalog::RingSeal.from_seed(&[7u8; 32]).unwrap()
+    }
+
+    fn sealed_transport_to(base: String) -> HttpPairCommandTransport {
+        transport_to(base).with_seal(PairEnvelopeSealant { key: sender_key() })
+    }
+
+    fn charge_target(account_id: &str) -> PairChargeTargetWire {
+        PairChargeTargetWire {
+            property_id: "property-1".to_owned(),
+            account_id: account_id.to_owned(),
+            stay_id: "stay-1".to_owned(),
+        }
+    }
+
+    fn addressed_envelope(target: &PairChargeTargetWire) -> CommandEnvelope {
+        let mut addressed = envelope();
+        addressed.target = Some(charge_target_domain(target));
+        addressed.payload_hash = charge_payload_hash(
+            &addressed.pair_id,
+            &addressed.package_id,
+            &addressed.kind,
+            &addressed.purpose,
+            &addressed.fields,
+            Some(target),
+        )
+        .unwrap();
+        addressed
+    }
+
+    fn addressed_input(target: &PairChargeTargetWire) -> CommandInput {
+        let mut addressed = input();
+        addressed.target = Some(charge_target_domain(target));
+        addressed
+    }
+
     fn input() -> CommandInput {
         CommandInput {
             command_id: "cmd-0001".to_owned(),
@@ -2959,6 +3376,7 @@ mod tests {
             kind: "charge_to_room".to_owned(),
             purpose: "charge".to_owned(),
             fields: vec![(key(), 1500)],
+            target: None,
         }
     }
 
@@ -3645,6 +4063,14 @@ mod tests {
                 (outcome, None)
             })
         }
+
+        fn execute_addressed<'a>(
+            &'a self,
+            envelope: &'a CommandEnvelope,
+            _target: Option<&'a PairChargeTargetWire>,
+        ) -> PairOwnerFuture<'a> {
+            self.execute(envelope)
+        }
     }
 
     fn error_code(error: &FieldSharingError) -> &'static str {
@@ -3691,6 +4117,364 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(fake.receipts.len(), 1);
         assert_eq!(fake.intents.len(), 1);
+    }
+
+    #[test]
+    fn legacy_envelope_wire_omits_target_and_parses_without_it() {
+        let wire = envelope_wire(&envelope());
+        let json = serde_json::to_string(&wire).unwrap();
+        assert!(!json.contains("\"target\""), "{json}");
+        let parsed: PairCommandEnvelopeWire = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, wire);
+        assert_eq!(validated_wire_target(&parsed).unwrap(), None);
+        assert_eq!(envelope_from_wire(&parsed).unwrap(), envelope());
+        let bogus = json.replacen('{', "{\"bogus\":1,", 1);
+        assert!(serde_json::from_str::<PairCommandEnvelopeWire>(&bogus).is_err());
+    }
+
+    #[test]
+    fn addressed_envelope_wire_carries_validated_target() {
+        let target = charge_target("account-2");
+        let wire = envelope_wire_with_target(&envelope(), Some(&target));
+        let json = serde_json::to_string(&wire).unwrap();
+        assert!(json.contains("\"account_id\":\"account-2\""), "{json}");
+        let parsed: PairCommandEnvelopeWire = serde_json::from_str(&json).unwrap();
+        assert_eq!(validated_wire_target(&parsed).unwrap(), Some(target));
+        let invalid = PairChargeTargetWire {
+            property_id: "property 1".to_owned(),
+            account_id: "account-1".to_owned(),
+            stay_id: "stay-1".to_owned(),
+        };
+        assert_eq!(
+            invalid.validate().unwrap_err().code,
+            transport_invalid().code
+        );
+    }
+
+    #[tokio::test]
+    async fn confirmed_receipt_replay_never_executes_owner_and_changed_target_conflicts() {
+        let mut fake = repo();
+        let first_target = charge_target("account-2");
+        let stored = addressed_envelope(&first_target);
+        fake.intents.push(CommandIntent {
+            command_id: stored.command_id.clone(),
+            pair_id: stored.pair_id.clone(),
+            company_id: stored.company_id.clone(),
+            package_id: stored.package_id.clone(),
+            kind: stored.kind.clone(),
+            purpose: stored.purpose.clone(),
+            payload_hash: stored.payload_hash.clone(),
+            grant_revision: stored.grant_revision.clone(),
+            prepared_at: stored.prepared_at,
+            sent_at: Some(300),
+            fields: stored.fields.clone(),
+            target: stored.target.clone(),
+        });
+        fake.receipts.push(CommandReceipt {
+            command_id: stored.command_id.clone(),
+            pair_id: stored.pair_id.clone(),
+            package_id: stored.package_id.clone(),
+            kind: stored.kind.clone(),
+            payload_hash: stored.payload_hash.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: 250,
+            checked_at: 250,
+        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let local = local();
+        let same = execute_pair_command_destination_addressed(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &stored,
+            Some(&first_target),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(same.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(same.recorded_at, 250);
+        let changed_target = charge_target("account-3");
+        let changed_env = addressed_envelope(&changed_target);
+        let changed = execute_pair_command_destination_addressed(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &changed_env,
+            Some(&changed_target),
+            410,
+        )
+        .await
+        .unwrap();
+        assert_eq!(changed.outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(changed.reason.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(changed.payload_hash, stored.payload_hash);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(fake.receipts[0].payload_hash, stored.payload_hash);
+        assert_eq!(fake.intents.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn targeted_first_execution_stores_durable_target_binding() {
+        let mut fake = repo();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let target = charge_target("account-2");
+        let env = addressed_envelope(&target);
+        let local = local();
+        let receipt = execute_pair_command_destination_addressed(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &env,
+            Some(&target),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.intents.len(), 1);
+        assert_eq!(fake.intents[0].target, Some(charge_target_domain(&target)));
+        assert_eq!(fake.intents[0].payload_hash, env.payload_hash);
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].payload_hash, env.payload_hash);
+        let fresh_calls = Arc::new(AtomicUsize::new(0));
+        let fresh_owner = CountingOwner {
+            calls: fresh_calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let replayed = execute_pair_command_destination_addressed(
+            &mut fake,
+            &fresh_owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &env,
+            Some(&target),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed, receipt);
+        assert_eq!(fresh_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn targeted_execution_rejects_legacy_payload_hash() {
+        let mut fake = repo();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let target = charge_target("account-2");
+        let local = local();
+        let receipt = execute_pair_command_destination_addressed(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &envelope(),
+            Some(&target),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(receipt.reason.as_deref(), Some(transport_invalid().code));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.intents.len(), 1);
+        assert_eq!(fake.intents[0].target, Some(charge_target_domain(&target)));
+        assert_eq!(fake.receipts.len(), 1);
+        assert_eq!(fake.receipts[0].outcome, ReceiptOutcome::Denied);
+    }
+
+    #[test]
+    fn targeted_payload_hash_binds_every_target_field() {
+        let env = envelope();
+        let hash = |target: Option<&PairChargeTargetWire>| {
+            charge_payload_hash(
+                &env.pair_id,
+                &env.package_id,
+                &env.kind,
+                &env.purpose,
+                &env.fields,
+                target,
+            )
+            .unwrap()
+        };
+        let legacy = hash(None);
+        let account_2 = charge_target("account-2");
+        let targeted = hash(Some(&account_2));
+        assert_eq!(targeted, hash(Some(&account_2)));
+        assert_ne!(targeted, legacy);
+        assert_ne!(hash(Some(&charge_target("account-3"))), targeted);
+        let mut other_property = account_2.clone();
+        other_property.property_id = "property-2".to_owned();
+        assert_ne!(hash(Some(&other_property)), targeted);
+        let mut other_stay = account_2.clone();
+        other_stay.stay_id = "stay-2".to_owned();
+        assert_ne!(hash(Some(&other_stay)), targeted);
+    }
+
+    #[tokio::test]
+    async fn addressed_destination_denies_target_on_non_charge_kind() {
+        let mut fake = repo();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let mut addressed = envelope();
+        addressed.kind = "sync_lead".to_owned();
+        addressed.payload_hash = command_payload_hash(
+            &addressed.pair_id,
+            &addressed.package_id,
+            &addressed.kind,
+            &addressed.purpose,
+            &addressed.fields,
+        )
+        .unwrap();
+        let local = local();
+        let target = charge_target("account-2");
+        let receipt = execute_pair_command_destination_addressed(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &addressed,
+            Some(&target),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(receipt.reason.as_deref(), Some(transport_invalid().code));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn scoped_owner_conflicts_same_command_with_different_target() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counting: Arc<dyn PairCommandOwner> = Arc::new(CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        });
+        let owner = ScopedPairCommandOwner::try_new(BTreeMap::from([(
+            "charge_to_room".to_owned(),
+            counting,
+        )]))
+        .unwrap();
+        let env = envelope();
+        let first_target = charge_target("account-2");
+        let (outcome, _) = owner.execute_addressed(&env, Some(&first_target)).await;
+        assert_eq!(outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let (outcome, reason) = owner
+            .execute_addressed(&env, Some(&charge_target("account-3")))
+            .await;
+        assert_eq!(outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(reason.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let (outcome, _) = owner.execute_addressed(&env, Some(&first_target)).await;
+        assert_eq!(outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let (outcome, _) = owner.execute_addressed(&env, None).await;
+        assert_eq!(outcome, ReceiptOutcome::Conflicted);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn transport_sends_configured_charge_target_and_legacy_omits_it() {
+        let (base, requests) = stub_server(StubMode::Confirm).await;
+        let mut fake = repo();
+        let mut transport = sealed_transport_to(base).with_charge_target(charge_target("account-2"));
+        let outcome = prepare_and_send_pair_command(
+            &mut fake,
+            &mut transport,
+            &addressed_input(&charge_target("account-2")),
+            200,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        let start = sent[0].find('{').unwrap();
+        let wire: PairCommandEnvelopeWire = serde_json::from_str(&sent[0][start..]).unwrap();
+        assert_eq!(wire.target, Some(charge_target("account-2")));
+        assert_eq!(
+            wire.payload_hash,
+            addressed_envelope(&charge_target("account-2")).payload_hash
+        );
+        assert_eq!(wire.seal.as_ref().unwrap().len(), 128);
+        drop(sent);
+        let (base, requests) = stub_server(StubMode::Confirm).await;
+        let mut fake = repo();
+        let mut transport = transport_to(base);
+        let outcome = prepare_and_send_pair_command(&mut fake, &mut transport, &input(), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(!sent[0].contains("\"target\""), "{}", sent[0]);
+    }
+
+    #[tokio::test]
+    async fn unsigned_targeted_send_is_refused_without_post() {
+        let (base, requests) = stub_server(StubMode::Confirm).await;
+        let mut fake = repo();
+        let mut transport = transport_to(base).with_charge_target(charge_target("account-2"));
+        let outcome = prepare_and_send_pair_command(&mut fake, &mut transport, &input(), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(outcome.receipt, None);
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sealed_target_change_on_same_transport_is_refused_without_post() {
+        let (base, requests) = stub_server(StubMode::Confirm).await;
+        let mut transport =
+            sealed_transport_to(base).with_charge_target(charge_target("account-2"));
+        let sent: TransportReply = transport
+            .send(&addressed_envelope(&charge_target("account-2")))
+            .await
+            .unwrap();
+        assert!(matches!(sent, TransportReply::Receipt(_)));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        transport
+            .set_charge_target(charge_target("account-3"))
+            .unwrap();
+        let error = transport
+            .send(&addressed_envelope(&charge_target("account-2")))
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(&error), PAIR_CHARGE_TARGET_MISMATCH);
+        assert_eq!(requests.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -3921,6 +4705,35 @@ mod tests {
     }
 
     impl PairCommandDestination for FakeDestination {
+        fn charge_verifier(&self) -> Option<VerifyingKey> {
+            Some(sender_key().verifying_key())
+        }
+
+        fn execute_addressed<'a>(
+            &'a self,
+            pair_id: &'a str,
+            sender: &'a PairSenderIdentity,
+            envelope: &'a CommandEnvelope,
+            target: Option<&'a PairChargeTargetWire>,
+            now: i64,
+        ) -> PairDestinationFuture<'a, CommandReceipt> {
+            Box::pin(async move {
+                let mut fake = self.fake.lock().await;
+                execute_pair_command_destination_addressed(
+                    &mut *fake,
+                    self.owner.as_ref(),
+                    sender,
+                    Some(&self.local),
+                    pair_id,
+                    envelope,
+                    target,
+                    now,
+                )
+                .await
+                .map_err(business)
+            })
+        }
+
         fn execute<'a>(
             &'a self,
             pair_id: &'a str,
@@ -3981,7 +4794,15 @@ mod tests {
             local: local(),
         });
         let app = pair_command_router(dest);
-        let body = serde_json::to_string(&envelope_wire(&envelope())).unwrap();
+        let body = serde_json::to_string(
+            &crate::pair_field_masking::seal_wire_targeted(
+                &addressed_envelope(&charge_target("account-2")),
+                Some(&charge_target("account-2")),
+                &sender_key(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let post = |body: String| {
             Request::builder()
                 .method("POST")
@@ -4033,7 +4854,15 @@ mod tests {
                     .uri("/internal/installation-pairs/pair-1/commands")
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
-                        serde_json::to_string(&envelope_wire(&envelope())).unwrap(),
+                        serde_json::to_string(
+                            &crate::pair_field_masking::seal_wire_targeted(
+                                &addressed_envelope(&charge_target("account-2")),
+                                Some(&charge_target("account-2")),
+                                &sender_key(),
+                            )
+                            .unwrap(),
+                        )
+                        .unwrap(),
                     ))
                     .unwrap(),
             )
@@ -4901,6 +5730,7 @@ mod tests {
             prepared_at,
             sent_at: None,
             fields: source.fields,
+            target: source.target,
         }
     }
 

@@ -6533,6 +6533,204 @@ fn pair_worker_success_delay(
     }
 }
 
+#[cfg(feature = "existing-business")]
+#[derive(Clone)]
+struct PosPairSubmitState {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    policy: Arc<AccountPolicy>,
+    backend: Arc<crate::pair_command_transport::PairCommandBackend>,
+    pool: DatabasePool,
+    holding_id: HoldingId,
+    local_installation_id: erpx_identity_access_server::public::field_sharing::InstallationId,
+}
+
+#[cfg(feature = "existing-business")]
+fn pos_pair_submit_error(error: &BusinessError) -> Response {
+    let status = match error.kind {
+        FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
+        FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
+        FailureKind::Forbidden => StatusCode::FORBIDDEN,
+        FailureKind::NotFound => StatusCode::NOT_FOUND,
+        FailureKind::Conflict => StatusCode::CONFLICT,
+        FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    (
+        status,
+        Json(serde_json::json!({"error": {"code": error.code, "message": error.message}})),
+    )
+        .into_response()
+}
+
+#[cfg(feature = "existing-business")]
+fn pos_pair_scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "POS_SCOPE_REQUIRED",
+        "Select an authorized POS branch workspace.",
+    )
+}
+
+#[cfg(feature = "existing-business")]
+fn pos_pair_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PAIR_DESTINATION_UNAVAILABLE",
+        "The destination installation is unavailable.",
+    )
+}
+
+#[cfg(feature = "existing-business")]
+async fn pos_room_charge_submit(
+    State(state): State<PosPairSubmitState>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<crate::pair_pos_submit::PosRoomChargeSubmitRequest>,
+) -> Response {
+    let host = match fa_header_str(&headers, "host") {
+        Some(host) => host.to_owned(),
+        None => return pos_pair_submit_error(&fa_unauthenticated()),
+    };
+    let inbound = match parse_inbound_account_request(&state.policy, &headers) {
+        Ok(inbound) => inbound,
+        Err(error) => return pos_pair_submit_error(&error),
+    };
+    if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+        return pos_pair_submit_error(&fa_unauthenticated());
+    }
+    let expected_origin = inbound.expected_origin().to_owned();
+    let origin = match unique_request_header(&headers, "origin") {
+        Ok(origin) => origin,
+        Err(error) => return pos_pair_submit_error(&error),
+    };
+    if origin != Some(expected_origin.as_str()) {
+        return pos_pair_submit_error(&origin_forbidden());
+    }
+    let key = match unique_request_header(&headers, "idempotency-key") {
+        Ok(key) => key,
+        Err(error) => return pos_pair_submit_error(&error),
+    };
+    let key = match key {
+        Some(key) if !key.is_empty() => key.to_owned(),
+        _ => return pos_pair_submit_error(&idempotency_key_required()),
+    };
+    if key != request.command_id {
+        return pos_pair_submit_error(&BusinessError::invalid(
+            "IDEMPOTENCY_KEY_REQUIRED",
+            "Use the commanded Idempotency-Key.",
+        ));
+    }
+    let branch_slug = match fa_optional_slug(&headers, "x-erpx-workspace-branch") {
+        Ok(Some(branch_slug)) => branch_slug,
+        Ok(None) => return pos_pair_submit_error(&pos_pair_scope()),
+        Err(error) => return pos_pair_submit_error(&error),
+    };
+    let department_slug = match fa_optional_slug(&headers, "x-erpx-workspace-department") {
+        Ok(None) => None,
+        Ok(Some(_)) => return pos_pair_submit_error(&pos_pair_scope()),
+        Err(error) => return pos_pair_submit_error(&error),
+    };
+    let workspace =
+        match CapturedHoldingMutation::capture(&headers, Some(branch_slug), department_slug)
+            .resolve()
+        {
+            Ok(workspace) => workspace,
+            Err(error) => return pos_pair_submit_error(&error),
+        };
+    let target_company = workspace.company_id.clone();
+    let target_holding = state.holding_id.clone();
+    let local_installation_id = state.local_installation_id.clone();
+    let authority = state
+        .authorizer
+        .execute(
+            &host,
+            inbound.into_proof(),
+            workspace,
+            WorkAuthorizationRequest {
+                permission: WorkPermissionRequirement::Exact("pos.sell".to_owned()),
+                module: Some("pos".to_owned()),
+                destination: "pos/room-charges".to_owned(),
+                api: true,
+            },
+            move |_connection, current| {
+                let target_company = target_company.clone();
+                let target_holding = target_holding.clone();
+                let local_installation_id = local_installation_id.clone();
+                Box::pin(async move {
+                    current
+                        .require_permission("pos.sell")
+                        .map_err(PgTransactionError::Business)?;
+                    if current.holding_id() != &target_holding {
+                        return Err(PgTransactionError::Business(pos_pair_scope()));
+                    }
+                    let selected = current.selection();
+                    let resolved = selected.workspace();
+                    let assignment = selected.assignment();
+                    if resolved.company_id != target_company
+                        || resolved.department_id.is_some()
+                        || assignment.role.is_empty()
+                        || assignment.company_id != resolved.company_id
+                    {
+                        return Err(PgTransactionError::Business(pos_pair_scope()));
+                    }
+                    let branch_id = match resolved.branch_id.clone() {
+                        Some(branch_id) => branch_id,
+                        None => return Err(PgTransactionError::Business(pos_pair_scope())),
+                    };
+                    let scoped = match assignment.scope_kind {
+                        WorkScopeKind::Holding => true,
+                        WorkScopeKind::Branch => assignment.scope_node_id == resolved.branch_id,
+                        WorkScopeKind::Department => false,
+                    };
+                    if !scoped {
+                        return Err(PgTransactionError::Business(pos_pair_scope()));
+                    }
+                    Ok(crate::pair_pos_submit::PosPairSubmitAuthority {
+                        company_id: resolved.company_id.clone(),
+                        branch_id,
+                        holding_id: current.holding_id().clone(),
+                        user_id: current.user_id().clone(),
+                        local_installation_id,
+                    })
+                })
+            },
+        )
+        .await;
+    let authority = match authority {
+        Ok(authority) => authority,
+        Err(PgTransactionError::Business(error)) => return pos_pair_submit_error(&error),
+        Err(PgTransactionError::Persistence(_)) => {
+            return pos_pair_submit_error(&pos_pair_unavailable());
+        }
+    };
+    let mut transport = state.backend.transport();
+    match crate::pair_pos_submit::submit_pos_room_charge(
+        &state.pool,
+        &mut transport,
+        &authority,
+        &request,
+    )
+    .await
+    {
+        Ok(outcome) => Json(serde_json::json!({
+            "command_id": outcome.command_id,
+            "status": outcome.status.as_str(),
+            "payload_hash": outcome.payload_hash,
+            "receipt": outcome
+                .receipt
+                .as_ref()
+                .map(crate::pair_command_transport::receipt_wire),
+        }))
+        .into_response(),
+        Err(error) => pos_pair_submit_error(&error),
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn pos_pair_submit_router(state: PosPairSubmitState) -> Router {
+    Router::new()
+        .route("/pos/room-charges", post(pos_room_charge_submit))
+        .with_state(state)
+}
+
 pub struct PairReplayWorkerHandle {
     stop: Option<tokio::sync::watch::Sender<bool>>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -19564,9 +19762,73 @@ if !finance_payment_export_stub_targets.is_empty() {
                 .with_detach_pins(pair_detach_pins),
             );
             pair_worker = PairReplayWorkerHandle::start(pair_backend.clone(), &pair_transport)?;
+            let pair_verify_backend = Arc::new(crate::pair_pos_verify::PosPairVerifyBackend::new(
+                agent_pools.clone(),
+                pair_backend.clone(),
+            ));
+            let mut pair_verify_targets = Vec::new();
+            for (index, holding) in config.holdings.iter().enumerate() {
+                let authorizer = Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pools[index + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.policy).clone(),
+                        clock.clone(),
+                        config.holdings_registry.clone(),
+                    )
+                    .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
+                );
+                pair_verify_targets.push(crate::pair_pos_verify::PosPairVerifyTarget {
+                    host: holding.host.clone(),
+                    holding_id: holding.registration.holding_id.clone(),
+                    authorizer,
+                });
+            }
+            router = router.merge(
+                crate::pair_pos_verify::pos_pair_status_router(
+                    pair_verify_backend,
+                    pair_verify_targets,
+                    config.policy.clone(),
+                    Arc::new(FinanceJournalReadScopeHeaders),
+                )
+                .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
+            );
             router = router.merge(crate::pair_command_transport::pair_command_router(
                 pair_backend.clone(),
             ));
+            #[cfg(feature = "existing-business")]
+            if let Some(local) = config.installation.as_ref() {
+                if config.holdings.len() == 1 {
+                    let local_installation_id =
+                        erpx_identity_access_server::public::field_sharing::InstallationId::new(
+                            local.installation_id(),
+                        )
+                        .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
+                    let holding_id = config.holdings[0].registration.holding_id.clone();
+                    let holding_pool =
+                        pools.get(1).cloned().ok_or(PAIR_PEER_CONFIGURATION_INVALID)?;
+                    let authorizer = Arc::new(
+                        HoldingWorkAuthorizer::new(
+                            pools[0].clone(),
+                            holding_pool.clone(),
+                            holding_id.clone(),
+                            (*config.policy).clone(),
+                            clock.clone(),
+                            config.holdings_registry.clone(),
+                        )
+                        .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
+                    );
+                    router = router.merge(pos_pair_submit_router(PosPairSubmitState {
+                        authorizer,
+                        policy: config.policy.clone(),
+                        backend: pair_backend.clone(),
+                        pool: holding_pool,
+                        holding_id,
+                        local_installation_id,
+                    }));
+                }
+            }
             router = router.merge(crate::pair_command_transport::pair_detach_router(
                 pair_backend,
             ));

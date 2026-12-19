@@ -22,7 +22,7 @@ Status: design document only — items §9 lists as undecided are not conclusion
 ## 3. Example workflow: POS posts a food charge to a room (1,500 baht is a hypothetical example amount, not a threshold)
 
 1. POS checks company/branch authorization, records the 1,500-baht command with its ID and payload, then sends it through the port.
-2. PMS checks the stay and posts once to the specified room under the same command ID.
+2. PMS checks the stay and posts once to the specified room under the same command ID. An explicitly addressed charge carries its property, account, and stay in the signed envelope; the destination posts only to that address within its bound property and denies any other property instead of substituting its configured room. A charge_to_room envelope without an explicit signed address is denied; the destination never substitutes its configured room for a POS charge, and a changed address for the same command is conflicted rather than reposted. The signed address is bound into the payload hash and stored with the command intent on both installations, so a repeat after restart returns the stored receipt without executing the destination owner again, while a changed address is detected from the stored binding and conflicted.
 3. PMS returns the receipt to POS to close that bill's command and perform the next in-contract step exactly once (the Finance ledger step is outside this contract per §1).
 4. If the receipt is lost, POS shows awaiting-outcome status and keeps the amount pending. Do not treat as succeeded or failed without evidence.
 5. Background reconciliation queries PMS by the same ID and updates POS status only once the outcome is confirmed.

@@ -52,6 +52,8 @@ pub mod work_admission;
 
 pub(crate) mod postgres_effective_authority;
 
+pub(crate) mod deployment_edition;
+
 pub(crate) mod authorized_work;
 
 pub(crate) mod queued_work;

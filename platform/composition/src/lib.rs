@@ -391,6 +391,12 @@ pub mod pair_command_transport;
 pub mod pair_field_masking;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod pair_pms_owner;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_pos_verify;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_pos_submit;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_inbox_bridge;
 pub mod commercial_wave2;
 pub mod manage_erpx_wave2;
 pub mod platform_administration_wave2;

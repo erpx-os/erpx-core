@@ -3,34 +3,33 @@
 mod fixture;
 
 use erpx_identity_access_server::public::field_sharing::{
-    AppGrantBatch, AppGrantChange, CommandEnvelope, CommandInput, CommandStatus,
-    FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition, FieldSharingError,
-    FieldSharingKey, FieldSharingPolicy, InstallationId, PairCommandTransport, PairDirection,
-    PairFuture, PgFieldSharing, ProjectedField, ReceiptOutcome, SharingDisposition,
-    TransportReply, apply_pair_app_grant_batch, command_payload_hash, decide_installation_pair,
+    AppGrantBatch, AppGrantChange, CommandEnvelope, CommandInput, CommandStatus, CommandTarget,
+    CommandTransportOutcome, DecidePair, FieldAccess, FieldAccessGrant, FieldClass,
+    FieldDisposition, FieldSharingError, FieldSharingKey, FieldSharingPolicy, InstallationId,
+    PairCommandTransport, PairDirection, PairFuture, PgFieldSharing, ProjectedField, ProposePair,
+    QueuedReplayTrigger, ReceiptOutcome, SharingDisposition, TransportReply,
+    apply_pair_app_grant_batch, command_payload_hash_targeted, decide_installation_pair,
     pair_app_grant_revision, prepare_and_send_pair_command, propose_installation_pair,
-    reconcile_queued_pair_commands, verify_pair_command, CommandTransportOutcome,
-    DecidePair, ProposePair, QueuedReplayTrigger,
+    reconcile_queued_pair_commands, verify_pair_command,
 };
 use erpx_identity_access_server::public::permission_catalog::{
     PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
     PermissionNamespace,
 };
 use erpx_platform_composition::pair_command_transport::{
-    DeniedPairCommandOwner, HttpPairCommandTransport, PairCommandBackend,
-    PairCommandDestination, PairInstallationIdentity, PairPeerDestination,
-    pair_command_router,
+    DeniedPairCommandOwner, HttpPairCommandTransport, PairCommandBackend, PairCommandDestination,
+    PairEnvelopeSealant, PairInstallationIdentity, PairPeerDestination, pair_command_router,
 };
 use erpx_platform_composition::pair_pms_owner::{PmsPairChargeTarget, PmsPairCommandOwner};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgUnitOfWork, TransactionOptions, load_migrations,
     migrate_database,
 };
-use erpx_pms_server::public::guest_account::PmsGuestAccountActor;
-use erpx_pms_server::public::room_board::PmsBoardActor;
 use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
+use erpx_pms_server::public::guest_account::PmsGuestAccountActor;
+use erpx_pms_server::public::room_board::PmsBoardActor;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -119,8 +118,7 @@ fn config() -> String {
 }
 
 async fn migrate(pool: &DatabasePool) {
-    let root =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
     let migrations = load_migrations(&root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -191,7 +189,10 @@ async fn seed_pair(pool: &DatabasePool) {
     let grants = vec![FieldAccessGrant {
         key: cmd_key(),
         access: FieldAccess {
-            disposition: FieldDisposition::Ranged { min: 0, max: 100_000 },
+            disposition: FieldDisposition::Ranged {
+                min: 0,
+                max: 100_000,
+            },
             can_read: true,
             can_write: true,
             can_export: true,
@@ -203,7 +204,9 @@ async fn seed_pair(pool: &DatabasePool) {
             let grants = grants.clone();
             Box::pin(async move {
                 let mut repository = PgFieldSharing::new(connection);
-                repository.save_field_sharing_policies(&policies, &grants).await
+                repository
+                    .save_field_sharing_policies(&policies, &grants)
+                    .await
             })
         })
         .await
@@ -232,6 +235,24 @@ async fn seed_pms(pool: &DatabasePool) {
     .execute(pool.raw())
     .await
     .unwrap();
+}
+
+async fn seed_stays(pool: &DatabasePool) {
+    for stay_id in ["stay-1", "stay-2"] {
+        sqlx::query(
+            "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES($1,'property-1','stay',$2,1,1)",
+        )
+        .bind(stay_id)
+        .bind(
+            json!({
+                "guestAccountId": "account-1", "state": "in_house"
+            })
+            .to_string(),
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
 }
 
 fn actor() -> PmsGuestAccountActor {
@@ -274,6 +295,7 @@ fn cmd_input(command_id: &str, amount: i64) -> CommandInput {
         kind: "charge_to_room".to_owned(),
         purpose: "charge".to_owned(),
         fields: vec![(cmd_key(), amount)],
+        target: None,
     }
 }
 
@@ -283,6 +305,7 @@ fn envelope(command_id: &str, company: &str, amount: i64) -> CommandEnvelope {
         value: amount,
         masked: false,
     }];
+    let target = targeted_input(command_id, amount, "stay-1").target;
     CommandEnvelope {
         command_id: command_id.to_owned(),
         pair_id: pair_id(),
@@ -290,11 +313,19 @@ fn envelope(command_id: &str, company: &str, amount: i64) -> CommandEnvelope {
         package_id: "pos".to_owned(),
         kind: "charge_to_room".to_owned(),
         purpose: "charge".to_owned(),
-        payload_hash: command_payload_hash(&pair_id(), "pos", "charge_to_room", "charge", &fields)
-            .unwrap(),
+        payload_hash: command_payload_hash_targeted(
+            &pair_id(),
+            "pos",
+            "charge_to_room",
+            "charge",
+            &fields,
+            target.as_ref(),
+        )
+        .unwrap(),
         grant_revision: revision(),
         prepared_at: 900,
         fields,
+        target,
     }
 }
 
@@ -323,6 +354,25 @@ fn http_transport(port: u16, identity: PairInstallationIdentity) -> HttpPairComm
         BTreeMap::from([("pair-1".to_owned(), format!("http://127.0.0.1:{port}"))]),
         Some(identity),
     )
+}
+
+fn seal_key() -> erpx_catalog::SealKey {
+    use erpx_catalog::SealPort as _;
+    erpx_catalog::RingSeal.from_seed(&[7u8; 32]).unwrap()
+}
+
+fn sealed_transport(port: u16) -> HttpPairCommandTransport {
+    http_transport(port, source_identity()).with_seal(PairEnvelopeSealant { key: seal_key() })
+}
+
+fn targeted_input(command_id: &str, amount: i64, stay_id: &str) -> CommandInput {
+    let mut input = cmd_input(command_id, amount);
+    input.target = Some(CommandTarget {
+        property_id: "property-1".to_owned(),
+        account_id: "account-1".to_owned(),
+        stay_id: stay_id.to_owned(),
+    });
+    input
 }
 
 struct DropReply {
@@ -355,7 +405,11 @@ impl PairCommandTransport for DropReply {
     fn lookup_receipt<'a>(
         &'a mut self,
         command_id: &'a str,
-    ) -> PairFuture<'a, Option<erpx_identity_access_server::public::field_sharing::CommandReceipt>, Self::Error> {
+    ) -> PairFuture<
+        'a,
+        Option<erpx_identity_access_server::public::field_sharing::CommandReceipt>,
+        Self::Error,
+    > {
         self.inner.lookup_receipt(command_id)
     }
 }
@@ -461,6 +515,17 @@ async fn count(pool: &DatabasePool, sql: &'static str, id: &str) -> i64 {
         .unwrap()
 }
 
+async fn target_count(pool: &DatabasePool, command_id: &str, stay_id: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM installation_pair_commands WHERE command_id=$1 AND target->>'stay_id'=$2",
+    )
+    .bind(command_id)
+    .bind(stay_id)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
 async fn due(pool: &DatabasePool) -> i64 {
     sqlx::query_scalar::<_, String>(
         "SELECT data_json::jsonb->>'due' FROM pms_records WHERE id='account-1'",
@@ -481,21 +546,22 @@ async fn pos_pair_cross_server_charge_to_room_two_installations() {
             seed_pair(&pos).await;
             seed_pair(&pms).await;
             seed_pms(&pms).await;
+            seed_stays(&pms).await;
             let backend = PairCommandBackend::new(
                 [("holding-1".to_owned(), pms.clone())],
                 owner(&pms),
                 Some(local_identity()),
                 BTreeMap::new(),
-            );
+            ).with_charge_verifier(seal_key().verifying_key());
             let destination: Arc<dyn PairCommandDestination> = Arc::new(backend);
             let addr = serve(pair_command_router(destination)).await;
             let port = addr.port();
-            let mut transport = http_transport(port, source_identity());
+            let mut transport = sealed_transport(port);
 
             let happy = run_prepare(
                 &pos,
                 &mut transport,
-                cmd_input("pair-xserver-0001", 1500),
+                targeted_input("pair-xserver-0001", 1500, "stay-1"),
                 300,
             )
             .await
@@ -538,7 +604,7 @@ async fn pos_pair_cross_server_charge_to_room_two_installations() {
             let replay = run_prepare(
                 &pos,
                 &mut transport,
-                cmd_input("pair-xserver-0001", 1500),
+                targeted_input("pair-xserver-0001", 1500, "stay-1"),
                 400,
             )
             .await
@@ -556,13 +622,13 @@ async fn pos_pair_cross_server_charge_to_room_two_installations() {
             assert_eq!(due(&pms).await, 1500);
 
             let mut dropping = DropReply {
-                inner: http_transport(port, source_identity()),
+                inner: sealed_transport(port),
                 armed: true,
             };
             let lost = run_prepare(
                 &pos,
                 &mut dropping,
-                cmd_input("pair-xserver-0002", 2500),
+                targeted_input("pair-xserver-0002", 2500, "stay-1"),
                 500,
             )
             .await
@@ -614,13 +680,13 @@ async fn pos_pair_cross_server_charge_to_room_two_installations() {
             assert_eq!(due(&pms).await, 4000);
 
             let mut dropping2 = DropReply {
-                inner: http_transport(port, source_identity()),
+                inner: sealed_transport(port),
                 armed: true,
             };
             let lost2 = run_prepare(
                 &pos,
                 &mut dropping2,
-                cmd_input("pair-xserver-0003", 500),
+                targeted_input("pair-xserver-0003", 500, "stay-1"),
                 700,
             )
             .await
@@ -628,7 +694,7 @@ async fn pos_pair_cross_server_charge_to_room_two_installations() {
             assert_eq!(lost2.status, CommandStatus::AwaitingOutcome, "{lost2:?}");
             assert_eq!(due(&pms).await, 4500);
 
-            let mut fresh = http_transport(port, source_identity());
+            let mut fresh = sealed_transport(port);
             let report = run_reconcile(&pos, &mut fresh, "pair-xserver-0003", 800)
                 .await
                 .unwrap();
@@ -691,7 +757,7 @@ async fn pos_pair_cross_server_charge_to_room_two_installations() {
                 fingerprint: "b".repeat(64),
                 public_key: "e".repeat(64),
             };
-            let mut forged = http_transport(port, forged_identity);
+            let mut forged = http_transport(port, forged_identity).with_seal(PairEnvelopeSealant { key: seal_key() });
             let forged_envelope = envelope("pair-xserver-0005", "company-1", 1500);
             assert!(forged.send(&forged_envelope).await.is_err());
             assert_eq!(
@@ -753,6 +819,7 @@ fn sender_backend(pool: &DatabasePool, port: u16, configured: bool) -> PairComma
         Some(source_identity()),
         peers,
     )
+    .with_charge_sealant(PairEnvelopeSealant { key: seal_key() })
 }
 
 fn propose2() -> ProposePair {
@@ -850,13 +917,14 @@ async fn pos_pair_backend_verify_restart_no_resend() {
             seed_pair(&pms).await;
             seed_pair2(&pos).await;
             seed_pms(&pms).await;
+            seed_stays(&pms).await;
             let seen: Seen = Arc::new(std::sync::Mutex::new(Vec::new()));
             let backend = PairCommandBackend::new(
                 [("holding-1".to_owned(), pms.clone())],
                 owner(&pms),
                 Some(local_identity()),
                 BTreeMap::new(),
-            );
+            ).with_charge_verifier(seal_key().verifying_key());
             let destination: Arc<dyn PairCommandDestination> = Arc::new(backend);
             let app = pair_command_router(destination)
                 .layer(axum::middleware::from_fn_with_state(seen.clone(), record));
@@ -867,13 +935,13 @@ async fn pos_pair_backend_verify_restart_no_resend() {
             let entries = "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1";
 
             let mut dropping = DropReply {
-                inner: http_transport(port, source_identity()),
+                inner: sealed_transport(port),
                 armed: true,
             };
             let lost = run_prepare(
                 &pos,
                 &mut dropping,
-                cmd_input("pair-restart-0001", 1500),
+                targeted_input("pair-restart-0001", 1500, "stay-1"),
                 300,
             )
             .await
@@ -960,13 +1028,13 @@ async fn pos_pair_backend_verify_restart_no_resend() {
             assert_eq!(count(&pos, receipts, "pair-restart-0001").await, 1);
 
             let mut dropping2 = DropReply {
-                inner: http_transport(port, source_identity()),
+                inner: sealed_transport(port),
                 armed: true,
             };
             let lost2 = run_prepare(
                 &pos,
                 &mut dropping2,
-                cmd_input("pair-restart-0002", 500),
+                targeted_input("pair-restart-0002", 500, "stay-1"),
                 900,
             )
             .await
@@ -1022,11 +1090,11 @@ async fn pos_pair_backend_verify_restart_no_resend() {
                 "GET /internal/installation-pairs/pair-1/commands/pair-restart-0002"
             );
 
-            let mut plain = http_transport(port, source_identity());
+            let mut plain = sealed_transport(port);
             let mismatch = run_prepare(
                 &pos,
                 &mut plain,
-                cmd_input("pair-restart-0001", 1400),
+                targeted_input("pair-restart-0001", 1400, "stay-1"),
                 1200,
             )
             .await
@@ -1041,7 +1109,7 @@ async fn pos_pair_backend_verify_restart_no_resend() {
             let unsent = run_prepare(
                 &pos,
                 &mut fail_before,
-                cmd_input("pair-restart-0003", 700),
+                targeted_input("pair-restart-0003", 700, "stay-1"),
                 1300,
             )
             .await
@@ -1053,7 +1121,7 @@ async fn pos_pair_backend_verify_restart_no_resend() {
             assert_eq!(seen_log(&seen).len(), 4);
             assert_eq!(due(&pms).await, 2000);
 
-            let mut fresh = http_transport(port, source_identity());
+            let mut fresh = sealed_transport(port);
             let delivered = run_reconcile(&pos, &mut fresh, "pair-restart-0003", 1400)
                 .await
                 .unwrap();
@@ -1069,6 +1137,220 @@ async fn pos_pair_backend_verify_restart_no_resend() {
                 seen_log(&seen)[4],
                 "POST /internal/installation-pairs/pair-1/commands"
             );
+        })
+        .await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pos_pair_targeted_room_replay_restart_sealed_postgres() {
+    fixture::with_database(6, |pos| async move {
+        fixture::with_database(6, |pms| async move {
+            migrate(&pos).await;
+            migrate(&pms).await;
+            seed_pair(&pos).await;
+            seed_pair(&pms).await;
+            seed_pms(&pms).await;
+            seed_stays(&pms).await;
+            let seen: Seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let backend = PairCommandBackend::new(
+                [("holding-1".to_owned(), pms.clone())],
+                owner(&pms),
+                Some(local_identity()),
+                BTreeMap::new(),
+            )
+            .with_charge_verifier(seal_key().verifying_key());
+            let destination: Arc<dyn PairCommandDestination> = Arc::new(backend);
+            let app = pair_command_router(destination)
+                .layer(axum::middleware::from_fn_with_state(seen.clone(), record));
+            let addr = serve(app).await;
+            let port = addr.port();
+            let receipts =
+                "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1";
+            let entries = "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1";
+            let post = "POST /internal/installation-pairs/pair-1/commands".to_owned();
+
+            let mut sealed = sealed_transport(port);
+            let happy = run_prepare(
+                &pos,
+                &mut sealed,
+                targeted_input("pair-room-0001", 1500, "stay-1"),
+                300,
+            )
+            .await
+            .unwrap();
+            assert_eq!(happy.status, CommandStatus::Confirmed, "{happy:?}");
+            assert_eq!(
+                happy.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(count(&pos, receipts, "pair-room-0001").await, 1);
+            assert_eq!(count(&pms, receipts, "pair-room-0001").await, 1);
+            assert_eq!(count(&pms, entries, "pair-room-0001").await, 1);
+            assert_eq!(due(&pms).await, 1500);
+            assert_eq!(target_count(&pos, "pair-room-0001", "stay-1").await, 1);
+            assert_eq!(target_count(&pms, "pair-room-0001", "stay-1").await, 1);
+            assert_eq!(seen_log(&seen), vec![post.clone()]);
+
+            let mut fresh = sealed_transport(port);
+            let repeat = run_prepare(
+                &pos,
+                &mut fresh,
+                targeted_input("pair-room-0001", 1500, "stay-1"),
+                400,
+            )
+            .await
+            .unwrap();
+            assert_eq!(repeat.status, CommandStatus::Confirmed, "{repeat:?}");
+            assert_eq!(seen_log(&seen), vec![post.clone()]);
+            assert_eq!(count(&pms, entries, "pair-room-0001").await, 1);
+            assert_eq!(due(&pms).await, 1500);
+
+            let mut fresh = sealed_transport(port);
+            let changed = run_prepare(
+                &pos,
+                &mut fresh,
+                targeted_input("pair-room-0001", 1500, "stay-2"),
+                500,
+            )
+            .await
+            .unwrap();
+            assert_eq!(changed.status, CommandStatus::Conflicted, "{changed:?}");
+            assert_eq!(
+                changed.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(seen_log(&seen), vec![post.clone()]);
+            assert_eq!(count(&pos, receipts, "pair-room-0001").await, 1);
+            assert_eq!(count(&pms, receipts, "pair-room-0001").await, 1);
+            assert_eq!(count(&pms, entries, "pair-room-0001").await, 1);
+            assert_eq!(target_count(&pos, "pair-room-0001", "stay-1").await, 1);
+            assert_eq!(target_count(&pms, "pair-room-0001", "stay-1").await, 1);
+            assert_eq!(due(&pms).await, 1500);
+
+            let mut dropping = DropReply {
+                inner: sealed_transport(port),
+                armed: true,
+            };
+            let lost = run_prepare(
+                &pos,
+                &mut dropping,
+                targeted_input("pair-room-0002", 2500, "stay-1"),
+                600,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost.status, CommandStatus::AwaitingOutcome, "{lost:?}");
+            assert!(lost.receipt.is_none());
+            assert_eq!(count(&pos, receipts, "pair-room-0002").await, 0);
+            assert_eq!(count(&pms, entries, "pair-room-0002").await, 1);
+            assert_eq!(due(&pms).await, 4000);
+            assert_eq!(seen_log(&seen), vec![post.clone(), post.clone()]);
+
+            let restarted = sender_backend(&pos, port, true);
+            let verified = restarted
+                .verify_pair_command("pair-1", "pair-room-0002", 700)
+                .await
+                .unwrap();
+            assert_eq!(verified.status, CommandStatus::Confirmed, "{verified:?}");
+            assert_eq!(
+                verified.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(count(&pos, receipts, "pair-room-0002").await, 1);
+            assert_eq!(count(&pms, receipts, "pair-room-0002").await, 1);
+            assert_eq!(count(&pms, entries, "pair-room-0002").await, 1);
+            assert_eq!(due(&pms).await, 4000);
+            assert_eq!(
+                seen_log(&seen),
+                vec![
+                    post.clone(),
+                    post.clone(),
+                    "GET /internal/installation-pairs/pair-1/commands/pair-room-0002".to_owned(),
+                ]
+            );
+
+            let mut dropping = DropReply {
+                inner: sealed_transport(port),
+                armed: true,
+            };
+            let lost = run_prepare(
+                &pos,
+                &mut dropping,
+                targeted_input("pair-room-0003", 500, "stay-1"),
+                800,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost.status, CommandStatus::AwaitingOutcome, "{lost:?}");
+            assert_eq!(count(&pos, receipts, "pair-room-0003").await, 0);
+            assert_eq!(count(&pms, entries, "pair-room-0003").await, 1);
+            assert_eq!(due(&pms).await, 4500);
+            assert_eq!(seen_log(&seen).len(), 4);
+
+            let mut fresh = sealed_transport(port);
+            let report = run_reconcile(&pos, &mut fresh, "pair-room-0003", 900)
+                .await
+                .unwrap();
+            assert_eq!(report.outcomes.len(), 1, "{report:?}");
+            assert_eq!(report.outcomes[0].status, CommandStatus::Confirmed);
+            assert!(report.outcomes[0].resent, "{report:?}");
+            assert_eq!(report.outcomes[0].held, None, "{report:?}");
+            assert_eq!(count(&pos, receipts, "pair-room-0003").await, 1);
+            assert_eq!(count(&pms, receipts, "pair-room-0003").await, 1);
+            assert_eq!(count(&pms, entries, "pair-room-0003").await, 1);
+            assert_eq!(target_count(&pos, "pair-room-0003", "stay-1").await, 1);
+            assert_eq!(due(&pms).await, 4500);
+            assert_eq!(seen_log(&seen).len(), 5);
+            assert_eq!(seen_log(&seen)[4], post.clone());
+
+            let mut dropping = DropReply {
+                inner: sealed_transport(port),
+                armed: true,
+            };
+            let lost = run_prepare(
+                &pos,
+                &mut dropping,
+                targeted_input("pair-room-0004", 700, "stay-1"),
+                1000,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost.status, CommandStatus::AwaitingOutcome, "{lost:?}");
+            assert_eq!(count(&pms, entries, "pair-room-0004").await, 1);
+            assert_eq!(due(&pms).await, 5200);
+            assert_eq!(seen_log(&seen).len(), 6);
+
+            let mut fresh = sealed_transport(port);
+            let changed = run_prepare(
+                &pos,
+                &mut fresh,
+                targeted_input("pair-room-0004", 700, "stay-2"),
+                1100,
+            )
+            .await
+            .unwrap();
+            assert_eq!(changed.status, CommandStatus::Conflicted, "{changed:?}");
+            assert!(changed.receipt.is_none());
+            assert_eq!(count(&pos, receipts, "pair-room-0004").await, 0);
+            assert_eq!(count(&pms, entries, "pair-room-0004").await, 1);
+            assert_eq!(target_count(&pos, "pair-room-0004", "stay-1").await, 1);
+            assert_eq!(due(&pms).await, 5200);
+            assert_eq!(seen_log(&seen).len(), 6);
+
+            let mut fresh = sealed_transport(port);
+            let report = run_reconcile(&pos, &mut fresh, "pair-room-0004", 1200)
+                .await
+                .unwrap();
+            assert_eq!(report.outcomes.len(), 1, "{report:?}");
+            assert_eq!(report.outcomes[0].status, CommandStatus::Confirmed);
+            assert!(report.outcomes[0].resent, "{report:?}");
+            assert_eq!(report.outcomes[0].held, None, "{report:?}");
+            assert_eq!(count(&pos, receipts, "pair-room-0004").await, 1);
+            assert_eq!(count(&pms, entries, "pair-room-0004").await, 1);
+            assert_eq!(due(&pms).await, 5200);
+            assert_eq!(seen_log(&seen).len(), 7);
         })
         .await
     })

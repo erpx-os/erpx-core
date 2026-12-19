@@ -2403,6 +2403,26 @@ fn valid_field_key(key: &FieldSharingKey) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandTarget {
+    pub property_id: String,
+    pub account_id: String,
+    pub stay_id: String,
+}
+
+impl CommandTarget {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if valid_text(&self.property_id)
+            && valid_text(&self.account_id)
+            && valid_text(&self.stay_id)
+        {
+            Ok(())
+        } else {
+            Err(transport_invalid())
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandInput {
     pub command_id: String,
     pub pair_id: RecordId,
@@ -2410,6 +2430,7 @@ pub struct CommandInput {
     pub kind: String,
     pub purpose: String,
     pub fields: Vec<(FieldSharingKey, i64)>,
+    pub target: Option<CommandTarget>,
 }
 
 impl CommandInput {
@@ -2420,6 +2441,11 @@ impl CommandInput {
             || !valid_text(&self.purpose)
             || self.fields.is_empty()
             || self.fields.len() > 100
+            || self
+                .target
+                .as_ref()
+                .map(|target| target.validate().is_err())
+                .unwrap_or(false)
             || self.fields.iter().any(|(key, _)| !valid_field_key(key))
         {
             return Err(transport_invalid());
@@ -2453,6 +2479,7 @@ pub struct CommandEnvelope {
     pub grant_revision: String,
     pub prepared_at: i64,
     pub fields: Vec<ProjectedField<i64>>,
+    pub target: Option<CommandTarget>,
 }
 
 impl CommandEnvelope {
@@ -2464,6 +2491,11 @@ impl CommandEnvelope {
             || !hex64(&self.payload_hash)
             || !hex64(&self.grant_revision)
             || self.prepared_at <= 0
+            || self
+                .target
+                .as_ref()
+                .map(|target| target.validate().is_err())
+                .unwrap_or(false)
             || !valid_command_fields(&self.fields)
         {
             return Err(transport_invalid());
@@ -2485,6 +2517,7 @@ pub struct CommandIntent {
     pub prepared_at: i64,
     pub sent_at: Option<i64>,
     pub fields: Vec<ProjectedField<i64>>,
+    pub target: Option<CommandTarget>,
 }
 
 impl CommandIntent {
@@ -2497,6 +2530,11 @@ impl CommandIntent {
             || !hex64(&self.grant_revision)
             || self.prepared_at <= 0
             || self.sent_at.is_some_and(|sent| sent <= 0)
+            || self
+                .target
+                .as_ref()
+                .map(|target| target.validate().is_err())
+                .unwrap_or(false)
             || !valid_command_fields(&self.fields)
         {
             return Err(transport_invalid());
@@ -2516,6 +2554,7 @@ impl CommandIntent {
             grant_revision: self.grant_revision.clone(),
             prepared_at: self.prepared_at,
             fields: self.fields.clone(),
+            target: self.target.clone(),
         }
     }
 
@@ -2525,6 +2564,26 @@ impl CommandIntent {
         } else {
             CommandStatus::AwaitingOutcome
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandCallerBinding {
+    pub command_id: String,
+    pub pair_id: RecordId,
+    pub company_id: CompanyId,
+    pub holding_id: HoldingId,
+    pub branch_id: RecordId,
+    pub user_id: UserId,
+    pub submitted_at: i64,
+}
+
+impl CommandCallerBinding {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_text(&self.command_id) || self.submitted_at <= 0 {
+            return Err(transport_invalid());
+        }
+        Ok(())
     }
 }
 
@@ -2624,6 +2683,29 @@ pub fn command_payload_hash(
             .collect(),
     };
     let bytes = serde_json::to_vec(&canon).map_err(|_| transport_invalid())?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+pub fn command_payload_hash_targeted(
+    pair_id: &RecordId,
+    package_id: &str,
+    kind: &str,
+    purpose: &str,
+    fields: &[ProjectedField<i64>],
+    target: Option<&CommandTarget>,
+) -> Result<String, BusinessError> {
+    let base_hash = command_payload_hash(pair_id, package_id, kind, purpose, fields)?;
+    let Some(target) = target else {
+        return Ok(base_hash);
+    };
+    target.validate()?;
+    let bytes = serde_json::to_vec(&(
+        base_hash,
+        &target.property_id,
+        &target.account_id,
+        &target.stay_id,
+    ))
+    .map_err(|_| transport_invalid())?;
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
@@ -4930,6 +5012,7 @@ mod tests {
             grant_revision: revision(),
             prepared_at: 200,
             fields: vec![cmd_field("customer.phone", 1500, false)],
+            target: None,
         }
     }
 
@@ -4946,6 +5029,7 @@ mod tests {
             prepared_at: 200,
             sent_at: None,
             fields: vec![cmd_field("customer.phone", 1500, false)],
+            target: None,
         }
     }
 
@@ -5092,6 +5176,7 @@ mod tests {
             kind: "charge_to_room".to_owned(),
             purpose: "charge".to_owned(),
             fields: vec![(key("customer.phone"), 1500)],
+            target: None,
         };
         bad_input.validate().unwrap();
         bad_input.fields.push((key("customer.phone"), 1));

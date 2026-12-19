@@ -1,17 +1,15 @@
 use crate::domain::field_sharing::{
-    AppGrantBatch, AppGrantBatchOutcome, CommandEnvelope, CommandInput, CommandIntent,
-    CommandReceipt, CommandStatus, DecidePair, DetachApproval, DetachClearance,
-    DetachWorkItem, FieldAccessGrant, FieldRevocationTombstone,
-    FieldSharingKey,
-    FieldSharingPolicy, InstallationPair, PairAppGrant, PairDirection, ProposePair,
-    PublicationRegistry, RevocationScope, SharingDecision, TransportReply, admit_field_write,
-    admits, app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch,
-    command_payload_hash, cross_company_forbidden, decide_field_sharing, detach_revision_stale,
-    field_not_registered, field_policy_expired, field_policy_stale, field_revoked,
-    field_write_denied, pair_expired, pair_revision_stale, pending_tombstones_since,
-    project_publication, propose_pair,
-    require_field_not_revoked, validate_field_sharing_register,
-    transport_command_not_found, transport_invalid, validate_revocation_tombstones,
+    AppGrantBatch, AppGrantBatchOutcome, CommandEnvelope, CommandInput, CommandCallerBinding, CommandIntent,
+    CommandReceipt, CommandStatus, DecidePair, DetachApproval, DetachClearance, DetachWorkItem,
+    FieldAccessGrant, FieldRevocationTombstone, FieldSharingKey, FieldSharingPolicy,
+    InstallationPair, PairAppGrant, PairDirection, ProposePair, PublicationRegistry,
+    RevocationScope, SharingDecision, TransportReply, admit_field_write, admits,
+    app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch,
+    command_payload_hash_targeted, cross_company_forbidden, decide_field_sharing,
+    detach_revision_stale, field_not_registered, field_policy_expired, field_policy_stale,
+    field_revoked, field_write_denied, pair_expired, pair_revision_stale, pending_tombstones_since,
+    project_publication, propose_pair, require_field_not_revoked, transport_command_not_found,
+    transport_invalid, validate_field_sharing_register, validate_revocation_tombstones,
 };
 use crate::domain::permission_catalog::PermissionCatalog;
 use erpx_platform_shared_server::public::{
@@ -862,6 +860,31 @@ pub trait PairCommandRepository {
         intent: &'a CommandIntent,
     ) -> PairFuture<'a, (), Self::Error>;
 
+    fn load_command_caller_binding<'a>(
+        &'a mut self,
+        command_id: &'a str,
+    ) -> PairFuture<'a, Option<CommandCallerBinding>, Self::Error> {
+        Box::pin(async move {
+            let _ = command_id;
+            Ok(None)
+        })
+    }
+
+    fn save_command_caller_binding<'a>(
+        &'a mut self,
+        binding: &'a CommandCallerBinding,
+    ) -> PairFuture<'a, (), Self::Error> {
+        Box::pin(async move {
+            let _ = binding;
+            Err(BusinessError::new(
+                FailureKind::Conflict,
+                "PAIR_COMMAND_CONFLICT",
+                "This pair command was already recorded with different content.",
+            )
+            .into())
+        })
+    }
+
     fn load_command_receipt<'a>(
         &'a mut self,
         command_id: &'a str,
@@ -986,12 +1009,13 @@ where
             now,
         )?;
     }
-    let payload_hash = command_payload_hash(
+    let payload_hash = command_payload_hash_targeted(
         &pair.id,
         &input.package_id,
         &input.kind,
         &input.purpose,
         &projected,
+        input.target.as_ref(),
     )?;
     let existing = repository.load_command_intent(&input.command_id).await?;
     let same_command = existing.as_ref().is_some_and(|intent| {
@@ -1001,6 +1025,7 @@ where
             && intent.kind == input.kind
             && intent.purpose == input.purpose
             && intent.payload_hash == payload_hash
+            && intent.target == input.target
             && intent.fields == projected
     });
     if existing.is_some() && !same_command {
@@ -1045,6 +1070,7 @@ where
         prepared_at: now,
         sent_at: None,
         fields: projected,
+        target: input.target.clone(),
     });
     if is_new {
         repository.save_command_intent(&intent).await?;
@@ -1226,6 +1252,7 @@ fn intent_identity_matches(left: &CommandIntent, right: &CommandIntent) -> bool 
         && left.kind == right.kind
         && left.purpose == right.purpose
         && left.payload_hash == right.payload_hash
+        && left.target == right.target
         && left.grant_revision == right.grant_revision
         && left.prepared_at == right.prepared_at
         && left.fields == right.fields
@@ -1258,12 +1285,13 @@ fn revalidate_queued_intent(
     if projected != intent.fields {
         return Err(field_not_registered());
     }
-    if command_payload_hash(
+    if command_payload_hash_targeted(
         &pair.id,
         &intent.package_id,
         &intent.kind,
         &intent.purpose,
         &intent.fields,
+        intent.target.as_ref(),
     )? != intent.payload_hash
     {
         return Err(transport_invalid());
@@ -1559,14 +1587,13 @@ where
 mod tests {
     use super::*;
     use crate::domain::field_sharing::{
-        AppGrantChange, CommandEnvelope, CommandInput, CommandIntent, CommandReceipt,
-        DetachApproval, DetachWorkDisposition, DetachWorkItem, DetachWorkKind,
-        CentralCopyRetention, CommandStatus, FieldAccess, FieldAccessGrant, FieldClass,
-        FieldDisposition,
-        FieldRevocationTombstone, FieldSharingPolicy, InstallationId, PairAppGrant,
-        PairDirection, PairState, ProjectedField,
-        PublicationRegistry, PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness,
-        TransportReply, command_payload_hash, pair_app_grant_revision, propose_pair,
+        AppGrantChange, CentralCopyRetention, CommandEnvelope, CommandInput, CommandIntent,
+        CommandReceipt, CommandStatus, CommandTarget, DetachApproval, DetachWorkDisposition,
+        DetachWorkItem, DetachWorkKind, FieldAccess, FieldAccessGrant, FieldClass,
+        FieldDisposition, FieldRevocationTombstone, FieldSharingPolicy, InstallationId,
+        PairAppGrant, PairDirection, PairState, ProjectedField, PublicationRegistry,
+        PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness, TransportReply,
+        command_payload_hash, command_payload_hash_targeted, pair_app_grant_revision, propose_pair,
     };
     use crate::domain::permission_catalog::{
         PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
@@ -2538,6 +2565,7 @@ mod tests {
             kind: "charge_to_room".to_owned(),
             purpose: "charge".to_owned(),
             fields: vec![(cmd_key("room_charge.amount"), amount)],
+            target: None,
         }
     }
 
@@ -2570,6 +2598,7 @@ mod tests {
             prepared_at: 200,
             sent_at,
             fields,
+            target: None,
         }
     }
 
@@ -2901,6 +2930,58 @@ mod tests {
         assert_eq!(transport.dest.len(), 1);
         assert_eq!(repo.receipts.len(), 1);
         assert_eq!(repo.receipts[0].payload_hash, outcome.payload_hash);
+    }
+
+    #[tokio::test]
+    async fn targeted_prepare_binds_target_in_intent_and_conflicts_on_change() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let target = CommandTarget {
+            property_id: "property-1".to_owned(),
+            account_id: "account-2".to_owned(),
+            stay_id: "stay-1".to_owned(),
+        };
+        let mut targeted = cmd_input(1500);
+        targeted.target = Some(target.clone());
+        let outcome = prepare_and_send_pair_command(&mut repo, &mut transport, &targeted, 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::Confirmed);
+        assert_eq!(repo.intents.len(), 1);
+        assert_eq!(repo.intents[0].target, Some(target.clone()));
+        assert_eq!(
+            repo.intents[0].payload_hash,
+            command_payload_hash_targeted(
+                &RecordId::new("pair-1").unwrap(),
+                "pos",
+                "charge_to_room",
+                "charge",
+                &cmd_fields(1500),
+                Some(&target),
+            )
+            .unwrap()
+        );
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(transport.sent[0].target, Some(target.clone()));
+        let repeat = prepare_and_send_pair_command(&mut repo, &mut transport, &targeted, 300)
+            .await
+            .unwrap();
+        assert_eq!(repeat.status, CommandStatus::Confirmed);
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+        let mut changed = targeted.clone();
+        changed.target = Some(CommandTarget {
+            account_id: "account-3".to_owned(),
+            ..target
+        });
+        let conflicted = prepare_and_send_pair_command(&mut repo, &mut transport, &changed, 400)
+            .await
+            .unwrap();
+        assert_eq!(conflicted.status, CommandStatus::Conflicted);
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(repo.intents.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].outcome, ReceiptOutcome::Confirmed);
     }
 
     #[tokio::test]

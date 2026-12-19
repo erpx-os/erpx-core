@@ -4,11 +4,10 @@ use crate::application::field_sharing::{
     RestoreBarrierRepository,
 };
 use crate::domain::field_sharing::{
-    AppGrantBatchOutcome, CommandIntent, CommandReceipt, DetachWorkItem, FieldAccess,
-    FieldAccessGrant, FieldClass,
-    FieldDisposition, FieldRevocationTombstone, FieldSharingKey, FieldSharingPolicy,
-    InstallationId, InstallationPair,
-    PairAppGrant, PairAppGrantState, PairDirection, PairState, ProjectedField, PublicationRegistry,
+    AppGrantBatchOutcome, CommandCallerBinding, CommandIntent, CommandReceipt, CommandTarget, DetachWorkItem,
+    FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition, FieldRevocationTombstone,
+    FieldSharingKey, FieldSharingPolicy, InstallationId, InstallationPair, PairAppGrant,
+    PairAppGrantState, PairDirection, PairState, ProjectedField, PublicationRegistry,
     PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness,
     app_grant_idempotency_conflict, app_grant_invalid, app_grant_version_stale,
     detach_revision_stale, detach_work_unresolved, field_policy_invalid, pair_revision_stale,
@@ -227,6 +226,13 @@ fn map_access(row: &sqlx::postgres::PgRow) -> Result<FieldAccessGrant, FieldShar
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+struct StoredTarget {
+    property_id: String,
+    account_id: String,
+    stay_id: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 struct StoredField {
     app_id: String,
     module_id: String,
@@ -240,6 +246,12 @@ fn map_intent(row: &sqlx::postgres::PgRow) -> Result<CommandIntent, FieldSharing
     let stored: Vec<StoredField> =
         serde_json::from_value(row.try_get::<serde_json::Value, _>("fields")?)
             .map_err(|_| stored_invalid())?;
+    let target = match row.try_get::<Option<serde_json::Value>, _>("target")? {
+        None => None,
+        Some(value) => {
+            Some(serde_json::from_value::<StoredTarget>(value).map_err(|_| stored_invalid())?)
+        }
+    };
     let intent = CommandIntent {
         command_id: row.try_get("command_id")?,
         pair_id: record_id(row, "pair_id")?,
@@ -265,9 +277,33 @@ fn map_intent(row: &sqlx::postgres::PgRow) -> Result<CommandIntent, FieldSharing
                 masked: field.masked,
             })
             .collect(),
+        target: target.map(|stored| CommandTarget {
+            property_id: stored.property_id,
+            account_id: stored.account_id,
+            stay_id: stored.stay_id,
+        }),
     };
     intent.validate().map_err(|_| stored_invalid())?;
     Ok(intent)
+}
+
+fn map_caller_binding(
+    row: &sqlx::postgres::PgRow,
+) -> Result<CommandCallerBinding, FieldSharingError> {
+    let binding = CommandCallerBinding {
+        command_id: row.try_get("command_id")?,
+        pair_id: record_id(row, "pair_id")?,
+        company_id: CompanyId::new(row.try_get::<String, _>("company_id")?)
+            .map_err(|_| stored_invalid())?,
+        holding_id: HoldingId::new(row.try_get::<String, _>("holding_id")?)
+            .map_err(|_| stored_invalid())?,
+        branch_id: record_id(row, "branch_id")?,
+        user_id: UserId::new(row.try_get::<String, _>("user_id")?)
+            .map_err(|_| stored_invalid())?,
+        submitted_at: row.try_get("submitted_at")?,
+    };
+    binding.validate().map_err(|_| stored_invalid())?;
+    Ok(binding)
 }
 
 fn map_receipt(row: &sqlx::postgres::PgRow) -> Result<CommandReceipt, FieldSharingError> {
@@ -1361,7 +1397,7 @@ impl PairCommandRepository for PgFieldSharing<'_> {
             self.ready().await?;
             let row = sqlx::query(
                 "SELECT command_id,pair_id,company_id,package_id,kind,purpose,payload_hash,\
-                 grant_revision,prepared_at,sent_at,fields \
+                 grant_revision,prepared_at,sent_at,fields,target \
                  FROM installation_pair_commands WHERE command_id=$1",
             )
             .bind(command_id)
@@ -1397,10 +1433,22 @@ impl PairCommandRepository for PgFieldSharing<'_> {
                 })
                 .collect();
             let fields_json = serde_json::to_string(&fields).map_err(|_| transport_invalid())?;
+            let target_json = intent
+                .target
+                .as_ref()
+                .map(|target| {
+                    serde_json::to_string(&StoredTarget {
+                        property_id: target.property_id.clone(),
+                        account_id: target.account_id.clone(),
+                        stay_id: target.stay_id.clone(),
+                    })
+                    .map_err(|_| transport_invalid())
+                })
+                .transpose()?;
             sqlx::query(
                 "INSERT INTO installation_pair_commands(command_id,pair_id,company_id,\
-                 package_id,kind,purpose,payload_hash,grant_revision,prepared_at,sent_at,fields) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb) \
+                 package_id,kind,purpose,payload_hash,grant_revision,prepared_at,sent_at,fields,target) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb) \
                  ON CONFLICT(command_id) DO NOTHING",
             )
             .bind(&intent.command_id)
@@ -1414,11 +1462,12 @@ impl PairCommandRepository for PgFieldSharing<'_> {
             .bind(intent.prepared_at)
             .bind(intent.sent_at)
             .bind(fields_json)
+            .bind(target_json)
             .execute(&mut *self.connection)
             .await?;
             let row = sqlx::query(
                 "SELECT command_id,pair_id,company_id,package_id,kind,purpose,payload_hash,\
-                 grant_revision,prepared_at,sent_at,fields \
+                 grant_revision,prepared_at,sent_at,fields,target \
                  FROM installation_pair_commands WHERE command_id=$1 FOR UPDATE",
             )
             .bind(&intent.command_id)
@@ -1434,6 +1483,7 @@ impl PairCommandRepository for PgFieldSharing<'_> {
                 && stored.kind == intent.kind
                 && stored.purpose == intent.purpose
                 && stored.payload_hash == intent.payload_hash
+                && stored.target == intent.target
                 && stored.grant_revision == intent.grant_revision
                 && stored.prepared_at == intent.prepared_at
                 && stored.fields == intent.fields;
@@ -1454,6 +1504,62 @@ impl PairCommandRepository for PgFieldSharing<'_> {
                     .execute(&mut *self.connection)
                     .await?;
                 }
+            }
+            Ok(())
+        })
+    }
+
+    fn load_command_caller_binding<'a>(
+        &'a mut self,
+        command_id: &'a str,
+    ) -> PairFuture<'a, Option<CommandCallerBinding>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            let row = sqlx::query(
+                "SELECT command_id,pair_id,company_id,holding_id,branch_id,user_id,\
+                 submitted_at FROM installation_pair_command_callers WHERE command_id=$1",
+            )
+            .bind(command_id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            row.as_ref().map(map_caller_binding).transpose()
+        })
+    }
+
+    fn save_command_caller_binding<'a>(
+        &'a mut self,
+        binding: &'a CommandCallerBinding,
+    ) -> PairFuture<'a, (), Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            binding.validate()?;
+            sqlx::query(
+                "INSERT INTO installation_pair_command_callers(command_id,pair_id,company_id,\
+                 holding_id,branch_id,user_id,submitted_at) VALUES($1,$2,$3,$4,$5,$6,$7) \
+                 ON CONFLICT(command_id) DO NOTHING",
+            )
+            .bind(&binding.command_id)
+            .bind(binding.pair_id.as_str())
+            .bind(binding.company_id.as_str())
+            .bind(binding.holding_id.as_str())
+            .bind(binding.branch_id.as_str())
+            .bind(binding.user_id.as_str())
+            .bind(binding.submitted_at)
+            .execute(&mut *self.connection)
+            .await?;
+            let row = sqlx::query(
+                "SELECT command_id,pair_id,company_id,holding_id,branch_id,user_id,\
+                 submitted_at FROM installation_pair_command_callers WHERE command_id=$1 \
+                 FOR UPDATE",
+            )
+            .bind(&binding.command_id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            let Some(row) = row else {
+                return Err(stored_invalid());
+            };
+            if map_caller_binding(&row)? != *binding {
+                return Err(command_conflict());
             }
             Ok(())
         })
@@ -1546,7 +1652,7 @@ impl PairCommandRepository for PgFieldSharing<'_> {
             self.ready().await?;
             let rows = sqlx::query(
                 "SELECT c.command_id,c.pair_id,c.company_id,c.package_id,c.kind,c.purpose,\
-                 c.payload_hash,c.grant_revision,c.prepared_at,c.sent_at,c.fields \
+                 c.payload_hash,c.grant_revision,c.prepared_at,c.sent_at,c.fields,c.target \
                  FROM installation_pair_commands c WHERE c.pair_id=$1 AND NOT EXISTS \
                  (SELECT 1 FROM installation_pair_command_receipts r \
                  WHERE r.command_id=c.command_id) \

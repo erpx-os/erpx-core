@@ -1,11 +1,12 @@
 use erpx_identity_access_server::public::field_sharing::{
     CommandEnvelope, CommandIntent, FieldClass, FieldSharingKey, ProjectedField,
-    PublicationRegistry, PublishedField, SharingDisposition, command_payload_hash,
-    field_not_registered, field_not_shareable, field_policy_not_effective,
-    field_publication_invalid, field_purpose_denied,
+    PublicationRegistry, PublishedField, SharingDisposition, field_not_registered,
+    field_not_shareable, field_policy_not_effective, field_publication_invalid,
+    field_purpose_denied, transport_invalid,
 };
 use crate::pair_command_transport::{
-    PairCommandEnvelopeWire, envelope_from_wire, envelope_wire,
+    PairChargeTargetWire, PairCommandEnvelopeWire, charge_payload_hash, domain_target_wire,
+    envelope_from_wire, envelope_wire_with_target,
 };
 use erpx_catalog::{RingSeal, SealKey, SealPort, VerifyingKey};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -54,12 +55,14 @@ pub fn mask_envelope(
 ) -> Result<CommandEnvelope, BusinessError> {
     envelope.validate()?;
     let fields = mask_fields(registry, &envelope.purpose, now, &envelope.fields)?;
-    let payload_hash = command_payload_hash(
+    let target_wire = envelope.target.as_ref().map(domain_target_wire);
+    let payload_hash = charge_payload_hash(
         &envelope.pair_id,
         &envelope.package_id,
         &envelope.kind,
         &envelope.purpose,
         &fields,
+        target_wire.as_ref(),
     )?;
     let mut masked = envelope.clone();
     masked.payload_hash = payload_hash;
@@ -75,12 +78,14 @@ pub fn mask_intent(
 ) -> Result<CommandIntent, BusinessError> {
     intent.validate()?;
     let fields = mask_fields(registry, &intent.purpose, now, &intent.fields)?;
-    let payload_hash = command_payload_hash(
+    let target_wire = intent.target.as_ref().map(domain_target_wire);
+    let payload_hash = charge_payload_hash(
         &intent.pair_id,
         &intent.package_id,
         &intent.kind,
         &intent.purpose,
         &fields,
+        target_wire.as_ref(),
     )?;
     let mut masked = intent.clone();
     masked.payload_hash = payload_hash;
@@ -109,8 +114,56 @@ pub fn seal_envelope(
     now: i64,
     key: &SealKey,
 ) -> Result<PairCommandEnvelopeWire, BusinessError> {
+    seal_envelope_targeted(registry, envelope, now, key, None)
+}
+
+pub fn seal_envelope_targeted(
+    registry: &PublicationRegistry,
+    envelope: &CommandEnvelope,
+    now: i64,
+    key: &SealKey,
+    target: Option<&PairChargeTargetWire>,
+) -> Result<PairCommandEnvelopeWire, BusinessError> {
+    if let Some(target) = target {
+        target.validate()?;
+    }
+    if let (Some(param), Some(env_target)) = (target, envelope.target.as_ref()) {
+        if domain_target_wire(env_target) != *param {
+            return Err(transport_invalid());
+        }
+    }
     let masked = mask_envelope(registry, envelope, now)?;
-    let mut wire = envelope_wire(&masked);
+    let mut wire = envelope_wire_with_target(&masked, target);
+    let bytes = canonical_wire(&wire)?;
+    let signature = RingSeal
+        .sign(key, SEAL_DOMAIN, &bytes)
+        .map_err(|_| seal_invalid())?;
+    wire.seal = Some(hex::encode(signature));
+    Ok(wire)
+}
+
+pub fn seal_wire_targeted(
+    envelope: &CommandEnvelope,
+    target: Option<&PairChargeTargetWire>,
+    key: &SealKey,
+) -> Result<PairCommandEnvelopeWire, BusinessError> {
+    if let Some(target) = target {
+        target.validate()?;
+    }
+    envelope.validate()?;
+    if let (Some(param), Some(env_target)) = (target, envelope.target.as_ref()) {
+        if domain_target_wire(env_target) != *param {
+            return Err(transport_invalid());
+        }
+    }
+    if envelope
+        .fields
+        .iter()
+        .any(|field| field.masked && field.value != MASKED_VALUE)
+    {
+        return Err(transport_invalid());
+    }
+    let mut wire = envelope_wire_with_target(envelope, target);
     let bytes = canonical_wire(&wire)?;
     let signature = RingSeal
         .sign(key, SEAL_DOMAIN, &bytes)
@@ -123,6 +176,13 @@ pub fn verify_sealed_envelope(
     wire: &PairCommandEnvelopeWire,
     verifying: &VerifyingKey,
 ) -> Result<CommandEnvelope, BusinessError> {
+    Ok(verify_sealed_envelope_targeted(wire, verifying)?.0)
+}
+
+pub fn verify_sealed_envelope_targeted(
+    wire: &PairCommandEnvelopeWire,
+    verifying: &VerifyingKey,
+) -> Result<(CommandEnvelope, Option<PairChargeTargetWire>), BusinessError> {
     let seal = wire.seal.as_ref().ok_or_else(seal_invalid)?;
     let signature = hex::decode(seal).map_err(|_| seal_invalid())?;
     if signature.len() != 64 {
@@ -141,17 +201,21 @@ pub fn verify_sealed_envelope(
     {
         return Err(seal_invalid());
     }
-    let recomputed = command_payload_hash(
+    let recomputed = charge_payload_hash(
         &envelope.pair_id,
         &envelope.package_id,
         &envelope.kind,
         &envelope.purpose,
         &envelope.fields,
+        wire.target.as_ref(),
     )?;
     if recomputed != envelope.payload_hash {
         return Err(seal_invalid());
     }
-    Ok(envelope)
+    if let Some(target) = &wire.target {
+        target.validate()?;
+    }
+    Ok((envelope, wire.target.clone()))
 }
 
 pub fn verify_masked_envelope(
@@ -212,7 +276,7 @@ fn registry_entry<'a>(
 mod tests {
     use super::*;
     use erpx_identity_access_server::public::field_sharing::{
-        InstallationId, SnapshotFreshness,
+        InstallationId, SnapshotFreshness, command_payload_hash,
     };
     use erpx_platform_shared_server::public::{CompanyId, RecordId};
     use serde::Serialize;
@@ -310,6 +374,7 @@ mod tests {
             grant_revision: "a".repeat(64),
             prepared_at: 200,
             fields,
+            target: None,
         }
     }
 
@@ -326,8 +391,27 @@ mod tests {
             grant_revision: source.grant_revision,
             prepared_at: source.prepared_at,
             sent_at: Some(210),
+            target: source.target.clone(),
             fields: source.fields,
         }
+    }
+
+    fn addressed(
+        fields: Vec<ProjectedField<i64>>,
+        target: &PairChargeTargetWire,
+    ) -> CommandEnvelope {
+        let mut addressed = envelope(fields);
+        addressed.target = Some(crate::pair_command_transport::charge_target_domain(target));
+        addressed.payload_hash = crate::pair_command_transport::charge_payload_hash(
+            &addressed.pair_id,
+            &addressed.package_id,
+            &addressed.kind,
+            &addressed.purpose,
+            &addressed.fields,
+            Some(target),
+        )
+        .unwrap();
+        addressed
     }
 
     #[derive(Serialize)]
@@ -634,6 +718,75 @@ mod tests {
         let error = verify_sealed_envelope(&wire, &key.verifying_key()).unwrap_err();
         assert_eq!(error.code, "PAIR_ENVELOPE_SEAL_INVALID");
         assert!(!err_text(&error).contains(&RAW.to_string()));
+    }
+
+    #[test]
+    fn sealed_targeted_wire_verifies_and_tampered_target_fails() {
+        let key = sender_key();
+        let target = PairChargeTargetWire {
+            property_id: "property-1".to_owned(),
+            account_id: "account-2".to_owned(),
+            stay_id: "stay-2".to_owned(),
+        };
+        let wire = seal_envelope_targeted(
+            &pair_registry(),
+            &addressed(pair_fields(), &target),
+            200,
+            &key,
+            Some(&target),
+        )
+        .unwrap();
+        let (admitted, admitted_target) =
+            verify_sealed_envelope_targeted(&wire, &key.verifying_key()).unwrap();
+        assert_eq!(admitted_target, Some(target.clone()));
+        assert_eq!(
+            verify_sealed_envelope(&wire, &key.verifying_key()).unwrap(),
+            admitted
+        );
+        let mut tampered = wire.clone();
+        tampered.target.as_mut().unwrap().account_id = "account-3".to_owned();
+        let error = verify_sealed_envelope_targeted(&tampered, &key.verifying_key()).unwrap_err();
+        assert_eq!(error.code, "PAIR_ENVELOPE_SEAL_INVALID");
+        let legacy = seal_envelope(&pair_registry(), &envelope(pair_fields()), 200, &key).unwrap();
+        let json = serde_json::to_string(&legacy).unwrap();
+        assert!(!json.contains("\"target\""), "{json}");
+        let (_, legacy_target) =
+            verify_sealed_envelope_targeted(&legacy, &key.verifying_key()).unwrap();
+        assert_eq!(legacy_target, None);
+    }
+
+    #[test]
+    fn sealed_wire_targeted_round_trips_without_registry_and_rejects_tamper() {
+        let key = sender_key();
+        let target = PairChargeTargetWire {
+            property_id: "property-1".to_owned(),
+            account_id: "account-2".to_owned(),
+            stay_id: "stay-2".to_owned(),
+        };
+        let source = addressed(vec![field("lead.contact_name", SHARED, false)], &target);
+        let wire = seal_wire_targeted(&source, Some(&target), &key).unwrap();
+        assert_eq!(wire.target, Some(target.clone()));
+        assert_eq!(wire.seal.as_ref().unwrap().len(), 128);
+        let (admitted, admitted_target) =
+            verify_sealed_envelope_targeted(&wire, &key.verifying_key()).unwrap();
+        assert_eq!(admitted, source);
+        assert_eq!(admitted_target, Some(target));
+        let mut tampered = wire.clone();
+        tampered.target.as_mut().unwrap().stay_id = "stay-3".to_owned();
+        assert_eq!(
+            verify_sealed_envelope_targeted(&tampered, &key.verifying_key())
+                .unwrap_err()
+                .code,
+            "PAIR_ENVELOPE_SEAL_INVALID"
+        );
+    }
+
+    #[test]
+    fn sealed_wire_targeted_refuses_masked_raw_value() {
+        let key = sender_key();
+        let source = envelope(pair_fields());
+        let error = seal_wire_targeted(&source, None, &key).unwrap_err();
+        assert_eq!(error.code, transport_invalid().code);
     }
 
     #[test]

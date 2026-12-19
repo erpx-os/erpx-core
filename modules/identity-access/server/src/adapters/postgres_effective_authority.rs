@@ -5,6 +5,9 @@ use crate::{
     application::work_context::inspect_current_work_selection,
     domain::{effective_authority::*, work_context::WorkContextRequest},
 };
+use super::deployment_edition::{
+    PgDeploymentEditionReader, lock_deployment_edition_sources,
+};
 use crate::domain::permission_catalog::PermissionEdition;
 use erpx_manage_erpx_server::public::{
     BetaPolicyReadPort, PgBetaPolicyReader, lock_beta_policy_sources,
@@ -32,6 +35,7 @@ pub(crate) async fn lock_effective_authority_sources(
     lock_organization_authority_sources(&mut *connection).await?;
     lock_people_authority_sources(&mut *connection).await?;
     lock_beta_policy_sources(connection).await?;
+    lock_deployment_edition_sources(connection).await?;
     Ok(())
 }
 
@@ -45,7 +49,7 @@ pub async fn require_effective_authority_sources_held(
     if !connection.is_in_transaction() {
         return Err(PersistenceError::new("IAM_EFFECTIVE_AUTHORITY_TRANSACTION_REQUIRED").into());
     }
-    let held:bool=sqlx::query_scalar("SELECT count(DISTINCT relation)=20 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation' AND relation IN ('assignments'::regclass,'iam_roles'::regclass,'iam_role_revisions'::regclass,'iam_members'::regclass,'iam_identities'::regclass,'iam_connections'::regclass,'iam_revoked_sessions'::regclass,'iam_emergency_sessions'::regclass,'active_work_contexts'::regclass,'iam_access_subjects'::regclass,'iam_access_invitations'::regclass,'um_attributes'::regclass,'um_values'::regclass,'um_groups'::regclass,'um_memberships'::regclass,'um_policies'::regclass,'um_attachments'::regclass,'um_candidates'::regclass,'iam_directory_source_selections'::regclass,'iam_directory_observation_sources'::regclass) AND granted AND mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')").fetch_one(&mut *connection).await?;
+    let held:bool=sqlx::query_scalar("SELECT count(DISTINCT relation)=21 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation' AND relation IN ('assignments'::regclass,'iam_roles'::regclass,'iam_role_revisions'::regclass,'iam_members'::regclass,'iam_identities'::regclass,'iam_connections'::regclass,'iam_revoked_sessions'::regclass,'iam_emergency_sessions'::regclass,'active_work_contexts'::regclass,'iam_access_subjects'::regclass,'iam_access_invitations'::regclass,'um_attributes'::regclass,'um_values'::regclass,'um_groups'::regclass,'um_memberships'::regclass,'um_policies'::regclass,'um_attachments'::regclass,'um_candidates'::regclass,'iam_directory_source_selections'::regclass,'iam_directory_observation_sources'::regclass,'deployment_editions'::regclass) AND granted AND mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')").fetch_one(&mut *connection).await?;
     if !held {
         return Err(PersistenceError::new("IAM_EFFECTIVE_AUTHORITY_LOCKS_REQUIRED").into());
     }
@@ -56,6 +60,7 @@ pub async fn require_effective_authority_sources_held(
     )
     .await?;
     erpx_manage_erpx_server::public::require_beta_policy_sources_held(connection).await?;
+    super::deployment_edition::require_deployment_edition_sources_held(connection).await?;
     Ok(())
 }
 struct SnapshotClock(i64);
@@ -76,15 +81,15 @@ pub(crate) async fn current_authority_facts(
     request: &WorkContextRequest,
     now: i64,
 ) -> Result<EffectiveAuthorityFacts, PgTransactionError<BusinessError>> {
-    current_authority_facts_in_edition(
-        connection,
-        request,
-        now,
-        PermissionEdition::Community,
-    )
-    .await
+    let fact = PgDeploymentEditionReader::new(&mut *connection)
+        .company_deployment_edition(request.company_id.as_str())
+        .await?;
+    if fact.company_id != request.company_id.as_str() {
+        return Err(unavailable().into());
+    }
+    current_authority_facts_with_edition(connection, request, now, fact.edition).await
 }
-pub(crate) async fn current_authority_facts_in_edition(
+async fn current_authority_facts_with_edition(
     connection: &mut PgConnection,
     request: &WorkContextRequest,
     now: i64,
@@ -260,6 +265,7 @@ pub(crate) async fn current_iam_authority_facts(
 }
 #[cfg(test)]
 mod tests {
+    use crate::adapters::deployment_edition::edition_from_stored;
     use crate::domain::permission_catalog::{
         PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
         PermissionNamespace,
@@ -320,6 +326,28 @@ mod tests {
             true,
             &granted,
             PermissionEdition::Enterprise,
+        ));
+    }
+
+    #[test]
+    fn missing_deployment_fact_resolves_to_community_and_denies() {
+        let deployment = edition_from_stored(None).unwrap();
+        let catalog = PermissionCatalog::new(vec![
+            meta("community.read", PermissionEdition::Community),
+            meta("enterprise.read", PermissionEdition::Enterprise),
+        ])
+        .unwrap();
+        let granted = BTreeSet::from([
+            "community.read".to_owned(),
+            "enterprise.read".to_owned(),
+        ]);
+        assert!(deployment.is_community());
+        assert!(!catalog.allows_current_permissions_in_edition(
+            "enterprise.read",
+            "holding",
+            true,
+            &granted,
+            deployment,
         ));
     }
 }
