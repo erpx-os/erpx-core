@@ -384,3 +384,138 @@ async fn manufacturing_live_specification_round_trip_and_denied_role() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn manufacturing_live_specification_cas_stale_rejected_fresh_accepted() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "finance.read",
+                "records.read",
+                "records.write",
+                "records.review",
+                "module.manufacturing.read",
+            ],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let addr = serve(router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+
+        let mut ch = hdrs(&p.maker_token, "finance-fixture-a", "4", Some("mfg-cas-create-1"));
+        ch.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/manufacturing/specifications",
+            ch,
+            Some(CREATE_BODY.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let id = created["data"]["id"].as_str().expect("specification id").to_owned();
+        assert_eq!(created["data"]["status"], "draft", "{created}");
+        assert_eq!(created["data"]["version"], 1, "{created}");
+
+        let mut ah = hdrs(
+            &p.reviewer_token,
+            "finance-fixture-b",
+            "3",
+            Some("mfg-cas-approve-1"),
+        );
+        ah.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, approved) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/manufacturing/specifications/{id}"),
+            ah,
+            Some(
+                r#"{"action":"approve","expectedVersion":1,"reason":"Independent review of live specification."}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{approved}");
+        assert_eq!(approved["data"]["status"], "approved", "{approved}");
+        assert_eq!(approved["data"]["version"], 2, "{approved}");
+
+        let mut sh = hdrs(
+            &p.reviewer_token,
+            "finance-fixture-b",
+            "3",
+            Some("mfg-cas-stale-approve"),
+        );
+        sh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, stale_approve) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/manufacturing/specifications/{id}"),
+            sh,
+            Some(
+                r#"{"action":"approve","expectedVersion":1,"reason":"Stale approve attempt over live HTTP."}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409, "{stale_approve}");
+        assert_eq!(stale_approve["error"]["code"], "CONFLICT", "{stale_approve}");
+
+        let mut rh = hdrs(&p.maker_token, "finance-fixture-a", "4", Some("mfg-cas-stale-retire"));
+        rh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, stale_retire) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/manufacturing/specifications/{id}"),
+            rh,
+            Some(
+                r#"{"action":"retire","expectedVersion":1,"reason":"Stale retire attempt over live HTTP."}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409, "{stale_retire}");
+        assert_eq!(stale_retire["error"]["code"], "CONFLICT", "{stale_retire}");
+
+        let mut fh = hdrs(&p.maker_token, "finance-fixture-a", "4", Some("mfg-cas-retire-2"));
+        fh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, retired) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/manufacturing/specifications/{id}"),
+            fh,
+            Some(
+                r#"{"action":"retire","expectedVersion":2,"reason":"Fresh retire over live HTTP."}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{retired}");
+        assert_eq!(retired["data"]["status"], "retired", "{retired}");
+        assert_eq!(retired["data"]["version"], 3, "{retired}");
+
+        let row: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM manufacturing_specifications WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(row, ("retired".to_owned(), 3));
+
+        let evidence: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE record_id=$1),\
+             (SELECT count(*)::bigint FROM audit_events WHERE record_id=$1 AND record_type='manufacturing_specification'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE aggregate_id=$1 AND aggregate_type='manufacturing_specification')",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(evidence, (3, 3, 3));
+    })
+    .await;
+}
