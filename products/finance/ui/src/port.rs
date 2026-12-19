@@ -4237,6 +4237,14 @@ impl<T: Transport> HttpFinancePort<T> {
         self.context.clone()
     }
 
+    pub fn with_shared_context(
+        mut self,
+        context: std::sync::Arc<std::sync::Mutex<Option<Context>>>,
+    ) -> Self {
+        self.context = context;
+        self
+    }
+
     fn held_context(&self) -> Option<Context> {
         match self.context.lock() {
             Ok(held) => held.clone(),
@@ -19039,6 +19047,40 @@ mod detail_tests {
             Some("2")
         );
         assert_eq!(head(&sent[0], "x-erpx-workspace-branch"), Some("hq"));
+    }
+
+    #[test]
+    fn shared_context_slot_is_the_single_stamp_source() {
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(
+            erpx_client::Context::new("co-a", "asg-a", 9, 2, Some("hq".to_owned()), None)
+                .expect("context a"),
+        )));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            FakeH {
+                seen: seen.clone(),
+            },
+        )
+        .with_shared_context(slot.clone());
+        assert!(std::sync::Arc::ptr_eq(&port.shared_context(), &slot));
+
+        run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void a");
+        *slot.lock().expect("lock") = Some(
+            erpx_client::Context::new("co-b", "asg-b", 4, 1, None, None).expect("context b"),
+        );
+        run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void b");
+        *slot.lock().expect("lock") = None;
+        run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void none");
+
+        let sent = seen.lock().expect("lock");
+        assert_eq!(sent.len(), 3);
+        assert_eq!(head(&sent[0], "x-erpx-context-company"), Some("co-a"));
+        assert_eq!(head(&sent[1], "x-erpx-context-company"), Some("co-b"));
+        assert_eq!(head(&sent[1], "x-erpx-context-assignment"), Some("asg-b"));
+        assert_eq!(head(&sent[2], "x-erpx-context-company"), None);
     }
 
     #[test]

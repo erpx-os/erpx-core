@@ -2946,6 +2946,35 @@ fn live_finance_port(held: Option<erpx_client::Context>) -> FinPort {
     FinPort(Arc::new(http))
 }
 
+fn bootstrapped_finance_port<I: erpx_client::Transport, F: erpx_client::Transport>(
+    mut inbox: erpx_client::HttpInbox<I>,
+    finance: erpx_finance_product_ui::HttpFinancePort<F>,
+    fallback: Option<erpx_client::Context>,
+) -> erpx_finance_product_ui::HttpFinancePort<F> {
+    let _ = inbox.bootstrap();
+    let held = inbox.context().cloned().or(fallback);
+    finance.with_shared_context(Arc::new(std::sync::Mutex::new(held)))
+}
+
+#[allow(dead_code)]
+pub fn standalone_finance_port(
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    fallback: Option<erpx_client::Context>,
+) -> Arc<dyn erpx_finance_product_ui::FinancePort> {
+    let inbox = erpx_client::HttpInbox::new(
+        base.clone(),
+        slug.clone(),
+        headers.clone(),
+        live_transport(),
+    )
+    .with_requested_company(stored_company_selector());
+    let finance =
+        erpx_finance_product_ui::HttpFinancePort::new(base, slug, headers, live_transport());
+    Arc::new(bootstrapped_finance_port(inbox, finance, fallback))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FinanceScreen {
     Home,
@@ -18533,6 +18562,128 @@ mod tests {
 
         assert!(http.bootstrap().unwrap().unwrap().valid());
         assert_eq!(calls.borrow().len(), 2);
+    }
+
+    #[test]
+    fn standalone_finance_port_holds_context_before_its_first_fetch() {
+        struct Nop;
+
+        impl std::task::Wake for Nop {
+            fn wake(self: std::sync::Arc<Self>) {}
+        }
+
+        fn run_blocking<F: std::future::Future>(future: F) -> F::Output {
+            let waker = std::sync::Arc::new(Nop).into();
+            let mut cx = std::task::Context::from_waker(&waker);
+            let mut future = Box::pin(future);
+            loop {
+                match future.as_mut().poll(&mut cx) {
+                    std::task::Poll::Ready(value) => return value,
+                    std::task::Poll::Pending => panic!("future pending"),
+                }
+            }
+        }
+
+        struct SyncMock {
+            get: std::sync::Arc<
+                std::sync::Mutex<
+                    std::collections::VecDeque<Result<erpx_client::TransportResponse, String>>,
+                >,
+            >,
+            calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+            headers: std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>,
+        }
+
+        impl SyncMock {
+            fn new(
+                get: Vec<Result<erpx_client::TransportResponse, String>>,
+            ) -> Self {
+                Self {
+                    get: std::sync::Arc::new(std::sync::Mutex::new(get.into())),
+                    calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                    headers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                }
+            }
+        }
+
+        impl erpx_client::Transport for SyncMock {
+            fn get(
+                &self,
+                url: &str,
+                headers: &[(String, String)],
+            ) -> Result<erpx_client::TransportResponse, String> {
+                if url.ends_with("/api/health") {
+                    return ok(HEALTH_OK);
+                }
+                self.calls.lock().expect("calls").push(format!("GET {url}"));
+                self.headers
+                    .lock()
+                    .expect("headers")
+                    .push(headers.to_vec());
+                self.get
+                    .lock()
+                    .expect("queue")
+                    .pop_front()
+                    .expect("canned GET response")
+            }
+
+            fn post(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<erpx_client::TransportResponse, String> {
+                Err("post is not used here".into())
+            }
+
+            fn patch(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<erpx_client::TransportResponse, String> {
+                Err("patch is not used here".into())
+            }
+        }
+
+        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#;
+        let inbox_mock = SyncMock::new(vec![ok(context_body)]);
+        let inbox_calls = inbox_mock.calls.clone();
+        let inbox =
+            erpx_client::HttpInbox::new("https://acme.example.test", "acme", Vec::new(), inbox_mock);
+        let finance_mock = SyncMock::new(vec![ok(r#"{"data":[]}"#)]);
+        let finance_calls = finance_mock.calls.clone();
+        let finance_headers = finance_mock.headers.clone();
+        let finance = erpx_finance_product_ui::HttpFinancePort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            finance_mock,
+        );
+
+        let port = bootstrapped_finance_port(inbox, finance, None);
+
+        assert_eq!(inbox_calls.lock().expect("calls").len(), 1);
+        assert!(
+            inbox_calls.lock().expect("calls")[0].contains("work-roles/context")
+        );
+        assert!(finance_calls.lock().expect("calls").is_empty());
+        run_blocking(erpx_finance_product_ui::FinancePort::list_refunds(&port))
+            .expect("refund page");
+        assert!(
+            finance_calls.lock().expect("calls")[0].contains("/finance/refunds")
+        );
+        let sent = finance_headers.lock().expect("headers");
+        let stamp = |name: &str| {
+            sent[0]
+                .iter()
+                .find(|(seen, _)| seen == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(stamp("x-erpx-context-company"), Some("co-acme"));
+        assert_eq!(stamp("x-erpx-context-assignment"), Some("as-7"));
+        assert_eq!(stamp("x-erpx-context-revision"), Some("42"));
+        assert_eq!(stamp("x-erpx-context-assignment-version"), Some("3"));
     }
 
     #[test]
