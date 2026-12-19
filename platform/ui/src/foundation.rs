@@ -3134,10 +3134,12 @@ fn defer_after_paints(run: impl FnOnce() + 'static) {
             run();
             return;
         }
-        let mut run = Some(run);
+        let run = std::rc::Rc::new(std::cell::RefCell::new(Some(run)));
         frame(move |_| {
+            let run = run.clone();
             frame(move |_| {
-                if let Some(run) = run.take() {
+                let run = run.borrow_mut().take();
+                if let Some(run) = run {
                     run();
                 }
             });
