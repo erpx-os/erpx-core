@@ -482,7 +482,7 @@ pub fn validate_definition(definition: &MenuDefinition) -> Result<(), MenuEditor
             || !bindings.insert(field.extension_field.as_str())
         {
             return Err(invalid(
-                "Provide a distinct approved extension field for every supplementary menu field.",
+                "Provide a distinct extension field for every supplementary menu field.",
             ));
         }
         if !audience_ok(&field.audience)
@@ -1931,6 +1931,26 @@ mod tests {
         duplicate["fields"][1]["name"] = serde_json::json!("note");
         assert!(parse_definition(&duplicate).is_err());
         assert!(parse_definition(&source()).is_ok());
+    }
+
+    #[test]
+    fn duplicate_binding_copy_omits_approved() {
+        let mut duplicate = source();
+        duplicate["fields"][1]["extensionField"] = serde_json::json!("shift.note");
+        let error = parse_definition(&duplicate).expect_err("duplicate binding rejected");
+        match error {
+            MenuEditorError::Invalid(message) => {
+                assert_eq!(
+                    message,
+                    "Provide a distinct extension field for every supplementary menu field."
+                );
+                assert!(!message.contains("approved"));
+            }
+            other => panic!("unexpected error {other:?}"),
+        }
+        let mut deferred = source();
+        deferred["fields"][0]["extensionField"] = serde_json::json!("custom.note");
+        assert!(parse_definition(&deferred).is_ok());
     }
 
     struct Down;

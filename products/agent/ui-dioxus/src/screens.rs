@@ -258,6 +258,10 @@ pub fn decision_options(review: bool) -> &'static [&'static str] {
     }
 }
 
+pub fn initial_publish_ready(decision: &str) -> bool {
+    decision == "publish-approved"
+}
+
 fn fail_block(error: &MenuEditorError, retry: Callback<()>) -> Element {
     if *error == MenuEditorError::Unauthorized {
         rsx! {
@@ -323,7 +327,7 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
     });
     use_effect(move || match &*gen_result.read() {
         Some(Ok(Some(record))) => {
-            version_text.set(record.draft.provenance.source_version.to_string());
+            version_text.set(String::new());
             generated.set(Some(record.clone()));
             problem.set(String::new());
             intent.set(None);
@@ -335,6 +339,8 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
         }
         Some(Err(error)) => {
             problem.set(error_line(error));
+            generated.set(None);
+            gate.set(None);
             intent.set(None);
         }
         None => {}
@@ -368,6 +374,7 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
         }
         Some(Err(error)) => {
             problem.set(error_line(error));
+            gate.set(None);
             pub_intent.set(None);
         }
         None => {}
@@ -380,6 +387,8 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
             Ok(value) => value,
             Err(_) => {
                 problem.set("Source menu definition is not valid JSON.".to_owned());
+                generated.set(None);
+                gate.set(None);
                 return;
             }
         };
@@ -387,6 +396,8 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
             Ok(value) => value,
             Err(message) => {
                 problem.set(message);
+                generated.set(None);
+                gate.set(None);
                 return;
             }
         };
@@ -399,12 +410,23 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
             return;
         }
         problem.set(String::new());
+        generated.set(None);
         gate.set(None);
         intent.set(Some(input));
         let mut r = gen_result;
         r.restart();
     });
     let publish_initial_submit = Callback::new(move |_: MouseEvent| {
+        if pub_intent.read().is_some() {
+            return;
+        }
+        if !initial_publish_ready(&decision.read()) {
+            problem.set(
+                "Publishing initially requires the publish-approved decision.".to_owned(),
+            );
+            gate.set(None);
+            return;
+        }
         let record = match generated.read().clone() {
             Some(record) => record,
             None => return,
@@ -413,6 +435,7 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
             Ok(value) => value,
             Err(_) => {
                 problem.set("The generated draft could not be read.".to_owned());
+                gate.set(None);
                 return;
             }
         };
@@ -423,11 +446,13 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                 Ok(value) => Some(value),
                 Err(message) => {
                     problem.set(message);
+                    gate.set(None);
                     return;
                 }
             }
         };
         problem.set(String::new());
+        gate.set(None);
         pub_intent.set(Some((
             true,
             PublishInput {
@@ -440,6 +465,9 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
         r.restart();
     });
     let publish_submit = Callback::new(move |_: MouseEvent| {
+        if pub_intent.read().is_some() {
+            return;
+        }
         let record = match generated.read().clone() {
             Some(record) => record,
             None => return,
@@ -448,6 +476,7 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
             Ok(value) => value,
             Err(_) => {
                 problem.set("The generated draft could not be read.".to_owned());
+                gate.set(None);
                 return;
             }
         };
@@ -455,10 +484,12 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
             Ok(value) => Some(value),
             Err(message) => {
                 problem.set(message);
+                gate.set(None);
                 return;
             }
         };
         problem.set(String::new());
+        gate.set(None);
         pub_intent.set(Some((
             false,
             PublishInput {
@@ -563,7 +594,7 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     div { class: "me-actions",
                         button {
                             class: "me-btn",
-                            disabled: pub_busy,
+                            disabled: pub_busy || !initial_publish_ready(&decision_now),
                             onclick: publish_initial_submit,
                             "Publish initially"
                         }
@@ -573,6 +604,9 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                             onclick: publish_submit,
                             "Publish"
                         }
+                    }
+                    if !initial_publish_ready(&decision_now) {
+                        p { class: "me-muted", "Publishing initially requires the publish-approved decision." }
                     }
                     if pub_busy {
                         p { class: "me-muted", "Publishing…" }
@@ -640,6 +674,7 @@ pub fn PendingReviewPanel(port: Arc<dyn MenuEditorPort>) -> Element {
         }
         Some(Err(error)) => {
             problem.set(error_line(error));
+            decided.set(None);
             decide_intent.set(None);
         }
         None => {}
@@ -661,6 +696,9 @@ pub fn PendingReviewPanel(port: Arc<dyn MenuEditorPort>) -> Element {
         r.restart();
     });
     let decide_submit = Callback::new(move |_: MouseEvent| {
+        if decide_intent.read().is_some() {
+            return;
+        }
         let id = match load_intent.read().clone() {
             Some(id) => id,
             None => return,
@@ -669,10 +707,12 @@ pub fn PendingReviewPanel(port: Arc<dyn MenuEditorPort>) -> Element {
             Ok(value) => value,
             Err(message) => {
                 problem.set(message);
+                decided.set(None);
                 return;
             }
         };
         problem.set(String::new());
+        decided.set(None);
         decide_intent.set(Some((
             id,
             ReviewInput {
@@ -803,6 +843,7 @@ pub fn PermissionImpactPanel(port: Arc<dyn MenuEditorPort>) -> Element {
         }
         Some(Err(error)) => {
             problem.set(error_line(error));
+            impact.set(None);
             intent.set(None);
         }
         None => {}
@@ -814,12 +855,14 @@ pub fn PermissionImpactPanel(port: Arc<dyn MenuEditorPort>) -> Element {
         let id = menu_id.read().trim().to_owned();
         if id.is_empty() {
             problem.set("Provide the supplementary menu ID.".to_owned());
+            impact.set(None);
             return;
         }
         let definition: serde_json::Value = match serde_json::from_str(&definition_json.read()) {
             Ok(value) => value,
             Err(_) => {
                 problem.set("Paste a valid menu definition as JSON.".to_owned());
+                impact.set(None);
                 return;
             }
         };
@@ -940,6 +983,7 @@ pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
         }
         Some(Err(error)) => {
             problem.set(error_line(error));
+            receipt.set(None);
             submit_intent.set(None);
         }
         None => {}
@@ -967,6 +1011,7 @@ pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
         }
         Some(Err(error)) => {
             problem.set(error_line(error));
+            rows.set(Vec::new());
             list_intent.set(None);
         }
         None => {}
@@ -978,16 +1023,19 @@ pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
         let id = menu_id.read().trim().to_owned();
         if id.is_empty() {
             problem.set("Provide the supplementary menu ID.".to_owned());
+            receipt.set(None);
             return;
         }
         let version = match parse_version(&version_text.read()) {
             Ok(value) if value >= 1 => value,
             Ok(_) => {
                 problem.set("Provide the published supplementary menu version.".to_owned());
+                receipt.set(None);
                 return;
             }
             Err(message) => {
                 problem.set(message);
+                receipt.set(None);
                 return;
             }
         };
@@ -995,14 +1043,17 @@ pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
             Ok(value) => value,
             Err(_) => {
                 problem.set("Submission values must be a JSON object.".to_owned());
+                receipt.set(None);
                 return;
             }
         };
         if !values.is_object() {
             problem.set("Submission values must be a JSON object.".to_owned());
+            receipt.set(None);
             return;
         }
         problem.set(String::new());
+        receipt.set(None);
         submit_intent.set(Some((
             id,
             SubmissionInput {
@@ -1020,20 +1071,24 @@ pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
         let id = menu_id.read().trim().to_owned();
         if id.is_empty() {
             problem.set("Provide the supplementary menu ID.".to_owned());
+            rows.set(Vec::new());
             return;
         }
         let version = match parse_version(&version_text.read()) {
             Ok(value) if value >= 1 => value,
             Ok(_) => {
                 problem.set("Provide the published supplementary menu version.".to_owned());
+                rows.set(Vec::new());
                 return;
             }
             Err(message) => {
                 problem.set(message);
+                rows.set(Vec::new());
                 return;
             }
         };
         problem.set(String::new());
+        rows.set(Vec::new());
         list_intent.set(Some((id, version)));
         let mut r = list_result;
         r.restart();
@@ -1357,6 +1412,14 @@ mod tests {
         assert_eq!(decision_options(false).len(), 4);
         assert!(decision_options(false).contains(&"sent-for-review"));
         assert!(decision_options(false).contains(&"pending"));
+    }
+
+    #[test]
+    fn initial_publish_ready_requires_approved_decision() {
+        assert!(initial_publish_ready("publish-approved"));
+        for decision in ["pending", "publish-denied", "sent-for-review"] {
+            assert!(!initial_publish_ready(decision), "{decision}");
+        }
     }
 
     #[test]
