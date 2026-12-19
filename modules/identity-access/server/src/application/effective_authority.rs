@@ -1,6 +1,8 @@
 use crate::domain::{
     effective_authority::*,
-    permission_catalog::PermissionCatalog,
+    permission_catalog::{
+        PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionNamespace,
+    },
     work_admission::{WorkModuleCatalog, beta_destination_allowed},
     work_context::WorkContextRequest,
 };
@@ -139,6 +141,7 @@ pub(crate) fn same_selected_work(a: &EffectiveAuthorityFacts, b: &EffectiveAutho
         && a.iam.emergency_until == b.iam.emergency_until
 }
 
+#[derive(Debug)]
 pub(crate) enum InitialAdmissionFailure {
     PermissionRequired(BusinessError),
     Other(BusinessError),
@@ -195,6 +198,53 @@ pub(crate) fn current_iam_metadata(
             .and(evaluated.fresh_until),
     }
 }
+const MENU_VISIBLE_WILDCARD: &str = "agent.menu.visible:*";
+const MENU_VISIBLE_PREFIX: &str = "agent.menu.visible:";
+const MENU_VISIBLE_MAX_GRANTS: usize = 512;
+const MENU_VISIBLE_MAX_ID_CHARS: usize = 180;
+
+fn bounded_menu_visible_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().count() <= MENU_VISIBLE_MAX_ID_CHARS
+        && !id.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn concrete_menu_visible_permissions(
+    raw: &BTreeSet<String>,
+    catalog: &PermissionCatalog,
+    scope: &str,
+    edition: PermissionEdition,
+) -> BTreeSet<String> {
+    let Some(definition) = catalog.definition(MENU_VISIBLE_WILDCARD) else {
+        return BTreeSet::new();
+    };
+    if definition.availability != PermissionAvailability::Live
+        || definition.namespace != PermissionNamespace::Customer
+        || definition.identity_based
+        || !definition.edition.admits(edition)
+        || definition
+            .permitted_scopes
+            .as_ref()
+            .is_some_and(|scopes| !scopes.iter().any(|value| value == scope))
+    {
+        return BTreeSet::new();
+    }
+    let concrete: BTreeSet<String> = raw
+        .iter()
+        .filter(|permission| {
+            permission
+                .strip_prefix(MENU_VISIBLE_PREFIX)
+                .is_some_and(|id| id != "*" && bounded_menu_visible_id(id))
+        })
+        .cloned()
+        .collect();
+    if concrete.len() > MENU_VISIBLE_MAX_GRANTS {
+        BTreeSet::new()
+    } else {
+        concrete
+    }
+}
+
 pub(crate) fn authorize_effective_work(
     request: &WorkContextRequest,
     access: &WorkAuthorizationRequest,
@@ -258,7 +308,7 @@ pub(crate) fn authorize_effective_work_tagged(
         "holding"
     };
     let raw_permissions: BTreeSet<String> = permissions.into_iter().collect();
-    let permissions = catalog
+    let mut permissions = catalog
         .definitions()
         .iter()
         .filter(|p| {
@@ -272,6 +322,12 @@ pub(crate) fn authorize_effective_work_tagged(
         })
         .map(|p| p.id.clone())
         .collect::<BTreeSet<_>>();
+    permissions.extend(concrete_menu_visible_permissions(
+        &raw_permissions,
+        catalog,
+        scope,
+        facts.edition,
+    ));
     if !access.permission.is_satisfied_by(&permissions) {
         return Err(InitialAdmissionFailure::PermissionRequired(
             authority_error(
@@ -925,6 +981,178 @@ mod tests {
             true,
         );
         assert_eq!(denied(facts, &access), "PERMISSION_REQUIRED");
+    }
+
+    fn menu_authorize(
+        facts: EffectiveAuthorityFacts,
+        access: &WorkAuthorizationRequest,
+        wildcard: Option<PermissionMetadata>,
+    ) -> Result<AuthorizedWorkContext, InitialAdmissionFailure> {
+        let mut definitions = vec![meta(
+            "inventory.read",
+            "inventory",
+            None,
+            PermissionAvailability::Live,
+        )];
+        if let Some(wildcard) = wildcard {
+            definitions.push(wildcard);
+        }
+        let catalog = PermissionCatalog::new(definitions).unwrap();
+        authorize_effective_work_tagged(&work_request(), access, facts, &catalog, &modules(), NOW)
+    }
+
+    fn menu_wildcard() -> PermissionMetadata {
+        meta(
+            "agent.menu.visible:*",
+            "agent",
+            None,
+            PermissionAvailability::Live,
+        )
+    }
+
+    fn menu_facts(permissions: Vec<&str>) -> EffectiveAuthorityFacts {
+        authority(
+            "counter",
+            2,
+            permissions,
+            selection("counter", vec!["inventory"], None, None),
+            false,
+        )
+    }
+
+    fn menu_access(permission: &str) -> WorkAuthorizationRequest {
+        access_req(
+            WorkPermissionRequirement::Exact(permission.into()),
+            None,
+            "/agent/supplementary-menus",
+            true,
+        )
+    }
+
+    fn menu_denied(result: Result<AuthorizedWorkContext, InitialAdmissionFailure>) -> String {
+        match result {
+            Ok(_) => panic!("authorization must be denied"),
+            Err(InitialAdmissionFailure::PermissionRequired(error))
+            | Err(InitialAdmissionFailure::Other(error)) => error.code.to_string(),
+        }
+    }
+
+    #[test]
+    fn menu_visible_concrete_retained_satisfies_requirement_and_stamps() {
+        let facts = menu_facts(vec!["inventory.read", "agent.menu.visible:menu-1"]);
+        let access = menu_access("agent.menu.visible:menu-1");
+        let context = menu_authorize(facts, &access, Some(menu_wildcard())).unwrap();
+        assert!(context.has_permission("agent.menu.visible:menu-1"));
+        assert!(
+            context
+                .command_iam_metadata()
+                .permissions
+                .iter()
+                .any(|permission| permission == "agent.menu.visible:menu-1")
+        );
+    }
+
+    #[test]
+    fn menu_visible_other_concrete_and_wildcard_alone_denied() {
+        let facts = menu_facts(vec!["inventory.read", "agent.menu.visible:menu-1"]);
+        let access = menu_access("agent.menu.visible:menu-2");
+        assert_eq!(
+            menu_denied(menu_authorize(facts, &access, Some(menu_wildcard()))),
+            "PERMISSION_REQUIRED"
+        );
+        let facts = menu_facts(vec!["inventory.read", "agent.menu.visible:*"]);
+        let access = menu_access("agent.menu.visible:menu-1");
+        assert_eq!(
+            menu_denied(menu_authorize(facts, &access, Some(menu_wildcard()))),
+            "PERMISSION_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn menu_visible_concrete_requires_live_admitted_wildcard() {
+        let preview = meta(
+            "agent.menu.visible:*",
+            "agent",
+            None,
+            PermissionAvailability::Preview,
+        );
+        let facts = menu_facts(vec!["inventory.read", "agent.menu.visible:menu-1"]);
+        let access = menu_access("agent.menu.visible:menu-1");
+        assert_eq!(
+            menu_denied(menu_authorize(facts.clone(), &access, Some(preview))),
+            "PERMISSION_REQUIRED"
+        );
+        assert_eq!(
+            menu_denied(menu_authorize(facts.clone(), &access, None)),
+            "PERMISSION_REQUIRED"
+        );
+        let enterprise = enterprise_meta("agent.menu.visible:*", "agent");
+        assert_eq!(
+            menu_denied(menu_authorize(
+                facts.clone(),
+                &access,
+                Some(enterprise.clone())
+            )),
+            "PERMISSION_REQUIRED"
+        );
+        let mut enterprise_facts = facts;
+        enterprise_facts.edition = PermissionEdition::Enterprise;
+        assert!(menu_authorize(enterprise_facts, &access, Some(enterprise)).is_ok());
+    }
+
+    #[test]
+    fn menu_visible_concrete_bounds_and_oversize_fail_closed() {
+        let long = format!("agent.menu.visible:{}", "x".repeat(181));
+        for permission in ["agent.menu.visible:", "agent.menu.visible:has space"] {
+            let facts = menu_facts(vec!["inventory.read", permission]);
+            let access = menu_access(permission);
+            assert_eq!(
+                menu_denied(menu_authorize(facts, &access, Some(menu_wildcard()))),
+                "PERMISSION_REQUIRED",
+                "{permission}"
+            );
+        }
+        let facts = menu_facts(vec!["inventory.read"]);
+        let access = menu_access(&long);
+        let mut facts = facts;
+        facts.iam.role.permissions.push(long);
+        assert_eq!(
+            menu_denied(menu_authorize(facts, &access, Some(menu_wildcard()))),
+            "PERMISSION_REQUIRED"
+        );
+        let mut facts = menu_facts(vec!["inventory.read"]);
+        facts.iam.role.permissions = (0..513)
+            .map(|index| format!("agent.menu.visible:menu-{index}"))
+            .collect();
+        let access = menu_access("agent.menu.visible:menu-0");
+        assert_eq!(
+            menu_denied(menu_authorize(facts, &access, Some(menu_wildcard()))),
+            "PERMISSION_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn menu_visible_concrete_respects_wildcard_scope() {
+        let scoped = meta(
+            "agent.menu.visible:*",
+            "agent",
+            Some(vec!["branch"]),
+            PermissionAvailability::Live,
+        );
+        let access = menu_access("agent.menu.visible:menu-1");
+        let holding = menu_facts(vec!["inventory.read", "agent.menu.visible:menu-1"]);
+        assert_eq!(
+            menu_denied(menu_authorize(holding, &access, Some(scoped.clone()))),
+            "PERMISSION_REQUIRED"
+        );
+        let branch = authority(
+            "counter",
+            2,
+            vec!["inventory.read", "agent.menu.visible:menu-1"],
+            selection("counter", vec!["inventory"], Some("branch-1"), None),
+            false,
+        );
+        assert!(menu_authorize(branch, &access, Some(scoped)).is_ok());
     }
 
     #[test]

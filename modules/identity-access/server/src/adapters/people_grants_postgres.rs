@@ -933,12 +933,13 @@ pub struct DirectInvitationDelivery {
     pub existing_user_id: Option<String>,
 }
 
-/// Reproduce the TypeScript invitation digest exactly:
+/// Stored invitation token hash: SHA-256 hex of the bearer token
 /// `hex(hmac_sha256(BETTER_AUTH_SECRET, "invitation:{id}"))`.
 pub fn direct_invitation_token_hash(secret: &str, invitation_id: &str) -> String {
+    use sha2::{Digest, Sha256};
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
     let signature = ring::hmac::sign(&key, format!("invitation:{invitation_id}").as_bytes());
-    hex::encode(signature.as_ref())
+    hex::encode(Sha256::digest(hex::encode(signature.as_ref()).as_bytes()))
 }
 
 #[cfg(test)]
@@ -946,12 +947,30 @@ mod delivery_token_tests {
     use super::direct_invitation_token_hash;
 
     #[test]
-    fn invitation_digest_matches_the_typescript_hmac_vector() {
-        // node: createHmac("sha256", "test-secret").update("invitation:inv-1").digest("hex")
+    fn invitation_token_hash_matches_the_typescript_stored_vector() {
+        // node: createHash("sha256").update(createHmac("sha256", "test-secret").update("invitation:inv-1").digest("hex")).digest("hex")
         assert_eq!(
             direct_invitation_token_hash("test-secret", "inv-1"),
-            "fe436c974cd3724eba0a6a4ebd4d513a96987e92558ec19a825fded45fb9ddd9"
+            "964bb2c5912bd012578b35e3e1491eda91e74598419f9ed075924ca7ff997512"
         );
+    }
+
+    #[test]
+    fn direct_invitation_round_trips_through_accept_digest() {
+        use crate::adapters::account_crypto::SystemAuthenticationSecrets;
+        use crate::application::account_ports::AuthenticationSecrets;
+        use crate::domain::account_auth::{OpaqueSecret, SecretPurpose};
+
+        let bearer = "fe436c974cd3724eba0a6a4ebd4d513a96987e92558ec19a825fded45fb9ddd9";
+        let accepted = SystemAuthenticationSecrets.digest(
+            SecretPurpose::Invitation,
+            &OpaqueSecret::new(bearer.to_owned()).unwrap(),
+        );
+        assert_eq!(
+            accepted.as_str(),
+            direct_invitation_token_hash("test-secret", "inv-1")
+        );
+        assert_ne!(accepted.as_str(), bearer);
     }
 }
 
@@ -1015,8 +1034,8 @@ fn optional_text(value: &Value, key: &str) -> Option<String> {
 }
 
 /// Stage the Control-database invitation and delivery job after the Holding
-/// transaction commits. `token_hash` is the caller's HMAC of the invitation
-/// secret; this adapter never holds the secret.
+/// transaction commits. `token_hash` is the stored digest of the invitation
+/// bearer token; this adapter never holds the secret.
 pub async fn stage_direct_invitation_delivery(
     control: &mut PgConnection,
     holding: &mut PgConnection,
