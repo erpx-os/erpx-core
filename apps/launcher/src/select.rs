@@ -140,11 +140,18 @@ pub fn selection() -> Selection {
             return Selection::None;
         };
         if !search_has_product(&search) {
-            if web_sys::window()
-                .and_then(|window| window.location().pathname().ok())
-                .is_some_and(|path| crate::customer::ticket_entry_path(&path))
+            let path = web_sys::window()
+                .and_then(|window| window.location().pathname().ok());
+            if path
+                .as_deref()
+                .is_some_and(crate::customer::ticket_entry_path)
             {
                 return Selection::Product(Product::Customer);
+            }
+            if launcher_open_from_search(&search)
+                || path.as_deref().is_some_and(applications_entry_path)
+            {
+                return Selection::Product(Product::Apps);
             }
             return Selection::None;
         }
@@ -231,6 +238,57 @@ pub fn product_from_search(search: &str) -> Option<Product> {
         }
     }
     None
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn launcher_open_from_search(search: &str) -> bool {
+    for pair in search.trim_start_matches('?').split('&') {
+        if let Some(value) = pair.strip_prefix("launcher=") {
+            return decode_part(value) == "open";
+        }
+    }
+    false
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn applications_entry_path(path: &str) -> bool {
+    path == "/applications"
+}
+
+pub fn launcher_open() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let search = web_sys::window()
+            .and_then(|window| window.location().search().ok())
+            .unwrap_or_default();
+        let path = web_sys::window()
+            .and_then(|window| window.location().pathname().ok())
+            .unwrap_or_default();
+        launcher_open_from_search(&search) || applications_entry_path(&path)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let args: Vec<String> = std::env::args_os()
+            .skip(1)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        launcher_open_from_args(&args)
+    }
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn launcher_open_from_args(args: &[String]) -> bool {
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--launcher=open" {
+            return true;
+        }
+        if args[index] == "--launcher" && args.get(index + 1).is_some_and(|value| value == "open") {
+            return true;
+        }
+        index += 1;
+    }
+    false
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -956,13 +1014,48 @@ fn build_context(
 #[cfg(test)]
 mod tests {
     use super::{
-        ContextProblem, Product, RecoveryRoute, Selection, account_origin_from, arg_product,
-        build_context, catalog_from_search, header_value, identity, invalid_reason, label_slug,
+        ContextProblem, Product, RecoveryRoute, Selection, account_origin_from,
+        applications_entry_path, arg_product, build_context, catalog_from_search, header_value,
+        identity, invalid_reason, label_slug, launcher_open_from_args,
+        launcher_open_from_search,
         normalize_slug, product_from_saved, product_from_search, product_from_setting,
         recovery_route_from_args, recovery_route_from_path, reset_link_from, reset_token_from,
         resolve, selector_slot, slug_for_host, valid_company_selector, valid_host, valid_slug,
         visible_ascii,
     };
+
+    #[test]
+    fn launcher_open_search_needs_the_open_value() {
+        assert!(launcher_open_from_search("?launcher=open"));
+        assert!(launcher_open_from_search("?a=1&launcher=open&b=2"));
+        assert!(launcher_open_from_search("launcher=open"));
+        assert!(!launcher_open_from_search("?launcher=closed"));
+        assert!(!launcher_open_from_search("?launcher="));
+        assert!(!launcher_open_from_search("?product=apps"));
+        assert!(!launcher_open_from_search(""));
+    }
+
+    #[test]
+    fn applications_entry_path_is_exact() {
+        assert!(applications_entry_path("/applications"));
+        assert!(!applications_entry_path("/applications/"));
+        assert!(!applications_entry_path("/"));
+        assert!(!applications_entry_path("/applications/extra"));
+    }
+
+    #[test]
+    fn launcher_open_args_accept_both_spellings() {
+        assert!(launcher_open_from_args(&["--launcher=open".to_owned()]));
+        assert!(launcher_open_from_args(&[
+            "--launcher".to_owned(),
+            "open".to_owned()
+        ]));
+        assert!(!launcher_open_from_args(&[
+            "--launcher".to_owned(),
+            "closed".to_owned()
+        ]));
+        assert!(!launcher_open_from_args(&[]));
+    }
 
     #[test]
     fn product_from_search_accepts_whitelisted_slugs() {

@@ -21,6 +21,7 @@ mod select;
 mod service;
 mod supply;
 mod support;
+mod workspace_choice;
 
 use dioxus::prelude::*;
 

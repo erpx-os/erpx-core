@@ -15,6 +15,9 @@ use crate::role_choice::{
     CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleError, RoleOption, RolePort, RoleWrap, go,
     launch_path,
 };
+use crate::workspace_choice::{
+    ChoicePort, ChoiceWrap, EMPTY, HttpChoicePort, direct_open, go_to, open_path,
+};
 
 #[derive(Clone)]
 struct Port(Arc<dyn AppsPort>);
@@ -64,10 +67,11 @@ enum Screen {
     ExecutiveRecord,
     RoleChoice,
     RoleConfirm,
+    WorkspaceChoice,
 }
 
 impl Screen {
-    fn all() -> [Screen; 37] {
+    fn all() -> [Screen; 38] {
         [
             Screen::Home,
             Screen::Posts,
@@ -106,6 +110,7 @@ impl Screen {
             Screen::ExecutiveRecord,
             Screen::RoleChoice,
             Screen::RoleConfirm,
+            Screen::WorkspaceChoice,
         ]
     }
 
@@ -148,6 +153,7 @@ impl Screen {
             Screen::ExecutiveRecord => "apps-executive-record",
             Screen::RoleChoice => "apps-role-choice",
             Screen::RoleConfirm => "apps-role-confirm",
+            Screen::WorkspaceChoice => "apps-workspace-choice",
         }
     }
 
@@ -190,6 +196,7 @@ impl Screen {
             Screen::ExecutiveRecord => "Executive report",
             Screen::RoleChoice => "Work role",
             Screen::RoleConfirm => "Confirm role",
+            Screen::WorkspaceChoice => "Workspace",
         }
     }
 }
@@ -633,6 +640,132 @@ fn RoleConfirmView(
     }
 }
 
+#[component]
+fn WorkspaceChoiceRow(
+    choice: crate::workspace_choice::WorkspaceChoice,
+    port: ChoiceWrap,
+    mut shown: Signal<Option<(String, Result<crate::workspace_choice::Preview, String>)>>,
+) -> Element {
+    let preview_key = choice.key.clone();
+    let preview_port = port.0.clone();
+    let opener = choice.clone();
+    let branch = choice.branch.clone();
+    let mine = shown
+        .read()
+        .as_ref()
+        .is_some_and(|(key, _)| key == &choice.key);
+    let preview_now = shown.read().clone();
+    rsx! {
+        div { key: "{choice.key}", class: "app-scope-row",
+            strong { "{choice.label}" }
+            span { class: "app-muted", "{choice.holding} · {choice.company} · {choice.workspace}" }
+            if let Some(branch) = &branch {
+                span { class: "app-muted", "{branch}" }
+            }
+            span { class: "app-muted", "{choice.product}" }
+            button {
+                class: "app-btn app-btn-ghost",
+                type: "button",
+                aria_label: "Preview {choice.label}",
+                onclick: move |_| {
+                    let key = preview_key.clone();
+                    match preview_port.preview(&key) {
+                        Ok(preview) => shown.set(Some((key, Ok(preview)))),
+                        Err(error) => shown.set(Some((key, Err(error.to_string())))),
+                    }
+                },
+                "Preview"
+            }
+            a {
+                class: "app-btn",
+                href: "{open_path(&choice)}",
+                aria_label: "Open {choice.label}",
+                onclick: move |_| {
+                    go_to(&opener);
+                },
+                "Open"
+            }
+        }
+        if mine {
+            div { key: "preview-{choice.key}", class: "app-card",
+                match preview_now {
+                    Some((_, Ok(preview))) => rsx! {
+                        p { class: "app-muted", "Preview only — nothing is selected." }
+                        for role in preview.roles.clone() {
+                            div { key: "{role.id}", class: "app-scope-row",
+                                strong { "{role.label}" }
+                                if role.selected {
+                                    span { class: "app-muted", "Current role" }
+                                }
+                                span { class: "app-muted", "version {role.version}" }
+                            }
+                        }
+                    },
+                    Some((_, Err(message))) => rsx! {
+                        p { class: "app-error", role: "alert", "{message}" }
+                    },
+                    _ => rsx! {},
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn WorkspaceChoiceView(port: ChoiceWrap, mut epoch: Signal<u64>, open: bool) -> Element {
+    let first = port.0.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        let _seen = epoch.read();
+        async move { p.list() }
+    });
+    let mut shown = use_signal(|| None::<(String, Result<crate::workspace_choice::Preview, String>)>);
+    let mut direct_done = use_signal(|| false);
+    use_effect(move || {
+        if *direct_done.read() {
+            return;
+        }
+        if let Some(Ok(choices)) = &*list.read()
+            && let Some(path) = direct_open(choices, open)
+        {
+            direct_done.set(true);
+            go(&path);
+        }
+    });
+    let got = list.read().clone();
+    rsx! {
+        div { class: "app-root",
+            section { class: "app-card", aria_label: "Choose a workspace",
+                h2 { class: "app-h2", "Choose a workspace" }
+                p { class: "app-muted", "Choose a workspace to open. Previewing a workspace selects nothing." }
+                match got {
+                    None => rsx! { p { class: "app-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "app-error", role: "alert", "{error}" }
+                        button {
+                            class: "app-btn app-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                let next = epoch.read().wrapping_add(1);
+                                epoch.set(next);
+                            },
+                            "Check again"
+                        }
+                    },
+                    Some(Ok(choices)) if choices.is_empty() => rsx! {
+                        p { class: "app-muted", role: "alert", "{EMPTY}" }
+                    },
+                    Some(Ok(choices)) => rsx! {
+                        for choice in choices.clone() {
+                            WorkspaceChoiceRow { key: "{choice.key}", choice: choice, port: port.clone(), shown: shown }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Gate {
     Open(erpx_client::Context),
@@ -729,6 +862,12 @@ pub fn AppsStandalone() -> Element {
         role_company.clone(),
         erpx_ui::live_transport(),
     ));
+    let choice_port: Arc<dyn ChoicePort> = Arc::new(HttpChoicePort::new(
+        stand.base.clone(),
+        stand.headers.clone(),
+        erpx_ui::live_transport(),
+    ));
+    let choice_open = crate::select::launcher_open();
     let http = HttpAppsPort::new(
         stand.base,
         stand.slug.clone(),
@@ -738,7 +877,13 @@ pub fn AppsStandalone() -> Element {
     .with_context(context);
     let port: Arc<dyn AppsPort> = Arc::new(http);
     let slug = stand.slug;
-    let mut screen = use_signal(|| Screen::Home);
+    let mut screen = use_signal(|| {
+        if choice_open {
+            Screen::WorkspaceChoice
+        } else {
+            Screen::Home
+        }
+    });
     let post_text = use_signal(String::new);
     let post_id = use_signal(|| None::<String>);
     let actions_text = use_signal(String::new);
@@ -761,6 +906,7 @@ pub fn AppsStandalone() -> Element {
     let role_revision = use_signal(|| 0i64);
     let role_epoch = use_signal(|| 0u64);
     let role_notice = use_signal(|| false);
+    let choice_epoch = use_signal(|| 0u64);
     let active = *screen.read();
     let open_post = post_id.read().clone();
     let open_actions = actions_id.read().clone();
@@ -1009,6 +1155,11 @@ pub fn AppsStandalone() -> Element {
                 RoleConfirmView { port: RoleWrap(role_port.clone()), company: role_company.clone(), next: role_next.clone(), pick: role_pick, revision: role_revision, notice: role_notice, epoch: role_epoch, screen: screen }
             }
         },
+        Screen::WorkspaceChoice => rsx! {
+            div { key: "{Screen::WorkspaceChoice.key()}",
+                WorkspaceChoiceView { port: ChoiceWrap(choice_port.clone()), epoch: choice_epoch, open: choice_open }
+            }
+        },
     };
     rsx! {
         nav { class: "app-scope-row", aria_label: "Apps screens",
@@ -1034,7 +1185,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 37);
+        assert_eq!(all.len(), 38);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -1233,5 +1384,29 @@ mod screen_tests {
         assert!(confirm.contains(".select(&picked.id, picked.version"));
         assert!(confirm.contains("RoleError::Conflict"));
         assert!(confirm.contains("launch_path(&company, &next)"));
+    }
+
+    #[test]
+    fn standalone_mounts_workspace_choice_behind_the_gate() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let at = mount.find("WorkspaceChoiceView").expect("mounted view");
+        assert!(gate_at < at, "WorkspaceChoiceView must mount behind the gate");
+        assert!(mount.contains("crate::select::launcher_open()"));
+        assert!(mount.contains("Screen::WorkspaceChoice"));
+        assert_eq!(Screen::WorkspaceChoice.key(), "apps-workspace-choice");
+        assert_eq!(Screen::WorkspaceChoice.label(), "Workspace");
+        let choice_at = source.find("fn WorkspaceChoiceRow").expect("chooser");
+        let gate_at = source.find("enum Gate").expect("gate enum");
+        let chooser = &source[choice_at..gate_at];
+        assert!(chooser.contains("p.list()"));
+        assert!(chooser.contains(".preview(&key)"));
+        assert!(chooser.contains("direct_open(choices, open)"));
+        assert!(chooser.contains("go_to(&opener)"));
+        assert!(!chooser.contains(".post("));
     }
 }
