@@ -2904,6 +2904,36 @@ fn live_context() -> Option<erpx_client::Context> {
     )
 }
 
+fn held_context(held: Option<erpx_client::Context>) -> Option<erpx_client::Context> {
+    held.or_else(live_context)
+}
+
+fn with_selector_header(
+    mut headers: Vec<(String, String)>,
+    held: Option<&erpx_client::Context>,
+    stored: Option<String>,
+) -> Vec<(String, String)> {
+    let company = held
+        .map(|context| context.company().to_owned())
+        .or_else(|| stored.filter(|value| valid_company_selector(value)));
+    if let Some(company) = company {
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("x-erpx-requested-company"))
+        {
+            headers.push(("x-erpx-requested-company".to_owned(), company));
+        }
+    }
+    headers
+}
+
+fn held_for_selector(
+    held: Option<erpx_client::Context>,
+    confirmed: Option<&str>,
+) -> Option<erpx_client::Context> {
+    held.filter(|context| Some(context.company()) == confirmed)
+}
+
 fn live_inbox() -> (
     erpx_client::Inbox<erpx_client::HttpInbox<Live>>,
     Option<String>,
@@ -2957,6 +2987,7 @@ impl PartialEq for FinPort {
 }
 
 fn live_finance_port(held: Option<erpx_client::Context>) -> FinPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -2985,8 +3016,9 @@ fn live_finance_port(held: Option<erpx_client::Context>) -> FinPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_finance_product_ui::HttpFinancePort::new(base, slug, headers, transport);
-    if let Some(context) = held.or_else(live_context) {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     FinPort(Arc::new(http))
@@ -3598,7 +3630,8 @@ impl PartialEq for SalesPort {
     }
 }
 
-fn live_sales_port() -> SalesPort {
+fn live_sales_port(held: Option<erpx_client::Context>) -> SalesPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -3627,8 +3660,9 @@ fn live_sales_port() -> SalesPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_sales_product_ui::HttpSalesPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     SalesPort(Arc::new(http))
@@ -4237,7 +4271,8 @@ impl PartialEq for AssetPort {
     }
 }
 
-fn live_assets_port() -> AssetPort {
+fn live_assets_port(held: Option<erpx_client::Context>) -> AssetPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -4266,8 +4301,9 @@ fn live_assets_port() -> AssetPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_assets_product_ui::HttpAssetsPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     AssetPort(Arc::new(http))
@@ -4591,7 +4627,8 @@ impl PartialEq for PosPort {
     }
 }
 
-fn live_pos_port() -> PosPort {
+fn live_pos_port(held: Option<erpx_client::Context>) -> PosPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -4620,8 +4657,9 @@ fn live_pos_port() -> PosPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_pos_product_ui::HttpPosPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(pos_context(context));
     }
     PosPort(Arc::new(http))
@@ -5167,7 +5205,8 @@ impl PartialEq for ProjectsPort {
     }
 }
 
-fn live_projects_port() -> ProjectsPort {
+fn live_projects_port(held: Option<erpx_client::Context>) -> ProjectsPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -5196,8 +5235,9 @@ fn live_projects_port() -> ProjectsPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_projects_product_ui::HttpProjectsPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     ProjectsPort(Arc::new(http))
@@ -5483,7 +5523,8 @@ impl PartialEq for SupportPort {
     }
 }
 
-fn live_support_port() -> SupportPort {
+fn live_support_port(held: Option<erpx_client::Context>) -> SupportPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -5512,8 +5553,9 @@ fn live_support_port() -> SupportPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_support_product_ui::HttpSupportPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     SupportPort(Arc::new(http))
@@ -6079,7 +6121,8 @@ impl PartialEq for ManufacturingPort {
     }
 }
 
-fn live_manufacturing_port() -> ManufacturingPort {
+fn live_manufacturing_port(held: Option<erpx_client::Context>) -> ManufacturingPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -6108,9 +6151,10 @@ fn live_manufacturing_port() -> ManufacturingPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http =
         erpx_manufacturing_product_ui::HttpManufacturingPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     ManufacturingPort(Arc::new(http))
@@ -6552,7 +6596,8 @@ impl PartialEq for PmsPort {
     }
 }
 
-fn live_pms_port() -> PmsPort {
+fn live_pms_port(held: Option<erpx_client::Context>) -> PmsPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -6581,8 +6626,9 @@ fn live_pms_port() -> PmsPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_pms_product_ui::HttpPmsPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     PmsPort(Arc::new(http))
@@ -6930,7 +6976,8 @@ impl PartialEq for CrmPort {
     }
 }
 
-fn live_crm_port() -> CrmPort {
+fn live_crm_port(held: Option<erpx_client::Context>) -> CrmPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -6959,8 +7006,9 @@ fn live_crm_port() -> CrmPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_crm_product_ui::HttpCrmPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     CrmPort(Arc::new(http))
@@ -7270,7 +7318,8 @@ impl PartialEq for CustomerPort {
     }
 }
 
-fn live_customer_port() -> CustomerPort {
+fn live_customer_port(held: Option<erpx_client::Context>) -> CustomerPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -7299,8 +7348,9 @@ fn live_customer_port() -> CustomerPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_customer_product_ui::HttpCustomerPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     CustomerPort(Arc::new(http))
@@ -8045,7 +8095,8 @@ impl PartialEq for LegalPort {
     }
 }
 
-fn live_legal_port() -> LegalPort {
+fn live_legal_port(held: Option<erpx_client::Context>) -> LegalPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -8074,8 +8125,9 @@ fn live_legal_port() -> LegalPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_legal_product_ui::HttpLegalPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     LegalPort(Arc::new(http))
@@ -8531,7 +8583,8 @@ impl PartialEq for PortalPort {
     }
 }
 
-fn live_portal_port() -> PortalPort {
+fn live_portal_port(held: Option<erpx_client::Context>) -> PortalPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -8560,6 +8613,7 @@ fn live_portal_port() -> PortalPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let http = erpx_portal_product_ui::HttpPortalPort::new(base, slug, headers, transport);
     PortalPort(Arc::new(http))
 }
@@ -8786,7 +8840,8 @@ impl PartialEq for ItPort {
     }
 }
 
-fn live_it_port() -> ItPort {
+fn live_it_port(held: Option<erpx_client::Context>) -> ItPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -8815,8 +8870,9 @@ fn live_it_port() -> ItPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_it_product_ui::HttpItPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     let http = Arc::new(http);
@@ -9446,7 +9502,8 @@ impl PartialEq for PeoplePort {
     }
 }
 
-fn live_people_port() -> PeoplePort {
+fn live_people_port(held: Option<erpx_client::Context>) -> PeoplePort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -9475,8 +9532,9 @@ fn live_people_port() -> PeoplePort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_people_product_ui::HttpPeoplePort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     PeoplePort(Arc::new(http))
@@ -10643,7 +10701,8 @@ impl PartialEq for SupplyPort {
     }
 }
 
-fn live_supply_port() -> SupplyPort {
+fn live_supply_port(held: Option<erpx_client::Context>) -> SupplyPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -10672,8 +10731,9 @@ fn live_supply_port() -> SupplyPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_supply_product_ui::HttpSupplyPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     SupplyPort(Arc::new(http))
@@ -12278,7 +12338,8 @@ impl PartialEq for LearnPort {
     }
 }
 
-fn live_learn_port() -> LearnPort {
+fn live_learn_port(held: Option<erpx_client::Context>) -> LearnPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -12307,8 +12368,9 @@ fn live_learn_port() -> LearnPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_learn_product_ui::HttpLearnPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     LearnPort(Arc::new(http))
@@ -12532,7 +12594,8 @@ impl PartialEq for RecruitPort {
     }
 }
 
-fn live_recruit_port() -> RecruitPort {
+fn live_recruit_port(held: Option<erpx_client::Context>) -> RecruitPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -12561,8 +12624,9 @@ fn live_recruit_port() -> RecruitPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_recruit_product_ui::HttpRecruitPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     RecruitPort(Arc::new(http))
@@ -12813,7 +12877,8 @@ impl PartialEq for ServicePort {
     }
 }
 
-fn live_service_port() -> ServicePort {
+fn live_service_port(held: Option<erpx_client::Context>) -> ServicePort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -12842,8 +12907,9 @@ fn live_service_port() -> ServicePort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_service_product_ui::HttpServicePort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     ServicePort(Arc::new(http))
@@ -13303,7 +13369,8 @@ impl PartialEq for AppsPort {
     }
 }
 
-fn live_apps_port() -> AppsPort {
+fn live_apps_port(held: Option<erpx_client::Context>) -> AppsPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -13332,8 +13399,9 @@ fn live_apps_port() -> AppsPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_apps_product_ui::HttpAppsPort::new(base, slug, headers, transport);
-    if let Some(context) = live_context() {
+    if let Some(context) = context {
         http = http.with_context(context);
     }
     AppsPort(Arc::new(http))
@@ -14896,7 +14964,8 @@ impl PartialEq for BookPort {
     }
 }
 
-fn live_booking_port() -> BookPort {
+fn live_booking_port(held: Option<erpx_client::Context>) -> BookPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -14936,6 +15005,7 @@ fn live_booking_port() -> BookPort {
         "https://localhost".to_owned()
     };
     let base = if base.is_empty() { origin.clone() } else { base };
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     match erpx_booking_product_ui::HttpBookingPort::new(base, slug, origin, headers, transport) {
         Ok(http) => BookPort(Arc::new(http)),
         Err(_) => BookPort(Arc::new(
@@ -15237,7 +15307,8 @@ impl PartialEq for AgentPort {
     }
 }
 
-fn live_agent_port() -> AgentPort {
+fn live_agent_port(held: Option<erpx_client::Context>) -> AgentPort {
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -15266,6 +15337,7 @@ fn live_agent_port() -> AgentPort {
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     AgentPort(Arc::new(erpx_agent_product_ui::HttpMenuEditorPort::new(
         base, slug, headers, transport,
     )))
@@ -15437,31 +15509,31 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     });
     let choice_message = use_signal(|| None::<String>);
     let finance_port = use_signal(|| live_finance_port(state.read().3.clone()));
-    let sales_port = use_signal(live_sales_port);
-    let mut assets_port = use_signal(live_assets_port);
+    let sales_port = use_signal(|| live_sales_port(state.read().3.clone()));
+    let mut assets_port = use_signal(|| live_assets_port(state.read().3.clone()));
     let mut assets_bound = use_signal(|| None::<String>);
-    let pos_port = use_signal(live_pos_port);
-    let mut projects_port = use_signal(live_projects_port);
+    let pos_port = use_signal(|| live_pos_port(state.read().3.clone()));
+    let mut projects_port = use_signal(|| live_projects_port(state.read().3.clone()));
     let mut proj_bound = use_signal(|| None::<String>);
-    let support_port = use_signal(live_support_port);
-    let mut manufacturing_port = use_signal(live_manufacturing_port);
+    let support_port = use_signal(|| live_support_port(state.read().3.clone()));
+    let mut manufacturing_port = use_signal(|| live_manufacturing_port(state.read().3.clone()));
     let mut mfg_bound = use_signal(|| None::<String>);
-    let pms_port = use_signal(live_pms_port);
-    let crm_port = use_signal(live_crm_port);
-    let customer_port = use_signal(live_customer_port);
-    let legal_port = use_signal(live_legal_port);
-    let portal_port = use_signal(live_portal_port);
-    let mut it_port = use_signal(live_it_port);
+    let pms_port = use_signal(|| live_pms_port(state.read().3.clone()));
+    let crm_port = use_signal(|| live_crm_port(state.read().3.clone()));
+    let customer_port = use_signal(|| live_customer_port(state.read().3.clone()));
+    let legal_port = use_signal(|| live_legal_port(state.read().3.clone()));
+    let portal_port = use_signal(|| live_portal_port(state.read().3.clone()));
+    let mut it_port = use_signal(|| live_it_port(state.read().3.clone()));
     let mut it_bound = use_signal(|| None::<String>);
-    let people_port = use_signal(live_people_port);
-    let supply_port = use_signal(live_supply_port);
-    let learn_port = use_signal(live_learn_port);
-    let recruit_port = use_signal(live_recruit_port);
-    let mut service_port = use_signal(live_service_port);
+    let people_port = use_signal(|| live_people_port(state.read().3.clone()));
+    let supply_port = use_signal(|| live_supply_port(state.read().3.clone()));
+    let learn_port = use_signal(|| live_learn_port(state.read().3.clone()));
+    let recruit_port = use_signal(|| live_recruit_port(state.read().3.clone()));
+    let mut service_port = use_signal(|| live_service_port(state.read().3.clone()));
     let mut svc_bound = use_signal(|| None::<String>);
-    let apps_port = use_signal(live_apps_port);
-    let booking_port = use_signal(live_booking_port);
-    let agent_port = use_signal(live_agent_port);
+    let apps_port = use_signal(|| live_apps_port(state.read().3.clone()));
+    let booking_port = use_signal(|| live_booking_port(state.read().3.clone()));
+    let agent_port = use_signal(|| live_agent_port(state.read().3.clone()));
     use_effect(move || {
         let current_filter = *filter.read();
         let current_query = query.read().clone();
@@ -15655,7 +15727,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         });
     let conflict = conflict_message.is_some();
     use_effect(move || {
-        let (work_now, expired_now, denied_now) = {
+        let (work_now, expired_now, denied_now, held_now) = {
             let guard = state.read();
             (
                 guard.0.work_context().cloned(),
@@ -15684,34 +15756,36 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         .clone()
                         .as_deref()
                         .is_some_and(is_denial_message),
+                guard.3.clone(),
             )
         };
         apply_company_selector(work_now.as_ref(), expired_now, denied_now);
         let confirmed_now = company_selector();
+        let held_now = held_for_selector(held_now, confirmed_now.as_deref());
         let assets_now = assets_bound.read().clone();
         if mfg_stale(assets_now.as_deref(), confirmed_now.as_deref()) {
             assets_bound.set(confirmed_now.clone());
-            assets_port.set(live_assets_port());
+            assets_port.set(live_assets_port(held_now.clone()));
         }
         let proj_now = proj_bound.read().clone();
         if mfg_stale(proj_now.as_deref(), confirmed_now.as_deref()) {
             proj_bound.set(confirmed_now.clone());
-            projects_port.set(live_projects_port());
+            projects_port.set(live_projects_port(held_now.clone()));
         }
         let bound_now = mfg_bound.read().clone();
         if mfg_stale(bound_now.as_deref(), confirmed_now.as_deref()) {
             mfg_bound.set(confirmed_now.clone());
-            manufacturing_port.set(live_manufacturing_port());
+            manufacturing_port.set(live_manufacturing_port(held_now.clone()));
         }
         let it_now = it_bound.read().clone();
         if mfg_stale(it_now.as_deref(), confirmed_now.as_deref()) {
             it_bound.set(confirmed_now.clone());
-            it_port.set(live_it_port());
+            it_port.set(live_it_port(held_now.clone()));
         }
         let svc_now = svc_bound.read().clone();
         if mfg_stale(svc_now.as_deref(), confirmed_now.as_deref()) {
             svc_bound.set(confirmed_now);
-            service_port.set(live_service_port());
+            service_port.set(live_service_port(held_now));
         }
     });
     let work = state.read().0.work_context().cloned();
@@ -19978,10 +20052,10 @@ mod tests {
             .and_then(|next| confirmed_live(&next, 1700000000000));
         assert_eq!(confirmed.as_deref(), Some("co-acme"));
         let mut bound = None::<String>;
-        let mut port = live_manufacturing_port();
+        let mut port = live_manufacturing_port(None);
         assert!(mfg_stale(bound.as_deref(), confirmed.as_deref()));
         bound.clone_from(&confirmed);
-        port = live_manufacturing_port();
+        port = live_manufacturing_port(None);
         let held = port.clone();
         assert!(!mfg_stale(bound.as_deref(), confirmed.as_deref()));
         assert!(port == held);
@@ -19994,8 +20068,165 @@ mod tests {
             .and_then(|next| confirmed_live(&next, 1700000000000));
         assert_eq!(switched.as_deref(), Some("co-northstar"));
         assert!(mfg_stale(bound.as_deref(), switched.as_deref()));
-        let rebuilt = live_manufacturing_port();
+        let rebuilt = live_manufacturing_port(None);
         assert!(port != rebuilt);
+    }
+
+    #[test]
+    fn two_windows_bootstrap_with_their_own_selector_and_stamps() {
+        let context_a = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#;
+        let context_b = context_a
+            .replace("co-acme", "co-beacon")
+            .replace("\"acme\"", "\"beacon\"")
+            .replace("as-7", "as-9")
+            .replace("\"revision\":42", "\"revision\":43")
+            .replace("\"version\":3", "\"version\":5")
+            .replace("\"assignmentVersion\":3", "\"assignmentVersion\":5");
+        let mock_a = Mock::new(vec![ok(context_a), ok(PAGE)], vec![]);
+        let headers_a = mock_a.headers.clone();
+        let mut window_a = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            vec![("cookie".to_owned(), "erpx_company_h001=co-beacon".to_owned())],
+            mock_a,
+        )
+        .with_requested_company(Some("co-acme".to_owned()));
+        let mock_b = Mock::new(vec![ok(&context_b), ok(PAGE)], vec![]);
+        let headers_b = mock_b.headers.clone();
+        let mut window_b = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            vec![("cookie".to_owned(), "erpx_company_h001=co-acme".to_owned())],
+            mock_b,
+        )
+        .with_requested_company(Some("co-beacon".to_owned()));
+
+        window_a.bootstrap().unwrap();
+        window_b.bootstrap().unwrap();
+        let stamp_b = stamp_of(window_b.work_context());
+        window_b.refresh().unwrap();
+        window_a.refresh().unwrap();
+
+        assert_eq!(stamp_of(window_b.work_context()), stamp_b);
+        let sent_a = headers_a.borrow();
+        assert_eq!(
+            sent_a[0]
+                .iter()
+                .find(|(name, _)| name == "x-erpx-requested-company")
+                .map(|(_, value)| value.as_str()),
+            Some("co-acme")
+        );
+        assert!(
+            !sent_a[0]
+                .iter()
+                .any(|(name, _)| name == "x-erpx-context-company")
+        );
+        assert_eq!(
+            sent_a[1]
+                .iter()
+                .find(|(name, _)| name == "x-erpx-context-company")
+                .map(|(_, value)| value.as_str()),
+            Some("co-acme")
+        );
+        drop(sent_a);
+        let sent_b = headers_b.borrow();
+        assert_eq!(
+            sent_b[0]
+                .iter()
+                .find(|(name, _)| name == "x-erpx-requested-company")
+                .map(|(_, value)| value.as_str()),
+            Some("co-beacon")
+        );
+        assert!(
+            !sent_b[0]
+                .iter()
+                .any(|(name, _)| name == "x-erpx-context-company")
+        );
+        assert_eq!(
+            sent_b[1]
+                .iter()
+                .find(|(name, _)| name == "x-erpx-context-company")
+                .map(|(_, value)| value.as_str()),
+            Some("co-beacon")
+        );
+        assert_eq!(
+            sent_b[1]
+                .iter()
+                .find(|(name, _)| name == "x-erpx-context-assignment")
+                .map(|(_, value)| value.as_str()),
+            Some("as-9")
+        );
+        assert_eq!(
+            sent_b[1]
+                .iter()
+                .find(|(name, _)| name == "x-erpx-context-revision")
+                .map(|(_, value)| value.as_str()),
+            Some("43")
+        );
+        assert_eq!(
+            sent_b[1]
+                .iter()
+                .find(|(name, _)| name == "x-erpx-context-assignment-version")
+                .map(|(_, value)| value.as_str()),
+            Some("5")
+        );
+        drop(sent_b);
+        assert_eq!(
+            stamp_of(window_a.work_context()).map(|stamp| stamp.0),
+            Some(Some("co-acme".to_owned()))
+        );
+        assert_eq!(
+            stamp_b.map(|stamp| stamp.0),
+            Some(Some("co-beacon".to_owned()))
+        );
+        assert_eq!(
+            held_context(window_b.context().cloned())
+                .map(|context| context.company().to_owned()),
+            Some("co-beacon".to_owned())
+        );
+    }
+
+    #[test]
+    fn held_context_wins_over_the_stored_selector() {
+        let held =
+            erpx_client::Context::new("co-beacon", "as-9", 43, 5, None, None).expect("held context");
+
+        assert_eq!(held_context(Some(held.clone())), Some(held.clone()));
+        assert_eq!(
+            with_selector_header(Vec::new(), Some(&held), Some("co-acme".to_owned())),
+            vec![("x-erpx-requested-company".to_owned(), "co-beacon".to_owned())]
+        );
+        assert_eq!(
+            with_selector_header(Vec::new(), None, Some("co-beacon".to_owned())),
+            vec![("x-erpx-requested-company".to_owned(), "co-beacon".to_owned())]
+        );
+    }
+
+    #[test]
+    fn no_held_state_sends_no_selector_header_so_the_cookie_is_the_fallback() {
+        assert_eq!(
+            with_selector_header(Vec::new(), None, None),
+            Vec::<(String, String)>::new()
+        );
+        assert_eq!(held_for_selector(None, Some("co-beacon")), None);
+    }
+
+    #[test]
+    fn held_for_selector_drops_a_switch_that_is_not_this_windows() {
+        let held_b =
+            erpx_client::Context::new("co-beacon", "as-9", 43, 5, None, None).expect("held context");
+        let before = held_b.clone();
+
+        assert_eq!(
+            held_for_selector(Some(held_b.clone()), Some("co-beacon")),
+            Some(held_b.clone())
+        );
+        assert_eq!(
+            held_for_selector(Some(held_b.clone()), Some("co-acme")),
+            None
+        );
+        assert_eq!(held_b, before);
+        assert_eq!(held_b.company(), "co-beacon");
     }
 
     #[test]
