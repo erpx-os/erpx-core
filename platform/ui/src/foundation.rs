@@ -605,6 +605,16 @@ fn agent_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[
             || tiles.iter().any(|tile| area_term(tile) == "agent"))
 }
 
+fn catalog_active(
+    area: Option<&str>,
+    sections: &[erpx_client::Section],
+    tiles: &[AreaTile],
+) -> bool {
+    area == Some("catalogue")
+        && (sections.iter().any(|section| section.id() == "catalogue")
+            || tiles.iter().any(|tile| area_term(tile) == "catalogue"))
+}
+
 fn toks(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|ch: char| !ch.is_alphanumeric())
@@ -15261,6 +15271,100 @@ fn live_agent_port() -> AgentPort {
     )))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CatalogView {
+    apps: Vec<(String, String, String)>,
+    modules: Vec<String>,
+    fields: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CatalogState {
+    Denied(String),
+    Unavailable,
+    Ready(CatalogView),
+}
+
+fn catalog_state(
+    work: Option<&erpx_client::WorkContext>,
+    preference: Option<&erpx_client::Preference>,
+) -> CatalogState {
+    if let Some(term) = denied_area(Some("catalogue"), work, preference) {
+        return CatalogState::Denied(term);
+    }
+    let Some(work) = work.filter(|work| context_live(work)) else {
+        return CatalogState::Unavailable;
+    };
+    CatalogState::Ready(CatalogView {
+        apps: ordered_sections(Some(work), preference)
+            .iter()
+            .map(|section| {
+                (
+                    section.id().to_owned(),
+                    section.label().to_owned(),
+                    section.permission().unwrap_or("Start page").to_owned(),
+                )
+            })
+            .collect(),
+        modules: work.modules().to_vec(),
+        fields: area_tiles(Some(work))
+            .iter()
+            .map(|tile| (tile.label.clone(), tile.caption()))
+            .collect(),
+    })
+}
+
+#[component]
+fn CataloguePanel(
+    work: Option<erpx_client::WorkContext>,
+    preference: Option<erpx_client::Preference>,
+) -> Element {
+    match catalog_state(work.as_ref(), preference.as_ref()) {
+        CatalogState::Denied(term) => rsx! {
+            section { class: "fx-card", aria_label: "Catalogue",
+                div { class: "fx-signin", role: "alert",
+                    p { class: "fx-signin-title", "Area not available" }
+                    p { class: "fx-muted", "Area {term} isn't available for your role in this workspace. Your permitted areas are offered above instead." }
+                }
+            }
+        },
+        CatalogState::Unavailable => rsx! {
+            section { class: "fx-card", aria_label: "Catalogue",
+                p { class: "fx-muted", "Catalogue is unavailable for this workspace." }
+            }
+        },
+        CatalogState::Ready(view) => rsx! {
+            section { class: "fx-card", aria_label: "Catalogue",
+                h2 { class: "fx-h2", "Catalogue" }
+                if !view.apps.is_empty() {
+                    h3 { "Apps" }
+                    ul {
+                        for (id, label, stamp) in view.apps.clone() {
+                            li { key: "{id}", "{label} ({id}) · {stamp}" }
+                        }
+                    }
+                }
+                if !view.modules.is_empty() {
+                    h3 { "Modules" }
+                    ul {
+                        for module in view.modules.clone() {
+                            li { key: "{module}", "{module}" }
+                        }
+                    }
+                }
+                if !view.fields.is_empty() {
+                    h3 { "Fields" }
+                    ul {
+                        for (label, caption) in view.fields.clone() {
+                            li { key: "{label}", "{label} · {caption}" }
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
 #[component]
 fn AgentPanel(port: AgentPort, slug: String) -> Element {
     erpx_agent_product_ui::MenuEditor(port.0, slug)
@@ -15682,6 +15786,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let booking = booking_port.read().clone();
     let agent_on = agent_active(area_now.as_deref(), &sections, &tiles);
     let agent = agent_port.read().clone();
+    let catalog_on = catalog_active(area_now.as_deref(), &sections, &tiles);
     let draft_choice = visible_draft(
         draft.read().as_deref(),
         work.as_ref(),
@@ -16147,7 +16252,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if agent_on {
                     AgentPanel { port: agent.clone(), slug: panel_slug.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on {
+                if catalog_on {
+                    CataloguePanel { work: work.clone(), preference: held_preference.clone() }
+                }
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -16346,7 +16454,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -16868,6 +16976,108 @@ mod tests {
         assert_eq!(denied_area(Some("finance"), None, None), None);
         let invalid = work_context(false, &["finance.read"]);
         assert_eq!(denied_area(Some("finance"), Some(&invalid), None), None);
+    }
+
+    #[test]
+    fn catalog_state_opens_for_a_role_with_the_catalogue_stamp() {
+        let work = erpx_client::WorkContext::new(
+            true,
+            vec![
+                "catalogue.read".to_owned(),
+                "finance.read".to_owned(),
+            ],
+            vec!["catalogue".to_owned(), "finance".to_owned()],
+            Some("payroll_approver".to_owned()),
+            None,
+            None,
+            Some(1893456000000),
+        )
+        .with_sections(vec![
+            erpx_client::Section::new(
+                "catalogue",
+                "Catalogue",
+                Some("catalogue.read".to_owned()),
+            ),
+            erpx_client::Section::new(
+                "finance",
+                "Finance",
+                Some("finance.read".to_owned()),
+            ),
+        ]);
+
+        assert_eq!(
+            visible_area(Some("catalogue"), Some(&work), None),
+            Some("catalogue".to_owned())
+        );
+        assert!(catalog_active(
+            visible_area(Some("catalogue"), Some(&work), None).as_deref(),
+            &ordered_sections(Some(&work), None),
+            &area_tiles(Some(&work))
+        ));
+        let CatalogState::Ready(view) = catalog_state(Some(&work), None) else {
+            panic!("catalogue stamp must open the catalogue panel");
+        };
+        assert!(view.apps.iter().any(|app| {
+            app == &(
+                "catalogue".to_owned(),
+                "Catalogue".to_owned(),
+                "catalogue.read".to_owned(),
+            )
+        }));
+        assert_eq!(
+            view.modules,
+            vec!["catalogue".to_owned(), "finance".to_owned()]
+        );
+        assert!(view
+            .fields
+            .iter()
+            .any(|field| field == &("Catalogue".to_owned(), "catalogue.read".to_owned())));
+        assert!(view
+            .fields
+            .iter()
+            .any(|field| field == &("Finance".to_owned(), "finance.read".to_owned())));
+    }
+
+    #[test]
+    fn catalog_state_mounts_denied_for_a_role_without_the_catalogue_stamp() {
+        let work = sections_work();
+
+        assert_eq!(
+            catalog_state(Some(&work), None),
+            CatalogState::Denied("catalogue".to_owned())
+        );
+        assert_eq!(
+            denied_area(Some("catalogue"), Some(&work), None),
+            Some("catalogue".to_owned())
+        );
+        assert!(!catalog_active(
+            visible_area(Some("catalogue"), Some(&work), None).as_deref(),
+            &ordered_sections(Some(&work), None),
+            &area_tiles(Some(&work))
+        ));
+    }
+
+    #[test]
+    fn catalog_state_is_unavailable_without_a_live_context() {
+        assert_eq!(catalog_state(None, None), CatalogState::Unavailable);
+        let invalid = work_context(false, &["catalogue.read"]);
+        assert_eq!(
+            catalog_state(Some(&invalid), None),
+            CatalogState::Unavailable
+        );
+        let expired = erpx_client::WorkContext::new(
+            true,
+            vec!["catalogue.read".to_owned()],
+            Vec::new(),
+            Some("payroll_approver".to_owned()),
+            None,
+            None,
+            Some(1),
+        );
+        assert_eq!(
+            catalog_state(Some(&expired), None),
+            CatalogState::Unavailable
+        );
     }
 
     #[test]
