@@ -8,8 +8,9 @@ use erpx_agent_server::public::supplementary_menu_http::{
     SupplementaryMenuHttpBackend, SupplementaryMenuHttpFuture, SupplementaryMenuHttpTarget,
     SupplementaryMenuPendingReviewHttpRequest, SupplementaryMenuPublishHttpRequest,
     SupplementaryMenuPublishedHttpRequest, SupplementaryMenuPublishedListHttpRequest,
-    SupplementaryMenuReviewDecisionHttpRequest, SupplementaryMenuSubmissionHttpRequest,
-    SupplementaryMenuSubmissionReadHttpRequest, export_menu_submissions_http, list_published_http,
+    SupplementaryMenuReviewDecisionHttpRequest, SupplementaryMenuSubmissionEditHttpRequest,
+    SupplementaryMenuSubmissionHttpRequest, SupplementaryMenuSubmissionReadHttpRequest,
+    edit_menu_submission_http, export_menu_submissions_http, list_published_http,
     pending_review_http, publish_http, publish_initial_http, published_http,
     read_menu_submissions_http, review_decision_http, submit_menu_http,
     supplementary_menu_http_router,
@@ -36,6 +37,7 @@ pub(crate) const CONTEXT_ROLES: HeaderName =
 pub(crate) const MENU_PUBLISH_PERMISSION: &str = "agent.menu.publish";
 pub(crate) const MENU_VISIBLE_PREFIX: &str = "agent.menu.visible:";
 pub(crate) const MENU_RECORDS_READ_ALL_PERMISSION: &str = "agent.menu.records.read_all";
+pub(crate) const MENU_RECORDS_WRITE_ALL_PERMISSION: &str = "agent.menu.records.write_all";
 pub(crate) const MENU_MONEY_READ_PERMISSION: &str = "agent.menu.money.read";
 pub(crate) const MENU_MONEY_EXPORT_PERMISSION: &str = "agent.menu.money.export";
 pub(crate) const MENU_MONEY_WRITE_PERMISSION: &str = "agent.menu.money.write";
@@ -492,6 +494,7 @@ impl SupplementaryMenuBackend {
             actor_roles: parse_roles(single_header(headers, CONTEXT_ROLES)?)?,
             authorized_fields: BTreeSet::new(),
             money_write: permissions.contains(MENU_MONEY_WRITE_PERMISSION),
+            write_all_records: permissions.contains(MENU_RECORDS_WRITE_ALL_PERMISSION),
         })
     }
 }
@@ -746,6 +749,62 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                             }
                         }
                         submit_menu_http(&mut ports, &context, &menu_id, &input, &key).await
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn edit_submission<'a>(
+        &'a self,
+        request: SupplementaryMenuSubmissionEditHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, ValidatedMenuSubmission> {
+        Box::pin(async move {
+            let pool = self
+                .holdings
+                .get(request.holding_slug)
+                .ok_or_else(unavailable)?
+                .clone();
+            let context = self.submission_context(request.headers, request.holding_slug)?;
+            let menu_id = request.menu_id.to_owned();
+            let submission_id = request.submission_id;
+            let input = request.input;
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let context = context.clone();
+                    let menu_id = menu_id.clone();
+                    let input = input.clone();
+                    Box::pin(async move {
+                        let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                        let mut context = context;
+                        if let Some(definition) =
+                            ports.published(&menu_id, &context.company_id).await?
+                        {
+                            if definition.id == menu_id
+                                && definition.company_id == context.company_id
+                                && context
+                                    .actor_id
+                                    .as_deref()
+                                    .is_some_and(|actor| !actor.trim().is_empty())
+                                && !context.company_id.trim().is_empty()
+                            {
+                                require_approved(
+                                    &definition,
+                                    &context.approved_extension_fields,
+                                )?;
+                                context.authorized_fields =
+                                    authorized_fields(&definition, &context.actor_roles)?;
+                            }
+                        }
+                        edit_menu_submission_http(
+                            &mut ports,
+                            &context,
+                            &menu_id,
+                            submission_id,
+                            &input,
+                        )
+                        .await
                     })
                 })
                 .await

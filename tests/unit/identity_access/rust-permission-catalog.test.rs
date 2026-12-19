@@ -7,7 +7,7 @@ fn current_permission_catalog_matches_legacy_explicit_iam_scope_and_identity_dec
         "../../../fixtures/identity_access/permissions/legacy-explicit-permissions.v1.json"
     ))
     .unwrap();
-    assert_eq!(catalog.definitions().len(), 207);
+    assert_eq!(catalog.definitions().len(), 208);
     assert_eq!(corpus["cases"].as_array().unwrap().len(), 3216);
     for case in corpus["cases"].as_array().unwrap() {
         let permission = case["permission"].as_str().unwrap();
@@ -167,6 +167,7 @@ fn agent_menu_permissions_resolve_in_catalog() {
         "agent.menu.publish",
         "agent.menu.visible:*",
         "agent.menu.records.read_all",
+        "agent.menu.records.write_all",
         "agent.menu.money.read",
         "agent.menu.money.export",
         "agent.menu.money.write",

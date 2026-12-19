@@ -3444,6 +3444,19 @@
     "namespace": "customer"
   },
   {
+    "id": "agent.menu.records.write_all",
+    "label": "Write all supplementary menu records",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
     "id": "agent.menu.money.read",
     "label": "Read supplementary menu money fields",
     "module": "agent",
