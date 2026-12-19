@@ -127,8 +127,9 @@ pub fn fetch_milestones<T: Transport>(
     let code = error_code(&reply.body);
     Err(match status {
         401 => AppsError::Unauthorized,
+        403 if code.as_deref() == Some("BROADCAST_SCOPE") => AppsError::BroadcastScope(message),
         403 if code.as_deref() == Some("AUDIENCE_FORBIDDEN") => AppsError::Forbidden(message),
-        403 => AppsError::Unauthorized,
+        403 => AppsError::Forbidden(message),
         404 => AppsError::NotFound,
         409 => AppsError::Conflict(message),
         400 | 422 => AppsError::Invalid(message),
@@ -517,6 +518,7 @@ pub fn error_line(error: &AppsError) -> String {
         AppsError::Invalid(message) => message.clone(),
         AppsError::Conflict(message) => message.clone(),
         AppsError::Forbidden(message) => message.clone(),
+        AppsError::BroadcastScope(message) => message.clone(),
     }
 }
 
@@ -908,7 +910,14 @@ pub fn Calendar(port: Arc<dyn AppsPort>, holding_slug: String, offset_min: i32) 
             Some((stamp, Ok(loaded))) => {
                 shown.set(Some((stamp, loaded)));
             }
-            Some((_, Err(AppsError::Unauthorized | AppsError::Forbidden(_)))) => {
+            Some((
+                _,
+                Err(
+                    AppsError::Unauthorized
+                    | AppsError::Forbidden(_)
+                    | AppsError::BroadcastScope(_),
+                ),
+            )) => {
                 if shown.read().is_some() {
                     shown.set(None);
                 }
@@ -1235,7 +1244,17 @@ mod tests {
                 None,
                 None
             ),
-            Err(AppsError::Unauthorized)
+            Err(AppsError::Forbidden("changed".into()))
+        );
+        let scoped = Stub::new(vec![reply(
+            403,
+            r#"{"error":{"code":"BROADCAST_SCOPE","message":"Choose an audience inside your current scope."}}"#,
+        )]);
+        assert_eq!(
+            fetch_milestones(&scoped, "http://127.0.0.1:4100", "acme", &[], None, None),
+            Err(AppsError::BroadcastScope(
+                "Choose an audience inside your current scope.".into()
+            ))
         );
         assert_eq!(
             error_line(&AppsError::Forbidden("no".into())),

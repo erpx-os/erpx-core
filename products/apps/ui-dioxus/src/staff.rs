@@ -672,7 +672,7 @@ pub fn StaffTaskCompose(
     let due_now = due.read().clone();
     let reason_now = reason.read().clone();
     let is_invalid = matches!(&save_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&save_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&save_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let field = |id: String,
                  label: &'static str,
                  value: String,
@@ -1229,7 +1229,7 @@ pub fn StaffTaskUpdateForm(
         None => "No due date is set yet.".to_owned(),
     };
     let is_invalid = matches!(&save_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&save_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&save_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let field = |id: String,
                  label: &'static str,
                  value: String,
@@ -1508,7 +1508,7 @@ pub fn StaffTaskActions(
         .iter()
         .any(|action| permitted.iter().any(|seen| seen == action));
     let is_invalid = matches!(&apply_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         div {
             if any_transition {
@@ -1759,7 +1759,7 @@ pub fn StaffTaskDelegateForm(
         })
     };
     let is_invalid = matches!(&apply_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let field = |id: String,
                  label: &'static str,
                  value: String,
@@ -2009,7 +2009,7 @@ pub fn StaffTaskRevokeForm(
         })
     };
     let is_invalid = matches!(&apply_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         if has_delegation {
         section { class: "app-card app-compose", aria_label: "Revoke delegation",

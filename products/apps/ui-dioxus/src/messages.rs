@@ -670,7 +670,7 @@ pub fn RoomCompose(
     let name_id = format!("app-msg-{surface}-room-name");
     let members_id = format!("app-msg-{surface}-room-members");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         section { class: "app-card app-compose", aria_label: "New conversation",
             h2 { class: "app-h2", "New conversation" }
@@ -983,7 +983,7 @@ pub fn TeamCompose(
     let name_id = format!("app-msg-{surface}-team-name");
     let members_id = format!("app-msg-{surface}-team-members");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         section { class: "app-card app-compose", aria_label: "New team",
             h2 { class: "app-h2", "New team" }
@@ -1280,7 +1280,7 @@ pub fn ChannelCompose(
     let name_id = format!("app-msg-{surface}-channel-name");
     let members_id = format!("app-msg-{surface}-channel-members");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         section { class: "app-card app-compose", aria_label: "New channel",
             h2 { class: "app-h2", "New channel" }
@@ -1590,7 +1590,7 @@ pub fn RoomManageForm(
     let name_id = format!("app-msg-room-{room_id_now}-name");
     let members_id = format!("app-msg-room-{room_id_now}-members");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let is_conflict = matches!(&publish_error, Some(AppsError::Conflict(_)));
     rsx! {
         section { class: "app-card app-compose", aria_label: "Manage conversation",
@@ -1866,7 +1866,7 @@ pub fn TeamManageForm(
     let name_id = format!("app-msg-team-{team_id_now}-name");
     let members_id = format!("app-msg-team-{team_id_now}-members");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let is_conflict = matches!(&publish_error, Some(AppsError::Conflict(_)));
     rsx! {
         section { class: "app-card app-compose", aria_label: "Manage team",
@@ -2143,7 +2143,7 @@ pub fn MessageCompose(
     };
     let body_id = format!("app-msg-{surface}-body");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         section { class: "app-card app-compose", aria_label: "Send a message",
             h2 { class: "app-h2", "Send a message" }

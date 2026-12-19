@@ -329,7 +329,7 @@ pub fn PostCompose(
     };
     let draft_id = format!("app-post-{surface}-draft");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         section { class: "app-card app-compose", aria_label: "Share an update",
             h2 { class: "app-h2", "Share an update" }
@@ -696,7 +696,7 @@ pub fn PostDraftCompose(
     };
     let draft_id = format!("app-post-draft-{surface}-text");
     let is_invalid = matches!(&run_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&run_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&run_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let has_saved = saved_now.is_some();
     rsx! {
         section { class: "app-card app-compose", aria_label: "Draft an update",

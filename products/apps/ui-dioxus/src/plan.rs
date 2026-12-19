@@ -769,7 +769,7 @@ pub fn DailyPlan(port: Arc<dyn AppsPort>, holding_slug: String, initial_date: St
         })
     };
     let is_conflict = matches!(&save_error, Some(AppsError::Conflict(_)));
-    let is_forbidden = matches!(&save_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&save_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let has_items = !items_now.is_empty();
     let date_id = "app-plan-date".to_owned();
     let search_id = "app-plan-search".to_owned();
@@ -820,7 +820,10 @@ pub fn DailyPlan(port: Arc<dyn AppsPort>, holding_slug: String, initial_date: St
                 }
                 if let Some(error) = &load_error {
                     {fail_block(error, retry_load.clone())}
-                    if matches!(error, AppsError::Forbidden(_)) {
+                    if matches!(
+                        error,
+                        AppsError::Forbidden(_) | AppsError::BroadcastScope(_)
+                    ) {
                         p { class: "app-muted", "Your current role cannot open this plan." }
                     }
                 }

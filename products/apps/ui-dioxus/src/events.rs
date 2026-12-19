@@ -911,7 +911,7 @@ pub fn AppointmentCompose(
         })
     };
     let is_invalid = matches!(&save_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&save_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&save_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let is_conflict = matches!(&save_error, Some(AppsError::Conflict(_)));
     let title_id = format!("app-cal-appt-{surface}-title");
     let desc_id = format!("app-cal-appt-{surface}-description");
@@ -1366,7 +1366,7 @@ pub fn AppointmentActions(
         })
     };
     let is_invalid = matches!(&apply_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let is_conflict = matches!(&apply_error, Some(AppsError::Conflict(_)));
     let show_respond = can_action(&event, "appointment.respond");
     let show_reminder = can_action(&event, "appointment.reminder.set") && !event.redacted;
@@ -1903,7 +1903,7 @@ pub fn AnnouncementCompose(
         })
     };
     let is_invalid = matches!(&save_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&save_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&save_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let is_conflict = matches!(&save_error, Some(AppsError::Conflict(_)));
     rsx! {
         section { class: "app-card app-compose", aria_label: "Announcement form",
@@ -2196,7 +2196,7 @@ pub fn AnnouncementActions(
         })
     };
     let is_invalid = matches!(&apply_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let is_conflict = matches!(&apply_error, Some(AppsError::Conflict(_)));
     let show_status = can_action(&event, "announcement.status") && event_status.is_some();
     let show_move = can_action(&event, "announcement.reschedule")

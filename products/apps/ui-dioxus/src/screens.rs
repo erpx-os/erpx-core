@@ -54,13 +54,17 @@ pub fn error_line(error: &AppsError) -> String {
         AppsError::Invalid(message) => message.clone(),
         AppsError::Conflict(message) => message.clone(),
         AppsError::Forbidden(message) => message.clone(),
+        AppsError::BroadcastScope(message) => message.clone(),
     }
 }
 
 pub fn retryable(error: &AppsError) -> bool {
     matches!(
         error,
-        AppsError::Unauthorized | AppsError::Forbidden(_) | AppsError::Unavailable(_)
+        AppsError::Unauthorized
+            | AppsError::Forbidden(_)
+            | AppsError::BroadcastScope(_)
+            | AppsError::Unavailable(_)
     )
 }
 
@@ -1740,7 +1744,7 @@ pub fn PostActions(port: Arc<dyn AppsPort>, holding_slug: String, post: Post) ->
             next.restart();
         })
     };
-    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let shown_status = if status_now.is_empty() {
         format!("{count_now} appreciations")
     } else {
@@ -2190,7 +2194,7 @@ pub fn PostComments(
     };
     let draft_id = format!("app-comment-{surface}-draft");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         section { class: "app-card app-comments", aria_label: "Comments",
             onkeydown: move |evt| {
@@ -2686,7 +2690,7 @@ pub fn NoticeCompose(
     let title_id = format!("app-notice-{surface}-title");
     let body_id = format!("app-notice-{surface}-body");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         section { class: "app-card app-compose", aria_label: "Send a notice",
             h2 { class: "app-h2", "Send a notice" }
@@ -3390,7 +3394,7 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
             )
         })
         .collect();
-    let is_forbidden = matches!(&state_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&state_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         section { class: "app-card", aria_label: "Notifications",
             h2 { class: "app-h2", "Notifications" }
@@ -3618,14 +3622,18 @@ pub fn restore_entry(list: &[MenuEntry], stamp: &str, id: &str) -> Option<MenuEn
 pub fn browse_cleared(error: Option<&AppsError>) -> bool {
     matches!(
         error,
-        Some(AppsError::Unauthorized | AppsError::Forbidden(_))
+        Some(
+            AppsError::Unauthorized | AppsError::Forbidden(_) | AppsError::BroadcastScope(_)
+        )
     )
 }
 
 pub fn list_cleared(error: Option<&AppsError>) -> bool {
     matches!(
         error,
-        Some(AppsError::Unauthorized | AppsError::Forbidden(_))
+        Some(
+            AppsError::Unauthorized | AppsError::Forbidden(_) | AppsError::BroadcastScope(_)
+        )
     )
 }
 
@@ -3682,7 +3690,10 @@ pub fn choice_cleared(error: Option<&AppsError>) -> bool {
     matches!(
         error,
         Some(
-            AppsError::Unauthorized | AppsError::Forbidden(_) | AppsError::NotFound
+            AppsError::Unauthorized
+                | AppsError::Forbidden(_)
+                | AppsError::BroadcastScope(_)
+                | AppsError::NotFound
         )
     )
 }
@@ -3886,6 +3897,7 @@ pub fn latch_after(previous: bool, error: Option<&AppsError>, success: bool) -> 
             AppsError::Invalid(_)
             | AppsError::Conflict(_)
             | AppsError::Forbidden(_)
+            | AppsError::BroadcastScope(_)
             | AppsError::NotFound,
         ) => false,
         _ => previous,
@@ -3920,7 +3932,9 @@ fn offline_like(message: &str) -> bool {
 
 pub fn form_fault(error: &AppsError) -> Option<FormFault> {
     match error {
-        AppsError::Unauthorized | AppsError::Forbidden(_) => Some(FormFault::Denied),
+        AppsError::Unauthorized | AppsError::Forbidden(_) | AppsError::BroadcastScope(_) => {
+            Some(FormFault::Denied)
+        }
         AppsError::Unavailable(message) if offline_like(message) => Some(FormFault::Offline),
         AppsError::Unavailable(_) => Some(FormFault::Unavailable),
         _ => None,
@@ -4844,8 +4858,10 @@ mod menu_form_tests {
         assert_ne!(menu_stamp("acme", "a"), menu_stamp("northstar", "a"));
         assert!(browse_cleared(Some(&AppsError::Unauthorized)));
         assert!(browse_cleared(Some(&AppsError::Forbidden("x".to_owned()))));
+        assert!(browse_cleared(Some(&AppsError::BroadcastScope("x".to_owned()))));
         assert!(list_cleared(Some(&AppsError::Unauthorized)));
         assert!(list_cleared(Some(&AppsError::Forbidden("x".to_owned()))));
+        assert!(list_cleared(Some(&AppsError::BroadcastScope("x".to_owned()))));
         assert!(!list_cleared(Some(&AppsError::NotFound)));
         assert!(!list_cleared(Some(&AppsError::Unavailable("x".to_owned()))));
         assert!(!list_cleared(Some(&AppsError::Invalid("x".to_owned()))));
@@ -5068,6 +5084,8 @@ mod menu_form_tests {
         assert_eq!(form_fault(&AppsError::Conflict("moved".to_owned())), None);
         let forbidden = AppsError::Forbidden("role denied".to_owned());
         assert_eq!(form_fault(&forbidden), Some(FormFault::Denied));
+        let scope = AppsError::BroadcastScope("Choose an audience inside your current scope.".to_owned());
+        assert_eq!(form_fault(&scope), Some(FormFault::Denied));
         assert!(form_fault_line(&forbidden, true).unwrap().contains("denied"));
         assert_ne!(
             form_fault_line(&denied, false),

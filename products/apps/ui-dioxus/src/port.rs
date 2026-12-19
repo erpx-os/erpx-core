@@ -1286,6 +1286,20 @@ pub enum AppsError {
     Invalid(String),
     Conflict(String),
     Forbidden(String),
+    BroadcastScope(String),
+}
+
+impl AppsError {
+    pub fn code(&self) -> Option<&'static str> {
+        match self {
+            AppsError::BroadcastScope(_) => Some("BROADCAST_SCOPE"),
+            _ => None,
+        }
+    }
+
+    pub fn is_forbidden(&self) -> bool {
+        matches!(self, AppsError::Forbidden(_) | AppsError::BroadcastScope(_))
+    }
 }
 
 impl fmt::Display for AppsError {
@@ -1297,6 +1311,7 @@ impl fmt::Display for AppsError {
             AppsError::Invalid(message) => write!(f, "invalid request: {message}"),
             AppsError::Conflict(message) => write!(f, "conflict: {message}"),
             AppsError::Forbidden(message) => write!(f, "forbidden: {message}"),
+            AppsError::BroadcastScope(message) => write!(f, "BROADCAST_SCOPE: {message}"),
         }
     }
 }
@@ -2120,6 +2135,9 @@ impl FetchError {
                 message,
             } => match status {
                 401 => AppsError::Unauthorized,
+                403 if code.as_deref() == Some("BROADCAST_SCOPE") => {
+                    AppsError::BroadcastScope(message)
+                }
                 403 if code.as_deref() == Some("AUDIENCE_FORBIDDEN") => {
                     AppsError::Forbidden(message)
                 }
@@ -2166,7 +2184,7 @@ impl FetchError {
                 {
                     AppsError::Forbidden(message)
                 }
-                403 => AppsError::Unauthorized,
+                403 => AppsError::Forbidden(message),
                 404 => AppsError::NotFound,
                 409 | 429 => AppsError::Conflict(message),
                 400 | 422 => AppsError::Invalid(message),
@@ -8422,7 +8440,69 @@ mod menu_tests {
                 message: "denied".into(),
             }
             .into_error(),
-            AppsError::Unauthorized
+            AppsError::Forbidden("denied".into())
+        );
+    }
+
+    #[test]
+    fn broadcast_scope_generic_403_and_401_are_distinct() {
+        let scope = FetchError::Http {
+            status: 403,
+            code: Some("BROADCAST_SCOPE".into()),
+            message: "Choose an audience inside your current scope.".into(),
+        }
+        .into_error();
+        let generic = FetchError::Http {
+            status: 403,
+            code: Some("UNKNOWN_CODE".into()),
+            message: "denied".into(),
+        }
+        .into_error();
+        let unauthenticated = FetchError::Http {
+            status: 401,
+            code: Some("UNAUTHENTICATED".into()),
+            message: "expired".into(),
+        }
+        .into_error();
+        assert_eq!(
+            scope,
+            AppsError::BroadcastScope("Choose an audience inside your current scope.".into())
+        );
+        assert_eq!(generic, AppsError::Forbidden("denied".into()));
+        assert_eq!(unauthenticated, AppsError::Unauthorized);
+        assert_ne!(scope, generic);
+        assert_ne!(scope, unauthenticated);
+        assert_ne!(generic, unauthenticated);
+        assert_eq!(scope.code(), Some("BROADCAST_SCOPE"));
+        assert_eq!(generic.code(), None);
+        assert_eq!(unauthenticated.code(), None);
+        assert_eq!(
+            scope.to_string(),
+            "BROADCAST_SCOPE: Choose an audience inside your current scope."
+        );
+        assert!(scope.is_forbidden());
+        assert!(generic.is_forbidden());
+        assert!(!unauthenticated.is_forbidden());
+    }
+
+    #[test]
+    fn publish_notice_maps_broadcast_scope_without_sign_in_collapse() {
+        let stub = Stub::new(vec![reply(
+            403,
+            r#"{"error":{"code":"BROADCAST_SCOPE","message":"Choose an audience inside your current scope."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.publish_notice(
+                "Road closure",
+                "Gate B closed",
+                NoticeAudience::Company,
+                "company-1",
+                "key-00000001",
+            )),
+            Err(AppsError::BroadcastScope(
+                "Choose an audience inside your current scope.".into()
+            ))
         );
     }
 

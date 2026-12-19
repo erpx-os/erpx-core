@@ -573,7 +573,7 @@ pub fn StoryCompose(
     let title_id = format!("app-story-{surface}-title");
     let body_id = format!("app-story-{surface}-body");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         section { class: "app-card app-compose", aria_label: "Share a story",
             h2 { class: "app-h2", "Share a story" }
@@ -867,7 +867,7 @@ pub fn StoryList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     };
     let stories_now = shown.read().clone();
     let notice_now = notice.read().clone();
-    let is_forbidden = matches!(&archive_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&archive_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         section { class: "app-card", aria_label: "Stories",
             { StoryCompose(port.clone(), holding_slug.clone(), "stories") }
@@ -1262,7 +1262,7 @@ pub fn PostRecordActions(
     let validation_now = validation.read().clone();
     let notice_now = notice.read().clone();
     let edit_id_attr = format!("app-post-{post_id}-edit");
-    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let is_conflict = matches!(&apply_error, Some(AppsError::Conflict(_)));
     rsx! {
         div { class: "app-compose-actions",
@@ -1550,7 +1550,7 @@ pub fn CommentRecordActions(
     let validation_now = validation.read().clone();
     let notice_now = notice.read().clone();
     let edit_id_attr = format!("app-comment-{comment_id}-edit");
-    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         div { class: "app-compose-actions",
             p { class: "app-muted", "Comment actions" }

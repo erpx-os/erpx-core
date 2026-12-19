@@ -518,7 +518,7 @@ pub fn HandbookCompose(
     let title_id = format!("app-handbook-{surface}-title");
     let body_id = format!("app-handbook-{surface}-body");
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
-    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_)));
+    let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         section { class: "app-card app-compose", aria_label: "New handbook article",
             h2 { class: "app-h2", "New handbook article" }

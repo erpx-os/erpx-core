@@ -2125,6 +2125,21 @@ fn error_lines_and_retry_flags() {
         error_line(&AppsError::Forbidden("role denied".to_owned())),
         "role denied"
     );
+    let scope = AppsError::BroadcastScope("Choose an audience inside your current scope.".to_owned());
+    assert_eq!(
+        error_line(&scope),
+        "Choose an audience inside your current scope."
+    );
+    assert_ne!(error_line(&scope), error_line(&AppsError::Unauthorized));
+    assert!(retryable(&scope));
+    assert!(browse_cleared(Some(&scope)));
+    assert_eq!(scope.code(), Some("BROADCAST_SCOPE"));
+    assert!(scope.is_forbidden());
+    assert_ne!(scope, AppsError::Unauthorized);
+    assert_ne!(
+        scope,
+        AppsError::Forbidden("Choose an audience inside your current scope.".to_owned())
+    );
 }
 
 #[test]
