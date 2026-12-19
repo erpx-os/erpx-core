@@ -17,6 +17,7 @@ use erpx_identity_access_server::public::{
     effective_authority::{HoldingWorkAuthorizer, WorkPermissionRequirement},
     work_context::HoldingWorkspaceRequest,
 };
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgRequestLease, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
 use serde_json::Value;
@@ -45,6 +46,24 @@ fn scope() -> BusinessError {
         "DIRECTORY_CONNECTION_SCOPE_REQUIRED",
         "Choose the current authorized Company workspace.",
     )
+}
+
+struct WorkspaceSource {
+    headers: HeaderMap,
+    slugs: Result<(Option<String>, Option<String>), BusinessError>,
+    company: CompanyId,
+}
+
+impl WorkspaceSource {
+    fn resolve(&self) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        let (branch, department) = self.slugs.clone()?;
+        let workspace =
+            CapturedHoldingMutation::capture(&self.headers, branch, department).resolve()?;
+        if workspace.company_id != self.company {
+            return Err(scope());
+        }
+        Ok(workspace)
+    }
 }
 
 pub struct DirectoryConnectionBackend<C> {
@@ -90,8 +109,8 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionBackend<C> {
 
     fn context(
         &self,
-        headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
-    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        headers: &HeaderMap,
+    ) -> Result<(DeviceProof, Arc<WorkspaceSource>), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(BusinessError::new(
@@ -100,17 +119,21 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionBackend<C> {
                 "Not found.",
             ));
         }
-        let (branch, department) = self.scopes.slugs(headers)?;
-        let workspace =
-            CapturedHoldingMutation::capture(headers, branch, department).resolve()?;
-        Ok((inbound.into_proof(), workspace))
+        Ok((
+            inbound.into_proof(),
+            Arc::new(WorkspaceSource {
+                headers: headers.clone(),
+                slugs: self.scopes.slugs(headers),
+                company: self.company.clone(),
+            }),
+        ))
     }
 
     async fn save(
         &self,
         host: &str,
         proof: DeviceProof,
-        workspace: HoldingWorkspaceRequest,
+        workspace: Arc<WorkspaceSource>,
         input: Value,
         key: String,
     ) -> Result<Value, BusinessError> {
@@ -139,7 +162,7 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionBackend<C> {
                 &self.authorizer,
                 host,
                 proof,
-                move || Ok(workspace),
+                move || workspace.resolve(),
                 connection,
                 allow_missing,
                 false,
@@ -184,7 +207,7 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionBackend<C> {
         &self,
         host: &str,
         proof: DeviceProof,
-        workspace: HoldingWorkspaceRequest,
+        workspace: Arc<WorkspaceSource>,
         id: String,
         version: i64,
         key: String,
@@ -200,7 +223,7 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionBackend<C> {
                 proof.clone(),
                 {
                     let workspace = workspace.clone();
-                    move || Ok(workspace)
+                    move || workspace.resolve()
                 },
                 Some(id.clone()),
                 false,
@@ -239,7 +262,7 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionBackend<C> {
                         &self.authorizer,
                         host,
                         proof,
-                        move || Ok(workspace),
+                        move || workspace.resolve(),
                         Some(id.clone()),
                         false,
                         false,
@@ -265,7 +288,7 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionBackend<C> {
                 &self.authorizer,
                 host,
                 proof,
-                move || Ok(workspace),
+                move || workspace.resolve(),
                 Some(id.clone()),
                 false,
                 false,
@@ -293,7 +316,7 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionBackend<C> {
         &self,
         host: &str,
         proof: DeviceProof,
-        workspace: HoldingWorkspaceRequest,
+        workspace: Arc<WorkspaceSource>,
         id: String,
         version: i64,
         key: String,
@@ -305,7 +328,7 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionBackend<C> {
                 &self.authorizer,
                 host,
                 proof,
-                move || Ok(workspace),
+                move || workspace.resolve(),
                 Some(id.clone()),
                 false,
                 true,
@@ -331,7 +354,7 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionBackend<C> {
         &self,
         host: &str,
         proof: DeviceProof,
-        workspace: HoldingWorkspaceRequest,
+        workspace: Arc<WorkspaceSource>,
         id: String,
         version: i64,
         key: String,
@@ -343,7 +366,7 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionBackend<C> {
                 &self.authorizer,
                 host,
                 proof,
-                move || Ok(workspace),
+                move || workspace.resolve(),
                 Some(id.clone()),
                 false,
                 true,
@@ -375,9 +398,6 @@ impl<C: Clock + Send + Sync + 'static> DirectoryConnectionHttpBackend
     ) -> DirectoryConnectionHttpFuture<'a, DirectoryConnectionHttpResponse> {
         Box::pin(async move {
             let (proof, workspace) = self.context(request.headers)?;
-            if workspace.company_id != self.company {
-                return Err(scope());
-            }
             let data = match request.command {
                 DirectoryConnectionHttpCommand::Save {
                     input,
