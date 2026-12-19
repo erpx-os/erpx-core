@@ -15354,6 +15354,595 @@ fn live_apps_port(held: Option<erpx_client::Context>) -> AppsPort {
     AppsPort(Arc::new(http))
 }
 
+const ROLE_CHANGED_TEXT: &str =
+    "Your access or selected role changed. Review the current choices and choose again.";
+const ROLE_NONE_TEXT: &str =
+    "No current role and package can open this page. Return to Apps to choose a workspace.";
+const ROLE_FAIL_TEXT: &str = "Could not select the work role. Try again.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RoleOption {
+    id: String,
+    version: i64,
+    label: String,
+    href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RoleList {
+    options: Vec<RoleOption>,
+    revision: i64,
+    selected: Option<String>,
+    valid: bool,
+    company: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RoleSelected {
+    id: String,
+    revision: i64,
+    href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RoleError {
+    Conflict(String),
+    Unauthenticated(String),
+    Http {
+        status: u16,
+        code: String,
+        message: String,
+    },
+    Transport(String),
+    Malformed(String),
+}
+
+impl std::fmt::Display for RoleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RoleError::Conflict(message)
+            | RoleError::Unauthenticated(message)
+            | RoleError::Transport(message)
+            | RoleError::Malformed(message) => write!(f, "{message}"),
+            RoleError::Http {
+                status,
+                code,
+                message,
+            } => write!(f, "http {status} {code}: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for RoleError {}
+
+trait RolePort: Send + Sync {
+    fn list(&self) -> Result<RoleList, RoleError>;
+    fn select(&self, id: &str, version: i64, revision: i64) -> Result<RoleSelected, RoleError>;
+}
+
+#[derive(Clone)]
+struct RoleWrap(Arc<dyn RolePort>);
+
+impl PartialEq for RoleWrap {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+struct HttpRolePort<T: erpx_client::Transport> {
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    company: String,
+    transport: T,
+}
+
+impl<T: erpx_client::Transport> HttpRolePort<T> {
+    fn new(
+        base: impl Into<String>,
+        slug: impl Into<String>,
+        headers: Vec<(String, String)>,
+        company: impl Into<String>,
+        transport: T,
+    ) -> Self {
+        Self {
+            base: base.into().trim_end_matches('/').to_owned(),
+            slug: slug.into(),
+            headers,
+            company: company.into(),
+            transport,
+        }
+    }
+
+    fn url(&self) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/assignments/active",
+            self.base,
+            erpx_client::wire::escape(&self.slug)
+        )
+    }
+
+    fn send_headers(&self, mutation: bool) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .headers
+            .iter()
+            .filter(|(name, _)| {
+                !name.to_ascii_lowercase().starts_with("x-erpx-context-")
+                    && !name.eq_ignore_ascii_case("x-erpx-requested-company")
+                    && !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("accept")
+                    && !name.eq_ignore_ascii_case("origin")
+            })
+            .cloned()
+            .collect();
+        out.push(("accept".to_owned(), "application/json".to_owned()));
+        if !self.company.is_empty() {
+            out.push((
+                "x-erpx-context-company".to_owned(),
+                self.company.clone(),
+            ));
+            out.push((
+                "x-erpx-requested-company".to_owned(),
+                self.company.clone(),
+            ));
+        }
+        if mutation {
+            out.push(("content-type".to_owned(), "application/json".to_owned()));
+            if let Some(origin) = origin_of(&self.base) {
+                out.push(("origin".to_owned(), origin));
+            }
+        }
+        out
+    }
+}
+
+impl<T: erpx_client::Transport + Send + Sync> RolePort for HttpRolePort<T> {
+    fn list(&self) -> Result<RoleList, RoleError> {
+        if self.slug.is_empty() {
+            return Err(RoleError::Malformed("holding slug is required".into()));
+        }
+        let reply = self
+            .transport
+            .get(&self.url(), &self.send_headers(false))
+            .map_err(RoleError::Transport)?;
+        if !(200..300).contains(&reply.status) {
+            return Err(role_fail(reply.status, &reply.body));
+        }
+        parse_role_list(&reply.body)
+    }
+
+    fn select(&self, id: &str, version: i64, revision: i64) -> Result<RoleSelected, RoleError> {
+        if self.slug.is_empty() {
+            return Err(RoleError::Malformed("holding slug is required".into()));
+        }
+        let reply = self
+            .transport
+            .post(
+                &self.url(),
+                &self.send_headers(true),
+                &role_body(id, version, revision),
+            )
+            .map_err(RoleError::Transport)?;
+        if reply.status == 409 {
+            return Err(RoleError::Conflict(role_message(&reply.body)));
+        }
+        if !(200..300).contains(&reply.status) {
+            return Err(role_fail(reply.status, &reply.body));
+        }
+        parse_role_selected(&reply.body)
+    }
+}
+
+fn live_role_port(held: Option<erpx_client::Context>) -> RoleWrap {
+    let context = held_context(held);
+    let company = context
+        .as_ref()
+        .map(|context| context.company().to_owned())
+        .or_else(stored_company_selector)
+        .unwrap_or_default();
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    RoleWrap(Arc::new(HttpRolePort::new(
+        base, slug, headers, company, transport,
+    )))
+}
+
+fn role_message(body: &str) -> String {
+    erpx_client::wire::error_message(body).unwrap_or_else(|| ROLE_FAIL_TEXT.to_owned())
+}
+
+fn role_fail(status: u16, body: &str) -> RoleError {
+    let code = erpx_client::wire::error_code(body).unwrap_or_default();
+    let message = role_message(body);
+    match status {
+        401 => RoleError::Unauthenticated(message),
+        409 => RoleError::Conflict(message),
+        _ => RoleError::Http {
+            status,
+            code,
+            message,
+        },
+    }
+}
+
+fn role_body(id: &str, version: i64, revision: i64) -> String {
+    format!(
+        "{{\"assignmentId\":{},\"assignmentVersion\":{version},\"revision\":{revision}}}",
+        role_quote(id)
+    )
+}
+
+fn role_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000c}' => out.push_str("\\f"),
+            ch if ch.is_control() => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn role_launch_path(company: &str, next: &str) -> String {
+    let next = if crate::front_access::valid_return_path(next) {
+        next
+    } else {
+        "/"
+    };
+    format!(
+        "/launch?companyId={}&next={}",
+        erpx_client::wire::escape(company),
+        erpx_client::wire::escape(next)
+    )
+}
+
+fn role_go(path: &str) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            window.location().assign(path);
+            return true;
+        }
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn role_next() -> String {
+    web_sys::window()
+        .and_then(|window| {
+            let location = window.location();
+            Some(format!(
+                "{}{}{}",
+                location.pathname().unwrap_or_default(),
+                location.search().unwrap_or_default(),
+                location.hash().unwrap_or_default()
+            ))
+        })
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn role_next() -> String {
+    "/".to_owned()
+}
+
+fn role_data(body: &str) -> Result<RoleVal, RoleError> {
+    let root = role_root(body)?;
+    role_get(&root, "data")
+        .cloned()
+        .ok_or_else(|| RoleError::Malformed("missing data".into()))
+}
+
+fn parse_role_list(body: &str) -> Result<RoleList, RoleError> {
+    let data = role_data(body)?;
+    let mut options = Vec::new();
+    if let Some(RoleVal::List(rows)) = role_get(&data, "options") {
+        for row in rows {
+            let id = role_text(row, "id");
+            if id.is_empty() {
+                continue;
+            }
+            options.push(RoleOption {
+                id,
+                version: role_num(row, "version"),
+                label: role_text(row, "label"),
+                href: role_text(row, "href"),
+            });
+        }
+    }
+    Ok(RoleList {
+        options,
+        revision: role_num(&data, "revision"),
+        selected: match role_get(&data, "assignmentId") {
+            Some(RoleVal::Text(value)) => Some(value.clone()),
+            _ => None,
+        },
+        valid: matches!(role_get(&data, "valid"), Some(RoleVal::Flag(true))),
+        company: role_text(&data, "companyId"),
+    })
+}
+
+fn parse_role_selected(body: &str) -> Result<RoleSelected, RoleError> {
+    let data = role_data(body)?;
+    Ok(RoleSelected {
+        id: role_text(&data, "assignmentId"),
+        revision: role_num(&data, "revision"),
+        href: role_text(&data, "href"),
+    })
+}
+
+fn role_get<'a>(value: &'a RoleVal, key: &str) -> Option<&'a RoleVal> {
+    match value {
+        RoleVal::Map(entries) => entries
+            .iter()
+            .find(|(seen, _)| seen == key)
+            .map(|(_, found)| found),
+        _ => None,
+    }
+}
+
+fn role_text(value: &RoleVal, key: &str) -> String {
+    match role_get(value, key) {
+        Some(RoleVal::Text(text)) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+fn role_num(value: &RoleVal, key: &str) -> i64 {
+    match role_get(value, key) {
+        Some(RoleVal::Num(text)) => text.parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+#[derive(Clone)]
+enum RoleVal {
+    Text(String),
+    Num(String),
+    Flag(bool),
+    Nil,
+    List(Vec<RoleVal>),
+    Map(Vec<(String, RoleVal)>),
+}
+
+fn role_root(body: &str) -> Result<RoleVal, RoleError> {
+    let mut parser = RoleParser {
+        chars: body.chars().collect(),
+        index: 0,
+    };
+    let value = parser.value(0)?;
+    parser.ws();
+    if parser.index != parser.chars.len() {
+        return Err(RoleError::Malformed("trailing data".into()));
+    }
+    Ok(value)
+}
+
+struct RoleParser {
+    chars: Vec<char>,
+    index: usize,
+}
+
+impl RoleParser {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.index).copied()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.index += 1;
+        Some(ch)
+    }
+
+    fn ws(&mut self) {
+        while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) {
+            self.index += 1;
+        }
+    }
+
+    fn expect(&mut self, want: char) -> Result<(), RoleError> {
+        match self.next() {
+            Some(ch) if ch == want => Ok(()),
+            _ => Err(RoleError::Malformed("malformed role reply".into())),
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Result<RoleVal, RoleError> {
+        if depth > 64 {
+            return Err(RoleError::Malformed("role reply too deep".into()));
+        }
+        self.ws();
+        match self.peek() {
+            Some('"') => Ok(RoleVal::Text(self.string()?)),
+            Some('{') => self.map(depth),
+            Some('[') => self.list(depth),
+            Some(ch) if ch == '-' || ch.is_ascii_digit() => Ok(RoleVal::Num(self.number()?)),
+            Some('t') => {
+                self.literal("true")?;
+                Ok(RoleVal::Flag(true))
+            }
+            Some('f') => {
+                self.literal("false")?;
+                Ok(RoleVal::Flag(false))
+            }
+            Some('n') => {
+                self.literal("null")?;
+                Ok(RoleVal::Nil)
+            }
+            _ => Err(RoleError::Malformed("malformed role reply".into())),
+        }
+    }
+
+    fn map(&mut self, depth: usize) -> Result<RoleVal, RoleError> {
+        self.expect('{')?;
+        let mut entries = Vec::new();
+        self.ws();
+        if self.peek() == Some('}') {
+            self.index += 1;
+            return Ok(RoleVal::Map(entries));
+        }
+        loop {
+            self.ws();
+            let key = self.string()?;
+            self.ws();
+            self.expect(':')?;
+            let found = self.value(depth + 1)?;
+            entries.push((key, found));
+            self.ws();
+            match self.next() {
+                Some(',') => continue,
+                Some('}') => break,
+                _ => return Err(RoleError::Malformed("malformed role reply".into())),
+            }
+        }
+        Ok(RoleVal::Map(entries))
+    }
+
+    fn list(&mut self, depth: usize) -> Result<RoleVal, RoleError> {
+        self.expect('[')?;
+        let mut items = Vec::new();
+        self.ws();
+        if self.peek() == Some(']') {
+            self.index += 1;
+            return Ok(RoleVal::List(items));
+        }
+        loop {
+            items.push(self.value(depth + 1)?);
+            self.ws();
+            match self.next() {
+                Some(',') => continue,
+                Some(']') => break,
+                _ => return Err(RoleError::Malformed("malformed role reply".into())),
+            }
+        }
+        Ok(RoleVal::List(items))
+    }
+
+    fn literal(&mut self, want: &str) -> Result<(), RoleError> {
+        for ch in want.chars() {
+            if self.next() != Some(ch) {
+                return Err(RoleError::Malformed("malformed role reply".into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn number(&mut self) -> Result<String, RoleError> {
+        let start = self.index;
+        while matches!(self.peek(), Some(ch) if ch.is_ascii_digit() || matches!(ch, '-' | '+' | '.' | 'e' | 'E'))
+        {
+            self.index += 1;
+        }
+        if self.index == start {
+            return Err(RoleError::Malformed("malformed role reply".into()));
+        }
+        Ok(self.chars[start..self.index].iter().collect())
+    }
+
+    fn string(&mut self) -> Result<String, RoleError> {
+        self.expect('"')?;
+        let mut out = String::new();
+        loop {
+            match self.next() {
+                None => return Err(RoleError::Malformed("malformed role reply".into())),
+                Some('"') => break,
+                Some('\\') => out.push(self.escape()?),
+                Some(ch) if !ch.is_control() => out.push(ch),
+                Some(_) => return Err(RoleError::Malformed("malformed role reply".into())),
+            }
+        }
+        Ok(out)
+    }
+
+    fn escape(&mut self) -> Result<char, RoleError> {
+        match self.next() {
+            Some('"') => Ok('"'),
+            Some('\\') => Ok('\\'),
+            Some('/') => Ok('/'),
+            Some('b') => Ok('\u{0008}'),
+            Some('f') => Ok('\u{000c}'),
+            Some('n') => Ok('\n'),
+            Some('r') => Ok('\r'),
+            Some('t') => Ok('\t'),
+            Some('u') => self.unicode(),
+            _ => Err(RoleError::Malformed("malformed role reply".into())),
+        }
+    }
+
+    fn hex4(&mut self) -> Result<u32, RoleError> {
+        let mut value = 0u32;
+        for _ in 0..4 {
+            let ch = self
+                .next()
+                .ok_or_else(|| RoleError::Malformed("malformed role reply".into()))?;
+            value = value * 16
+                + ch.to_digit(16)
+                    .ok_or_else(|| RoleError::Malformed("malformed role reply".into()))?;
+        }
+        Ok(value)
+    }
+
+    fn unicode(&mut self) -> Result<char, RoleError> {
+        let first = self.hex4()?;
+        if (0xd800..0xdc00).contains(&first) {
+            if self.next() == Some('\\') && self.peek() == Some('u') {
+                self.index += 1;
+                let second = self.hex4()?;
+                if (0xdc00..0xe000).contains(&second) {
+                    let combined = 0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00);
+                    return char::from_u32(combined)
+                        .ok_or_else(|| RoleError::Malformed("malformed role reply".into()));
+                }
+                return Err(RoleError::Malformed("malformed role reply".into()));
+            }
+            return Err(RoleError::Malformed("malformed role reply".into()));
+        }
+        char::from_u32(first).ok_or_else(|| RoleError::Malformed("malformed role reply".into()))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AppsScreen {
     Home,
@@ -15404,6 +15993,8 @@ enum AppsScreen {
     Executive,
     ExecutiveRecord,
     ExecutiveData,
+    RoleChoice,
+    RoleConfirm,
 }
 
 fn apps_id(text: &str) -> Option<String> {
@@ -15616,6 +16207,178 @@ fn AppsExecutiveDataView(port: AppsPort, slug: String, id: String) -> Element {
                     { erpx_apps_product_ui::ExecutiveDataSection(port.0.clone(), slug.clone(), id.clone(), report.filters.clone(), report.locked_filters) }
                 },
                 Some(Ok(None)) => rsx! { p { class: "fx-muted", "Report not found" } },
+            }
+        }
+    }
+}
+
+#[component]
+fn AppsRoleChoiceView(
+    port: RoleWrap,
+    mut epoch: Signal<u64>,
+    mut notice: Signal<bool>,
+    mut pick: Signal<Option<RoleOption>>,
+    mut revision: Signal<i64>,
+    mut company: Signal<String>,
+    mut screen: Signal<AppsScreen>,
+) -> Element {
+    let first = port.0.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        let _seen = epoch.read();
+        async move { p.list() }
+    });
+    let changed = *notice.read();
+    let got = list.read().clone();
+    let stamp = match &got {
+        Some(Ok(list)) => list.revision,
+        _ => 0,
+    };
+    let rows: Vec<(RoleOption, String)> = match &got {
+        Some(Ok(list)) => list
+            .options
+            .iter()
+            .map(|option| (option.clone(), list.company.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    rsx! {
+        div {
+            section { class: "fx-card", aria_label: "Choose a work role",
+                h2 { class: "fx-h2", "Choose a work role" }
+                p { class: "fx-muted", "Choose the role to use in this workspace." }
+                if changed {
+                    p { class: "fx-error", role: "alert", "{ROLE_CHANGED_TEXT}" }
+                }
+                match got {
+                    None => rsx! { p { class: "fx-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "fx-error", role: "alert", "{error}" }
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                let next = epoch.read().wrapping_add(1);
+                                epoch.set(next);
+                            },
+                            "Check again"
+                        }
+                    },
+                    Some(Ok(list)) if list.options.is_empty() => rsx! {
+                        p { class: "fx-muted", role: "alert", "{ROLE_NONE_TEXT}" }
+                    },
+                    Some(Ok(list)) => rsx! {
+                        for (option, held_company) in rows.clone() {
+                            div { key: "{option.id}",
+                                strong { "{option.label}" }
+                                if list.selected.as_deref() == Some(option.id.as_str()) {
+                                    span { class: "fx-muted", "Current role" }
+                                }
+                                button {
+                                    class: "fx-btn fx-btn-ghost",
+                                    type: "button",
+                                    aria_label: "Choose {option.label}",
+                                    onclick: move |_| {
+                                        revision.set(stamp);
+                                        company.set(held_company.clone());
+                                        pick.set(Some(option.clone()));
+                                        notice.set(false);
+                                        screen.set(AppsScreen::RoleConfirm);
+                                    },
+                                    "Choose"
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn AppsRoleConfirmView(
+    port: RoleWrap,
+    company: Signal<String>,
+    next: String,
+    mut pick: Signal<Option<RoleOption>>,
+    revision: Signal<i64>,
+    mut notice: Signal<bool>,
+    mut epoch: Signal<u64>,
+    mut screen: Signal<AppsScreen>,
+) -> Element {
+    let mut failure = use_signal(String::new);
+    let mut done = use_signal(|| None::<(String, String)>);
+    let chosen = pick.read().clone();
+    rsx! {
+        div {
+            section { class: "fx-card", aria_label: "Confirm role",
+                h2 { class: "fx-h2", "Confirm role" }
+                match chosen.clone() {
+                    None => rsx! {
+                        p { class: "fx-muted", "No role selected" }
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            type: "button",
+                            onclick: move |_| screen.set(AppsScreen::RoleChoice),
+                            "Back"
+                        }
+                    },
+                    Some(option) => rsx! {
+                        strong { "{option.label}" }
+                        p { class: "fx-muted",
+                            "Assignment {option.id} · version {option.version} · revision {revision.read()}"
+                        }
+                        if let Some((path, href)) = done.read().clone() {
+                            p { class: "fx-muted", "Role selected." }
+                            div {
+                                a { class: "fx-btn", href: "{path}", "Open dashboard" }
+                                if !href.is_empty() {
+                                    a { class: "fx-btn fx-btn-ghost", href: "{href}", "Open role home" }
+                                }
+                            }
+                        } else {
+                            if !failure.read().is_empty() {
+                                p { class: "fx-error", role: "alert", "{failure.read().clone()}" }
+                            }
+                            div {
+                                button {
+                                    class: "fx-btn",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        let picked = match pick.read().clone() {
+                                            Some(picked) => picked,
+                                            None => return,
+                                        };
+                                        failure.set(String::new());
+                                        match port.0.select(&picked.id, picked.version, *revision.read()) {
+                                            Ok(selected) => {
+                                                let path = role_launch_path(&company.read(), &next);
+                                                role_go(&path);
+                                                done.set(Some((path, selected.href)));
+                                            },
+                                            Err(RoleError::Conflict(_)) => {
+                                                notice.set(true);
+                                                let next = epoch.read().wrapping_add(1);
+                                                epoch.set(next);
+                                                pick.set(None);
+                                                screen.set(AppsScreen::RoleChoice);
+                                            },
+                                            Err(_) => failure.set(ROLE_FAIL_TEXT.to_owned()),
+                                        }
+                                    },
+                                    "Use this role"
+                                }
+                                button {
+                                    class: "fx-btn fx-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| screen.set(AppsScreen::RoleChoice),
+                                    "Back"
+                                }
+                            }
+                        }
+                    },
+                }
             }
         }
     }
@@ -15929,7 +16692,7 @@ fn ApsExecutiveRecordView(port: AppsPort, slug: String, id: String) -> Element {
 }
 
 #[component]
-fn AppsPanel(port: AppsPort, slug: String) -> Element {
+fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap) -> Element {
     let live = port.0.clone();
     let mut screen = use_signal(|| AppsScreen::Home);
     let mut post_text = use_signal(String::new);
@@ -15954,6 +16717,11 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
     let mut exec_id = use_signal(|| None::<String>);
     let mut edata_text = use_signal(String::new);
     let mut edata_id = use_signal(|| None::<String>);
+    let role_pick = use_signal(|| None::<RoleOption>);
+    let role_revision = use_signal(|| 0i64);
+    let role_company = use_signal(String::new);
+    let role_epoch = use_signal(|| 0u64);
+    let role_notice = use_signal(|| false);
     let mut hb_text = use_signal(String::new);
     let mut hb_id = use_signal(|| None::<String>);
     let mut hbact_text = use_signal(String::new);
@@ -16410,6 +17178,22 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open executive data",
                     onclick: move |_| screen.set(AppsScreen::ExecutiveData),
                     span { class: "fx-tile-label", "Executive data" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == AppsScreen::RoleChoice { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AppsScreen::RoleChoice { "true" } else { "false" },
+                    aria_label: "Open work role",
+                    onclick: move |_| screen.set(AppsScreen::RoleChoice),
+                    span { class: "fx-tile-label", "Work role" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == AppsScreen::RoleConfirm { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AppsScreen::RoleConfirm { "true" } else { "false" },
+                    aria_label: "Open confirm role",
+                    onclick: move |_| screen.set(AppsScreen::RoleConfirm),
+                    span { class: "fx-tile-label", "Confirm role" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
@@ -17076,6 +17860,12 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     } else {
                         p { class: "fx-muted", "Enter a report ID to open executive data." }
                     }
+                },
+                AppsScreen::RoleChoice => rsx! {
+                    AppsRoleChoiceView { port: role.clone(), epoch: role_epoch, notice: role_notice, pick: role_pick, revision: role_revision, company: role_company, screen: screen }
+                },
+                AppsScreen::RoleConfirm => rsx! {
+                    AppsRoleConfirmView { port: role.clone(), company: role_company, next: role_next(), pick: role_pick, revision: role_revision, notice: role_notice, epoch: role_epoch, screen: screen }
                 },
             }
         }
@@ -17773,6 +18563,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut recruit_port = use_signal(|| live_recruit_port(state.read().3.clone()));
     let mut service_port = use_signal(|| live_service_port(state.read().3.clone()));
     let mut apps_port = use_signal(|| live_apps_port(state.read().3.clone()));
+    let mut role_port = use_signal(|| live_role_port(state.read().3.clone()));
     let mut booking_port = use_signal(|| live_booking_port(state.read().3.clone()));
     let mut agent_port = use_signal(|| live_agent_port(state.read().3.clone()));
     let mut ports_bound = use_signal(|| None::<String>);
@@ -18030,6 +18821,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             recruit_port.set(live_recruit_port(held_now.clone()));
             service_port.set(live_service_port(held_now.clone()));
             apps_port.set(live_apps_port(held_now.clone()));
+            role_port.set(live_role_port(held_now.clone()));
             booking_port.set(live_booking_port(held_now.clone()));
             agent_port.set(live_agent_port(held_now));
         }
@@ -18110,6 +18902,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let service = service_port.read().clone();
     let apps_on = apps_active(area_now.as_deref(), &sections, &tiles);
     let apps = apps_port.read().clone();
+    let role = role_port.read().clone();
     let booking_on = booking_active(area_now.as_deref(), &sections, &tiles);
     let booking = booking_port.read().clone();
     let agent_on = agent_active(area_now.as_deref(), &sections, &tiles);
@@ -18579,7 +19372,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     ServicePanel { port: service.clone(), slug: panel_slug.clone() }
                 }
                 if apps_on {
-                    AppsPanel { port: apps.clone(), slug: panel_slug.clone() }
+                    AppsPanel { port: apps.clone(), slug: panel_slug.clone(), role: role.clone() }
                 }
                 if booking_on {
                     BookingPanel { port: booking.clone(), slug: panel_slug.clone() }
@@ -24680,6 +25473,13 @@ mod tests {
             AppsRootProps {
                 port: AppsPort(Arc::new(http)),
                 slug: "local".to_owned(),
+                role: RoleWrap(Arc::new(HttpRolePort::new(
+                    "https://localhost:57325",
+                    "local",
+                    Vec::new(),
+                    "",
+                    FailTransport,
+                ))),
             },
         );
         assert!(!live.text().is_empty());
@@ -24731,6 +25531,8 @@ mod tests {
         live.click("Open executive");
         live.click("Open executive report");
         live.click("Open executive data");
+        live.click("Open work role");
+        live.click("Open confirm role");
         live.click("Open apps home");
         assert!(!live.text().is_empty());
     }
@@ -25012,11 +25814,12 @@ mod tests {
     struct AppsRootProps {
         port: AppsPort,
         slug: String,
+        role: RoleWrap,
     }
 
     fn apps_root(props: AppsRootProps) -> Element {
         rsx! {
-            AppsPanel { port: props.port, slug: props.slug }
+            AppsPanel { port: props.port, slug: props.slug, role: props.role }
         }
     }
 
@@ -25581,5 +26384,231 @@ mod tests {
 
         assert!(read_client_file(&path).is_err());
         let _ = std::fs::remove_file(&path);
+    }
+
+    type RoleCall = (String, String, Vec<(String, String)>, Option<String>);
+
+    #[derive(Clone)]
+    struct RoleFake {
+        calls: Arc<std::sync::Mutex<Vec<RoleCall>>>,
+        status: u16,
+        body: String,
+    }
+
+    impl RoleFake {
+        fn reply(status: u16, body: &str) -> Self {
+            Self {
+                calls: Arc::new(std::sync::Mutex::new(Vec::new())),
+                status,
+                body: body.to_owned(),
+            }
+        }
+
+        fn send(
+            &self,
+            method: &str,
+            url: &str,
+            headers: &[(String, String)],
+            body: Option<&str>,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.calls.lock().expect("calls").push((
+                method.to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.map(str::to_owned),
+            ));
+            Ok(erpx_client::TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    impl erpx_client::Transport for RoleFake {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.send("GET", url, headers, None)
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.send("POST", url, headers, Some(body))
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("unused".into())
+        }
+    }
+
+    fn fake_role_port(fake: RoleFake) -> (HttpRolePort<RoleFake>, Arc<std::sync::Mutex<Vec<RoleCall>>>) {
+        let calls = fake.calls.clone();
+        (
+            HttpRolePort::new(
+                "https://acme.example.test",
+                "acme",
+                vec![("cookie".to_owned(), "session=1".to_owned())],
+                "co-acme",
+                fake,
+            ),
+            calls,
+        )
+    }
+
+    fn role_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn role_list_reads_options_and_posts_nothing() {
+        let (port, calls) = fake_role_port(RoleFake::reply(
+            200,
+            r#"{"data":{"valid":true,"revision":7,"assignmentId":"as-1","assignmentVersion":2,"companyId":"co-acme","options":[{"id":"as-1","version":2,"label":"Manager","href":"/sales"},{"id":"as-2","version":1,"label":"Clerk","href":"/holdings/acme/home"}]}}"#,
+        ));
+        let list = port.list().expect("list");
+        assert_eq!(list.revision, 7);
+        assert_eq!(list.selected.as_deref(), Some("as-1"));
+        assert!(list.valid);
+        assert_eq!(list.options.len(), 2);
+        assert_eq!(list.options[0].id, "as-1");
+        assert_eq!(list.options[0].version, 2);
+        assert_eq!(list.options[1].label, "Clerk");
+        let calls = calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "https://acme.example.test/api/v1/holdings/acme/assignments/active"
+        );
+        assert_eq!(calls[0].3, None);
+        assert_eq!(
+            role_header(&calls[0].2, "x-erpx-context-company"),
+            Some("co-acme")
+        );
+        assert_eq!(role_header(&calls[0].2, "origin"), None);
+    }
+
+    #[test]
+    fn role_list_without_options_is_the_no_role_state() {
+        let (port, _) = fake_role_port(RoleFake::reply(
+            200,
+            r#"{"data":{"valid":false,"revision":0,"assignmentId":null,"companyId":"co-acme","options":[]}}"#,
+        ));
+        let list = port.list().expect("list");
+        assert!(list.options.is_empty());
+        assert_eq!(list.selected, None);
+    }
+
+    #[test]
+    fn role_select_posts_the_stamped_triple_with_company_headers() {
+        let (port, calls) = fake_role_port(RoleFake::reply(
+            200,
+            r#"{"data":{"assignmentId":"as-2","revision":8,"href":"/holdings/acme/home","companyId":"co-acme","userId":"u-1","appliesToWorkspace":true}}"#,
+        ));
+        let selected = port.select("as-2", 1, 7).expect("select");
+        assert_eq!(selected.href, "/holdings/acme/home");
+        assert_eq!(selected.revision, 8);
+        let calls = calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].3.as_deref(),
+            Some(r#"{"assignmentId":"as-2","assignmentVersion":1,"revision":7}"#)
+        );
+        assert_eq!(
+            role_header(&calls[0].2, "x-erpx-context-company"),
+            Some("co-acme")
+        );
+        assert_eq!(
+            role_header(&calls[0].2, "x-erpx-requested-company"),
+            Some("co-acme")
+        );
+        assert_eq!(
+            role_header(&calls[0].2, "content-type"),
+            Some("application/json")
+        );
+        assert_eq!(
+            role_header(&calls[0].2, "origin"),
+            Some("https://acme.example.test")
+        );
+    }
+
+    #[test]
+    fn role_select_stale_triple_is_a_conflict_and_applies_nothing() {
+        let (port, _) = fake_role_port(RoleFake::reply(
+            409,
+            r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"Your access or work role changed. Review and choose again."}}"#,
+        ));
+        assert!(matches!(
+            port.select("as-2", 1, 3),
+            Err(RoleError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn role_expired_session_is_unauthenticated_not_a_conflict() {
+        let (port, _) = fake_role_port(RoleFake::reply(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in to continue."}}"#,
+        ));
+        assert!(matches!(port.list(), Err(RoleError::Unauthenticated(_))));
+    }
+
+    #[test]
+    fn role_launch_path_encodes_and_rejects_external_next() {
+        assert_eq!(
+            role_launch_path("co-acme", "/sales"),
+            "/launch?companyId=co-acme&next=%2Fsales"
+        );
+        assert_eq!(
+            role_launch_path("co-acme", "//evil.example/x"),
+            "/launch?companyId=co-acme&next=%2F"
+        );
+        assert_eq!(
+            role_launch_path("co-acme", "https://evil.example/x"),
+            "/launch?companyId=co-acme&next=%2F"
+        );
+    }
+
+    #[test]
+    fn apps_role_screens_mount_in_apps_panel_behind_tiles() {
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("    RoleChoice,\n    RoleConfirm,\n}"));
+        let choice_at = source.find("fn AppsRoleChoiceView").expect("chooser");
+        let confirm_at = source.find("fn AppsRoleConfirmView").expect("confirm");
+        let choice = &source[choice_at..confirm_at];
+        assert!(choice.contains("p.list()"));
+        assert!(!choice.contains(".select("));
+        let panel_at = source.find("fn AppsPanel").expect("panel");
+        let confirm = &source[confirm_at..panel_at];
+        assert!(confirm.contains(".select("));
+        assert!(confirm.contains("RoleError::Conflict"));
+        assert!(confirm.contains("role_launch_path"));
+        let panel_end = panel_at
+            + source[panel_at..]
+                .find("\n#[derive(Clone)]\nstruct BookPort")
+                .expect("panel end");
+        let panel = &source[panel_at..panel_end];
+        assert!(panel.contains("role: RoleWrap"));
+        assert!(panel.contains("AppsScreen::RoleChoice"));
+        assert!(panel.contains("Open work role"));
+        assert!(panel.contains("AppsScreen::RoleConfirm"));
+        assert!(panel.contains("Open confirm role"));
+        assert!(panel.contains("AppsRoleChoiceView"));
+        assert!(panel.contains("AppsRoleConfirmView"));
     }
 }
