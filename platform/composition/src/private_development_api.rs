@@ -23931,7 +23931,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                     switcher_ports.clone(),
                 ),
             );
-            let switcher_targets = config
+            let mut switcher_targets = config
                 .products
                 .iter()
                 .map(|product| {
@@ -23943,6 +23943,16 @@ if !finance_payment_export_stub_targets.is_empty() {
                     }
                 })
                 .collect::<Vec<_>>();
+            for holding in &config.holdings {
+                switcher_targets.push(
+                    erpx_work_projection_server::public::account_switcher::AccountSwitcherTarget {
+                        host: holding.host.clone(),
+                        audience: "apps".to_owned(),
+                        origin: format!("https://{}", holding.host),
+                        backend: switcher_backend.clone(),
+                    },
+                );
+            }
             router = router.merge(
                 erpx_work_projection_server::public::account_switcher::account_switcher_router(
                     switcher_targets,

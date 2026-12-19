@@ -3550,13 +3550,14 @@ async fn read_plan(
         }
         let actor = unique(&headers, CONTEXT_USER)?
             .filter(|value| valid_actor(value))
-            .ok_or_else(|| {
-                BusinessError::new(
-                    FailureKind::Unauthenticated,
-                    "SIGN_IN_REQUIRED",
-                    "Sign in to read this plan.",
-                )
-            })?;
+            .unwrap_or_default();
+        if state.executor.is_some() && actor.is_empty() {
+            return Err(BusinessError::new(
+                FailureKind::Unauthenticated,
+                "SIGN_IN_REQUIRED",
+                "Sign in to read this plan.",
+            ));
+        }
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -3564,8 +3565,8 @@ async fn read_plan(
             .await
             .map_err(|_| invalid())?;
         let (kind, values) = decode(&body)?;
-        let _planned = plan(&kind, &values)?;
-        let mut data = json!({"data":{"kind":kind,"planRef":plan_ref(&kind,&values)}});
+        let planned = plan(&kind, &values)?;
+        let mut data = json!({"data":{"kind":kind,"planRef":plan_ref(&kind,&values),"sql":planned.sql,"values":planned.values}});
         if let Some(executor) = &state.executor {
             if let Some(executed) = executor
                 .execute_read(ControlReadExecuteRequest {
@@ -5369,8 +5370,12 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert!(reply["data"]["sql"].is_null(), "{reply}");
-        assert!(reply["data"]["values"].is_null(), "{reply}");
+        assert_eq!(
+            reply["data"]["sql"].as_str(),
+            Some(plan(PC_CONTEXT_RECEIPT, &[Value::from("key-1")]).unwrap().sql),
+            "{reply}"
+        );
+        assert_eq!(reply["data"]["values"], json!(["key-1"]));
         assert_eq!(
             reply["data"]["planRef"],
             plan_ref(PC_CONTEXT_RECEIPT, &[Value::from("key-1")])
@@ -5420,9 +5425,13 @@ mod tests {
             body.len()
         );
         let (status, reply) = http(addr, no_actor).await;
-        assert_eq!(status, 422);
-        assert_eq!(reply["error"]["code"], "SIGN_IN_REQUIRED");
-        assert!(reply["data"].is_null());
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(
+            reply["data"]["sql"].as_str(),
+            Some(plan(PC_CONTEXT_RECEIPT, &[Value::from("key-1")]).unwrap().sql),
+            "{reply}"
+        );
+        assert_eq!(reply["data"]["values"], json!(["key-1"]));
     }
 
     #[test]
@@ -5530,8 +5539,12 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200, "{reply}");
-        assert!(reply["data"]["sql"].is_null(), "{reply}");
-        assert!(reply["data"]["values"].is_null(), "{reply}");
+        assert_eq!(
+            reply["data"]["sql"].as_str(),
+            Some(plan(PC_CONTEXT_RECEIPT, &[Value::from("key-1")]).unwrap().sql),
+            "{reply}"
+        );
+        assert_eq!(reply["data"]["values"], json!(["key-1"]));
         assert_eq!(reply["data"]["rows"][0]["company_id"], "c1");
         assert_eq!(
             seen.lock().unwrap().as_slice(),
@@ -5548,8 +5561,16 @@ mod tests {
         let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
         assert_eq!(status, 200, "{reply}");
         assert_eq!(reply["data"]["rows"][0]["allowed"], true);
-        assert!(reply["data"]["sql"].is_null(), "{reply}");
-        assert!(reply["data"]["values"].is_null(), "{reply}");
+        assert_eq!(
+            reply["data"]["sql"].as_str(),
+            Some(
+                plan(PC_APPROVAL_DECISION_ROLE, &[Value::from("a1"), Value::from("c1")])
+                    .unwrap()
+                    .sql
+            ),
+            "{reply}"
+        );
+        assert_eq!(reply["data"]["values"], json!(["a1", "c1"]));
         assert_eq!(seen.lock().unwrap().len(), 1);
         let (executor, seen) = probe(json!({"affected": 1}), false, false);
         let addr = executed_addr(executor).await;
@@ -5558,7 +5579,19 @@ mod tests {
         let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
         assert_eq!(status, 200, "{reply}");
         assert_eq!(reply["data"]["affected"], 1);
-        assert!(reply["data"]["values"].is_null(), "{reply}");
+        assert_eq!(
+            reply["data"]["sql"].as_str(),
+            Some(
+                plan(
+                    PC_ATTACHMENT_REVIEW_VERSION_STEP,
+                    &[Value::from("a1"), Value::from(3)]
+                )
+                .unwrap()
+                .sql
+            ),
+            "{reply}"
+        );
+        assert_eq!(reply["data"]["values"], json!(["a1", 3]));
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
@@ -5570,14 +5603,35 @@ mod tests {
         let body = json!({"kind": PC_LOCK_IAM_PERMISSIONS_SHARE, "values": []}).to_string();
         let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
         assert_eq!(status, 200, "{reply}");
-        assert!(reply["data"]["sql"].is_null(), "{reply}");
-        assert!(reply["data"]["values"].is_null(), "{reply}");
+        assert_eq!(
+            reply["data"]["sql"].as_str(),
+            Some(plan(PC_LOCK_IAM_PERMISSIONS_SHARE, &[]).unwrap().sql),
+            "{reply}"
+        );
+        assert_eq!(reply["data"]["values"], json!([]));
         assert_eq!(
             reply["data"]["planRef"],
             plan_ref(PC_LOCK_IAM_PERMISSIONS_SHARE, &[])
         );
         assert!(reply["data"]["rows"].is_null());
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn executor_requires_actor() {
+        let (executor, seen) = probe(json!({"rows": [{"id": "x"}]}), false, false);
+        let addr = executed_addr(executor).await;
+        let path = "/api/v1/holdings/acme/identity-access/control-read-plan";
+        let body = json!({"kind": PC_CONTEXT_RECEIPT, "values": ["key-1"]}).to_string();
+        let no_actor = format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (status, reply) = http(addr, no_actor).await;
+        assert_eq!(status, 422, "{reply}");
+        assert_eq!(reply["error"]["code"], "SIGN_IN_REQUIRED");
+        assert!(reply["data"].is_null());
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -72,7 +72,7 @@ async fn control_read_plan_route_fails_closed_on_unknown_kind_missing_binds_and_
     let router = router();
     let (status, reply) = post(
         &router,
-        None,
+        Some("https://acme.example.test"),
         json!({"kind": "arbitrary_sql", "values": ["DROP TABLE x"]}),
     )
     .await;
@@ -82,7 +82,7 @@ async fn control_read_plan_route_fails_closed_on_unknown_kind_missing_binds_and_
 
     let (status, reply) = post(
         &router,
-        None,
+        Some("https://acme.example.test"),
         json!({"kind": "pc_context_receipt", "values": []}),
     )
     .await;
@@ -92,7 +92,7 @@ async fn control_read_plan_route_fails_closed_on_unknown_kind_missing_binds_and_
 
     let (status, reply) = post(
         &router,
-        None,
+        Some("https://acme.example.test"),
         json!({"kind": "pc_guard_revoked_session_probe", "values": ["session-1"]}),
     )
     .await;
