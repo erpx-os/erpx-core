@@ -934,6 +934,7 @@ const MODULE_REGISTRY_IDS: &[&str] = &[
     "collaboration",
     "pms",
     "manage_erpx",
+    "catalogue",
 ];
 
 fn is_release_module(module_id: &str) -> bool {
@@ -3962,6 +3963,21 @@ mod tests {
                 .map(|entry| (*entry).to_owned())
                 .collect(),
         }
+    }
+
+    #[test]
+    fn registry_ids_match_the_catalogue_json() {
+        let value: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../platform/catalogue/src/module-registry.json"
+        ))
+        .unwrap();
+        let ids: Vec<&str> = value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|module| module["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.as_slice(), MODULE_REGISTRY_IDS);
     }
 
     #[test]
