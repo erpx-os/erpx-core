@@ -169,19 +169,25 @@ impl MenuField {
     }
 
     pub fn read_permitted(&self, roles: &BTreeSet<String>) -> bool {
-        if self.read_audience.is_empty() {
-            return self.write_permitted(roles);
-        }
-        self.read_audience.iter().any(|tag| roles.contains(tag))
+        self.read_audience.is_empty()
+            || self.read_audience.iter().any(|tag| roles.contains(tag))
     }
 
     pub fn export_permitted(&self, roles: &BTreeSet<String>) -> bool {
-        if self.export_audience.is_empty() {
-            return self.read_permitted(roles);
+        self.export_audience.is_empty()
+            || self
+                .export_audience
+                .iter()
+                .any(|tag| roles.contains(tag))
+    }
+
+    pub fn materialize_audiences(&mut self) {
+        if self.read_audience.is_empty() {
+            self.read_audience = self.audience.clone();
         }
-        self.export_audience
-            .iter()
-            .any(|tag| roles.contains(tag))
+        if self.export_audience.is_empty() {
+            self.export_audience = self.read_audience.clone();
+        }
     }
 }
 
@@ -321,6 +327,12 @@ impl MenuDefinition {
             }
         }
         Ok(())
+    }
+
+    pub fn materialize_audiences(&mut self) {
+        for field in &mut self.fields {
+            field.materialize_audiences();
+        }
     }
 
     pub fn content_hash(&self) -> String {
@@ -1327,7 +1339,7 @@ mod tests {
     }
 
     #[test]
-    fn read_and_export_audiences_follow_write_fallbacks() {
+    fn read_and_export_audiences_are_independent() {
         let mut definition = published();
         definition.fields[2].read_audience = vec!["auditors".to_owned()];
         definition.fields[2].export_audience = vec!["directors".to_owned()];
@@ -1336,10 +1348,16 @@ mod tests {
         assert!(definition.fields[2].read_permitted(&roles(&["auditors"])));
         assert!(!definition.fields[2].export_permitted(&roles(&["auditors"])));
         assert!(definition.fields[2].export_permitted(&roles(&["directors"])));
+        assert!(!definition.fields[0].write_permitted(&roles(&["staff"])));
+        assert!(definition.fields[0].read_permitted(&roles(&["staff"])));
+        assert!(definition.fields[0].export_permitted(&roles(&["directors"])));
+        definition.materialize_audiences();
         assert!(definition.fields[0].read_permitted(&roles(&["managers"])));
         assert!(!definition.fields[0].read_permitted(&roles(&["staff"])));
         assert!(definition.fields[0].export_permitted(&roles(&["managers"])));
         assert!(!definition.fields[0].export_permitted(&roles(&["directors"])));
+        assert!(definition.fields[2].read_permitted(&roles(&["auditors"])));
+        assert!(definition.fields[2].export_permitted(&roles(&["directors"])));
     }
 
     #[test]
@@ -1369,6 +1387,7 @@ mod tests {
         let mut definition = published();
         definition.fields[2].read_audience = vec!["auditors".to_owned()];
         definition.fields[2].export_audience = vec!["directors".to_owned()];
+        definition.materialize_audiences();
         let stored: BTreeMap<String, Value> = [
             ("note".to_owned(), json!("Morning shift")),
             ("hours".to_owned(), json!(8)),
@@ -1415,6 +1434,54 @@ mod tests {
             .visible_values(&approved(), &roles(&["auditors"]), &narrow, true, false, &stored)
             .unwrap();
         assert_eq!(narrowed.len(), 1);
+    }
+
+    #[test]
+    fn materialize_audiences_chains_read_then_export() {
+        let mut definition = published();
+        definition.fields[0].read_audience = vec!["auditors".to_owned()];
+        definition.materialize_audiences();
+        assert_eq!(definition.fields[0].read_audience, vec!["auditors".to_owned()]);
+        assert_eq!(
+            definition.fields[0].export_audience,
+            vec!["auditors".to_owned()]
+        );
+        assert!(!definition.fields[0].export_permitted(&roles(&["staff"])));
+        assert!(definition.fields[1].read_audience.is_empty());
+        assert!(definition.fields[1].export_audience.is_empty());
+        assert!(definition.fields[1].read_permitted(&roles(&[])));
+        assert!(definition.fields[1].export_permitted(&roles(&[])));
+    }
+
+    #[test]
+    fn visible_values_do_not_infer_read_from_write() {
+        let definition = published();
+        let stored: BTreeMap<String, Value> =
+            [("note".to_owned(), json!("Morning shift"))]
+                .into_iter()
+                .collect();
+        let all: BTreeSet<String> = ["note".to_owned()].into_iter().collect();
+        let staff = definition
+            .visible_values(&approved(), &roles(&["staff"]), &all, true, false, &stored)
+            .unwrap();
+        assert!(staff.contains_key("note"));
+        let mut materialized = definition.clone();
+        materialized.materialize_audiences();
+        let staff = materialized
+            .visible_values(&approved(), &roles(&["staff"]), &all, true, false, &stored)
+            .unwrap();
+        assert!(!staff.contains_key("note"));
+        let managers = materialized
+            .visible_values(
+                &approved(),
+                &roles(&["managers"]),
+                &all,
+                true,
+                false,
+                &stored,
+            )
+            .unwrap();
+        assert!(managers.contains_key("note"));
     }
 
     #[test]

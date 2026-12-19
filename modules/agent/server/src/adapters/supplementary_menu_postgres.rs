@@ -1,6 +1,6 @@
 use crate::application::supplementary_menu::{
-    MenuDraftRecord, MenuPublishGate, MenuSubmissionRecord, StoredMenuSubmission,
-    SupplementaryMenuPorts,
+    MenuDraftRecord, MenuPublishGate, MenuSubmissionEditRecord, MenuSubmissionRecord,
+    StoredMenuSubmission, SupplementaryMenuPorts,
 };
 use crate::domain::supplementary_menu::{
     MenuDefinition, MenuDefinitionState, ValidatedMenuSubmission,
@@ -76,25 +76,72 @@ impl<'c> PgSupplementaryMenu<'c> {
         .await?;
         let mut submissions = Vec::with_capacity(rows.len());
         for row in rows {
-            let value: Value = row.try_get("values_json")?;
-            let object = value.as_object().ok_or_else(|| {
-                BusinessError::new(
-                    FailureKind::Unavailable,
-                    "SUPPLEMENTARY_MENU_STORED_INVALID",
-                    "The stored supplementary menu record is unavailable.",
-                )
-            })?;
-            submissions.push(StoredMenuSubmission {
-                id: row.try_get("id")?,
-                version: row.try_get("menu_version")?,
-                actor_id: row.try_get("actor_id")?,
-                values: object
-                    .iter()
-                    .map(|(name, item)| (name.clone(), item.clone()))
-                    .collect(),
-            });
+            submissions.push(Self::stored_submission(row)?);
         }
         Ok(submissions)
+    }
+
+    fn stored_submission(
+        row: sqlx::postgres::PgRow,
+    ) -> Result<StoredMenuSubmission, SupplementaryMenuError> {
+        let value: Value = row.try_get("values_json")?;
+        let object = value.as_object().ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "SUPPLEMENTARY_MENU_STORED_INVALID",
+                "The stored supplementary menu record is unavailable.",
+            )
+        })?;
+        Ok(StoredMenuSubmission {
+            id: row.try_get("id")?,
+            version: row.try_get("menu_version")?,
+            actor_id: row.try_get("actor_id")?,
+            values: object
+                .iter()
+                .map(|(name, item)| (name.clone(), item.clone()))
+                .collect(),
+        })
+    }
+
+    async fn fetch_submission(
+        connection: &mut PgConnection,
+        menu_id: &str,
+        company_id: &str,
+        version: i64,
+        submission_id: i64,
+        write_all_records: bool,
+        actor_id: Option<&str>,
+    ) -> Result<Option<StoredMenuSubmission>, SupplementaryMenuError> {
+        Self::require_transaction(connection).await?;
+        let bounded = |value: &str, max: usize| {
+            !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+        };
+        if !bounded(menu_id, 180)
+            || !bounded(company_id, 180)
+            || version < 1
+            || submission_id < 1
+        {
+            return Err(BusinessError::invalid(
+                "SUPPLEMENTARY_MENU_INPUT_INVALID",
+                "Provide a bounded supplementary menu submission read.",
+            )
+            .into());
+        }
+        let row = sqlx::query(
+            "SELECT id,menu_version,actor_id,values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND id=$4 AND ($5 OR actor_id=$6)",
+        )
+        .bind(company_id)
+        .bind(menu_id)
+        .bind(version)
+        .bind(submission_id)
+        .bind(write_all_records)
+        .bind(actor_id.unwrap_or(""))
+        .fetch_optional(&mut *connection)
+        .await?;
+        match row {
+            Some(row) => Ok(Some(Self::stored_submission(row)?)),
+            None => Ok(None),
+        }
     }
 
     async fn append_assessment(
@@ -139,43 +186,30 @@ impl<'c> PgSupplementaryMenu<'c> {
         Ok(())
     }
 
-    pub async fn submit_form(
-        &mut self,
-        submission: &ValidatedMenuSubmission,
-        actor_id: &str,
-        idempotency_key: &str,
-    ) -> Result<i64, SupplementaryMenuError> {
-        Self::require_transaction(&mut *self.connection).await?;
+    async fn require_serializable(
+        connection: &mut PgConnection,
+    ) -> Result<(), SupplementaryMenuError> {
         let level: String = sqlx::query_scalar("SHOW transaction_isolation")
-            .fetch_one(&mut *self.connection)
+            .fetch_one(&mut *connection)
             .await?;
         if level != "serializable" {
             return Err(
                 PersistenceError::new("SUPPLEMENTARY_MENU_SERIALIZABLE_REQUIRED").into(),
             );
         }
-        let bounded = |value: &str, max: usize| {
-            !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
-        };
-        if !bounded(actor_id, 180) || !bounded(idempotency_key, 200) {
-            return Err(BusinessError::invalid(
-                "MENU_SUBMISSION_INVALID",
-                "Provide a bounded supplementary menu submission actor and idempotency key.",
-            )
-            .into());
-        }
-        Self::lock(
-            &mut *self.connection,
-            &submission.company_id,
-            &submission.menu_id,
-        )
-        .await?;
+        Ok(())
+    }
+
+    async fn checked_submission_jsons(
+        connection: &mut PgConnection,
+        submission: &ValidatedMenuSubmission,
+    ) -> Result<(Value, Value), SupplementaryMenuError> {
         let row = sqlx::query(
             "SELECT definition_json FROM supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
         )
         .bind(&submission.company_id)
         .bind(&submission.menu_id)
-        .fetch_optional(&mut *self.connection)
+        .fetch_optional(&mut *connection)
         .await?;
         let definition: MenuDefinition = match row {
             Some(row) => Self::stored(row.try_get("definition_json")?)?,
@@ -264,6 +298,35 @@ impl<'c> PgSupplementaryMenu<'c> {
                 .map(|(name, value)| (name.clone(), value.as_json()))
                 .collect(),
         );
+        Ok((values_json, ext_json))
+    }
+
+    pub async fn submit_form(
+        &mut self,
+        submission: &ValidatedMenuSubmission,
+        actor_id: &str,
+        idempotency_key: &str,
+    ) -> Result<i64, SupplementaryMenuError> {
+        Self::require_transaction(&mut *self.connection).await?;
+        Self::require_serializable(&mut *self.connection).await?;
+        let bounded = |value: &str, max: usize| {
+            !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+        };
+        if !bounded(actor_id, 180) || !bounded(idempotency_key, 200) {
+            return Err(BusinessError::invalid(
+                "MENU_SUBMISSION_INVALID",
+                "Provide a bounded supplementary menu submission actor and idempotency key.",
+            )
+            .into());
+        }
+        Self::lock(
+            &mut *self.connection,
+            &submission.company_id,
+            &submission.menu_id,
+        )
+        .await?;
+        let (values_json, ext_json) =
+            Self::checked_submission_jsons(&mut *self.connection, submission).await?;
         let invalid = || {
             BusinessError::invalid(
                 "MENU_SUBMISSION_INVALID",
@@ -310,6 +373,63 @@ impl<'c> PgSupplementaryMenu<'c> {
             .into());
         }
         Ok(row.try_get("id")?)
+    }
+
+    pub async fn update_form(
+        &mut self,
+        record: &MenuSubmissionEditRecord,
+    ) -> Result<(), SupplementaryMenuError> {
+        Self::require_transaction(&mut *self.connection).await?;
+        Self::require_serializable(&mut *self.connection).await?;
+        let bounded = |value: &str, max: usize| {
+            !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+        };
+        if !bounded(&record.editor_id, 180) || record.submission_id < 1 {
+            return Err(BusinessError::invalid(
+                "MENU_SUBMISSION_INVALID",
+                "Provide a bounded supplementary menu submission edit.",
+            )
+            .into());
+        }
+        let submission = &record.submission;
+        Self::lock(
+            &mut *self.connection,
+            &submission.company_id,
+            &submission.menu_id,
+        )
+        .await?;
+        let (values_json, ext_json) =
+            Self::checked_submission_jsons(&mut *self.connection, submission).await?;
+        let invalid = || {
+            BusinessError::invalid(
+                "MENU_SUBMISSION_INVALID",
+                "Provide a valid supplementary menu submission.",
+            )
+        };
+        let values_text = serde_json::to_string(&values_json).map_err(|_| invalid())?;
+        let ext_text = serde_json::to_string(&ext_json).map_err(|_| invalid())?;
+        let updated: Option<i64> = sqlx::query_scalar(
+            "UPDATE erpx_menu_form_submissions SET values_json=$7::jsonb,extension_values_json=$8::jsonb WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND id=$4 AND ($5 OR actor_id=$6) RETURNING id",
+        )
+        .bind(&submission.company_id)
+        .bind(&submission.menu_id)
+        .bind(submission.version)
+        .bind(record.submission_id)
+        .bind(record.write_all_records)
+        .bind(&record.editor_id)
+        .bind(values_text)
+        .bind(ext_text)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        if updated.is_none() {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "MENU_SUBMISSION_NOT_FOUND",
+                "No editable supplementary menu submission exists for this menu.",
+            )
+            .into());
+        }
+        Ok(())
     }
 
     fn stored<T>(value: Value) -> Result<T, SupplementaryMenuError>
@@ -601,5 +721,33 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             actor_id,
         )
         .await
+    }
+
+    async fn stored_submission_for_edit(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+        version: i64,
+        submission_id: i64,
+        actor_id: Option<&str>,
+        write_all_records: bool,
+    ) -> Result<Option<StoredMenuSubmission>, Self::Error> {
+        Self::fetch_submission(
+            &mut *self.connection,
+            menu_id,
+            company_id,
+            version,
+            submission_id,
+            write_all_records,
+            actor_id,
+        )
+        .await
+    }
+
+    async fn update_submission(
+        &mut self,
+        record: &MenuSubmissionEditRecord,
+    ) -> Result<(), Self::Error> {
+        self.update_form(record).await
     }
 }

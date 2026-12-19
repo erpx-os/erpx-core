@@ -236,6 +236,13 @@ pub fn classify_menu_impact(
     published: &MenuDefinition,
     draft: &MenuDefinition,
 ) -> MenuImpactAssessment {
+    let hash = draft.content_hash();
+    let mut published = published.clone();
+    published.materialize_audiences();
+    let mut draft = draft.clone();
+    draft.materialize_audiences();
+    let published = &published;
+    let draft = &draft;
     let mut reasons: Vec<MenuImpactReason> = Vec::new();
     if published.id != draft.id {
         push(&mut reasons, MenuImpactReason::MenuMismatch);
@@ -372,7 +379,7 @@ pub fn classify_menu_impact(
         published_version: published.version,
         draft_version: draft.version,
         impact: MenuImpact::from_reasons(reasons),
-        content_hash: draft.content_hash(),
+        content_hash: hash,
     }
 }
 

@@ -309,6 +309,41 @@ pub trait SupplementaryMenuPorts {
                 .collect())
         }
     }
+
+    fn stored_submission_for_edit(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+        version: i64,
+        submission_id: i64,
+        actor_id: Option<&str>,
+        write_all_records: bool,
+    ) -> impl Future<Output = Result<Option<StoredMenuSubmission>, Self::Error>> {
+        async move {
+            if submission_id < 1 {
+                return Ok(None);
+            }
+            let rows = self
+                .stored_submissions(menu_id, company_id, version, 100)
+                .await?;
+            let actor = actor_id
+                .map(str::trim)
+                .filter(|actor| !actor.is_empty());
+            Ok(rows.into_iter().find(|row| {
+                row.id == submission_id
+                    && row.version == version
+                    && (write_all_records
+                        || actor.is_some_and(|actor| row.actor_id == actor))
+            }))
+        }
+    }
+
+    fn update_submission(
+        &mut self,
+        _record: &MenuSubmissionEditRecord,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        std::future::ready(Err(submission_edit_unavailable().into()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -778,6 +813,7 @@ pub async fn publish_menu_definition<P: SupplementaryMenuPorts>(
         MenuPublishOutcome::Allowed => {
             let mut definition = draft;
             definition.state = MenuDefinitionState::Published;
+            definition.materialize_audiences();
             ports.save_published(&definition, &gate).await?;
             Ok(gate)
         }
@@ -852,6 +888,7 @@ pub async fn publish_initial_menu_definition<P: SupplementaryMenuPorts>(
     };
     let mut definition = draft;
     definition.state = MenuDefinitionState::Published;
+    definition.materialize_audiences();
     ports.save_published(&definition, &gate).await?;
     Ok(gate)
 }
@@ -955,6 +992,22 @@ pub async fn validate_menu_submission<P: SupplementaryMenuPorts>(
     Ok(validated)
 }
 
+fn submission_edit_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "MENU_SUBMISSION_EDIT_UNAVAILABLE",
+        "Supplementary menu form submission edits are unavailable.",
+    )
+}
+
+fn submission_record_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "MENU_SUBMISSION_NOT_FOUND",
+        "No editable supplementary menu submission exists for this menu.",
+    )
+}
+
 fn submission_persistence_unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -998,6 +1051,121 @@ pub async fn submit_menu_submission<P: SupplementaryMenuPorts>(
     Ok(validated)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuSubmissionEditInput {
+    pub submission_id: i64,
+    pub menu_id: String,
+    pub company_id: String,
+    pub expected_version: i64,
+    pub approved_extension_fields: BTreeSet<String>,
+    pub actor_roles: BTreeSet<String>,
+    pub authorized_fields: BTreeSet<String>,
+    pub submission: Value,
+    pub write_all_records: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuSubmissionEditRecord {
+    pub submission: ValidatedMenuSubmission,
+    pub submission_id: i64,
+    pub editor_id: String,
+    pub write_all_records: bool,
+}
+
+pub async fn edit_menu_submission<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    input: &MenuSubmissionEditInput,
+    actor_id: &str,
+) -> Result<ValidatedMenuSubmission, P::Error> {
+    let actor_id = actor_id.trim();
+    if actor_id.is_empty() {
+        return Err(submission_unauthenticated().into());
+    }
+    if actor_id.chars().count() > 180 || actor_id.chars().any(char::is_control) {
+        return Err(submission_invalid(
+            "Provide a bounded supplementary menu submission actor.",
+        )
+        .into());
+    }
+    let bounded = |value: &str, max: usize| {
+        !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+    };
+    if !bounded(&input.menu_id, 180)
+        || !bounded(&input.company_id, 180)
+        || input.submission_id < 1
+    {
+        return Err(submission_invalid(
+            "Provide a bounded supplementary menu submission edit for the selected Company.",
+        )
+        .into());
+    }
+    if input.authorized_fields.len() > 100
+        || input
+            .authorized_fields
+            .iter()
+            .any(|field| !authorized_field_name(field))
+    {
+        return Err(
+            submission_invalid("Provide bounded supplementary menu authorized fields.").into(),
+        );
+    }
+    if input.expected_version < 1 {
+        return Err(
+            submission_invalid("Provide a supplementary menu submission version.").into(),
+        );
+    }
+    let definition = ports
+        .published(&input.menu_id, &input.company_id)
+        .await?
+        .ok_or_else(|| submission_not_found().into())?;
+    if definition.id != input.menu_id || definition.company_id != input.company_id {
+        return Err(submission_not_found().into());
+    }
+    if input.expected_version != definition.version {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "MENU_SUBMISSION_VERSION_MISMATCH",
+            "Edit only against the current published supplementary menu version.",
+        )
+        .into());
+    }
+    let stored = ports
+        .stored_submission_for_edit(
+            &input.menu_id,
+            &input.company_id,
+            input.expected_version,
+            input.submission_id,
+            Some(actor_id),
+            input.write_all_records,
+        )
+        .await?
+        .ok_or_else(|| submission_record_not_found().into())?;
+    if stored.version != input.expected_version {
+        return Err(submission_record_not_found().into());
+    }
+    let validated = validate_menu_submission(
+        ports,
+        &MenuSubmissionInput {
+            menu_id: input.menu_id.clone(),
+            company_id: input.company_id.clone(),
+            expected_version: input.expected_version,
+            approved_extension_fields: input.approved_extension_fields.clone(),
+            actor_roles: input.actor_roles.clone(),
+            authorized_fields: input.authorized_fields.clone(),
+            submission: input.submission.clone(),
+        },
+    )
+    .await?;
+    let record = MenuSubmissionEditRecord {
+        submission: validated.clone(),
+        submission_id: input.submission_id,
+        editor_id: actor_id.to_owned(),
+        write_all_records: input.write_all_records,
+    };
+    ports.update_submission(&record).await?;
+    Ok(validated)
+}
+
 pub const MENU_SUBMISSION_READ_LIMIT: usize = 50;
 
 fn submission_read_unavailable() -> BusinessError {
@@ -1037,13 +1205,14 @@ async fn visible_menu_submissions<P: SupplementaryMenuPorts>(
             submission_invalid("Provide a supplementary menu submission version.").into(),
         );
     }
-    let definition = ports
+    let mut definition = ports
         .published(&input.menu_id, &input.company_id)
         .await?
         .ok_or_else(|| submission_not_found().into())?;
     if definition.id != input.menu_id || definition.company_id != input.company_id {
         return Err(submission_not_found().into());
     }
+    definition.materialize_audiences();
     if input.expected_version != definition.version {
         return Err(BusinessError::new(
             FailureKind::Conflict,
@@ -1573,6 +1742,7 @@ mod tests {
         draft: Option<MenuDraftRecord>,
         submissions: Vec<MenuSubmissionRecord>,
         stored: Vec<StoredMenuSubmission>,
+        edits: Vec<MenuSubmissionEditRecord>,
     }
 
     impl SupplementaryMenuPorts for Fake {
@@ -1662,6 +1832,33 @@ mod tests {
             rows.truncate(limit);
             Ok(rows)
         }
+
+        async fn update_submission(
+            &mut self,
+            record: &MenuSubmissionEditRecord,
+        ) -> Result<(), BusinessError> {
+            let updated = {
+                let Some(row) = self.stored.iter_mut().find(|row| {
+                    row.id == record.submission_id
+                        && row.version == record.submission.version
+                }) else {
+                    return Err(submission_record_not_found());
+                };
+                if !record.write_all_records && row.actor_id != record.editor_id {
+                    return Err(submission_record_not_found());
+                }
+                row.values = record
+                    .submission
+                    .values
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.as_json()))
+                    .collect();
+                true
+            };
+            assert!(updated);
+            self.edits.push(record.clone());
+            Ok(())
+        }
     }
 
     fn approved_fields() -> BTreeSet<String> {
@@ -1678,6 +1875,7 @@ mod tests {
             draft: None,
             submissions: Vec::new(),
             stored: Vec::new(),
+            edits: Vec::new(),
         }
     }
 
@@ -2206,6 +2404,7 @@ mod tests {
             draft: None,
             submissions: Vec::new(),
             stored: Vec::new(),
+            edits: Vec::new(),
         };
         let draft = definition(MenuDefinitionState::Draft, 1);
         let error = publish_menu_definition(
@@ -2237,6 +2436,7 @@ mod tests {
             draft: None,
             submissions: Vec::new(),
             stored: Vec::new(),
+            edits: Vec::new(),
         }
     }
 
@@ -3942,6 +4142,296 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_READ_UNAVAILABLE");
+        assert_eq!(err.kind, FailureKind::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn publish_initial_materializes_inherited_audiences() {
+        let mut fake = empty_store();
+        let mut draft = definition(MenuDefinitionState::Draft, 1);
+        draft.fields[0].audience = vec!["managers".to_owned()];
+        publish_initial_menu_definition(
+            &mut fake,
+            &publish_input(
+                &draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                0,
+            ),
+        )
+        .await
+        .unwrap();
+        let saved = reread_published(&mut fake).await;
+        assert_eq!(saved.fields[0].audience, vec!["managers".to_owned()]);
+        assert_eq!(saved.fields[0].read_audience, vec!["managers".to_owned()]);
+        assert_eq!(
+            saved.fields[0].export_audience,
+            vec!["managers".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn read_submissions_materialize_legacy_audiences_before_filtering() {
+        let mut fake = read_store();
+        fake.published
+            .as_mut()
+            .unwrap()
+            .fields[0]
+            .audience = vec!["managers".to_owned()];
+        let mut staff = read_input(&["staff"], &["note"], true);
+        staff
+            .approved_extension_fields
+            .insert("shift.amount".to_owned());
+        let rows = read_menu_submissions(&mut fake, &staff).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].values.contains_key("note"));
+        let mut managers = read_input(&["managers"], &["note"], true);
+        managers
+            .approved_extension_fields
+            .insert("shift.amount".to_owned());
+        let rows = read_menu_submissions(&mut fake, &managers).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].values.contains_key("note"));
+    }
+
+    fn edit_input(
+        submission_id: i64,
+        expected_version: i64,
+        write_all_records: bool,
+        submission: Value,
+    ) -> MenuSubmissionEditInput {
+        MenuSubmissionEditInput {
+            submission_id,
+            menu_id: "menu-shift-record".to_owned(),
+            company_id: "company".to_owned(),
+            expected_version,
+            approved_extension_fields: approved_fields(),
+            actor_roles: BTreeSet::new(),
+            authorized_fields: ["note".to_owned()].into_iter().collect(),
+            submission,
+            write_all_records,
+        }
+    }
+
+    fn edit_store() -> Fake {
+        let mut fake = store();
+        fake.stored = vec![
+            StoredMenuSubmission {
+                id: 7,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                values: [("note".to_owned(), json!("Morning shift"))]
+                    .into_iter()
+                    .collect(),
+            },
+            StoredMenuSubmission {
+                id: 9,
+                version: 1,
+                actor_id: "other-1".to_owned(),
+                values: [("note".to_owned(), json!("Other shift"))]
+                    .into_iter()
+                    .collect(),
+            },
+        ];
+        fake
+    }
+
+    #[tokio::test]
+    async fn edit_submission_updates_own_row_and_preserves_actor() {
+        let mut fake = edit_store();
+        let validated = edit_menu_submission(
+            &mut fake,
+            &edit_input(7, 1, false, json!({"note": "Evening shift"})),
+            "editor-1",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            validated.values.get("note"),
+            Some(&MenuSubmissionValue::Text("Evening shift".to_owned()))
+        );
+        assert_eq!(fake.stored[0].actor_id, "editor-1");
+        assert_eq!(fake.stored[0].values["note"], json!("Evening shift"));
+        assert_eq!(fake.stored[1].values["note"], json!("Other shift"));
+        assert_eq!(fake.edits.len(), 1);
+        assert_eq!(fake.edits[0].submission_id, 7);
+        assert_eq!(fake.edits[0].editor_id, "editor-1");
+        assert!(!fake.edits[0].write_all_records);
+        assert!(fake.submissions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn edit_submission_denies_foreign_row_without_write_all() {
+        let mut fake = edit_store();
+        for submission_id in [9, 404] {
+            let err = edit_menu_submission(
+                &mut fake,
+                &edit_input(submission_id, 1, false, json!({"note": "Forged shift"})),
+                "editor-1",
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND", "{submission_id}");
+            assert_eq!(err.kind, FailureKind::NotFound);
+        }
+        assert_eq!(fake.stored[1].values["note"], json!("Other shift"));
+        assert!(fake.edits.is_empty());
+        assert!(fake.submissions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn edit_submission_write_all_updates_foreign_row_and_preserves_owner() {
+        let mut fake = edit_store();
+        let validated = edit_menu_submission(
+            &mut fake,
+            &edit_input(9, 1, true, json!({"note": "Corrected shift"})),
+            "editor-1",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            validated.values.get("note"),
+            Some(&MenuSubmissionValue::Text("Corrected shift".to_owned()))
+        );
+        assert_eq!(fake.stored[1].actor_id, "other-1");
+        assert_eq!(fake.stored[1].values["note"], json!("Corrected shift"));
+        assert_eq!(fake.edits.len(), 1);
+        assert_eq!(fake.edits[0].editor_id, "editor-1");
+        assert!(fake.edits[0].write_all_records);
+    }
+
+    #[tokio::test]
+    async fn edit_submission_rejects_anonymous_stale_and_invalid_without_mutating() {
+        let mut fake = edit_store();
+        for actor in ["", "   "] {
+            let err = edit_menu_submission(
+                &mut fake,
+                &edit_input(7, 1, false, json!({"note": "Evening shift"})),
+                actor,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_UNAUTHENTICATED", "{actor:?}");
+            assert_eq!(err.kind, FailureKind::Unauthenticated);
+        }
+        let err = edit_menu_submission(
+            &mut fake,
+            &edit_input(7, 2, false, json!({"note": "Evening shift"})),
+            "editor-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_VERSION_MISMATCH");
+        assert_eq!(err.kind, FailureKind::Conflict);
+        let err = edit_menu_submission(
+            &mut fake,
+            &edit_input(0, 1, false, json!({"note": "Evening shift"})),
+            "editor-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_INVALID");
+        let err = edit_menu_submission(
+            &mut fake,
+            &edit_input(7, 1, false, json!({"note": 12})),
+            "editor-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_TYPE_MISMATCH");
+        assert_eq!(fake.stored[0].values["note"], json!("Morning shift"));
+        assert!(fake.edits.is_empty());
+    }
+
+    struct ReadOnlyPorts {
+        published: Option<MenuDefinition>,
+    }
+
+    impl SupplementaryMenuPorts for ReadOnlyPorts {
+        type Error = BusinessError;
+
+        async fn published(
+            &mut self,
+            menu_id: &str,
+            company_id: &str,
+        ) -> Result<Option<MenuDefinition>, BusinessError> {
+            Ok(self
+                .published
+                .clone()
+                .filter(|value| value.id == menu_id && value.company_id == company_id))
+        }
+
+        async fn pending_review(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, BusinessError> {
+            Ok(None)
+        }
+
+        async fn save_pending_review(
+            &mut self,
+            _draft: &MenuDefinition,
+            _gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            Ok(())
+        }
+
+        async fn save_published(
+            &mut self,
+            _definition: &MenuDefinition,
+            _gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            Ok(())
+        }
+
+        async fn save_draft(
+            &mut self,
+            _draft: &MenuDraftRecord,
+        ) -> Result<(), BusinessError> {
+            Ok(())
+        }
+
+        async fn load_draft(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<MenuDraftRecord>, BusinessError> {
+            Ok(None)
+        }
+
+        async fn stored_submissions(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+            version: i64,
+            _limit: usize,
+        ) -> Result<Vec<StoredMenuSubmission>, BusinessError> {
+            Ok(vec![StoredMenuSubmission {
+                id: 7,
+                version,
+                actor_id: "editor-1".to_owned(),
+                values: [("note".to_owned(), json!("Morning shift"))]
+                    .into_iter()
+                    .collect(),
+            }])
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_submission_default_port_unavailable() {
+        let mut ports = ReadOnlyPorts {
+            published: Some(definition(MenuDefinitionState::Published, 1)),
+        };
+        let err = edit_menu_submission(
+            &mut ports,
+            &edit_input(7, 1, false, json!({"note": "Evening shift"})),
+            "editor-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_EDIT_UNAVAILABLE");
         assert_eq!(err.kind, FailureKind::Unavailable);
     }
 
