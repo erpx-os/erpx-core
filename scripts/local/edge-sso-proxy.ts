@@ -29,6 +29,9 @@ export async function proxyEdgeSso(options: { base: URL | undefined; req: Incomi
   const { base, req, res } = options;
   if (!base) throw new Error("INVALID_DEV_EDGE_SSO_UPSTREAM");
   const headers = { ...req.headers };
+  for (const name of Object.keys(headers)) {
+    if (["forwarded", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-original-host", "x-forwarded-for", "x-real-ip"].includes(name.toLowerCase())) delete headers[name];
+  }
   delete headers["x-erpx-workspace-preview"];
   await new Promise<void>((resolve, reject) => {
     const upstream = httpRequest({ host: "127.0.0.1", port: Number(base.port || 80), method: req.method, path: req.url, headers }, response => {

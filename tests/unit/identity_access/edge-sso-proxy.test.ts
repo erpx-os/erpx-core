@@ -151,6 +151,52 @@ it('preserves Host, Location and Set-Cookie verbatim while streaming the body', 
   }
 });
 
+it('strips forwarded trust headers and preserves Host and response verbatim', async () => {
+  const cookies = [
+    '__Host-erpx-product=opaque; Path=/; Secure; HttpOnly; SameSite=Lax',
+    '__Host-erpx-sso=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0',
+  ];
+  let seen: import('node:http').IncomingHttpHeaders = {};
+  const owner = createServer((req, res) => {
+    seen = { ...req.headers };
+    res.writeHead(303, {
+      location: 'https://acme.jesadakorn.com/dom/',
+      'set-cookie': cookies,
+      'cache-control': 'private, no-store',
+    }).end();
+  });
+  const base = await listen(owner);
+  const gateway = gatewayWith(base);
+  try {
+    const ingress = await listen(gateway);
+    const client = await send(ingress, '/sso/start?next=/dom/', {
+      host: holdingHosts[0],
+      'X-Forwarded-Host': 'evil.example',
+      'X-Forwarded-Proto': 'https',
+      'X-Forwarded-For': '203.0.113.9',
+      'X-Forwarded-Port': '443',
+      'X-Real-IP': '203.0.113.9',
+      forwarded: 'for=203.0.113.9;host=evil.example',
+      'X-Original-Host': 'evil.example',
+      'X-Custom': 'keep-me',
+      cookie: '__Host-erpx-sso=opaque',
+    });
+    expect(client.status).toBe(303);
+    expect(client.headers.location).toBe('https://acme.jesadakorn.com/dom/');
+    expect(client.headers['set-cookie']).toEqual(cookies);
+    expect(client.headers['cache-control']).toBe('private, no-store');
+    expect(seen.host).toBe(holdingHosts[0]);
+    for (const name of ['forwarded', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-for', 'x-forwarded-port', 'x-real-ip', 'x-original-host']) {
+      expect(seen[name]).toBeUndefined();
+    }
+    expect(seen['x-custom']).toBe('keep-me');
+    expect(seen.cookie).toBe('__Host-erpx-sso=opaque');
+  } finally {
+    await closeServer(gateway);
+    await closeServer(owner);
+  }
+});
+
 it('fails closed with 503 on upstream connection error and missing base', async () => {
   const deadGateway = gatewayWith(await closedPortBase());
   try {
