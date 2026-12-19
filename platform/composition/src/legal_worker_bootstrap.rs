@@ -264,8 +264,7 @@ pub async fn run_once_file(path: &Path) -> Result<serde_json::Value, &'static st
     // Trusted source configuration is validated on the actual leased Control DB.
     // This startup read is never reused as a phase authority or detached proof.
     let startup = async {
-        let migration_root =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+        let migration_root = Path::new("/nonexistent/erpx-migration-root-absent");
         for (database, track) in [
             (&control, MigrationTrack::Control),
             (&pool, MigrationTrack::HoldingWrite),

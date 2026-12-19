@@ -410,7 +410,7 @@ pub async fn assemble_development_files_scan<C: Clock + Send + Sync + 'static>(
         }
         drop(control_connection);
         drop(holding_connection);
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+        let root = Path::new("/nonexistent/erpx-migration-root-absent");
         let control_files = load_migrations(&root, MigrationTrack::Control).await?;
         let holding_files = load_migrations(&root, MigrationTrack::HoldingWrite).await?;
         let control_schema =

@@ -3994,7 +3994,7 @@ impl LocalApiConfiguration {
 }
 
 async fn apply_local_migrations(configuration: &LocalApiConfiguration) -> Result<(), &'static str> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+    let root = Path::new("/nonexistent/erpx-migration-root-absent");
     let limits = PoolLimits {
         max_connections: 1,
         acquire_timeout: Duration::from_secs(5),
@@ -8242,7 +8242,7 @@ async fn assemble_checked(
 ) -> Result<CheckedAssembly, &'static str> {
     #[cfg(feature = "existing-business")]
     let mut project_catchall_targets = Vec::new();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+    let root = Path::new("/nonexistent/erpx-migration-root-absent");
     let edge_key = edge_identity::key_from_env()?;
     let control_files = load_migrations(&root, MigrationTrack::Control)
         .await
@@ -31068,7 +31068,7 @@ async fn run_outbox_worker_file(
             return Err("COUNT_WORKER_DISTINCT_READ_DATABASE_REQUIRED");
         }
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+    let root = Path::new("/nonexistent/erpx-migration-root-absent");
     let control_files = load_migrations(&root, MigrationTrack::Control)
         .await
         .map_err(|_| "COUNT_WORKER_SCHEMA_UNAVAILABLE")?;
@@ -31357,7 +31357,7 @@ pub(crate) async fn run_workflow_projection_worker_with_profile(
     if config.holdings.is_empty() {
         return Err("WORKFLOW_PROJECTION_TARGET_REQUIRED");
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+    let root = Path::new("/nonexistent/erpx-migration-root-absent");
     let write_files = load_migrations(&root, MigrationTrack::HoldingWrite)
         .await
         .map_err(|_| "WORKFLOW_PROJECTION_SCHEMA_UNAVAILABLE")?;
@@ -31725,6 +31725,43 @@ mod control_read_configuration_tests {
                 "postgresql://erpx_dev_control_read_app@127.0.0.1:5432/erpx_dev_control_read"
             ))
         ));
+    }
+}
+
+#[cfg(test)]
+mod embedded_migration_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn embedded_migrations_match_on_disk_inventory() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+        for track in [
+            MigrationTrack::Control,
+            MigrationTrack::ControlRead,
+            MigrationTrack::HoldingWrite,
+            MigrationTrack::HoldingRead,
+        ] {
+            let embedded =
+                load_migrations(Path::new("/nonexistent/erpx-migration-root-absent"), track)
+                    .await
+                    .unwrap();
+            let mut disk = Vec::new();
+            for entry in fs::read_dir(root.join(track.as_str())).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                if !name.ends_with(".sql") {
+                    continue;
+                }
+                let sql = fs::read_to_string(entry.path()).unwrap();
+                disk.push(MigrationFile::from_sql(name, sql).unwrap());
+            }
+            disk.sort_by(|a, b| a.name().cmp(b.name()));
+            let embedded_shape: Vec<(&str, &str)> =
+                embedded.iter().map(|f| (f.name(), f.checksum())).collect();
+            let disk_shape: Vec<(&str, &str)> =
+                disk.iter().map(|f| (f.name(), f.checksum())).collect();
+            assert_eq!(embedded_shape, disk_shape);
+        }
     }
 }
 

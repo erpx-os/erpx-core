@@ -465,7 +465,7 @@ static TRACK_FILES: LazyLock<tokio::sync::OnceCell<BTreeMap<String, Option<Vec<M
 async fn track_files() -> &'static BTreeMap<String, Option<Vec<MigrationFile>>> {
     TRACK_FILES
         .get_or_init(|| async {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+            let root = Path::new("/nonexistent/erpx-migration-root-absent");
             let mut files = BTreeMap::new();
             for track in [
                 MigrationTrack::Control,

@@ -1824,8 +1824,7 @@ mod tests {
             use erpx_platform_runtime_server::public::postgres::{
                 MigrationTrack, load_migrations, migrate_database,
             };
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../migrations/postgres");
+            let root = std::path::Path::new("/nonexistent/erpx-migration-root-absent");
             let files = load_migrations(root, MigrationTrack::HoldingWrite)
                 .await
                 .unwrap();

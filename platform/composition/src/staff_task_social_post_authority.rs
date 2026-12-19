@@ -211,7 +211,7 @@ mod tests {
             .await
             .unwrap();
             let files = load_migrations(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres"),
+                std::path::Path::new("/nonexistent/erpx-migration-root-absent"),
                 MigrationTrack::HoldingWrite,
             )
             .await

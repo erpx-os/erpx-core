@@ -97,7 +97,7 @@ async fn open(path: &Path) -> Result<Configuration, &'static str> {
     let manifest = DatabaseManifest::load(path)
         .await
         .map_err(|_| "JOBS_MANIFEST_INVALID")?;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+    let root = Path::new("/nonexistent/erpx-migration-root-absent");
     let write_files = load_migrations(&root, MigrationTrack::HoldingWrite)
         .await
         .map_err(|_| "JOBS_SCHEMA_UNAVAILABLE")?;
