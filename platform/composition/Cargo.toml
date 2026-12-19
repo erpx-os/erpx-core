@@ -852,6 +852,11 @@ path = "../../tests/integration/agent/rust-agent-ai-transport-postgres.test.rs"
 required-features = ["existing-business"]
 
 [[test]]
+name = "agent_menu_mounted_generation"
+path = "../../tests/integration/agent/rust-agent-menu-mounted-generation.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "media_publications_postgres"
 path = "../../tests/integration/files/rust-media-publications-postgres.test.rs"
 required-features = ["existing-business"]
