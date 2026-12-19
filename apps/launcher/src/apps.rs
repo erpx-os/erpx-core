@@ -11,6 +11,10 @@ use erpx_apps_product_ui::{
     PostList, PostRecord, RoomCompose, StoryCompose, StoryList, TeamCompose, TeamScreen,
     TopicFollowForm, valid_plan_date,
 };
+use crate::role_choice::{
+    CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleError, RoleOption, RolePort, RoleWrap, go,
+    launch_path,
+};
 
 #[derive(Clone)]
 struct Port(Arc<dyn AppsPort>);
@@ -58,10 +62,12 @@ enum Screen {
     HandbookEditors,
     Executive,
     ExecutiveRecord,
+    RoleChoice,
+    RoleConfirm,
 }
 
 impl Screen {
-    fn all() -> [Screen; 35] {
+    fn all() -> [Screen; 37] {
         [
             Screen::Home,
             Screen::Posts,
@@ -98,6 +104,8 @@ impl Screen {
             Screen::HandbookEditors,
             Screen::Executive,
             Screen::ExecutiveRecord,
+            Screen::RoleChoice,
+            Screen::RoleConfirm,
         ]
     }
 
@@ -138,6 +146,8 @@ impl Screen {
             Screen::HandbookEditors => "apps-handbook-editors",
             Screen::Executive => "apps-executive",
             Screen::ExecutiveRecord => "apps-executive-record",
+            Screen::RoleChoice => "apps-role-choice",
+            Screen::RoleConfirm => "apps-role-confirm",
         }
     }
 
@@ -178,6 +188,8 @@ impl Screen {
             Screen::HandbookEditors => "Handbook editors",
             Screen::Executive => "Executive",
             Screen::ExecutiveRecord => "Executive report",
+            Screen::RoleChoice => "Work role",
+            Screen::RoleConfirm => "Confirm role",
         }
     }
 }
@@ -459,6 +471,168 @@ fn ExecutiveRecordView(port: Port, slug: String, id: String) -> Element {
     ExecutiveRecord(port.0, slug, id)
 }
 
+#[component]
+fn RoleChoiceView(
+    port: RoleWrap,
+    mut epoch: Signal<u64>,
+    mut notice: Signal<bool>,
+    mut pick: Signal<Option<RoleOption>>,
+    mut revision: Signal<i64>,
+    mut screen: Signal<Screen>,
+) -> Element {
+    let first = port.0.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        let _seen = epoch.read();
+        async move { p.list() }
+    });
+    let changed = *notice.read();
+    let got = list.read().clone();
+    let stamp = match &got {
+        Some(Ok(list)) => list.revision,
+        _ => 0,
+    };
+    rsx! {
+        div { class: "app-root",
+            section { class: "app-card", aria_label: "Choose a work role",
+                h2 { class: "app-h2", "Choose a work role" }
+                p { class: "app-muted", "Choose the role to use in this workspace." }
+                if changed {
+                    p { class: "app-error", role: "alert", "{CHANGED}" }
+                }
+                match got {
+                    None => rsx! { p { class: "app-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "app-error", role: "alert", "{error}" }
+                        button {
+                            class: "app-btn app-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                let next = epoch.read().wrapping_add(1);
+                                epoch.set(next);
+                            },
+                            "Check again"
+                        }
+                    },
+                    Some(Ok(list)) if list.options.is_empty() => rsx! {
+                        p { class: "app-muted", role: "alert", "{NO_ROLE}" }
+                    },
+                    Some(Ok(list)) => rsx! {
+                        for option in list.options.clone() {
+                            div { key: "{option.id}", class: "app-scope-row",
+                                strong { "{option.label}" }
+                                if list.selected.as_deref() == Some(option.id.as_str()) {
+                                    span { class: "app-muted", "Current role" }
+                                }
+                                button {
+                                    class: "app-btn app-btn-ghost",
+                                    type: "button",
+                                    aria_label: "Choose {option.label}",
+                                    onclick: move |_| {
+                                        revision.set(stamp);
+                                        pick.set(Some(option.clone()));
+                                        notice.set(false);
+                                        screen.set(Screen::RoleConfirm);
+                                    },
+                                    "Choose"
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RoleConfirmView(
+    port: RoleWrap,
+    company: String,
+    next: String,
+    mut pick: Signal<Option<RoleOption>>,
+    revision: Signal<i64>,
+    mut notice: Signal<bool>,
+    mut epoch: Signal<u64>,
+    mut screen: Signal<Screen>,
+) -> Element {
+    let mut failure = use_signal(String::new);
+    let mut done = use_signal(|| None::<(String, String)>);
+    let chosen = pick.read().clone();
+    rsx! {
+        div { class: "app-root",
+            section { class: "app-card", aria_label: "Confirm role",
+                h2 { class: "app-h2", "Confirm role" }
+                match chosen.clone() {
+                    None => rsx! {
+                        p { class: "app-muted", "No role selected" }
+                        button {
+                            class: "app-btn app-btn-ghost",
+                            type: "button",
+                            onclick: move |_| screen.set(Screen::RoleChoice),
+                            "Back"
+                        }
+                    },
+                    Some(option) => rsx! {
+                        strong { "{option.label}" }
+                        p { class: "app-muted",
+                            "Assignment {option.id} · version {option.version} · revision {revision.read()}"
+                        }
+                        if let Some((path, href)) = done.read().clone() {
+                            p { class: "app-muted", "Role selected." }
+                            div { class: "app-scope-row",
+                                a { class: "app-btn", href: "{path}", "Open dashboard" }
+                                if !href.is_empty() {
+                                    a { class: "app-btn app-btn-ghost", href: "{href}", "Open role home" }
+                                }
+                            }
+                        } else {
+                            if !failure.read().is_empty() {
+                                p { class: "app-error", role: "alert", "{failure.read().clone()}" }
+                            }
+                            div { class: "app-scope-row",
+                                button {
+                                    class: "app-btn",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        let picked = match pick.read().clone() {
+                                            Some(picked) => picked,
+                                            None => return,
+                                        };
+                                        failure.set(String::new());
+                                        match port.0.select(&picked.id, picked.version, *revision.read()) {
+                                            Ok(selected) => {
+                                                let path = launch_path(&company, &next);
+                                                go(&path);
+                                                done.set(Some((path, selected.href)));
+                                            },
+                                            Err(RoleError::Conflict(_)) => {
+                                                notice.set(true);
+                                                let next = epoch.read().wrapping_add(1);
+                                                epoch.set(next);
+                                                pick.set(None);
+                                                screen.set(Screen::RoleChoice);
+                                            },
+                                            Err(_) => failure.set(FAIL.to_owned()),
+                                        }
+                                    },
+                                    "Use this role"
+                                }
+                                button {
+                                    class: "app-btn app-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| screen.set(Screen::RoleChoice),
+                                    "Back"
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Gate {
     Open(erpx_client::Context),
@@ -546,6 +720,15 @@ pub fn AppsStandalone() -> Element {
             },
         };
     };
+    let role_company = context.company().to_owned();
+    let role_next = return_to().unwrap_or_else(|| "/".to_owned());
+    let role_port: Arc<dyn RolePort> = Arc::new(HttpRolePort::new(
+        stand.base.clone(),
+        stand.slug.clone(),
+        stand.headers.clone(),
+        role_company.clone(),
+        erpx_ui::live_transport(),
+    ));
     let http = HttpAppsPort::new(
         stand.base,
         stand.slug.clone(),
@@ -574,6 +757,10 @@ pub fn AppsStandalone() -> Element {
     let handbook_id = use_signal(|| None::<String>);
     let executive_text = use_signal(String::new);
     let executive_id = use_signal(|| None::<String>);
+    let role_pick = use_signal(|| None::<RoleOption>);
+    let role_revision = use_signal(|| 0i64);
+    let role_epoch = use_signal(|| 0u64);
+    let role_notice = use_signal(|| false);
     let active = *screen.read();
     let open_post = post_id.read().clone();
     let open_actions = actions_id.read().clone();
@@ -812,6 +999,16 @@ pub fn AppsStandalone() -> Element {
                 }
             }
         },
+        Screen::RoleChoice => rsx! {
+            div { key: "{Screen::RoleChoice.key()}",
+                RoleChoiceView { port: RoleWrap(role_port.clone()), epoch: role_epoch, notice: role_notice, pick: role_pick, revision: role_revision, screen: screen }
+            }
+        },
+        Screen::RoleConfirm => rsx! {
+            div { key: "{Screen::RoleConfirm.key()}",
+                RoleConfirmView { port: RoleWrap(role_port.clone()), company: role_company.clone(), next: role_next.clone(), pick: role_pick, revision: role_revision, notice: role_notice, epoch: role_epoch, screen: screen }
+            }
+        },
     };
     rsx! {
         nav { class: "app-scope-row", aria_label: "Apps screens",
@@ -837,7 +1034,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 35);
+        assert_eq!(all.len(), 37);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -1009,5 +1206,32 @@ mod screen_tests {
         assert_eq!(Screen::Executive.label(), "Executive");
         assert_eq!(Screen::ExecutiveRecord.key(), "apps-executive-record");
         assert_eq!(Screen::ExecutiveRecord.label(), "Executive report");
+    }
+
+    #[test]
+    fn standalone_mounts_role_choice_screens_behind_the_gate() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        for view in ["RoleChoiceView", "RoleConfirmView"] {
+            let at = mount.find(view).expect("mounted view");
+            assert!(gate_at < at, "{view} must mount behind the gate");
+        }
+        assert_eq!(Screen::RoleChoice.key(), "apps-role-choice");
+        assert_eq!(Screen::RoleChoice.label(), "Work role");
+        assert_eq!(Screen::RoleConfirm.key(), "apps-role-confirm");
+        assert_eq!(Screen::RoleConfirm.label(), "Confirm role");
+        let choice_at = source.find("fn RoleChoiceView").expect("chooser");
+        let confirm_at = source.find("fn RoleConfirmView").expect("confirm");
+        let chooser = &source[choice_at..confirm_at];
+        assert!(chooser.contains("p.list()"));
+        assert!(!chooser.contains(".select("));
+        let confirm = &source[confirm_at..];
+        assert!(confirm.contains(".select(&picked.id, picked.version"));
+        assert!(confirm.contains("RoleError::Conflict"));
+        assert!(confirm.contains("launch_path(&company, &next)"));
     }
 }

@@ -15,6 +15,7 @@ mod pms;
 mod pos;
 mod projects;
 mod recruit;
+mod role_choice;
 mod sales;
 mod select;
 mod service;
