@@ -234,6 +234,14 @@ impl LearningActor {
         self.has("records.review")
     }
 
+    pub fn can_read_documents(&self) -> bool {
+        self.has("learning.documents.read")
+    }
+
+    pub fn can_manage_documents(&self) -> bool {
+        self.has("learning.documents.manage")
+    }
+
     pub fn in_scope(
         &self,
         company_id: &str,

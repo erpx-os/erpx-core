@@ -235,12 +235,34 @@ struct WorkspaceRows {
     people: Vec<PersonRow>,
 }
 
+fn course_json(actor: &LearningActor, course: &CourseRow, assignments: &[AssignmentRow]) -> Value {
+    let learner = assignments
+        .iter()
+        .any(|row| row.learner_id == actor.user_id.as_str() && row.course_id == course.id);
+    let can_read = actor.can_read_documents()
+        || (learner && matches!(course.status.as_str(), "published" | "retired"));
+    let mut value = course.to_json();
+    if let Some(object) = value.as_object_mut() {
+        object.insert("can_read_documents".to_owned(), Value::Bool(can_read));
+        object.insert(
+            "can_manage_documents".to_owned(),
+            Value::Bool(actor.can_manage_documents()),
+        );
+    }
+    value
+}
+
 fn workspace_json(actor: &LearningActor, rows: WorkspaceRows) -> Value {
     Value::Object(
         [
             (
                 "courses".to_owned(),
-                Value::Array(rows.courses.iter().map(CourseRow::to_json).collect()),
+                Value::Array(
+                    rows.courses
+                        .iter()
+                        .map(|course| course_json(actor, course, &rows.assignments))
+                        .collect(),
+                ),
             ),
             (
                 "assignments".to_owned(),
@@ -869,7 +891,7 @@ pub async fn learning_course<R: LearningReadRepository + Send>(
     if row.company_id != actor.company_id.as_str() {
         return Err(course_not_found().into());
     }
-    Ok(row.to_json())
+    Ok(course_json(actor, &row, &[]))
 }
 
 pub async fn learning_detail<R: LearningReadRepository>(
@@ -904,6 +926,19 @@ pub async fn learning_detail<R: LearningReadRepository>(
     validate_certificate_read(&assignment, &handoff, &certificate)?;
     let workspace = workspace_json(actor, rows);
     let mut object = workspace.as_object().cloned().ok_or_else(source_invalid)?;
+    let self_record = assignment.learner_id == actor.user_id.as_str();
+    object.insert(
+        "canReadDocuments".to_owned(),
+        Value::Bool(actor.can_read_documents() || self_record),
+    );
+    object.insert(
+        "canManageDocuments".to_owned(),
+        Value::Bool(
+            actor.can_manage_documents()
+                || (self_record
+                    && matches!(assignment.status.as_str(), "in_progress" | "completed")),
+        ),
+    );
     object.insert("assignment".to_owned(), assignment.to_json());
     object.insert(
         "history".to_owned(),
@@ -1790,5 +1825,81 @@ mod tests {
             .unwrap_err();
         assert_eq!(absent.code, "LEARNING_ASSIGNMENT_NOT_FOUND");
         assert_eq!(absent.kind, FailureKind::NotFound);
+    }
+
+    #[test]
+    fn workspace_course_document_flags_follow_permissions_and_learner_scope() {
+        let mut published = course_row();
+        published.status = "published".to_owned();
+        published.reviewed_by = Some("reviewer-1".to_owned());
+        published.reviewed_at = Some(NOW - 50);
+        let rows = || WorkspaceRows {
+            courses: vec![published.clone(), course_row()],
+            assignments: vec![assignment_row("assigned", None)],
+            people: Vec::new(),
+        };
+        let learner = workspace_json(&actor(), rows());
+        assert_eq!(learner["courses"][0]["can_read_documents"], json!(true));
+        assert_eq!(learner["courses"][0]["can_manage_documents"], json!(false));
+        assert_eq!(learner["courses"][1]["can_read_documents"], json!(false));
+        assert_eq!(learner["courses"][1]["can_manage_documents"], json!(false));
+
+        let mut manager = actor();
+        manager.permissions = vec![
+            "records.read".to_owned(),
+            "learning.documents.read".to_owned(),
+            "learning.documents.manage".to_owned(),
+        ];
+        let managed = workspace_json(&manager, rows());
+        assert_eq!(managed["courses"][0]["can_read_documents"], json!(true));
+        assert_eq!(managed["courses"][0]["can_manage_documents"], json!(true));
+        assert_eq!(managed["courses"][1]["can_read_documents"], json!(true));
+        assert_eq!(managed["courses"][1]["can_manage_documents"], json!(true));
+
+        let mut other = actor();
+        other.user_id = UserId::new("user-2").unwrap();
+        let foreign = workspace_json(&other, rows());
+        assert_eq!(foreign["courses"][0]["can_read_documents"], json!(false));
+        assert_eq!(foreign["courses"][0]["can_manage_documents"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn course_and_detail_document_flags_carry_both_cases() {
+        let mut stub = ByIdRead {
+            course: Some(course_row()),
+            assignment: Some(assignment_row("in_progress", None)),
+        };
+        let course = learning_course(&mut stub, &actor(), "course-1", NOW)
+            .await
+            .expect("course read succeeds");
+        assert_eq!(course["can_read_documents"], json!(false));
+        assert_eq!(course["can_manage_documents"], json!(false));
+
+        let detail = learning_detail(&mut stub, &actor(), "assignment-1", NOW)
+            .await
+            .expect("detail read succeeds");
+        assert_eq!(detail["canReadDocuments"], json!(true));
+        assert_eq!(detail["canManageDocuments"], json!(true));
+
+        let mut manager = actor();
+        manager.permissions = vec![
+            "records.read".to_owned(),
+            "learning.documents.read".to_owned(),
+            "learning.documents.manage".to_owned(),
+        ];
+        let course = learning_course(&mut stub, &manager, "course-1", NOW)
+            .await
+            .expect("manager course read succeeds");
+        assert_eq!(course["can_read_documents"], json!(true));
+        assert_eq!(course["can_manage_documents"], json!(true));
+
+        stub.assignment = Some(assignment_row("assigned", None));
+        let mut other = actor();
+        other.user_id = UserId::new("user-2").unwrap();
+        let detail = learning_detail(&mut stub, &other, "assignment-1", NOW)
+            .await
+            .expect("foreign detail read succeeds");
+        assert_eq!(detail["canReadDocuments"], json!(false));
+        assert_eq!(detail["canManageDocuments"], json!(false));
     }
 }

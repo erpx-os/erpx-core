@@ -1660,9 +1660,11 @@ async fn detail_payload_always_emits_benefit_continuation_key() {
     );
     assert_eq!(
         object.len(),
-        11,
+        13,
         "the complete Rust detail key set is pinned for transport parity"
     );
+    assert!(object["canReadDocuments"].is_boolean());
+    assert!(object["canManageDocuments"].is_boolean());
 }
 
 #[test]
