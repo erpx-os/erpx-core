@@ -296,6 +296,46 @@ fn raw_route(slug: &str) -> Option<String> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Gate {
+    Open(erpx_client::Context),
+    SignInRequired,
+}
+
+fn gate(context: Option<erpx_client::Context>) -> Gate {
+    match context {
+        Some(context) => Gate::Open(context),
+        None => Gate::SignInRequired,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn company_selector() -> Option<String> {
+    crate::select::stored_company_selector()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn company_selector() -> Option<String> {
+    None
+}
+
+fn live_context(
+    base: &str,
+    slug: &str,
+    headers: &[(String, String)],
+    fallback: Option<erpx_client::Context>,
+) -> Option<erpx_client::Context> {
+    let mut inbox = erpx_client::HttpInbox::new(
+        base.to_owned(),
+        slug.to_owned(),
+        headers.to_vec(),
+        erpx_ui::live_transport(),
+    )
+    .with_requested_company(company_selector());
+    let _ = inbox.bootstrap();
+    inbox.context().cloned().or(fallback)
+}
+
 fn synthesized_route(slug: &str) -> Option<String> {
     if slug.is_empty() {
         return None;
@@ -576,18 +616,27 @@ fn SuiteView(port: ItP, slug: String) -> Element {
 #[component]
 pub fn ItStandalone() -> Element {
     let stand = crate::select::stand("IT");
-    let ctx = crate::select::context("IT");
+    let fallback = crate::select::context("IT");
+    let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
+    let Gate::Open(context) = gate(held.read().clone()) else {
+        return rsx! {
+            div { class: "it-root",
+                section { class: "it-card", aria_label: "IT sign in required",
+                    h2 { class: "it-h2", "Sign in required" }
+                    p { class: "it-muted", "Sign in and choose a company workspace to open IT." }
+                }
+            }
+        };
+    };
     let make = || {
-        let mut http = HttpItPort::new(
+        let context = context.clone();
+        HttpItPort::new(
             stand.base.clone(),
             stand.slug.clone(),
             stand.headers.clone(),
             erpx_ui::live_transport(),
-        );
-        if let Some(context) = &ctx {
-            http = http.with_context(context.clone());
-        }
-        http
+        )
+        .with_context(context)
     };
     let it_port: Arc<dyn ItPort> = Arc::new(make());
     let approval_port: Arc<dyn ApprovalPort> = Arc::new(make());
@@ -809,8 +858,8 @@ pub fn ItStandalone() -> Element {
 #[cfg(test)]
 mod screen_tests {
     use super::{
-        Entry, Link, Screen, agent_ready, approval_ready, entry_for, executive_ready, id_ok,
-        item_ready, month_ready, usage_ready,
+        Entry, Gate, Link, Screen, agent_ready, approval_ready, entry_for, executive_ready, gate,
+        id_ok, item_ready, month_ready, usage_ready,
     };
 
     #[test]
@@ -1006,5 +1055,36 @@ mod screen_tests {
         assert!(usage_ready("2026-12", "item-1"));
         assert!(!usage_ready("2026-13", "item-1"));
         assert!(!usage_ready("2026-12", ""));
+    }
+
+    #[test]
+    fn gate_requires_a_live_context_and_open_carries_the_four_stamps() {
+        assert_eq!(gate(None), Gate::SignInRequired);
+        let context =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let Gate::Open(open) = gate(Some(context)) else {
+            panic!("held context must open the gate");
+        };
+        assert_eq!(open.company(), "co-acme");
+        assert_eq!(open.assignment(), "as-7");
+        assert_eq!(open.revision(), 4);
+        assert_eq!(open.assignment_version(), 2);
+    }
+
+    #[test]
+    fn standalone_mount_bootstraps_and_gates_before_any_it_fetch() {
+        let source = include_str!("it.rs");
+        let start = source.find("pub fn ItStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let boot = mount.find("live_context").expect("bootstrap");
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpItPort::new").expect("port");
+        let view = mount.find("HomeView").expect("view");
+        assert!(boot < gate_at && gate_at < port && port < view);
+        assert!(mount.contains(".with_context(context)"));
+        assert_eq!(mount.matches("Arc::new(make())").count(), 4);
+        assert!(mount.contains("Sign in required"));
     }
 }
