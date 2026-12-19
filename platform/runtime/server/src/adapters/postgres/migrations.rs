@@ -569,6 +569,7 @@ const HOLDING_WRITE_MIGRATIONS: &[(&str, &str)] = &[
     ("1116_installation_pair_field_revocations.sql", include_str!("../../../../../../migrations/postgres/holding-write/1116_installation_pair_field_revocations.sql")),
     ("1117_local_ai_funding.sql", include_str!("../../../../../../migrations/postgres/holding-write/1117_local_ai_funding.sql")),
     ("1118_menu_form_submission_edit.sql", include_str!("../../../../../../migrations/postgres/holding-write/1118_menu_form_submission_edit.sql")),
+    ("1119_menu_form_submission_placement.sql", include_str!("../../../../../../migrations/postgres/holding-write/1119_menu_form_submission_placement.sql")),
 ];
 const HOLDING_READ_MIGRATIONS: &[(&str, &str)] = &[
     ("0001_baseline.sql", include_str!("../../../../../../migrations/postgres/holding-read/0001_baseline.sql")),

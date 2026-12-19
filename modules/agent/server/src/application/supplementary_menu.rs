@@ -166,6 +166,8 @@ pub fn gate_menu_publish(
 pub struct MenuSubmissionRecord {
     pub submission: ValidatedMenuSubmission,
     pub actor_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
     pub idempotency_key: String,
 }
 
@@ -289,6 +291,8 @@ pub trait SupplementaryMenuPorts {
         limit: usize,
         actor_id: Option<&str>,
         read_all_records: bool,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
     ) -> impl Future<Output = Result<Vec<StoredMenuSubmission>, Self::Error>> {
         async move {
             let rows = self
@@ -297,15 +301,16 @@ pub trait SupplementaryMenuPorts {
             if read_all_records {
                 return Ok(rows);
             }
-            let Some(actor) = actor_id
+            let actor = actor_id
                 .map(str::trim)
-                .filter(|actor| !actor.is_empty())
-            else {
+                .filter(|actor| !actor.is_empty());
+            let reader = scope_reader(actor, branch_id, department_id);
+            if reader.is_none() {
                 return Ok(Vec::new());
-            };
+            }
             Ok(rows
                 .into_iter()
-                .filter(|row| row.actor_id == actor)
+                .filter(|row| scope_visible(&reader, false, row))
                 .collect())
         }
     }
@@ -318,6 +323,8 @@ pub trait SupplementaryMenuPorts {
         submission_id: i64,
         actor_id: Option<&str>,
         write_all_records: bool,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
     ) -> impl Future<Output = Result<Option<StoredMenuSubmission>, Self::Error>> {
         async move {
             if submission_id < 1 {
@@ -329,11 +336,11 @@ pub trait SupplementaryMenuPorts {
             let actor = actor_id
                 .map(str::trim)
                 .filter(|actor| !actor.is_empty());
+            let reader = scope_reader(actor, branch_id, department_id);
             Ok(rows.into_iter().find(|row| {
                 row.id == submission_id
                     && row.version == version
-                    && (write_all_records
-                        || actor.is_some_and(|actor| row.actor_id == actor))
+                    && scope_visible(&reader, write_all_records, row)
             }))
         }
     }
@@ -346,11 +353,87 @@ pub trait SupplementaryMenuPorts {
     }
 }
 
+fn placement_node(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    if value.is_empty() || value.chars().count() > 180 || value.chars().any(char::is_control) {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+struct ScopeReader {
+    actor_id: Option<String>,
+    branch_id: Option<String>,
+    department_id: Option<String>,
+}
+
+fn scope_reader(
+    actor_id: Option<&str>,
+    branch_id: Option<&str>,
+    department_id: Option<&str>,
+) -> Option<ScopeReader> {
+    let actor_id = actor_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let branch_id = placement_node(branch_id);
+    let department_id = placement_node(department_id);
+    if actor_id.is_none() && branch_id.is_none() && department_id.is_none() {
+        return None;
+    }
+    Some(ScopeReader {
+        actor_id,
+        branch_id,
+        department_id,
+    })
+}
+
+pub(crate) fn same_placement(
+    reader_branch: Option<&str>,
+    reader_department: Option<&str>,
+    row_branch: Option<&str>,
+    row_department: Option<&str>,
+) -> bool {
+    matches!(
+        (reader_branch, reader_department, row_branch, row_department),
+        (Some(branch), Some(department), Some(row_branch), Some(row_department))
+            if branch == row_branch && department == row_department
+    )
+}
+
+fn scope_visible(
+    reader: &Option<ScopeReader>,
+    tier_all: bool,
+    row: &StoredMenuSubmission,
+) -> bool {
+    if tier_all {
+        return true;
+    }
+    let Some(reader) = reader else {
+        return false;
+    };
+    if reader
+        .actor_id
+        .as_deref()
+        .is_some_and(|actor| row.actor_id == actor)
+    {
+        return true;
+    }
+    same_placement(
+        reader.branch_id.as_deref(),
+        reader.department_id.as_deref(),
+        row.branch_id.as_deref(),
+        row.department_id.as_deref(),
+    )
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredMenuSubmission {
     pub id: i64,
     pub version: i64,
     pub actor_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
     pub values: BTreeMap<String, Value>,
 }
 
@@ -360,7 +443,7 @@ pub struct VisibleMenuSubmission {
     pub menu_id: String,
     pub company_id: String,
     pub version: i64,
-    pub actor_id: String,
+    pub actor_id: Option<String>,
     pub values: BTreeMap<String, MenuSubmissionValue>,
 }
 
@@ -375,6 +458,8 @@ pub struct MenuSubmissionReadInput {
     pub money_allowed: bool,
     pub actor_id: Option<String>,
     pub read_all_records: bool,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
 }
 
 pub const MENU_GENERATION_FEATURE: &str = "menu-generation";
@@ -1028,6 +1113,8 @@ pub async fn submit_menu_submission<P: SupplementaryMenuPorts>(
     ports: &mut P,
     input: &MenuSubmissionInput,
     actor_id: &str,
+    branch_id: Option<&str>,
+    department_id: Option<&str>,
     idempotency_key: &str,
 ) -> Result<ValidatedMenuSubmission, P::Error> {
     let actor_id = actor_id.trim();
@@ -1045,6 +1132,8 @@ pub async fn submit_menu_submission<P: SupplementaryMenuPorts>(
     let record = MenuSubmissionRecord {
         submission: validated.clone(),
         actor_id: actor_id.to_owned(),
+        branch_id: placement_node(branch_id),
+        department_id: placement_node(department_id),
         idempotency_key: idempotency_key.as_str().to_owned(),
     };
     ports.save_submission(&record).await?;
@@ -1062,6 +1151,8 @@ pub struct MenuSubmissionEditInput {
     pub authorized_fields: BTreeSet<String>,
     pub submission: Value,
     pub write_all_records: bool,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1070,6 +1161,8 @@ pub struct MenuSubmissionEditRecord {
     pub submission_id: i64,
     pub editor_id: String,
     pub write_all_records: bool,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
 }
 
 pub async fn edit_menu_submission<P: SupplementaryMenuPorts>(
@@ -1137,6 +1230,8 @@ pub async fn edit_menu_submission<P: SupplementaryMenuPorts>(
             input.submission_id,
             Some(actor_id),
             input.write_all_records,
+            input.branch_id.as_deref(),
+            input.department_id.as_deref(),
         )
         .await?
         .ok_or_else(|| submission_record_not_found().into())?;
@@ -1161,6 +1256,8 @@ pub async fn edit_menu_submission<P: SupplementaryMenuPorts>(
         submission_id: input.submission_id,
         editor_id: actor_id.to_owned(),
         write_all_records: input.write_all_records,
+        branch_id: placement_node(input.branch_id.as_deref()),
+        department_id: placement_node(input.department_id.as_deref()),
     };
     ports.update_submission(&record).await?;
     Ok(validated)
@@ -1237,6 +1334,8 @@ async fn visible_menu_submissions<P: SupplementaryMenuPorts>(
             MENU_SUBMISSION_READ_LIMIT,
             actor,
             input.read_all_records,
+            input.branch_id.as_deref(),
+            input.department_id.as_deref(),
         )
         .await?;
     let mut visible = Vec::with_capacity(stored.len());
@@ -1252,12 +1351,14 @@ async fn visible_menu_submissions<P: SupplementaryMenuPorts>(
             export,
             &row.values,
         )?;
+        let disclosed = input.read_all_records
+            || actor.is_some_and(|actor| row.actor_id == actor);
         visible.push(VisibleMenuSubmission {
             id: row.id,
             menu_id: definition.id.clone(),
             company_id: definition.company_id.clone(),
             version: row.version,
-            actor_id: row.actor_id,
+            actor_id: disclosed.then_some(row.actor_id),
             values,
         });
     }
@@ -1844,7 +1945,16 @@ mod tests {
                 }) else {
                     return Err(submission_record_not_found());
                 };
-                if !record.write_all_records && row.actor_id != record.editor_id {
+                let owner = row.actor_id == record.editor_id;
+                let in_scope = record.write_all_records
+                    || owner
+                    || same_placement(
+                        record.branch_id.as_deref(),
+                        record.department_id.as_deref(),
+                        row.branch_id.as_deref(),
+                        row.department_id.as_deref(),
+                    );
+                if !in_scope || (!record.write_all_records && !owner) {
                     return Err(submission_record_not_found());
                 }
                 row.values = record
@@ -3906,6 +4016,8 @@ mod tests {
             &mut fake,
             &submission_input(1, &["note"], json!({"note": "Morning shift"})),
             "editor-1",
+            Some("branch-1"),
+            Some("department-1"),
             "submission-key-001",
         )
         .await
@@ -3918,6 +4030,8 @@ mod tests {
         let record = &fake.submissions[0];
         assert_eq!(record.submission, validated);
         assert_eq!(record.actor_id, "editor-1");
+        assert_eq!(record.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(record.department_id.as_deref(), Some("department-1"));
         assert_eq!(record.idempotency_key, "submission-key-001");
         assert_eq!(record.submission.menu_id, "menu-shift-record");
         assert_eq!(record.submission.company_id, "company");
@@ -3933,6 +4047,8 @@ mod tests {
                 &mut fake,
                 &submission_input(1, &["note"], json!({"note": "x"})),
                 actor,
+                None,
+                None,
                 "submission-key-001",
             )
             .await
@@ -3950,6 +4066,8 @@ mod tests {
             &mut fake,
             &submission_input(1, &["note"], json!({"note": "x"})),
             "editor-1",
+            None,
+            None,
             "short",
         )
         .await
@@ -3965,6 +4083,8 @@ mod tests {
             &mut fake,
             &submission_input(1, &[], json!({"note": "x"})),
             "editor-1",
+            None,
+            None,
             "submission-key-001",
         )
         .await
@@ -3983,6 +4103,8 @@ mod tests {
             &mut ports,
             &submission_input(1, &["note"], json!({"note": "x"})),
             "editor-1",
+            None,
+            None,
             "submission-key-001",
         )
         .await
@@ -4006,6 +4128,8 @@ mod tests {
             money_allowed,
             actor_id: Some("editor-1".to_owned()),
             read_all_records: false,
+            branch_id: None,
+            department_id: None,
         }
     }
 
@@ -4030,6 +4154,8 @@ mod tests {
                 id: 7,
                 version: 1,
                 actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
                 values: [("note".to_owned(), json!("Morning shift")), ("amount".to_owned(), json!(1250))]
                     .into_iter()
                     .collect(),
@@ -4038,6 +4164,8 @@ mod tests {
                 id: 8,
                 version: 2,
                 actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
                 values: [("note".to_owned(), json!("Old version"))].into_iter().collect(),
             },
         ];
@@ -4095,6 +4223,8 @@ mod tests {
             id: 9,
             version: 1,
             actor_id: "other-1".to_owned(),
+            branch_id: None,
+            department_id: None,
             values: [("note".to_owned(), json!("Other shift"))]
                 .into_iter()
                 .collect(),
@@ -4122,6 +4252,107 @@ mod tests {
             exported.iter().map(|row| row.id).collect::<Vec<_>>(),
             vec![9]
         );
+    }
+
+    #[tokio::test]
+    async fn read_submissions_scope_branch_and_department_and_redact_actor() {
+        fn placed(
+            id: i64,
+            actor: &str,
+            branch: Option<&str>,
+            department: Option<&str>,
+        ) -> StoredMenuSubmission {
+            StoredMenuSubmission {
+                id,
+                version: 1,
+                actor_id: actor.to_owned(),
+                branch_id: branch.map(str::to_owned),
+                department_id: department.map(str::to_owned),
+                values: [("note".to_owned(), json!("Shift"))].into_iter().collect(),
+            }
+        }
+        let mut fake = read_store();
+        fake.stored = vec![
+            placed(10, "other-1", Some("branch-1"), Some("department-1")),
+            placed(11, "other-2", Some("branch-2"), Some("department-1")),
+            placed(12, "other-3", Some("branch-1"), Some("department-2")),
+            placed(13, "other-4", None, None),
+        ];
+        let mut input = read_input(&["auditors"], &["note"], true);
+        input.approved_extension_fields.insert("shift.amount".to_owned());
+        input.branch_id = Some("branch-1".to_owned());
+        input.department_id = Some("department-1".to_owned());
+        let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![10]);
+        assert_eq!(rows[0].actor_id, None);
+        let exported = export_menu_submissions(&mut fake, &input).await.unwrap();
+        assert_eq!(exported.iter().map(|row| row.id).collect::<Vec<_>>(), vec![10]);
+        assert_eq!(exported[0].actor_id, None);
+        input.branch_id = Some("branch-2".to_owned());
+        let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![11]);
+        assert_eq!(rows[0].actor_id, None);
+        input.branch_id = Some("branch-1".to_owned());
+        input.department_id = Some("department-2".to_owned());
+        let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![12]);
+        assert_eq!(rows[0].actor_id, None);
+        input.department_id = None;
+        let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
+        assert!(rows.is_empty());
+        input.actor_id = Some("other-4".to_owned());
+        input.branch_id = Some("branch-1".to_owned());
+        input.department_id = Some("department-1".to_owned());
+        let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![10, 13]);
+        assert_eq!(rows[0].actor_id, None);
+        assert_eq!(rows[1].actor_id.as_deref(), Some("other-4"));
+        input.read_all_records = true;
+        let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            vec![10, 11, 12, 13]
+        );
+        assert!(rows.iter().all(|row| row.actor_id.is_some()));
+    }
+
+    #[tokio::test]
+    async fn submission_blank_placement_records_null_placement() {
+        let mut fake = store();
+        submit_menu_submission(
+            &mut fake,
+            &submission_input(1, &["note"], json!({"note": "Morning shift"})),
+            "editor-1",
+            Some("   "),
+            None,
+            "submission-key-002",
+        )
+        .await
+        .unwrap();
+        assert_eq!(fake.submissions.len(), 1);
+        assert_eq!(fake.submissions[0].branch_id, None);
+        assert_eq!(fake.submissions[0].department_id, None);
+    }
+
+    #[tokio::test]
+    async fn edit_submission_denies_cross_scope_and_same_scope_non_owner() {
+        let mut fake = edit_store();
+        for (branch, department) in [
+            ("branch-1", "department-1"),
+            ("branch-2", "department-1"),
+            ("branch-1", "department-2"),
+        ] {
+            let mut input = edit_input(9, 1, false, json!({"note": "Forged shift"}));
+            input.branch_id = Some(branch.to_owned());
+            input.department_id = Some(department.to_owned());
+            let err = edit_menu_submission(&mut fake, &input, "colleague-1")
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND", "{branch}/{department}");
+            assert_eq!(err.kind, FailureKind::NotFound);
+        }
+        assert_eq!(fake.stored[1].values["note"], json!("Other shift"));
+        assert!(fake.edits.is_empty());
     }
 
     #[tokio::test]
@@ -4211,6 +4442,8 @@ mod tests {
             authorized_fields: ["note".to_owned()].into_iter().collect(),
             submission,
             write_all_records,
+            branch_id: None,
+            department_id: None,
         }
     }
 
@@ -4221,6 +4454,8 @@ mod tests {
                 id: 7,
                 version: 1,
                 actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
                 values: [("note".to_owned(), json!("Morning shift"))]
                     .into_iter()
                     .collect(),
@@ -4229,6 +4464,8 @@ mod tests {
                 id: 9,
                 version: 1,
                 actor_id: "other-1".to_owned(),
+                branch_id: Some("branch-1".to_owned()),
+                department_id: Some("department-1".to_owned()),
                 values: [("note".to_owned(), json!("Other shift"))]
                     .into_iter()
                     .collect(),
@@ -4412,6 +4649,8 @@ mod tests {
                 id: 7,
                 version,
                 actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
                 values: [("note".to_owned(), json!("Morning shift"))]
                     .into_iter()
                     .collect(),

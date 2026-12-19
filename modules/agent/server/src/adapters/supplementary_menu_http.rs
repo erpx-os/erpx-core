@@ -62,6 +62,8 @@ pub struct MenuSubmissionContext {
     pub authorized_fields: BTreeSet<String>,
     pub money_write: bool,
     pub write_all_records: bool,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +84,8 @@ pub struct MenuReadContext {
     pub export_authorized_fields: BTreeSet<String>,
     pub money_read: bool,
     pub money_export: bool,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
 }
 
 pub struct SupplementaryMenuSubmissionReadHttpRequest<'a> {
@@ -842,6 +846,8 @@ pub async fn submit_menu_http<P: SupplementaryMenuPorts>(
         ports,
         &submission_input(context, menu_id, input),
         actor_id,
+        context.branch_id.as_deref(),
+        context.department_id.as_deref(),
         idempotency_key,
     )
     .await
@@ -863,6 +869,8 @@ fn submission_edit_input(
         authorized_fields: context.authorized_fields.clone(),
         submission: input.values.clone(),
         write_all_records: context.write_all_records,
+        branch_id: context.branch_id.clone(),
+        department_id: context.department_id.clone(),
     }
 }
 
@@ -926,6 +934,8 @@ fn submission_read_input(
         },
         actor_id: context.actor_id.clone(),
         read_all_records: context.read_all_records,
+        branch_id: context.branch_id.clone(),
+        department_id: context.department_id.clone(),
     }
 }
 
@@ -1658,7 +1668,16 @@ mod tests {
             }) else {
                 return Err(not_found());
             };
-            if !record.write_all_records && row.actor_id != record.editor_id {
+            let owner = row.actor_id == record.editor_id;
+            let in_scope = record.write_all_records
+                || owner
+                || crate::application::supplementary_menu::same_placement(
+                    record.branch_id.as_deref(),
+                    record.department_id.as_deref(),
+                    row.branch_id.as_deref(),
+                    row.department_id.as_deref(),
+                );
+            if !in_scope || (!record.write_all_records && !owner) {
                 return Err(not_found());
             }
             row.values = record
@@ -1779,6 +1798,8 @@ mod tests {
                     authorized_fields: ["note".to_owned()].into_iter().collect(),
                     money_write: false,
                     write_all_records: false,
+                    branch_id: None,
+                    department_id: None,
                 };
                 let mut store = self.store.lock().await;
                 submit_menu_http(
@@ -1807,6 +1828,8 @@ mod tests {
                     authorized_fields: ["note".to_owned()].into_iter().collect(),
                     money_write: false,
                     write_all_records: false,
+                    branch_id: None,
+                    department_id: None,
                 };
                 let mut store = self.store.lock().await;
                 edit_menu_submission_http(
@@ -1837,6 +1860,8 @@ mod tests {
                     export_authorized_fields: ["note".to_owned()].into_iter().collect(),
                     money_read: false,
                     money_export: false,
+                    branch_id: None,
+                    department_id: None,
                 };
                 let mut store = self.store.lock().await;
                 read_menu_submissions_http(
@@ -1866,6 +1891,8 @@ mod tests {
                     export_authorized_fields: ["note".to_owned()].into_iter().collect(),
                     money_read: false,
                     money_export: false,
+                    branch_id: None,
+                    department_id: None,
                 };
                 let mut store = self.store.lock().await;
                 export_menu_submissions_http(
@@ -2618,6 +2645,8 @@ mod tests {
             authorized_fields: ["note".to_owned()].into_iter().collect(),
             money_write: false,
             write_all_records: false,
+            branch_id: None,
+            department_id: None,
         }
     }
 
@@ -2933,6 +2962,8 @@ mod tests {
                 .collect(),
             money_read,
             money_export,
+            branch_id: None,
+            department_id: None,
         }
     }
 
@@ -2957,6 +2988,8 @@ mod tests {
             id: 7,
             version: 1,
             actor_id: "editor-1".to_owned(),
+            branch_id: None,
+            department_id: None,
             values: [
                 ("note".to_owned(), serde_json::json!("Morning shift")),
                 ("amount".to_owned(), serde_json::json!(1250)),
@@ -3003,6 +3036,8 @@ mod tests {
             id: 7,
             version: 1,
             actor_id: "editor-1".to_owned(),
+            branch_id: None,
+            department_id: None,
             values: [("note".to_owned(), serde_json::json!("Morning shift"))]
                 .into_iter()
                 .collect(),
@@ -3079,6 +3114,8 @@ mod tests {
             id: 8,
             version: 1,
             actor_id: "other-1".to_owned(),
+            branch_id: None,
+            department_id: None,
             values: [("note".to_owned(), serde_json::json!("Other shift"))]
                 .into_iter()
                 .collect(),
@@ -3089,7 +3126,7 @@ mod tests {
             .unwrap();
         let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
         assert_eq!(ids, vec![7]);
-        assert!(rows.iter().all(|row| row.actor_id == "editor-1"));
+        assert!(rows.iter().all(|row| row.actor_id.as_deref() == Some("editor-1")));
         let exported = export_menu_submissions_http(&mut fake, &own, "menu-shift-record", 1)
             .await
             .unwrap();
@@ -3102,6 +3139,34 @@ mod tests {
             .unwrap();
         let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
         assert_eq!(ids, vec![7, 8]);
+    }
+
+    #[tokio::test]
+    async fn read_submissions_same_scope_redacts_actor_id_on_wire() {
+        let mut fake = read_store();
+        fake.stored[0].branch_id = Some("branch-1".to_owned());
+        fake.stored[0].department_id = Some("department-1".to_owned());
+        let mut colleague = read_context(&["auditors"], true, true);
+        colleague.actor_id = Some("colleague-1".to_owned());
+        colleague.branch_id = Some("branch-1".to_owned());
+        colleague.department_id = Some("department-1".to_owned());
+        let rows = read_menu_submissions_http(&mut fake, &colleague, "menu-shift-record", 1)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].actor_id, None);
+        let wire = visible_submissions_json(&rows);
+        assert!(wire["data"]["items"][0]["actorId"].is_null());
+        assert!(wire["data"]["items"][0].get("actorId").is_some());
+        colleague.branch_id = Some("branch-2".to_owned());
+        let rows = read_menu_submissions_http(&mut fake, &colleague, "menu-shift-record", 1)
+            .await
+            .unwrap();
+        assert!(rows.is_empty());
+        let exported = export_menu_submissions_http(&mut fake, &colleague, "menu-shift-record", 1)
+            .await
+            .unwrap();
+        assert!(exported.is_empty());
     }
 
     #[tokio::test]
@@ -3325,6 +3390,8 @@ mod tests {
                 id: 7,
                 version: 1,
                 actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
                 values: [("note".to_owned(), serde_json::json!("Morning shift"))]
                     .into_iter()
                     .collect(),
@@ -3333,6 +3400,8 @@ mod tests {
                 id: 8,
                 version: 1,
                 actor_id: "other-1".to_owned(),
+                branch_id: Some("branch-1".to_owned()),
+                department_id: Some("department-1".to_owned()),
                 values: [("note".to_owned(), serde_json::json!("Other shift"))]
                     .into_iter()
                     .collect(),

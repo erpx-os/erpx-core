@@ -51,6 +51,8 @@ impl<'c> PgSupplementaryMenu<'c> {
         limit: usize,
         read_all_records: bool,
         actor_id: Option<&str>,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
     ) -> Result<Vec<StoredMenuSubmission>, SupplementaryMenuError> {
         Self::require_transaction(connection).await?;
         let bounded = |value: &str, max: usize| {
@@ -64,7 +66,7 @@ impl<'c> PgSupplementaryMenu<'c> {
             .into());
         }
         let rows = sqlx::query(
-            "SELECT id,menu_version,actor_id,values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND ($5 OR actor_id=$6) ORDER BY id LIMIT $4",
+            "SELECT id,menu_version,actor_id,branch_id,department_id,values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND ($5 OR actor_id=$6 OR ($7::text IS NOT NULL AND $8::text IS NOT NULL AND branch_id=$7 AND department_id=$8)) ORDER BY id LIMIT $4",
         )
         .bind(company_id)
         .bind(menu_id)
@@ -72,6 +74,8 @@ impl<'c> PgSupplementaryMenu<'c> {
         .bind(limit as i64)
         .bind(read_all_records)
         .bind(actor_id.unwrap_or(""))
+        .bind(branch_id)
+        .bind(department_id)
         .fetch_all(&mut *connection)
         .await?;
         let mut submissions = Vec::with_capacity(rows.len());
@@ -96,6 +100,8 @@ impl<'c> PgSupplementaryMenu<'c> {
             id: row.try_get("id")?,
             version: row.try_get("menu_version")?,
             actor_id: row.try_get("actor_id")?,
+            branch_id: row.try_get("branch_id")?,
+            department_id: row.try_get("department_id")?,
             values: object
                 .iter()
                 .map(|(name, item)| (name.clone(), item.clone()))
@@ -111,6 +117,8 @@ impl<'c> PgSupplementaryMenu<'c> {
         submission_id: i64,
         write_all_records: bool,
         actor_id: Option<&str>,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
     ) -> Result<Option<StoredMenuSubmission>, SupplementaryMenuError> {
         Self::require_transaction(connection).await?;
         let bounded = |value: &str, max: usize| {
@@ -128,7 +136,7 @@ impl<'c> PgSupplementaryMenu<'c> {
             .into());
         }
         let row = sqlx::query(
-            "SELECT id,menu_version,actor_id,values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND id=$4 AND ($5 OR actor_id=$6)",
+            "SELECT id,menu_version,actor_id,branch_id,department_id,values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND id=$4 AND ($5 OR actor_id=$6 OR ($7::text IS NOT NULL AND $8::text IS NOT NULL AND branch_id=$7 AND department_id=$8))",
         )
         .bind(company_id)
         .bind(menu_id)
@@ -136,6 +144,8 @@ impl<'c> PgSupplementaryMenu<'c> {
         .bind(submission_id)
         .bind(write_all_records)
         .bind(actor_id.unwrap_or(""))
+        .bind(branch_id)
+        .bind(department_id)
         .fetch_optional(&mut *connection)
         .await?;
         match row {
@@ -305,6 +315,8 @@ impl<'c> PgSupplementaryMenu<'c> {
         &mut self,
         submission: &ValidatedMenuSubmission,
         actor_id: &str,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
         idempotency_key: &str,
     ) -> Result<i64, SupplementaryMenuError> {
         Self::require_transaction(&mut *self.connection).await?;
@@ -336,7 +348,7 @@ impl<'c> PgSupplementaryMenu<'c> {
         let values_text = serde_json::to_string(&values_json).map_err(|_| invalid())?;
         let ext_text = serde_json::to_string(&ext_json).map_err(|_| invalid())?;
         let inserted: Option<i64> = sqlx::query_scalar(
-            "INSERT INTO erpx_menu_form_submissions(company_id,menu_id,menu_version,idempotency_key,actor_id,collection,values_json,extension_values_json,created_at)              VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,floor(extract(epoch from clock_timestamp())*1000)::bigint)              ON CONFLICT(company_id,menu_id,idempotency_key) DO NOTHING RETURNING id",
+            "INSERT INTO erpx_menu_form_submissions(company_id,menu_id,menu_version,idempotency_key,actor_id,branch_id,department_id,collection,values_json,extension_values_json,created_at)              VALUES ($1,$2,$3,$4,$5,$9,$10,$6,$7::jsonb,$8::jsonb,floor(extract(epoch from clock_timestamp())*1000)::bigint)              ON CONFLICT(company_id,menu_id,idempotency_key) DO NOTHING RETURNING id",
         )
         .bind(&submission.company_id)
         .bind(&submission.menu_id)
@@ -346,13 +358,15 @@ impl<'c> PgSupplementaryMenu<'c> {
         .bind(&submission.collection)
         .bind(values_text)
         .bind(ext_text)
+        .bind(branch_id)
+        .bind(department_id)
         .fetch_optional(&mut *self.connection)
         .await?;
         if let Some(id) = inserted {
             return Ok(id);
         }
         let row = sqlx::query(
-            "SELECT id,menu_version,actor_id,collection,values_json,extension_values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND idempotency_key=$3",
+            "SELECT id,menu_version,actor_id,branch_id,department_id,collection,values_json,extension_values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND idempotency_key=$3",
         )
         .bind(&submission.company_id)
         .bind(&submission.menu_id)
@@ -361,6 +375,8 @@ impl<'c> PgSupplementaryMenu<'c> {
         .await?;
         let same = row.try_get::<i64, _>("menu_version")? == submission.version
             && row.try_get::<String, _>("actor_id")? == actor_id
+            && row.try_get::<Option<String>, _>("branch_id")?.as_deref() == branch_id
+            && row.try_get::<Option<String>, _>("department_id")?.as_deref() == department_id
             && row.try_get::<String, _>("collection")? == submission.collection
             && row.try_get::<Value, _>("values_json")? == values_json
             && row.try_get::<Value, _>("extension_values_json")? == ext_json;
@@ -409,7 +425,7 @@ impl<'c> PgSupplementaryMenu<'c> {
         let values_text = serde_json::to_string(&values_json).map_err(|_| invalid())?;
         let ext_text = serde_json::to_string(&ext_json).map_err(|_| invalid())?;
         let updated: Option<i64> = sqlx::query_scalar(
-            "UPDATE erpx_menu_form_submissions SET values_json=$7::jsonb,extension_values_json=$8::jsonb WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND id=$4 AND ($5 OR actor_id=$6) RETURNING id",
+            "UPDATE erpx_menu_form_submissions SET values_json=$7::jsonb,extension_values_json=$8::jsonb WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND id=$4 AND ($5 OR actor_id=$6) AND ($5 OR actor_id=$6 OR ($9::text IS NOT NULL AND $10::text IS NOT NULL AND branch_id=$9 AND department_id=$10)) RETURNING id",
         )
         .bind(&submission.company_id)
         .bind(&submission.menu_id)
@@ -419,6 +435,8 @@ impl<'c> PgSupplementaryMenu<'c> {
         .bind(&record.editor_id)
         .bind(values_text)
         .bind(ext_text)
+        .bind(record.branch_id.as_deref())
+        .bind(record.department_id.as_deref())
         .fetch_optional(&mut *self.connection)
         .await?;
         if updated.is_none() {
@@ -677,6 +695,8 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         self.submit_form(
             &record.submission,
             &record.actor_id,
+            record.branch_id.as_deref(),
+            record.department_id.as_deref(),
             &record.idempotency_key,
         )
         .await?;
@@ -698,6 +718,8 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             limit,
             true,
             None,
+            None,
+            None,
         )
         .await
     }
@@ -710,6 +732,8 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         limit: usize,
         actor_id: Option<&str>,
         read_all_records: bool,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
     ) -> Result<Vec<StoredMenuSubmission>, Self::Error> {
         Self::fetch_submissions(
             &mut *self.connection,
@@ -719,6 +743,8 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             limit,
             read_all_records,
             actor_id,
+            branch_id,
+            department_id,
         )
         .await
     }
@@ -731,6 +757,8 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         submission_id: i64,
         actor_id: Option<&str>,
         write_all_records: bool,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
     ) -> Result<Option<StoredMenuSubmission>, Self::Error> {
         Self::fetch_submission(
             &mut *self.connection,
@@ -740,6 +768,8 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             submission_id,
             write_all_records,
             actor_id,
+            branch_id,
+            department_id,
         )
         .await
     }
