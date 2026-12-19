@@ -73,8 +73,8 @@ fn exchange(
     stream.write_all(req.as_bytes()).expect("write request");
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).expect("read response");
-    let text = String::from_utf8(raw).expect("response utf8");
-    let (head, reply) = text.split_once("\r\n\r\n").expect("response head");
+    let body_text = String::from_utf8(raw).expect("response utf8");
+    let (head, reply) = body_text.split_once("\r\n\r\n").expect("response head");
     let status: u16 = head
         .split_whitespace()
         .nth(1)
