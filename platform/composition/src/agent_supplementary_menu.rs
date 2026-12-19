@@ -193,7 +193,9 @@ fn read_fields(
     roles: &BTreeSet<String>,
     export: bool,
 ) -> BTreeSet<String> {
-    definition
+    let mut materialized = definition.clone();
+    materialized.materialize_audiences();
+    materialized
         .fields
         .iter()
         .filter(|field| {
@@ -1549,5 +1551,62 @@ mod submission_context_tests {
         );
         assert_eq!(granted.visible_menu_ids, set(&["menu-1"]));
         assert_eq!(granted.read_authorized_fields, BTreeSet::new());
+    }
+
+    #[test]
+    fn pre_c7_restricted_write_derives_restricted_read() {
+        let base = list_context();
+        let permissions = BTreeSet::new();
+        let outsider = read_context(
+            &base,
+            &permissions,
+            &set(&["outsiders"]),
+            Some(&definition()),
+            "menu-1",
+            false,
+        );
+        assert_eq!(outsider.read_authorized_fields, set(&["note"]));
+        let outsider_export = read_context(
+            &base,
+            &permissions,
+            &set(&["outsiders"]),
+            Some(&definition()),
+            "menu-1",
+            true,
+        );
+        assert_eq!(outsider_export.export_authorized_fields, set(&["note"]));
+        let manager = read_context(
+            &base,
+            &permissions,
+            &set(&["managers"]),
+            Some(&definition()),
+            "menu-1",
+            false,
+        );
+        assert_eq!(manager.read_authorized_fields, set(&["hours", "note"]));
+        let manager_export = read_context(
+            &base,
+            &permissions,
+            &set(&["managers"]),
+            Some(&definition()),
+            "menu-1",
+            true,
+        );
+        assert_eq!(
+            manager_export.export_authorized_fields,
+            set(&["hours", "note"])
+        );
+        let mut locked = definition();
+        for field in &mut locked.fields {
+            field.audience = vec!["managers".to_owned()];
+        }
+        assert!(redact_published(
+            locked,
+            "menu-1",
+            "co-1",
+            &set(&["auditors"]),
+            &BTreeSet::new()
+        )
+        .is_none());
     }
 }
