@@ -1291,6 +1291,38 @@ fn public_native_shape(method: &Method, holding: &Holding, path_and_query: &str)
     }
 }
 
+fn learn_page_shape(holding: &Holding, path: &str) -> bool {
+    if selector_unsafe(path) {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        ["", "holdings", slug, "knowledge", "learning", "settings"] if *slug == holding.slug => {
+            true
+        }
+        [
+            "",
+            "holdings",
+            slug,
+            "knowledge",
+            "learning",
+            "settings",
+            "learners",
+        ] if *slug == holding.slug => true,
+        [
+            "",
+            "holdings",
+            slug,
+            "knowledge",
+            "learning",
+            "settings",
+            "learners",
+            person_id,
+        ] if *slug == holding.slug && !person_id.is_empty() => true,
+        _ => false,
+    }
+}
+
 pub fn select_route(host: &str, path_and_query: &str, headers: &HeaderMap) -> Route {
     select_route_with_identity(host, &Method::GET, path_and_query, headers, false)
 }
@@ -1316,6 +1348,13 @@ pub fn select_route_with_identity(
         return Route::Native;
     }
     if path == CATALOG_VERIFY_PATH {
+        return if has_product_cookie(headers) {
+            Route::Native
+        } else {
+            Route::Fallback
+        };
+    }
+    if learn_page_shape(holding, path) {
         return if has_product_cookie(headers) {
             Route::Native
         } else {
@@ -3047,6 +3086,94 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cutover_selects_native_for_learn_pages_with_product_cookie() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
+        for path in [
+            "/holdings/acme/knowledge/learning/settings",
+            "/holdings/acme/knowledge/learning/settings/learners",
+            "/holdings/acme/knowledge/learning/settings/learners/person-1",
+            "/holdings/acme/knowledge/learning/settings/learners?tab=1",
+        ] {
+            assert_eq!(
+                select_route(holding.host, path, &authed),
+                Route::Native,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            select_route(
+                "ACME.JESADAKORN.COM:443",
+                "/holdings/acme/knowledge/learning/settings/learners",
+                &cookie_headers(&["__Host-erpx-product=tok-1"]),
+            ),
+            Route::Native
+        );
+        let list = "/holdings/acme/knowledge/learning/settings/learners";
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(select_route(holding.host, list, &headers), Route::Fallback);
+        }
+        for (host, path) in [
+            (ACCOUNT_HOST, list),
+            (RETIRED_CONSOLE_HOST, list),
+            ("unknown.test", list),
+            (
+                holding.host,
+                "/holdings/northstar/knowledge/learning/settings/learners",
+            ),
+            (
+                holding.host,
+                "/holdings/ACME/knowledge/learning/settings/learners",
+            ),
+            (
+                holding.host,
+                "/holdings/%61cme/knowledge/learning/settings/learners",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/knowledge/learning/settings/learners/person-1/extra",
+            ),
+            (holding.host, "/holdings/acme/knowledge/learning/settings/"),
+            (
+                holding.host,
+                "/holdings/acme/knowledge/learning/settings/learners/",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/knowledge/learning/settings/learners/..",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/knowledge/learning/settings/learners/%2e%2e",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/knowledge/learning/settings\\learners",
+            ),
+            (
+                holding.host,
+                "/holdings//knowledge/learning/settings/learners",
+            ),
+            (holding.host, "/holdings/acme/knowledge/learning"),
+            (
+                holding.host,
+                "/holdings/acme/knowledge/learning/settings/unknown",
+            ),
+        ] {
+            assert_eq!(
+                select_route(host, path, &authed),
+                Route::Fallback,
+                "{host} {path}"
+            );
+        }
+    }
+
     struct Marked {
         body: &'static str,
         calls: Arc<AtomicUsize>,
@@ -3552,6 +3679,67 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn cutover_dispatches_learn_pages_to_native_with_product_cookie() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        let list = "/holdings/acme/knowledge/learning/settings/learners";
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            list,
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "native"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/holdings/acme/knowledge/learning/settings/learners/person-1",
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "native"));
+        let (status, body) =
+            call_cutover(router.clone(), Method::GET, holding.host, list, None).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::GET,
+            ACCOUNT_HOST,
+            list,
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+        let (status, _) = call_cutover(
+            router,
+            Method::GET,
+            RETIRED_CONSOLE_HOST,
+            list,
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
         assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
     }
 
