@@ -2190,7 +2190,10 @@ impl<C: Clock + Send + Sync + 'static> UserManagementHttpBackend for IdentityAcc
         request: UserManagementHttpRequest<'a>,
     ) -> UserManagementHttpFuture<'a, UserManagementHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, mut selection) = self.context(request.headers)?;
+            if !matches!(&request.command, UserManagementHttpCommand::Read) {
+                selection.expected = Some(Self::expected(request.headers)?);
+            }
             self.service
                 .user_management_command(
                     request.host,
@@ -2210,7 +2213,15 @@ impl<C: Clock + Send + Sync + 'static> TechnologyHttpBackend for IdentityAccessB
         request: TechnologyHttpRequest<'a>,
     ) -> TechnologyHttpFuture<'a, TechnologyHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, mut selection) = self.context(request.headers)?;
+            if !matches!(
+                &request.command,
+                TechnologyHttpCommand::Overview
+                    | TechnologyHttpCommand::Preview { .. }
+                    | TechnologyHttpCommand::FieldsPreview { .. }
+            ) {
+                selection.expected = Some(Self::expected(request.headers)?);
+            }
             self.service
                 .technology_command(request.host, proof, move || Ok(selection), request.command)
                 .await
@@ -2225,7 +2236,8 @@ impl<C: Clock + Send + Sync + 'static> TechnologyEvidenceHttpBackend for Identit
         request: TechnologyEvidenceHttpRequest<'a>,
     ) -> TechnologyEvidenceHttpFuture<'a, TechnologyEvidenceHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, mut selection) = self.context(request.headers)?;
+            selection.expected = Some(Self::expected(request.headers)?);
             self.service
                 .technology_evidence_command(
                     request.host,
@@ -2245,7 +2257,10 @@ impl<C: Clock + Send + Sync + 'static> DirectoryOperationHttpBackend for Identit
         request: DirectoryOperationHttpRequest<'a>,
     ) -> DirectoryOperationHttpFuture<'a, DirectoryOperationHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, mut selection) = self.context(request.headers)?;
+            if !matches!(&request.command, DirectoryOperationHttpCommand::Read) {
+                selection.expected = Some(Self::expected(request.headers)?);
+            }
             self.service
                 .directory_operation_command(
                     request.host,
@@ -2265,7 +2280,8 @@ impl<C: Clock + Send + Sync + 'static> IamRolesReviewsHttpBackend for IdentityAc
         request: IamRolesReviewsHttpRequest<'a>,
     ) -> IamRolesReviewsHttpFuture<'a, IamRolesReviewsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, mut selection) = self.context(request.headers)?;
+            selection.expected = Some(Self::expected(request.headers)?);
             self.service
                 .iam_command(request.host, proof, move || Ok(selection), request.command)
                 .await
@@ -2280,7 +2296,8 @@ impl<C: Clock + Send + Sync + 'static> PeopleRelationshipsHttpBackend for Identi
         request: PeopleRelationshipsHttpRequest<'a>,
     ) -> PeopleRelationshipsHttpFuture<'a, PeopleRelationshipsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, mut selection) = self.context(request.headers)?;
+            selection.expected = Some(Self::expected(request.headers)?);
             self.service
                 .people_command(request.host, proof, move || Ok(selection), request.command)
                 .await
@@ -2363,7 +2380,17 @@ impl<C: Clock + Send + Sync + 'static> PositionGpoHttpBackend for IdentityAccess
                     .await
                     .map_err(business);
             }
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, mut selection) = self.context(request.headers)?;
+            if matches!(
+                &request.command,
+                PositionGpoHttpCommand::Publish { .. }
+                    | PositionGpoHttpCommand::Unmap { .. }
+                    | PositionGpoHttpCommand::Retry { .. }
+                    | PositionGpoHttpCommand::RetryConfig { .. }
+                    | PositionGpoHttpCommand::NotRequired { .. }
+            ) {
+                selection.expected = Some(Self::expected(request.headers)?);
+            }
             self.service
                 .position_gpo_command(request.host, proof, move || Ok(selection), request.command)
                 .await
