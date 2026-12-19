@@ -123,10 +123,10 @@ describe('Identity access workforce actor-scope native kinds', () => {
   });
   const authority = { sessionId: 'session-1', revision: 3, assignmentVersion: 7 };
   const shapes = [
-    { kind: 'identity_access_workforce_actor_scope_base', actor: baseActor(), sha: '16f054a1c0db37ea50c4c715ba46a251787b26e2117013213363c2b56bb3fedb' },
-    { kind: 'identity_access_workforce_actor_scope_authority', actor: { ...baseActor(), authority }, sha: '044ee8ff82d257d4f002404f5109ea827d842747a4b5b41dcee1d14423097291' },
-    { kind: 'identity_access_workforce_actor_scope_hr', actor: { ...baseActor(), iam: { identityVersion: 9, roleRevision: 13, queuedAssignmentVersion: 7, emergencyUntil: null, hrAppointmentVersion: 17 } }, sha: '0c383ccf8c99b7d313f8d825d52b1e3eadf52122ead5f488a7cabd366a03dfb8' },
-    { kind: 'identity_access_workforce_actor_scope_authority_hr', actor: { ...baseActor(), authority, iam: { identityVersion: 9, roleRevision: 13, queuedAssignmentVersion: 7, emergencyUntil: null, hrAppointmentVersion: 17 } }, sha: '5eb5a14399822e0f2639ff17ed809b9265852538abc01d3dd9dc2dc0ec478149' },
+    { kind: 'identity_access_workforce_actor_scope_base', actor: baseActor(), sha: 'c04f56d9ccdfd65708f99f1e1de246208c7972b691e9767e956442b560c525d6' },
+    { kind: 'identity_access_workforce_actor_scope_authority', actor: { ...baseActor(), authority }, sha: '9cb46f1888330452c5faf4f3a33f423c172c84658ac40f67ac3e900294fa9c25' },
+    { kind: 'identity_access_workforce_actor_scope_hr', actor: { ...baseActor(), iam: { identityVersion: 9, roleRevision: 13, queuedAssignmentVersion: 7, emergencyUntil: null, hrAppointmentVersion: 17 } }, sha: '9154112477ccadd77d8b7fd5931258f810f36ebbcefdceef849a2c8c3ad2bc7b' },
+    { kind: 'identity_access_workforce_actor_scope_authority_hr', actor: { ...baseActor(), authority, iam: { identityVersion: 9, roleRevision: 13, queuedAssignmentVersion: 7, emergencyUntil: null, hrAppointmentVersion: 17 } }, sha: 'e9a17b05d89153f6b6b76b0bd27e0cc27467cb56e04681d572a2e6ab877a5147' },
   ] as const;
 
   afterEach(() => setIdentityControlReadForTest(undefined));
