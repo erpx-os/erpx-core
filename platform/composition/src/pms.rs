@@ -16,19 +16,19 @@ use erpx_finance_server::public::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
-    work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PersistenceError, PgTransactionError, PgWorkFuture,
 };
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
     TimestampMillis,
 };
 use erpx_pms_server::public::booking::{
@@ -6438,7 +6438,7 @@ impl<C: Clock + Send + Sync + 'static> PmsBackend<C> {
     fn context(
         &self,
         headers: &HeaderMap,
-    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
@@ -6446,13 +6446,7 @@ impl<C: Clock + Send + Sync + 'static> PmsBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            CapturedHoldingMutation::capture(headers, branch, department),
         ))
     }
 }
@@ -6463,20 +6457,8 @@ impl<C: Clock + Send + Sync + 'static> PmsStayRoomHttpBackend for PmsBackend<C> 
         request: PmsStayRoomHttpCommandRequest<'a>,
     ) -> PmsStayRoomHttpFuture<'a, PmsStayRoomHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
-            selection.expected = Some(ExpectedWorkSelection {
-                revision: request.context.revision,
-                assignment_id: AssignmentId::new(request.context.assignment_id.clone())
-                    .map_err(|_| {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_CONTEXT_CHANGED",
-                            "Your selected work context changed. Review the current workspace and role.",
-                        )
-                    })?,
-                assignment_version: request.context.assignment_version,
-            });
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve()?;
             self.service
                 .stay_room(
                     request.host,
@@ -6498,20 +6480,8 @@ impl<C: Clock + Send + Sync + 'static> PmsRoomCommandHttpBackend for PmsBackend<
         request: PmsRoomCommandHttpCommandRequest<'a>,
     ) -> PmsRoomCommandHttpFuture<'a, PmsRoomCommandHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
-            selection.expected = Some(ExpectedWorkSelection {
-                revision: request.context.revision,
-                assignment_id: AssignmentId::new(request.context.assignment_id.clone())
-                    .map_err(|_| {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_CONTEXT_CHANGED",
-                            "Your selected work context changed. Review the current workspace and role.",
-                        )
-                    })?,
-                assignment_version: request.context.assignment_version,
-            });
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve()?;
             self.service
                 .room_command(
                     request.host,
@@ -6533,20 +6503,8 @@ impl<C: Clock + Send + Sync + 'static> PmsNightAuditHttpBackend for PmsBackend<C
         request: PmsNightAuditHttpCommandRequest<'a>,
     ) -> PmsNightAuditHttpFuture<'a, PmsNightAuditHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
-            selection.expected = Some(ExpectedWorkSelection {
-                revision: request.context.revision,
-                assignment_id: AssignmentId::new(request.context.assignment_id.clone())
-                    .map_err(|_| {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_CONTEXT_CHANGED",
-                            "Your selected work context changed. Review the current workspace and role.",
-                        )
-                    })?,
-                assignment_version: request.context.assignment_version,
-            });
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve()?;
             self.service
                 .night_audit(
                     request.host,
@@ -6568,20 +6526,8 @@ impl<C: Clock + Send + Sync + 'static> PmsGuestAccountHttpBackend for PmsBackend
         request: PmsGuestAccountHttpCommandRequest<'a>,
     ) -> PmsGuestAccountHttpFuture<'a, PmsGuestAccountHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
-            selection.expected = Some(ExpectedWorkSelection {
-                revision: request.context.revision,
-                assignment_id: AssignmentId::new(request.context.assignment_id.clone())
-                    .map_err(|_| {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_CONTEXT_CHANGED",
-                            "Your selected work context changed. Review the current workspace and role.",
-                        )
-                    })?,
-                assignment_version: request.context.assignment_version,
-            });
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve()?;
             self.service
                 .guest_account(
                     request.host,
@@ -6603,20 +6549,8 @@ impl<C: Clock + Send + Sync + 'static> PmsReservationHttpBackend for PmsBackend<
         request: PmsReservationHttpCommandRequest<'a>,
     ) -> PmsReservationHttpFuture<'a, PmsReservationHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
-            selection.expected = Some(ExpectedWorkSelection {
-                revision: request.context.revision,
-                assignment_id: AssignmentId::new(request.context.assignment_id.clone())
-                    .map_err(|_| {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_CONTEXT_CHANGED",
-                            "Your selected work context changed. Review the current workspace and role.",
-                        )
-                    })?,
-                assignment_version: request.context.assignment_version,
-            });
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve()?;
             self.service
                 .reservation_command(
                     request.host,
@@ -6638,12 +6572,13 @@ impl<C: Clock + Send + Sync + 'static> PmsReportHttpBackend for PmsBackend<C> {
         request: PmsReportRangeRequest<'a>,
     ) -> PmsReportHttpFuture<'a, PmsReportHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             self.service
                 .report_range(
                     request.host,
                     proof,
-                    move || Ok(selection),
+                    move || captured.resolve_read(company.clone()),
                     request.selection,
                 )
                 .await
@@ -6656,12 +6591,13 @@ impl<C: Clock + Send + Sync + 'static> PmsReportHttpBackend for PmsBackend<C> {
         request: PmsReportEntriesRequest<'a>,
     ) -> PmsReportHttpFuture<'a, PmsReportHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             self.service
                 .report_entries(
                     request.host,
                     proof,
-                    move || Ok(selection),
+                    move || captured.resolve_read(company.clone()),
                     request.selection,
                 )
                 .await
@@ -6673,10 +6609,16 @@ impl<C: Clock + Send + Sync + 'static> PmsReportHttpBackend for PmsBackend<C> {
 impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
     fn read<'a>(&'a self, request: PmsHttpReadRequest<'a>) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             let board_selection = request.selection.clone();
             self.service
-                .read(request.host, proof, move || Ok(selection), board_selection)
+                .read(
+                    request.host,
+                    proof,
+                    move || captured.resolve_read(company.clone()),
+                    board_selection,
+                )
                 .await
                 .map_err(business)
         })
@@ -6687,10 +6629,16 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpFrontDeskRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             let desk_selection = request.selection.clone();
             self.service
-                .front_desk(request.host, proof, move || Ok(selection), desk_selection)
+                .front_desk(
+                    request.host,
+                    proof,
+                    move || captured.resolve_read(company.clone()),
+                    desk_selection,
+                )
                 .await
                 .map_err(business)
         })
@@ -6701,13 +6649,14 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpWorkspaceRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             let workspace_selection = request.selection.clone();
             self.service
                 .workspace(
                     request.host,
                     proof,
-                    move || Ok(selection),
+                    move || captured.resolve_read(company.clone()),
                     workspace_selection,
                 )
                 .await
@@ -6720,8 +6669,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpWorkspaceCommandRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
+            let (proof, captured) = self.context(request.headers)?;
             // Bare-path dispatch by the owner registry classification.
             // Native families with a landed bare decoder dispatch to their
             // owner use case; provider/stripe authority and not-yet-native
@@ -6757,6 +6705,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                     if request.operation == "reservation.create" =>
                 {
                     let command = workspace_reservation_create_command(&request.command)?;
+                    let selection = captured.resolve()?;
                     let reply = self
                         .service
                         .workspace_reservation_create(request.host, proof, selection, key, command)
@@ -6769,6 +6718,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::CashierNative => {
                     let command = decode_cashier_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_cashier(request.host, proof, selection, key, permission, command)
                         .await
@@ -6776,6 +6726,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::StayLifecycleNative => {
                     let command = decode_stay_lifecycle_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_stay_lifecycle(
                             request.host,
@@ -6790,6 +6741,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::ReservationNative => {
                     let command = decode_reservation_cancel_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_reservation_cancel(request.host, proof, selection, key, command)
                         .await
@@ -6797,6 +6749,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::StayRoomNative => {
                     let command = decode_stay_room_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_stay_room(
                             request.host,
@@ -6811,6 +6764,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::RoomCommandNative => {
                     let command = decode_room_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_room_command(
                             request.host,
@@ -6825,6 +6779,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::NightAuditNative => {
                     let command = decode_night_audit_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_night_audit(
                             request.host,
@@ -6839,6 +6794,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::GuestAccountNative => {
                     let command = decode_guest_account_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_guest_account(
                             request.host,
@@ -6853,6 +6809,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::GuestNative => {
                     let command = decode_guest_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_guest(request.host, proof, selection, key, permission, command)
                         .await
@@ -6860,6 +6817,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::InventoryNative => {
                     let command = decode_inventory_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_inventory(
                             request.host,
@@ -6874,6 +6832,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::RecordsNative => {
                     let command = decode_records_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_records(request.host, proof, selection, key, permission, command)
                         .await
@@ -6881,6 +6840,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::PropertyNative => {
                     let command = decode_property_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_property(
                             request.host,
@@ -6907,13 +6867,14 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpRefundContextRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             let context_selection = request.selection.clone();
             self.service
                 .refund_context(
                     request.host,
                     proof,
-                    move || Ok(selection),
+                    move || captured.resolve_read(company.clone()),
                     context_selection,
                 )
                 .await
@@ -6926,8 +6887,8 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpRefundRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve()?;
             self.service
                 .refund(
                     request.host,
@@ -6946,8 +6907,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpStripeRefundRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
+            let (proof, captured) = self.context(request.headers)?;
             // Action dispatch mirrors the retained TS route exactly
             // (request/approve/recover); the transport parser already
             // bounded each action's fields. Only a truly unsupported action
@@ -6960,6 +6920,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                             "Use one bounded Stripe refund request.",
                         )
                     })?;
+                    let selection = captured.resolve()?;
                     self.service
                         .stripe_refund_request(
                             request.host,
@@ -6972,23 +6933,32 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                         .await
                         .map_err(business)
                 }
-                "approve" => self
-                    .service
-                    .stripe_refund_approve(request.host, proof, selection, request.payment_id)
-                    .await
-                    .map_err(business),
-                "recover" => self
-                    .service
-                    .stripe_refund_recover(
-                        request.host,
-                        proof,
-                        selection,
-                        request.payment_id,
-                        request.reason,
-                        request.payer_email,
-                    )
-                    .await
-                    .map_err(business),
+                "approve" => {
+                    let selection = captured.resolve()?;
+                    self.service
+                        .stripe_refund_approve(
+                            request.host,
+                            proof,
+                            selection,
+                            request.payment_id,
+                        )
+                        .await
+                        .map_err(business)
+                }
+                "recover" => {
+                    let selection = captured.resolve()?;
+                    self.service
+                        .stripe_refund_recover(
+                            request.host,
+                            proof,
+                            selection,
+                            request.payment_id,
+                            request.reason,
+                            request.payer_email,
+                        )
+                        .await
+                        .map_err(business)
+                }
                 _ => Err(BusinessError::new(
                     FailureKind::Unavailable,
                     "PMS_STRIPE_REFUND_UNAVAILABLE",
@@ -7003,7 +6973,8 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpStaffBookingSearchRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve_read(self.service.company().clone())?;
             self.service
                 .staff_booking_search(
                     request.host,
@@ -7023,7 +6994,8 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpStaffBookingChangeRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve_read(self.service.company().clone())?;
             let outcome = self
                 .service
                 .staff_booking_change(
@@ -7536,7 +7508,7 @@ impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusBackend<C> {
     fn context(
         &self,
         headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
-    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
@@ -7544,13 +7516,7 @@ impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            CapturedHoldingMutation::capture(headers, branch, department),
         ))
     }
 }
@@ -7561,7 +7527,8 @@ impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusHttpBackend for PmsPaymen
         request: PmsPaymentStatusRequest<'a>,
     ) -> PmsPaymentStatusFuture<'a, PmsPaymentStatusView, BusinessError> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve_read(self.service.company().clone())?;
             self.service
                 .payment_status(request.host, proof, selection, request.facts.id)
                 .await
@@ -7576,7 +7543,8 @@ impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusHttpBackend for PmsBacken
         request: PmsPaymentStatusRequest<'a>,
     ) -> PmsPaymentStatusFuture<'a, PmsPaymentStatusView, BusinessError> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve_read(self.service.company().clone())?;
             self.service
                 .payment_status(request.host, proof, selection, request.facts.id)
                 .await
