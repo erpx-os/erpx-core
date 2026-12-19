@@ -98,6 +98,7 @@ fn clean_id(text: &str) -> Option<String> {
 enum Link {
     Lead(String),
     Activity(String),
+    Identities,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +119,9 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() == 3 && parts[1] == "crm" && parts[2] == slug {
         return Entry::Nav;
+    }
+    if parts.len() == 4 && parts[1] == "crm" && parts[2] == slug && parts[3] == "identities" {
+        return Entry::Link(Link::Identities);
     }
     if parts.len() != 5 || parts[0] != "" || parts[1] != "crm" || parts[2] != slug {
         return Entry::Unavailable;
@@ -286,6 +290,7 @@ pub fn CrmStandalone() -> Element {
     let linked_screen = match &entry {
         Entry::Link(Link::Lead(_)) => Screen::Lead,
         Entry::Link(Link::Activity(_)) => Screen::Activity,
+        Entry::Link(Link::Identities) => Screen::Identities,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
     let linked_lead = match &entry {
@@ -543,6 +548,14 @@ mod tests {
             entry_for("acme", Some("/crm/acme/lead/lead-1?tab=opportunity".to_owned())),
             Entry::Link(Link::Lead("lead-1".to_owned()))
         );
+        assert_eq!(
+            entry_for("acme", Some("/crm/acme/identities".to_owned())),
+            Entry::Link(Link::Identities)
+        );
+        assert_eq!(
+            entry_for("acme", Some("/crm/acme/identities?view=prospects".to_owned())),
+            Entry::Link(Link::Identities)
+        );
         assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
         assert_eq!(entry_for("acme", Some("/crm/acme".to_owned())), Entry::Nav);
         assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
@@ -564,6 +577,18 @@ mod tests {
         );
         assert_eq!(
             entry_for("acme", Some("/crm/acme/bogus/record-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/crm/other/identities".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/crm/acme/bogus".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/crm/acme/identities/extra".to_owned())),
             Entry::Unavailable
         );
         assert_eq!(
@@ -611,5 +636,7 @@ mod tests {
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains("Sign in required"));
+        assert!(mount.contains("Entry::Link(Link::Lead(_)) => Screen::Lead"));
+        assert!(mount.contains("Entry::Link(Link::Identities) => Screen::Identities"));
     }
 }

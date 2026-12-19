@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_legal_product_ui::{
-    ContractList, ContractRecord, DeadlineList, HttpLegalPort, KINDS, KindList, KindRecord,
-    LegalHome, LegalPort, MatterList, MatterRecord, RequestList, RequestRecord, checked_target,
-    kind_title, valid_kind,
+    ContractList, ContractRecord, DeadlineList, HttpLegalPort, KINDS, KindCreate, KindList,
+    KindRecord, LegalHome, LegalPort, MatterList, MatterRecord, RequestList, RequestRecord,
+    checked_target, kind_title, valid_kind,
 };
 
 #[derive(Clone)]
@@ -24,11 +24,12 @@ enum Screen {
     Matters,
     Contracts,
     Kinds,
+    Create,
     Record,
 }
 
 impl Screen {
-    fn all() -> [Screen; 7] {
+    fn all() -> [Screen; 8] {
         [
             Screen::Home,
             Screen::Deadlines,
@@ -36,6 +37,7 @@ impl Screen {
             Screen::Matters,
             Screen::Contracts,
             Screen::Kinds,
+            Screen::Create,
             Screen::Record,
         ]
     }
@@ -48,6 +50,7 @@ impl Screen {
             Screen::Matters => "legal-matters",
             Screen::Contracts => "legal-contracts",
             Screen::Kinds => "legal-kinds",
+            Screen::Create => "legal-create",
             Screen::Record => "legal-record",
         }
     }
@@ -60,6 +63,7 @@ impl Screen {
             Screen::Matters => "Matters",
             Screen::Contracts => "Contracts",
             Screen::Kinds => "Kinds",
+            Screen::Create => "Create",
             Screen::Record => "Record",
         }
     }
@@ -234,6 +238,11 @@ fn KindsView(port: Port, slug: String, kind: &'static str) -> Element {
 }
 
 #[component]
+fn CreateView(port: Port, slug: String, kind: &'static str) -> Element {
+    KindCreate(port.0, slug, kind)
+}
+
+#[component]
 fn RequestView(port: Port, slug: String, id: String) -> Element {
     RequestRecord(port.0, slug, id)
 }
@@ -360,6 +369,24 @@ pub fn LegalStandalone() -> Element {
             }
             }
         },
+        Screen::Create => rsx! {
+            div { key: "{active.key()}",
+            div { class: "leg-tools", role: "group", aria_label: "Legal kinds",
+                for kind in KINDS {
+                    button {
+                        key: "{kind}",
+                        class: "leg-toggle",
+                        aria_pressed: if kind_now == kind { "true" } else { "false" },
+                        onclick: move |_| kind_pick.set(kind),
+                        "{kind_title(kind)}"
+                    }
+                }
+            }
+            div { key: "legal-create-{kind_now}",
+                CreateView { port: view.clone(), slug: slug.clone(), kind: kind_now }
+            }
+            }
+        },
         Screen::Record => rsx! {
             div { class: "leg-root",
                 section { class: "leg-card", aria_label: "Legal record",
@@ -458,7 +485,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 8);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -578,5 +605,23 @@ mod tests {
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains("Sign in required"));
+    }
+
+    #[test]
+    fn standalone_mounts_create_for_the_picked_kind() {
+        let source = include_str!("legal.rs");
+        assert!(source.contains("KindCreate(port.0, slug, kind)"));
+        let start = source.find("pub fn LegalStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("Screen::Create =>"));
+        assert!(mount.contains("legal-create-{kind_now}"));
+        assert!(
+            mount.contains("CreateView { port: view.clone(), slug: slug.clone(), kind: kind_now }")
+        );
+        assert!(Screen::all().contains(&Screen::Create));
+        assert_eq!(Screen::Create.key(), "legal-create");
+        assert_eq!(Screen::Create.label(), "Create");
     }
 }

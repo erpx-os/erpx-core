@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_service_product_ui::{
-    CollaborationList, ExceptionList, ExceptionRecord, ExecutiveEvidenceScreen, ExecutiveScreen,
-    HttpServicePort, JobList, JobRecord, PartsPrerequisitesScreen, ServiceHome, ServicePort,
-    SupportRecord,
+    AgreementScreen, CollaborationList, CustomerPreparationScreen, ExceptionList, ExceptionRecord,
+    ExecutiveEvidenceScreen, ExecutiveScreen, HttpServicePort, InboxList, InitialCountRecordScreen,
+    InitialCountScreen, JobList, JobRecord, OrderCreateScreen, PartsPrerequisitesScreen,
+    PartsSetupScreen, RequestScreen, ServiceHome, ServicePort, SupportRecord,
 };
 
 #[derive(Clone)]
@@ -28,10 +29,18 @@ enum Screen {
     Evidence,
     Reports,
     PartsPrerequisites,
+    Customers,
+    Request,
+    Order,
+    Agreements,
+    PartsSetup,
+    InitialCounts,
+    InitialCount,
+    Inbox,
 }
 
 impl Screen {
-    fn all() -> [Screen; 10] {
+    fn all() -> [Screen; 18] {
         [
             Screen::Home,
             Screen::Jobs,
@@ -43,6 +52,14 @@ impl Screen {
             Screen::Evidence,
             Screen::Reports,
             Screen::PartsPrerequisites,
+            Screen::Customers,
+            Screen::Request,
+            Screen::Order,
+            Screen::Agreements,
+            Screen::PartsSetup,
+            Screen::InitialCounts,
+            Screen::InitialCount,
+            Screen::Inbox,
         ]
     }
 
@@ -58,6 +75,14 @@ impl Screen {
             Screen::Evidence => "svc-evidence",
             Screen::Reports => "svc-reports",
             Screen::PartsPrerequisites => "svc-parts-prerequisites",
+            Screen::Customers => "svc-customers",
+            Screen::Request => "svc-request",
+            Screen::Order => "svc-order",
+            Screen::Agreements => "svc-agreements",
+            Screen::PartsSetup => "svc-parts-setup",
+            Screen::InitialCounts => "svc-initial-counts",
+            Screen::InitialCount => "svc-initial-count",
+            Screen::Inbox => "svc-inbox",
         }
     }
 
@@ -73,6 +98,14 @@ impl Screen {
             Screen::Evidence => "Field visit evidence",
             Screen::Reports => "Field reports",
             Screen::PartsPrerequisites => "Service parts prerequisites",
+            Screen::Customers => "Customers",
+            Screen::Request => "Service request",
+            Screen::Order => "New order",
+            Screen::Agreements => "Agreements",
+            Screen::PartsSetup => "Parts setup",
+            Screen::InitialCounts => "Initial stock counts",
+            Screen::InitialCount => "Initial stock count",
+            Screen::Inbox => "Inbox",
         }
     }
 }
@@ -100,6 +133,7 @@ enum Link {
     Job(String),
     Exception(String),
     Support(String),
+    InitialCount(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,6 +166,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         "job" => Entry::Link(Link::Job(id.to_owned())),
         "exception" => Entry::Link(Link::Exception(id.to_owned())),
         "support" => Entry::Link(Link::Support(id.to_owned())),
+        "initial-count" => Entry::Link(Link::InitialCount(id.to_owned())),
         _ => Entry::Unavailable,
     }
 }
@@ -211,6 +246,11 @@ fn synthesized_route(slug: &str) -> Option<String> {
     {
         return Some(format!("/service/{slug}/exception/{id}"));
     }
+    if let Some(id) =
+        crate::select::setting("ERPX_SERVICE_INITIAL_COUNT_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/service/{slug}/initial-count/{id}"));
+    }
     crate::select::setting("ERPX_SERVICE_SUPPORT_ID")
         .and_then(|value| clean_id(&value))
         .map(|id| format!("/service/{slug}/support/{id}"))
@@ -267,6 +307,46 @@ fn PartsPrerequisitesView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn CustomersView(port: Port, slug: String) -> Element {
+    CustomerPreparationScreen(port.0, slug)
+}
+
+#[component]
+fn RequestView(port: Port, slug: String) -> Element {
+    RequestScreen(port.0, slug)
+}
+
+#[component]
+fn OrderView(port: Port, slug: String) -> Element {
+    OrderCreateScreen(port.0, slug)
+}
+
+#[component]
+fn AgreementsView(port: Port, slug: String) -> Element {
+    AgreementScreen(port.0, slug)
+}
+
+#[component]
+fn PartsSetupView(port: Port, slug: String) -> Element {
+    PartsSetupScreen(port.0, slug)
+}
+
+#[component]
+fn InitialCountsView(port: Port, slug: String) -> Element {
+    InitialCountScreen(port.0, slug)
+}
+
+#[component]
+fn InitialCountView(port: Port, slug: String, id: String) -> Element {
+    InitialCountRecordScreen(port.0, slug, id)
+}
+
+#[component]
+fn InboxView(port: Port, slug: String) -> Element {
+    InboxList(port.0, slug)
+}
+
+#[component]
 pub fn ServiceStandalone() -> Element {
     let stand = crate::select::stand("SERVICE");
     let fallback = crate::select::context("SERVICE");
@@ -295,6 +375,7 @@ pub fn ServiceStandalone() -> Element {
         Entry::Link(Link::Job(_)) => Screen::Job,
         Entry::Link(Link::Exception(_)) => Screen::Exception,
         Entry::Link(Link::Support(_)) => Screen::Support,
+        Entry::Link(Link::InitialCount(_)) => Screen::InitialCount,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
     let linked_job = match &entry {
@@ -309,6 +390,10 @@ pub fn ServiceStandalone() -> Element {
         Entry::Link(Link::Support(id)) => Some(id.clone()),
         _ => None,
     };
+    let linked_init = match &entry {
+        Entry::Link(Link::InitialCount(id)) => Some(id.clone()),
+        _ => None,
+    };
     let mut screen = use_signal(|| linked_screen);
     let mut job_text = use_signal(|| linked_job.clone().unwrap_or_default());
     let mut job_id = use_signal(|| linked_job.clone());
@@ -316,6 +401,8 @@ pub fn ServiceStandalone() -> Element {
     let mut exc_id = use_signal(|| linked_exc.clone());
     let mut sup_text = use_signal(|| linked_sup.clone().unwrap_or_default());
     let mut sup_id = use_signal(|| linked_sup.clone());
+    let mut init_text = use_signal(|| linked_init.clone().unwrap_or_default());
+    let mut init_id = use_signal(|| linked_init.clone());
     let active = *screen.read();
     let job_value = job_text.read().clone();
     let open_job = job_id.read().clone();
@@ -323,6 +410,8 @@ pub fn ServiceStandalone() -> Element {
     let open_exc = exc_id.read().clone();
     let sup_value = sup_text.read().clone();
     let open_sup = sup_id.read().clone();
+    let init_value = init_text.read().clone();
+    let open_init = init_id.read().clone();
     let view = Port(port.clone());
     if entry == Entry::Unavailable {
         return rsx! {
@@ -496,6 +585,83 @@ pub fn ServiceStandalone() -> Element {
                 PartsPrerequisitesView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::Customers => rsx! {
+            div { key: "{Screen::Customers.key()}",
+                CustomersView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Request => rsx! {
+            div { key: "{Screen::Request.key()}",
+                RequestView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Order => rsx! {
+            div { key: "{Screen::Order.key()}",
+                OrderView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Agreements => rsx! {
+            div { key: "{Screen::Agreements.key()}",
+                AgreementsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::PartsSetup => rsx! {
+            div { key: "{Screen::PartsSetup.key()}",
+                PartsSetupView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::InitialCounts => rsx! {
+            div { key: "{Screen::InitialCounts.key()}",
+                InitialCountsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::InitialCount => rsx! {
+            div { class: "svc-root",
+                section { class: "svc-card", aria_label: "Initial stock count lookup",
+                    h2 { class: "svc-h2", "Initial stock count" }
+                    div { class: "svc-form",
+                        div { class: "svc-filter",
+                            input {
+                                class: "svc-input",
+                                type: "text",
+                                value: "{init_value}",
+                                placeholder: "Initial count number",
+                                aria_label: "Initial count number",
+                                oninput: move |evt| init_text.set(evt.value()),
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Named(NamedKey::Enter) {
+                                        if let Some(query) = clean_id(&init_text.read()) {
+                                            init_id.set(Some(query));
+                                        }
+                                    }
+                                },
+                            }
+                        }
+                        button {
+                            class: "svc-btn",
+                            type: "button",
+                            disabled: !id_ok(&init_value),
+                            onclick: move |_| {
+                                if let Some(query) = clean_id(&init_text.read()) {
+                                    init_id.set(Some(query));
+                                }
+                            },
+                            "Open initial count"
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &open_init {
+                div { key: "svc-initial-count-{id}",
+                    InitialCountView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::Inbox => rsx! {
+            div { key: "{Screen::Inbox.key()}",
+                InboxView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { class: "svc-actions", aria_label: "Service screens",
@@ -521,7 +687,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 10);
+        assert_eq!(all.len(), 18);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -570,6 +736,13 @@ mod tests {
         assert_eq!(
             entry_for(
                 "acme",
+                Some("/service/acme/initial-count/count-1".to_owned())
+            ),
+            Entry::Link(Link::InitialCount("count-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
                 Some("/service/acme/job/job-1?tab=visits".to_owned())
             ),
             Entry::Link(Link::Job("job-1".to_owned()))
@@ -614,6 +787,17 @@ mod tests {
         );
         assert_eq!(
             entry_for("acme", Some("/service/acme/support/..".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/service/other/initial-count/count-1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service/acme/initial-count/.".to_owned())),
             Entry::Unavailable
         );
         assert_eq!(

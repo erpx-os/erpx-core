@@ -6,6 +6,8 @@ use erpx_learn_product_ui::{
     LearnPort, LearnerRecordPaneSection, LearnerSettings, MineList,
 };
 
+const CSS: &str = include_str!("../../../products/learn/ui-dioxus/src/learn.css");
+
 #[derive(Clone)]
 struct Port(Arc<dyn LearnPort>);
 
@@ -85,6 +87,33 @@ fn clean_id(text: &str) -> Option<String> {
     .then(|| text.to_owned())
 }
 
+fn slug_ok(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 128
+        && text.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
+}
+
+fn path_slug(raw: &str) -> Option<String> {
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let mut parts = path.split('/');
+    if parts.next() != Some("") || parts.next() != Some("learn") {
+        return None;
+    }
+    let slug = parts.next()?;
+    slug_ok(slug).then(|| slug.to_owned())
+}
+
+fn holding_slug(mounted: &str, raw: Option<&str>) -> Option<String> {
+    let from_path = raw.and_then(path_slug);
+    if slug_ok(mounted) {
+        return (from_path.is_none() || from_path.as_deref() == Some(mounted))
+            .then(|| mounted.to_owned());
+    }
+    from_path
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Link {
     Course(String),
@@ -145,6 +174,61 @@ fn raw_route(slug: &str) -> Option<String> {
         }
         synthesized_route(slug)
     }
+}
+
+fn resolve_context(
+    live: Option<erpx_client::Context>,
+    fallback: Option<erpx_client::Context>,
+) -> Result<Option<erpx_client::Context>, ()> {
+    if let (Some(live), Some(fallback)) = (&live, &fallback) {
+        let contested = live.company() != fallback.company()
+            || live.assignment() != fallback.assignment()
+            || live.revision() != fallback.revision()
+            || live.assignment_version() != fallback.assignment_version();
+        if contested {
+            return Err(());
+        }
+    }
+    Ok(live.or(fallback))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Gate {
+    Open(erpx_client::Context),
+    SignInRequired,
+}
+
+fn gate(context: Option<erpx_client::Context>) -> Gate {
+    match context {
+        Some(context) => Gate::Open(context),
+        None => Gate::SignInRequired,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn company_selector() -> Option<String> {
+    crate::select::stored_company_selector()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn company_selector() -> Option<String> {
+    None
+}
+
+fn live_context(
+    base: &str,
+    slug: &str,
+    headers: &[(String, String)],
+) -> Option<erpx_client::Context> {
+    let mut inbox = erpx_client::HttpInbox::new(
+        base.to_owned(),
+        slug.to_owned(),
+        headers.to_vec(),
+        erpx_ui::live_transport(),
+    )
+    .with_requested_company(company_selector());
+    let _ = inbox.bootstrap();
+    inbox.context().cloned()
 }
 
 fn synthesized_route(slug: &str) -> Option<String> {
@@ -209,18 +293,68 @@ fn LearnerView(port: Port, slug: String, id: String) -> Element {
 #[component]
 pub fn LearnStandalone() -> Element {
     let stand = crate::select::stand("LEARN");
-    let mut http = HttpLearnPort::new(
+    let fallback = match crate::select::context_checked("LEARN") {
+        Ok(context) => context,
+        Err(problem) => {
+            let problem = problem.to_string();
+            return rsx! {
+                div { class: "lrn-root",
+                    style { "{CSS}" }
+                    section { class: "lrn-card", aria_label: "Learn configuration unavailable",
+                        h2 { class: "lrn-h2", "Configuration unavailable" }
+                        p { class: "lrn-muted", "Learn configuration is incomplete or invalid ({problem}). Fix the configuration and reopen Learn." }
+                    }
+                }
+            };
+        }
+    };
+    let raw = raw_route(&stand.slug);
+    let Some(slug) = holding_slug(&stand.slug, raw.as_deref()) else {
+        return rsx! {
+            div { class: "lrn-root",
+                style { "{CSS}" }
+                section { class: "lrn-card", aria_label: "Learn workspace unavailable",
+                    h2 { class: "lrn-h2", "Workspace unavailable" }
+                    p { class: "lrn-muted", "No holding workspace could be identified for Learn. Open Learn from a holding workspace link and sign in there." }
+                }
+            }
+        };
+    };
+    let held = use_signal(|| live_context(&stand.base, &slug, &stand.headers));
+    let context = match resolve_context(held.read().clone(), fallback) {
+        Ok(context) => context,
+        Err(()) => {
+            return rsx! {
+                div { class: "lrn-root",
+                    style { "{CSS}" }
+                    section { class: "lrn-card", aria_label: "Learn sign in required",
+                        h2 { class: "lrn-h2", "Sign in required" }
+                        p { class: "lrn-muted", "The signed-in workspace and the configured workspace disagree. Sign in again and choose one company workspace to open Learn." }
+                    }
+                }
+            };
+        }
+    };
+    let Gate::Open(context) = gate(context) else {
+        return rsx! {
+            div { class: "lrn-root",
+                style { "{CSS}" }
+                section { class: "lrn-card", aria_label: "Learn sign in required",
+                    h2 { class: "lrn-h2", "Sign in required" }
+                    p { class: "lrn-muted", "Sign in and choose a company workspace to open Learn." }
+                }
+            }
+        };
+    };
+    let http = HttpLearnPort::new(
         stand.base,
-        stand.slug.clone(),
+        slug.clone(),
         stand.headers,
         erpx_ui::live_transport(),
-    );
-    if let Some(context) = crate::select::context("LEARN") {
-        http = http.with_context(context);
-    }
+    )
+    .with_context(context);
     let port: Arc<dyn LearnPort> = Arc::new(http);
-    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
-    let slug = stand.slug;
+    let entry = entry_for(&slug, raw);
     let linked_screen = match &entry {
         Entry::Link(Link::Course(_)) => Screen::Course,
         Entry::Link(Link::Assignment(_)) => Screen::Assignment,
@@ -257,6 +391,7 @@ pub fn LearnStandalone() -> Element {
     if entry == Entry::Unavailable {
         return rsx! {
             div { class: "lrn-root",
+                style { "{CSS}" }
                 section { class: "lrn-card", aria_label: "Learn record link unavailable",
                     h2 { class: "lrn-h2", "Record link unavailable" }
                     p { class: "lrn-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
@@ -277,6 +412,7 @@ pub fn LearnStandalone() -> Element {
         },
         Screen::Course => rsx! {
             div { class: "lrn-root",
+                style { "{CSS}" }
                 section { class: "lrn-card", aria_label: "Course record",
                     h2 { class: "lrn-h2", "Course record" }
                     div { class: "lrn-form",
@@ -324,6 +460,7 @@ pub fn LearnStandalone() -> Element {
         },
         Screen::Assignment => rsx! {
             div { class: "lrn-root",
+                style { "{CSS}" }
                 section { class: "lrn-card", aria_label: "Assignment record",
                     h2 { class: "lrn-h2", "Assignment record" }
                     div { class: "lrn-form",
@@ -376,6 +513,7 @@ pub fn LearnStandalone() -> Element {
         },
         Screen::Learner => rsx! {
             div { class: "lrn-root",
+                style { "{CSS}" }
                 section { class: "lrn-card", aria_label: "Learner record",
                     h2 { class: "lrn-h2", "Learner record" }
                     div { class: "lrn-form",
@@ -436,7 +574,10 @@ pub fn LearnStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Link, Screen, clean_id, entry_for, lookup_ready};
+    use super::{
+        Entry, Gate, Link, Screen, clean_id, entry_for, gate, holding_slug, lookup_ready,
+        path_slug, resolve_context, slug_ok,
+    };
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -529,5 +670,124 @@ mod tests {
             ),
             Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn gate_requires_a_live_context_and_open_carries_the_four_stamps() {
+        assert_eq!(gate(None), Gate::SignInRequired);
+        let context =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let Gate::Open(open) = gate(Some(context)) else {
+            panic!("held context must open the gate");
+        };
+        assert_eq!(open.company(), "co-acme");
+        assert_eq!(open.assignment(), "as-7");
+        assert_eq!(open.revision(), 4);
+        assert_eq!(open.assignment_version(), 2);
+    }
+
+    #[test]
+    fn holding_slug_derives_from_the_link_when_the_host_carries_none() {
+        assert!(slug_ok("acme"));
+        assert!(slug_ok("a1-b_c"));
+        assert!(slug_ok(&"x".repeat(128)));
+        assert!(!slug_ok(""));
+        assert!(!slug_ok("ACME"));
+        assert!(!slug_ok("ac.me"));
+        assert!(!slug_ok("ac me"));
+        assert!(!slug_ok(&"x".repeat(129)));
+        assert_eq!(path_slug("/learn/acme/course/c1").as_deref(), Some("acme"));
+        assert_eq!(path_slug("/learn/acme?x=1").as_deref(), Some("acme"));
+        assert_eq!(path_slug("/learn/"), None);
+        assert_eq!(path_slug("/learn//course/c1"), None);
+        assert_eq!(path_slug("/nowhere/acme"), None);
+        assert_eq!(holding_slug("acme", None), Some("acme".to_owned()));
+        assert_eq!(
+            holding_slug("acme", Some("/learn/acme/course/c1")),
+            Some("acme".to_owned())
+        );
+        assert_eq!(
+            holding_slug("acme", Some("/learn/acme")),
+            Some("acme".to_owned())
+        );
+        assert_eq!(
+            holding_slug("", Some("/learn/acme/course/c1")),
+            Some("acme".to_owned())
+        );
+        assert_eq!(
+            holding_slug("ACME", Some("/learn/acme/course/c1")),
+            Some("acme".to_owned())
+        );
+    }
+
+    #[test]
+    fn holding_slug_fails_closed_on_conflicting_or_absent_slugs() {
+        assert_eq!(holding_slug("acme", Some("/learn/other/course/c1")), None);
+        assert_eq!(holding_slug("", None), None);
+        assert_eq!(holding_slug("", Some("/")), None);
+        assert_eq!(holding_slug("", Some("/?product=learn")), None);
+        assert_eq!(holding_slug("", Some("/learn//course/c1")), None);
+        assert_eq!(holding_slug("", Some("/learn/ACME/course/c1")), None);
+        assert_eq!(holding_slug("", Some("/learn/ac.me/course/c1")), None);
+    }
+
+    #[test]
+    fn resolve_context_rejects_contested_stamps_and_keeps_agreeing_ones() {
+        let live = erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("live");
+        let agreeing = erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("main".to_owned()), None)
+            .expect("agree");
+        let other_company =
+            erpx_client::Context::new("co-other", "as-7", 4, 2, None, None).expect("other");
+        let stale_revision =
+            erpx_client::Context::new("co-acme", "as-7", 3, 2, None, None).expect("stale");
+        assert_eq!(resolve_context(None, None), Ok(None));
+        assert_eq!(
+            resolve_context(Some(live.clone()), None),
+            Ok(Some(live.clone()))
+        );
+        assert_eq!(
+            resolve_context(None, Some(live.clone())),
+            Ok(Some(live.clone()))
+        );
+        assert!(resolve_context(Some(agreeing.clone()), Some(live.clone())).is_ok());
+        assert_eq!(
+            resolve_context(Some(agreeing), Some(live.clone())),
+            Ok(Some(
+                erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("main".to_owned()), None)
+                    .expect("agree")
+            ))
+        );
+        assert_eq!(
+            resolve_context(Some(other_company), Some(live.clone())),
+            Err(())
+        );
+        assert_eq!(
+            resolve_context(Some(live), Some(stale_revision)),
+            Err(())
+        );
+    }
+
+    #[test]
+    fn standalone_mount_bootstraps_and_gates_before_any_learn_fetch() {
+        let source = include_str!("learn.rs");
+        let start = source.find("pub fn LearnStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let boot = mount.find("live_context").expect("bootstrap");
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpLearnPort::new").expect("port");
+        let view = mount.find("HomeView").expect("view");
+        assert!(boot < gate_at && gate_at < port && port < view);
+        assert!(mount.contains(".with_context(context)"));
+        assert!(mount.contains("Sign in required"));
+        assert!(source.contains("products/learn/ui-dioxus/src/learn.css"));
+        assert_eq!(mount.matches("style { \"{CSS}\" }").count(), 8);
+        let checked = mount.find("context_checked").expect("checked context");
+        let derived = mount.find("holding_slug").expect("derived slug");
+        let resolved = mount.find("resolve_context").expect("resolved context");
+        assert!(checked < port && derived < port && resolved < gate_at);
+        assert!(mount.contains("Workspace unavailable"));
+        assert!(mount.contains("Configuration unavailable"));
     }
 }

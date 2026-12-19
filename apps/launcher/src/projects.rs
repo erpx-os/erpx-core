@@ -3,8 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_projects_product_ui::{
     HttpProjectsPort, MilestoneList, ProjectActuals, ProjectAttachments, ProjectGraphRecord,
-    ProjectHandoffs, ProjectList, ProjectMembers, ProjectRecord, ProjectStructure, ProjectsHome,
-    ProjectsPort, WbsRecord,
+    ProjectHandoffs, ProjectList, ProjectMembers, ProjectRecord, ProjectStructure, ProjectTasks,
+    ProjectWorkers, ProjectsHome, ProjectsPort, WbsRecord,
 };
 
 #[derive(Clone)]
@@ -29,10 +29,12 @@ enum Screen {
     Handoffs,
     Structure,
     Attachments,
+    Tasks,
+    Workers,
 }
 
 impl Screen {
-    fn all() -> [Screen; 11] {
+    fn all() -> [Screen; 13] {
         [
             Screen::Home,
             Screen::Projects,
@@ -45,6 +47,8 @@ impl Screen {
             Screen::Handoffs,
             Screen::Structure,
             Screen::Attachments,
+            Screen::Tasks,
+            Screen::Workers,
         ]
     }
 
@@ -61,6 +65,8 @@ impl Screen {
             Screen::Handoffs => "proj-handoffs",
             Screen::Structure => "proj-structure",
             Screen::Attachments => "proj-attachments",
+            Screen::Tasks => "proj-tasks",
+            Screen::Workers => "proj-workers",
         }
     }
 
@@ -77,6 +83,8 @@ impl Screen {
             Screen::Handoffs => "Handoffs",
             Screen::Structure => "Structure",
             Screen::Attachments => "Attachments",
+            Screen::Tasks => "Tasks",
+            Screen::Workers => "Workers",
         }
     }
 }
@@ -108,6 +116,8 @@ enum Link {
     Handoffs(String),
     Structure(String),
     Attachments(String),
+    Tasks(String),
+    Workers(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +146,9 @@ fn entry_for_project(path: &str, slug: &str) -> Entry {
     if parts.len() == 3 && parts[1] == "projects" && parts[2] == slug {
         return Entry::Nav;
     }
+    if parts.len() == 4 && parts[1] == "projects" && parts[2] == slug && parts[3] == "workers" {
+        return Entry::Link(Link::Workers(String::new()));
+    }
     if parts.len() != 5 || parts[0] != "" || parts[1] != "projects" || parts[2] != slug {
         return Entry::Unavailable;
     }
@@ -153,6 +166,8 @@ fn entry_for_project(path: &str, slug: &str) -> Entry {
         "handoffs" => Entry::Link(Link::Handoffs(id.to_owned())),
         "structure" => Entry::Link(Link::Structure(id.to_owned())),
         "attachments" => Entry::Link(Link::Attachments(id.to_owned())),
+        "tasks" => Entry::Link(Link::Tasks(id.to_owned())),
+        "workers" => Entry::Link(Link::Workers(id.to_owned())),
         _ => Entry::Unavailable,
     }
 }
@@ -174,7 +189,23 @@ fn entry_for_holding(path: &str, slug: &str) -> Entry {
     if parts.len() == 5 {
         return Entry::Nav;
     }
-    if parts.len() > 7 {
+    if parts[5] == "settings" {
+        if parts.len() == 6 {
+            return Entry::Link(Link::Workers(String::new()));
+        }
+        if parts.len() == 7 && parts[6] == "workers" {
+            return Entry::Link(Link::Workers(String::new()));
+        }
+        if parts.len() == 8 && parts[6] == "workers" {
+            let person = parts[7];
+            if person.trim() != person || !id_ok(person) {
+                return Entry::Unavailable;
+            }
+            return Entry::Link(Link::Workers(person.to_owned()));
+        }
+        return Entry::Unavailable;
+    }
+    if parts.len() > 8 || (parts.len() == 8 && !(parts[6] == "tasks" && parts[7] == "new")) {
         return Entry::Unavailable;
     }
     let id = parts[5];
@@ -194,6 +225,7 @@ fn entry_for_holding(path: &str, slug: &str) -> Entry {
         "handoff" | "handoffs" => Entry::Link(Link::Handoffs(id.to_owned())),
         "structure" => Entry::Link(Link::Structure(id.to_owned())),
         "documents" | "attachments" => Entry::Link(Link::Attachments(id.to_owned())),
+        "tasks" => Entry::Link(Link::Tasks(id.to_owned())),
         _ => Entry::Unavailable,
     }
 }
@@ -307,6 +339,16 @@ fn synthesized_route(slug: &str) -> Option<String> {
     {
         return Some(format!("/projects/{slug}/attachments/{id}"));
     }
+    if let Some(id) =
+        crate::select::setting("ERPX_PROJECTS_TASKS_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/projects/{slug}/tasks/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_PROJECTS_WORKERS_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/projects/{slug}/workers/{id}"));
+    }
     crate::select::setting("ERPX_PROJECTS_PROJECT_ID")
         .and_then(|value| clean_id(&value))
         .map(|id| format!("/projects/{slug}/record/{id}"))
@@ -315,6 +357,7 @@ fn synthesized_route(slug: &str) -> Option<String> {
 fn lookup(
     title: &'static str,
     open: &'static str,
+    prompt: &'static str,
     mut text: Signal<String>,
     mut picked: Signal<Option<String>>,
 ) -> Element {
@@ -324,13 +367,13 @@ fn lookup(
             section { class: "proj-card", aria_label: "{title}",
                 h2 { class: "proj-h2", "{title}" }
                 div { class: "proj-form",
-                    label { class: "proj-label", "Project ID" }
+                    label { class: "proj-label", "{prompt}" }
                     input {
                         class: "proj-input",
                         type: "text",
                         value: "{value}",
-                        placeholder: "Project ID",
-                        aria_label: "Project ID",
+                        placeholder: "{prompt}",
+                        aria_label: "{prompt}",
                         oninput: move |evt| text.set(evt.value()),
                         onkeydown: move |event| {
                             if event.key() == Key::Named(NamedKey::Enter) {
@@ -413,6 +456,16 @@ fn AttachmentsView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn TasksView(port: Port, slug: String, id: String) -> Element {
+    ProjectTasks(port.0, slug, id)
+}
+
+#[component]
+fn WorkersView(port: Port, slug: String, person: String) -> Element {
+    ProjectWorkers(port.0, slug, person)
+}
+
+#[component]
 pub fn ProjectsStandalone() -> Element {
     let stand = crate::select::stand("PROJECTS");
     let fallback = crate::select::context("PROJECTS");
@@ -447,6 +500,8 @@ pub fn ProjectsStandalone() -> Element {
         Entry::Link(Link::Handoffs(_)) => Screen::Handoffs,
         Entry::Link(Link::Structure(_)) => Screen::Structure,
         Entry::Link(Link::Attachments(_)) => Screen::Attachments,
+        Entry::Link(Link::Tasks(_)) => Screen::Tasks,
+        Entry::Link(Link::Workers(_)) => Screen::Workers,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
     let linked_id = match &entry {
@@ -459,7 +514,9 @@ pub fn ProjectsStandalone() -> Element {
             | Link::Graph(_)
             | Link::Handoffs(_)
             | Link::Structure(_)
-            | Link::Attachments(_)),
+            | Link::Attachments(_)
+            | Link::Tasks(_)
+            | Link::Workers(_)),
         ) => Some(match link {
             Link::Record(id)
             | Link::Milestones(id)
@@ -469,7 +526,9 @@ pub fn ProjectsStandalone() -> Element {
             | Link::Graph(id)
             | Link::Handoffs(id)
             | Link::Structure(id)
-            | Link::Attachments(id) => id.clone(),
+            | Link::Attachments(id)
+            | Link::Tasks(id)
+            | Link::Workers(id) => id.clone(),
         }),
         Entry::Nav | Entry::Unavailable => None,
     };
@@ -501,7 +560,7 @@ pub fn ProjectsStandalone() -> Element {
             }
         },
         Screen::Record => rsx! {
-            { lookup("Project record", "Open project", text, picked) }
+            { lookup("Project record", "Open project", "Project ID", text, picked) }
             if let Some(id) = &open {
                 div { key: "proj-record-{id}",
                     RecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
@@ -509,7 +568,7 @@ pub fn ProjectsStandalone() -> Element {
             }
         },
         Screen::Milestones => rsx! {
-            { lookup("Milestones", "Open milestones", text, picked) }
+            { lookup("Milestones", "Open milestones", "Project ID", text, picked) }
             if let Some(id) = &open {
                 div { key: "proj-milestones-{id}",
                     MilestonesView { port: view.clone(), slug: slug.clone(), id: id.clone() }
@@ -517,7 +576,7 @@ pub fn ProjectsStandalone() -> Element {
             }
         },
         Screen::Members => rsx! {
-            { lookup("Members", "Open members", text, picked) }
+            { lookup("Members", "Open members", "Project ID", text, picked) }
             if let Some(id) = &open {
                 div { key: "proj-members-{id}",
                     MembersView { port: view.clone(), slug: slug.clone(), id: id.clone() }
@@ -525,7 +584,7 @@ pub fn ProjectsStandalone() -> Element {
             }
         },
         Screen::Wbs => rsx! {
-            { lookup("Work breakdown", "Open work breakdown", text, picked) }
+            { lookup("Work breakdown", "Open work breakdown", "Project ID", text, picked) }
             if let Some(id) = &open {
                 div { key: "proj-wbs-{id}",
                     WbsView { port: view.clone(), slug: slug.clone(), id: id.clone() }
@@ -533,7 +592,7 @@ pub fn ProjectsStandalone() -> Element {
             }
         },
         Screen::Actuals => rsx! {
-            { lookup("Actuals", "Open actuals", text, picked) }
+            { lookup("Actuals", "Open actuals", "Project ID", text, picked) }
             if let Some(id) = &open {
                 div { key: "proj-actuals-{id}",
                     ActualsView { port: view.clone(), slug: slug.clone(), id: id.clone() }
@@ -541,7 +600,7 @@ pub fn ProjectsStandalone() -> Element {
             }
         },
         Screen::Graph => rsx! {
-            { lookup("Project graph", "Open project graph", text, picked) }
+            { lookup("Project graph", "Open project graph", "Project ID", text, picked) }
             if let Some(id) = &open {
                 div { key: "proj-graph-{id}",
                     GraphView { port: view.clone(), slug: slug.clone(), id: id.clone() }
@@ -549,7 +608,7 @@ pub fn ProjectsStandalone() -> Element {
             }
         },
         Screen::Handoffs => rsx! {
-            { lookup("Handoffs", "Open handoffs", text, picked) }
+            { lookup("Handoffs", "Open handoffs", "Project ID", text, picked) }
             if let Some(id) = &open {
                 div { key: "proj-handoffs-{id}",
                     HandoffsView { port: view.clone(), slug: slug.clone(), id: id.clone() }
@@ -557,7 +616,7 @@ pub fn ProjectsStandalone() -> Element {
             }
         },
         Screen::Structure => rsx! {
-            { lookup("Structure", "Open structure", text, picked) }
+            { lookup("Structure", "Open structure", "Project ID", text, picked) }
             if let Some(id) = &open {
                 div { key: "proj-structure-{id}",
                     StructureView { port: view.clone(), slug: slug.clone(), id: id.clone() }
@@ -565,10 +624,26 @@ pub fn ProjectsStandalone() -> Element {
             }
         },
         Screen::Attachments => rsx! {
-            { lookup("Attachments", "Open attachments", text, picked) }
+            { lookup("Attachments", "Open attachments", "Project ID", text, picked) }
             if let Some(id) = &open {
                 div { key: "proj-attachments-{id}",
                     AttachmentsView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::Tasks => rsx! {
+            { lookup("Tasks", "Open tasks", "Project ID", text, picked) }
+            if let Some(id) = &open {
+                div { key: "proj-tasks-{id}",
+                    TasksView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::Workers => rsx! {
+            { lookup("Workers", "Open worker", "Person ID", text, picked) }
+            if let Some(id) = &open {
+                div { key: "proj-workers-{id}",
+                    WorkersView { port: view.clone(), slug: slug.clone(), person: id.clone() }
                 }
             }
         },
@@ -597,7 +672,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 11);
+        assert_eq!(all.len(), 13);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -709,6 +784,53 @@ mod tests {
             ),
             Entry::Link(Link::Attachments("p1".to_owned()))
         );
+        assert_eq!(
+            entry_for("acme", Some("/projects/acme/tasks/p1".to_owned())),
+            Entry::Link(Link::Tasks("p1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/projects/acme/workers/person-1".to_owned())),
+            Entry::Link(Link::Workers("person-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/projects/acme/workers".to_owned())),
+            Entry::Link(Link::Workers(String::new()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/projects/p1/tasks".to_owned())
+            ),
+            Entry::Link(Link::Tasks("p1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/projects/p1/tasks/new".to_owned())
+            ),
+            Entry::Link(Link::Tasks("p1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/projects/settings".to_owned())
+            ),
+            Entry::Link(Link::Workers(String::new()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/projects/settings/workers".to_owned())
+            ),
+            Entry::Link(Link::Workers(String::new()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/projects/settings/workers/person-1".to_owned())
+            ),
+            Entry::Link(Link::Workers("person-1".to_owned()))
+        );
         assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
         assert_eq!(
             entry_for("acme", Some("/projects/acme".to_owned())),
@@ -778,8 +900,34 @@ mod tests {
         assert_eq!(
             entry_for(
                 "acme",
-                Some("/holdings/acme/projects-routines/projects/p1/tasks".to_owned())
+                Some("/holdings/acme/projects-routines/projects/p1/tasks/archive".to_owned())
             ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/projects/settings/bogus".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/projects/settings/workers/has space".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/projects/other/tasks/p1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/projects/other/workers".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/projects/acme/workers/has space".to_owned())),
             Entry::Unavailable
         );
         assert_eq!(
@@ -819,5 +967,8 @@ mod tests {
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains("Sign in required"));
+        assert!(mount.contains("TasksView"));
+        assert!(mount.contains("WorkersView"));
+        assert!(mount.contains("Person ID"));
     }
 }

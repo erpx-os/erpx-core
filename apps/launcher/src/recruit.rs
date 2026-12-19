@@ -6,6 +6,8 @@ use erpx_recruit_product_ui::{
     CandidateRecord, HttpRecruitPort, RecruitHome, RecruitPort, RequisitionList, RequisitionRecord,
 };
 
+const CSS: &str = include_str!("../../../products/recruit/ui-dioxus/src/recruit.css");
+
 #[derive(Clone)]
 struct Port(Arc<dyn RecruitPort>);
 
@@ -84,6 +86,54 @@ fn id_ok(text: &str) -> bool {
 fn clean_id(text: &str) -> Option<String> {
     let text = text.trim();
     id_ok(text).then(|| text.to_owned())
+}
+
+fn slug_ok(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 128
+        && text.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
+}
+
+fn path_slug(raw: &str) -> Option<String> {
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let mut parts = path.split('/');
+    if parts.next() != Some("") || parts.next() != Some("recruit") {
+        return None;
+    }
+    let slug = parts.next()?;
+    slug_ok(slug).then(|| slug.to_owned())
+}
+
+fn holding_slug(mounted: &str, raw: Option<&str>) -> Option<String> {
+    let from_path = raw.and_then(path_slug);
+    if slug_ok(mounted) {
+        return (from_path.is_none() || from_path.as_deref() == Some(mounted))
+            .then(|| mounted.to_owned());
+    }
+    from_path
+}
+
+fn resolve_context(
+    live: Option<erpx_client::Context>,
+    fallback: Option<erpx_client::Context>,
+) -> Result<Option<erpx_client::Context>, ()> {
+    if let (Some(live), Some(fallback)) = (&live, &fallback) {
+        let contested = live.company() != fallback.company()
+            || live.assignment() != fallback.assignment()
+            || live.revision() != fallback.revision()
+            || live.assignment_version() != fallback.assignment_version()
+            || matches!((live.branch(), fallback.branch()), (Some(a), Some(b)) if a != b)
+            || matches!(
+                (live.department(), fallback.department()),
+                (Some(a), Some(b)) if a != b
+            );
+        if contested {
+            return Err(());
+        }
+    }
+    Ok(live.or(fallback))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,7 +227,6 @@ fn live_context(
     base: &str,
     slug: &str,
     headers: &[(String, String)],
-    fallback: Option<erpx_client::Context>,
 ) -> Option<erpx_client::Context> {
     let mut inbox = erpx_client::HttpInbox::new(
         base.to_owned(),
@@ -187,7 +236,7 @@ fn live_context(
     )
     .with_requested_company(company_selector());
     let _ = inbox.bootstrap();
-    inbox.context().cloned().or(fallback)
+    inbox.context().cloned()
 }
 
 fn synthesized_route(slug: &str) -> Option<String> {
@@ -299,11 +348,52 @@ fn PrivacyView(port: Port, slug: String, candidate_id: String) -> Element {
 #[component]
 pub fn RecruitStandalone() -> Element {
     let stand = crate::select::stand("RECRUIT");
-    let fallback = crate::select::context("RECRUIT");
-    let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
-    let Gate::Open(context) = gate(held.read().clone()) else {
+    let fallback = match crate::select::context_checked("RECRUIT") {
+        Ok(context) => context,
+        Err(problem) => {
+            let problem = problem.to_string();
+            return rsx! {
+                div { class: "rec-root",
+                    style { "{CSS}" }
+                    section { class: "rec-card", aria_label: "Recruit configuration unavailable",
+                        h2 { class: "rec-h2", "Configuration unavailable" }
+                        p { class: "rec-muted", "Recruit configuration is incomplete or invalid ({problem}). Fix the configuration and reopen Recruit." }
+                    }
+                }
+            };
+        }
+    };
+    let raw = raw_route(&stand.slug);
+    let Some(slug) = holding_slug(&stand.slug, raw.as_deref()) else {
         return rsx! {
             div { class: "rec-root",
+                style { "{CSS}" }
+                section { class: "rec-card", aria_label: "Recruit workspace unavailable",
+                    h2 { class: "rec-h2", "Workspace unavailable" }
+                    p { class: "rec-muted", "No holding workspace could be identified for Recruit. Open Recruit from a holding workspace link and sign in there." }
+                }
+            }
+        };
+    };
+    let held = use_signal(|| live_context(&stand.base, &slug, &stand.headers));
+    let context = match resolve_context(held.read().clone(), fallback) {
+        Ok(context) => context,
+        Err(()) => {
+            return rsx! {
+                div { class: "rec-root",
+                    style { "{CSS}" }
+                    section { class: "rec-card", aria_label: "Recruit sign in required",
+                        h2 { class: "rec-h2", "Sign in required" }
+                        p { class: "rec-muted", "The signed-in workspace and the configured workspace disagree. Sign in again and choose one company workspace to open Recruit." }
+                    }
+                }
+            };
+        }
+    };
+    let Gate::Open(context) = gate(context) else {
+        return rsx! {
+            div { class: "rec-root",
+                style { "{CSS}" }
                 section { class: "rec-card", aria_label: "Recruit sign in required",
                     h2 { class: "rec-h2", "Sign in required" }
                     p { class: "rec-muted", "Sign in and choose a company workspace to open Recruit." }
@@ -313,14 +403,13 @@ pub fn RecruitStandalone() -> Element {
     };
     let http = HttpRecruitPort::new(
         stand.base,
-        stand.slug.clone(),
+        slug.clone(),
         stand.headers,
         erpx_ui::live_transport(),
     )
     .with_context(context);
     let port: Arc<dyn RecruitPort> = Arc::new(http);
-    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
-    let slug = stand.slug;
+    let entry = entry_for(&slug, raw);
     let linked_screen = match &entry {
         Entry::Link(Link::Requisition(_)) => Screen::Requisition,
         Entry::Link(Link::Application(_)) => Screen::Application,
@@ -362,6 +451,7 @@ pub fn RecruitStandalone() -> Element {
     if entry == Entry::Unavailable {
         return rsx! {
             div { class: "rec-root",
+                style { "{CSS}" }
                 section { class: "rec-card", aria_label: "Recruit record link unavailable",
                     h2 { class: "rec-h2", "Record link unavailable" }
                     p { class: "rec-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
@@ -442,7 +532,10 @@ pub fn RecruitStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Gate, Link, Screen, clean_id, entry_for, gate, id_ok};
+    use super::{
+        Entry, Gate, Link, Screen, clean_id, entry_for, gate, holding_slug, id_ok, path_slug,
+        resolve_context, slug_ok,
+    };
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -550,10 +643,17 @@ mod tests {
     }
 
     #[test]
-    fn gate_requires_a_live_context_and_open_carries_the_four_stamps() {
+    fn gate_requires_a_live_context_and_open_carries_every_stamp() {
         assert_eq!(gate(None), Gate::SignInRequired);
-        let context =
-            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let context = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
         let Gate::Open(open) = gate(Some(context)) else {
             panic!("held context must open the gate");
         };
@@ -561,6 +661,200 @@ mod tests {
         assert_eq!(open.assignment(), "as-7");
         assert_eq!(open.revision(), 4);
         assert_eq!(open.assignment_version(), 2);
+        assert_eq!(open.branch(), Some("main"));
+        assert_eq!(open.department(), Some("ops"));
+    }
+
+    #[test]
+    fn holding_slug_derives_from_the_link_when_the_host_carries_none() {
+        assert!(slug_ok("acme"));
+        assert!(slug_ok("a1-b_c"));
+        assert!(slug_ok(&"x".repeat(128)));
+        assert!(!slug_ok(""));
+        assert!(!slug_ok("ACME"));
+        assert!(!slug_ok("ac.me"));
+        assert!(!slug_ok("ac me"));
+        assert!(!slug_ok(&"x".repeat(129)));
+        assert_eq!(
+            path_slug("/recruit/acme/requisition/req-1").as_deref(),
+            Some("acme")
+        );
+        assert_eq!(path_slug("/recruit/acme?x=1").as_deref(), Some("acme"));
+        assert_eq!(path_slug("/recruit/"), None);
+        assert_eq!(path_slug("/recruit//requisition/req-1"), None);
+        assert_eq!(path_slug("/nowhere/acme"), None);
+        assert_eq!(holding_slug("acme", None), Some("acme".to_owned()));
+        assert_eq!(
+            holding_slug("acme", Some("/recruit/acme/requisition/req-1")),
+            Some("acme".to_owned())
+        );
+        assert_eq!(
+            holding_slug("acme", Some("/recruit/acme")),
+            Some("acme".to_owned())
+        );
+        assert_eq!(
+            holding_slug("", Some("/recruit/acme/requisition/req-1")),
+            Some("acme".to_owned())
+        );
+        assert_eq!(
+            holding_slug("ACME", Some("/recruit/acme/requisition/req-1")),
+            Some("acme".to_owned())
+        );
+    }
+
+    #[test]
+    fn holding_slug_fails_closed_on_conflicting_or_absent_slugs() {
+        assert_eq!(
+            holding_slug("acme", Some("/recruit/other/requisition/req-1")),
+            None
+        );
+        assert_eq!(holding_slug("", None), None);
+        assert_eq!(holding_slug("", Some("/")), None);
+        assert_eq!(holding_slug("", Some("/?product=recruit")), None);
+        assert_eq!(holding_slug("", Some("/recruit//requisition/req-1")), None);
+        assert_eq!(holding_slug("", Some("/recruit/ACME/requisition/req-1")), None);
+        assert_eq!(holding_slug("", Some("/recruit/ac.me/requisition/req-1")), None);
+        assert_eq!(
+            entry_for(
+                &holding_slug("", Some("/recruit/acme/requisition/req-1")).expect("derived slug"),
+                Some("/recruit/acme/requisition/req-1".to_owned())
+            ),
+            Entry::Link(Link::Requisition("req-1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn resolve_context_rejects_contested_stamps_and_keeps_agreeing_ones() {
+        let live = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("live");
+        let agreeing = erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("agree");
+        let other_company =
+            erpx_client::Context::new("co-other", "as-7", 4, 2, None, None).expect("other");
+        let stale_revision =
+            erpx_client::Context::new("co-acme", "as-7", 3, 2, None, None).expect("stale");
+        assert_eq!(resolve_context(None, None), Ok(None));
+        assert_eq!(
+            resolve_context(Some(live.clone()), None),
+            Ok(Some(live.clone()))
+        );
+        assert_eq!(resolve_context(None, Some(live.clone())), Ok(Some(live.clone())));
+        let resolved = resolve_context(
+            Some(
+                erpx_client::Context::new(
+                    "co-acme",
+                    "as-7",
+                    4,
+                    2,
+                    Some("main".to_owned()),
+                    Some("ops".to_owned()),
+                )
+                .expect("agree"),
+            ),
+            Some(agreeing),
+        )
+        .expect("agreeing stamps resolve");
+        let resolved = resolved.expect("resolved context");
+        assert_eq!(resolved.branch(), Some("main"));
+        assert_eq!(resolved.department(), Some("ops"));
+        assert_eq!(resolve_context(Some(other_company), Some(live.clone())), Err(()));
+        assert_eq!(resolve_context(Some(live), Some(stale_revision)), Err(()));
+    }
+
+    #[test]
+    fn resolve_context_rejects_conflicting_populated_branch_and_department() {
+        fn context(branch: Option<&str>, department: Option<&str>) -> erpx_client::Context {
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                branch.map(|value| value.to_owned()),
+                department.map(|value| value.to_owned()),
+            )
+            .expect("context")
+        }
+        let live = context(Some("main"), Some("ops"));
+        assert_eq!(
+            resolve_context(Some(context(Some("east"), Some("ops"))), Some(live.clone())),
+            Err(())
+        );
+        assert_eq!(
+            resolve_context(Some(live.clone()), Some(context(Some("east"), Some("ops")))),
+            Err(())
+        );
+        assert_eq!(
+            resolve_context(
+                Some(context(Some("main"), Some("sales"))),
+                Some(live.clone())
+            ),
+            Err(())
+        );
+        assert_eq!(
+            resolve_context(
+                Some(live.clone()),
+                Some(context(Some("main"), Some("sales")))
+            ),
+            Err(())
+        );
+        assert_eq!(
+            resolve_context(
+                Some(context(Some("east"), Some("sales"))),
+                Some(live.clone())
+            ),
+            Err(())
+        );
+        assert_eq!(
+            resolve_context(
+                Some(context(Some("east"), None)),
+                Some(context(Some("main"), None))
+            ),
+            Err(())
+        );
+        assert_eq!(
+            resolve_context(
+                Some(context(None, Some("sales"))),
+                Some(context(None, Some("ops")))
+            ),
+            Err(())
+        );
+        assert_eq!(
+            resolve_context(Some(context(Some("main"), Some("ops"))), Some(live.clone())),
+            Ok(Some(live.clone()))
+        );
+        assert_eq!(
+            resolve_context(
+                Some(context(Some("main"), None)),
+                Some(context(Some("main"), Some("ops")))
+            ),
+            Ok(Some(context(Some("main"), None)))
+        );
+        assert_eq!(
+            resolve_context(Some(context(None, Some("ops"))), Some(live.clone())),
+            Ok(Some(context(None, Some("ops"))))
+        );
+        assert_eq!(
+            resolve_context(Some(live.clone()), Some(context(None, None))),
+            Ok(Some(live.clone()))
+        );
+        assert_eq!(
+            resolve_context(Some(context(None, None)), Some(live.clone())),
+            Ok(Some(context(None, None)))
+        );
+        assert_eq!(
+            resolve_context(Some(live.clone()), None),
+            Ok(Some(live.clone()))
+        );
+        assert_eq!(
+            resolve_context(None, Some(live.clone())),
+            Ok(Some(live.clone()))
+        );
     }
 
     #[test]
@@ -577,5 +871,13 @@ mod tests {
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains("Sign in required"));
+        assert!(source.contains("products/recruit/ui-dioxus/src/recruit.css"));
+        assert_eq!(mount.matches("style { \"{CSS}\" }").count(), 5);
+        let checked = mount.find("context_checked").expect("checked context");
+        let derived = mount.find("holding_slug").expect("derived slug");
+        let resolved = mount.find("resolve_context").expect("resolved context");
+        assert!(checked < port && derived < port && resolved < gate_at);
+        assert!(mount.contains("Workspace unavailable"));
+        assert!(mount.contains("Configuration unavailable"));
     }
 }

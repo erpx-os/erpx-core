@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_pms_product_ui::{
-    Cashier, DocumentRecord, GuestAccounts, Guests, Housekeeping, HttpPmsPort, NightAudit,
-    PmsHome, PmsPort, ReservationRecord, Reservations, RoomList, RoomRecord, StayList,
-    StayRecord, Today,
+    Cashier, DocumentRecord, GuestAccounts, Guests, Housekeeping, HttpPmsPort, Inventory,
+    NightAudit, PmsHome, PmsPort, Reports, ReservationRecord, Reservations, RoomList, RoomRecord,
+    Settings, StayList, StayRecord, Today,
 };
 
 #[derive(Clone)]
@@ -32,10 +32,13 @@ enum Screen {
     Housekeeping,
     NightAudit,
     Cashier,
+    Inventory,
+    Reports,
+    Settings,
 }
 
 impl Screen {
-    fn all() -> [Screen; 14] {
+    fn all() -> [Screen; 17] {
         [
             Screen::Home,
             Screen::Today,
@@ -51,6 +54,9 @@ impl Screen {
             Screen::Housekeeping,
             Screen::NightAudit,
             Screen::Cashier,
+            Screen::Inventory,
+            Screen::Reports,
+            Screen::Settings,
         ]
     }
 
@@ -70,6 +76,9 @@ impl Screen {
             Screen::Housekeeping => "pms-housekeeping",
             Screen::NightAudit => "pms-night-audit",
             Screen::Cashier => "pms-cashier",
+            Screen::Inventory => "pms-inventory",
+            Screen::Reports => "pms-reports",
+            Screen::Settings => "pms-settings",
         }
     }
 
@@ -89,6 +98,9 @@ impl Screen {
             Screen::Housekeeping => "Housekeeping",
             Screen::NightAudit => "Night audit",
             Screen::Cashier => "Cashier",
+            Screen::Inventory => "Inventory",
+            Screen::Reports => "Reports",
+            Screen::Settings => "Settings",
         }
     }
 }
@@ -364,6 +376,21 @@ fn CashierView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn InventoryView(port: Port, slug: String) -> Element {
+    Inventory(port.0, slug)
+}
+
+#[component]
+fn ReportsView(port: Port, slug: String) -> Element {
+    Reports(port.0, slug)
+}
+
+#[component]
+fn SettingsView(port: Port, slug: String) -> Element {
+    Settings(port.0, slug)
+}
+
+#[component]
 pub fn PmsStandalone() -> Element {
     let stand = crate::select::stand("PMS");
     let fallback = crate::select::context("PMS");
@@ -519,6 +546,21 @@ pub fn PmsStandalone() -> Element {
                 CashierView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::Inventory => rsx! {
+            div { key: "{active.key()}",
+                InventoryView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Reports => rsx! {
+            div { key: "{active.key()}",
+                ReportsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Settings => rsx! {
+            div { key: "{active.key()}",
+                SettingsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { class: "pms-nav", aria_label: "PMS screens",
@@ -547,7 +589,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 14);
+        assert_eq!(all.len(), 17);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -683,5 +725,25 @@ mod screen_tests {
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains("Sign in required"));
+    }
+
+    #[test]
+    fn standalone_mounts_inventory_reports_and_settings_behind_the_gate() {
+        let source = include_str!("pms.rs");
+        let start = source.find("pub fn PmsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        for view in ["InventoryView", "ReportsView", "SettingsView"] {
+            let at = mount.find(view).expect("mounted view");
+            assert!(gate_at < at, "{view} must mount behind the gate");
+        }
+        assert_eq!(Screen::Inventory.key(), "pms-inventory");
+        assert_eq!(Screen::Reports.key(), "pms-reports");
+        assert_eq!(Screen::Settings.key(), "pms-settings");
+        assert_eq!(Screen::Inventory.label(), "Inventory");
+        assert_eq!(Screen::Reports.label(), "Reports");
+        assert_eq!(Screen::Settings.label(), "Settings");
     }
 }

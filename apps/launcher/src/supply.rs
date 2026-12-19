@@ -11,7 +11,8 @@ use erpx_supply_product_ui::{
     StockCountTransitionJourney, StockMovementJourney, StockPositionRecord, StockRegisterList,
     SupplierList, SupplierPromiseJourney, SupplierRecord, SupplyHome, SupplyPort,
     TransferCreateJourney, TransferJourney, TransferList, TransferRecord,
-    TransferTransitionJourney, WarehouseList, WarehouseRecord,
+    TransferTransitionJourney, TransitJourney, TransitList, TransitRecord, WarehouseList,
+    WarehouseRecord,
 };
 
 #[derive(Clone)]
@@ -23,19 +24,59 @@ impl PartialEq for Port {
     }
 }
 
+fn stamp(context: erpx_client::Context) -> erpx_client::Context {
+    let context = context.with_module("supply").with_destination("supply");
+    match crate::select::setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => context.with_proof(cookie),
+        None => context,
+    }
+}
+
+fn resolve_context(
+    live: Option<erpx_client::Context>,
+    fallback: Option<erpx_client::Context>,
+) -> Result<Option<erpx_client::Context>, ()> {
+    if let (Some(live), Some(fallback)) = (&live, &fallback) {
+        let contested = live.company() != fallback.company()
+            || live.assignment() != fallback.assignment()
+            || live.revision() != fallback.revision()
+            || live.assignment_version() != fallback.assignment_version();
+        if contested {
+            return Err(());
+        }
+    }
+    Ok(live.or(fallback))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Gate {
+    Open(erpx_client::Context),
+    SignInRequired,
+}
+
+fn gate(context: Option<erpx_client::Context>) -> Gate {
+    match context {
+        Some(context) => Gate::Open(context),
+        None => Gate::SignInRequired,
+    }
+}
+
 fn bootstrapped_supply_port<I: erpx_client::Transport, F: erpx_client::Transport>(
     mut inbox: erpx_client::HttpInbox<I>,
     supply: HttpSupplyPort<F>,
     fallback: Option<erpx_client::Context>,
-) -> HttpSupplyPort<F> {
+) -> Option<HttpSupplyPort<F>> {
     let _ = inbox.bootstrap();
-    match inbox.context().cloned().or(fallback) {
-        Some(context) => supply.with_context(context),
-        None => supply,
+    match resolve_context(inbox.context().cloned(), fallback) {
+        Ok(context) => match gate(context) {
+            Gate::Open(context) => Some(supply.with_context(stamp(context))),
+            Gate::SignInRequired => None,
+        },
+        Err(()) => None,
     }
 }
 
-fn standalone_supply_port(stand: &crate::select::Stand) -> Arc<dyn SupplyPort> {
+fn standalone_supply_port(stand: &crate::select::Stand) -> Option<Arc<dyn SupplyPort>> {
     #[cfg(target_arch = "wasm32")]
     let selector = crate::select::stored_company_selector();
     #[cfg(not(target_arch = "wasm32"))]
@@ -53,11 +94,8 @@ fn standalone_supply_port(stand: &crate::select::Stand) -> Arc<dyn SupplyPort> {
         stand.headers.clone(),
         erpx_ui::live_transport(),
     );
-    Arc::new(bootstrapped_supply_port(
-        inbox,
-        supply,
-        crate::select::context("SUPPLY"),
-    ))
+    let port = bootstrapped_supply_port(inbox, supply, crate::select::context("SUPPLY"))?;
+    Some(Arc::new(port))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +121,9 @@ enum Screen {
     CountRevise,
     CountTransition,
     Promise,
+    Transits,
+    TransitJourney,
+    Transit,
     Quality,
     Lot,
     LandedCosts,
@@ -105,7 +146,7 @@ enum Screen {
 }
 
 impl Screen {
-    fn all() -> [Screen; 40] {
+    fn all() -> [Screen; 43] {
         [
             Screen::Home,
             Screen::Stock,
@@ -128,6 +169,9 @@ impl Screen {
             Screen::CountRevise,
             Screen::CountTransition,
             Screen::Promise,
+            Screen::Transits,
+            Screen::TransitJourney,
+            Screen::Transit,
             Screen::Quality,
             Screen::Lot,
             Screen::LandedCosts,
@@ -173,6 +217,9 @@ impl Screen {
             Screen::CountRevise => "sup-count-revise",
             Screen::CountTransition => "sup-count-transition",
             Screen::Promise => "sup-promise",
+            Screen::Transits => "sup-transits",
+            Screen::TransitJourney => "sup-transit-journey",
+            Screen::Transit => "sup-transit",
             Screen::Quality => "sup-quality",
             Screen::Lot => "sup-lot",
             Screen::LandedCosts => "sup-landed-costs",
@@ -218,6 +265,9 @@ impl Screen {
             Screen::CountRevise => "Revise count",
             Screen::CountTransition => "Count transition",
             Screen::Promise => "Supplier promise",
+            Screen::Transits => "Goods in transit",
+            Screen::TransitJourney => "Transit journey",
+            Screen::Transit => "Transit record",
             Screen::Quality => "Quality holds",
             Screen::Lot => "Inventory lot",
             Screen::LandedCosts => "Landed costs",
@@ -466,6 +516,21 @@ fn CountView(port: Port, slug: String, id: String) -> Element {
 #[component]
 fn PromiseView(port: Port) -> Element {
     SupplierPromiseJourney(port.0)
+}
+
+#[component]
+fn TransitsView(port: Port, slug: String) -> Element {
+    TransitList(port.0, slug)
+}
+
+#[component]
+fn TransitJourneyView(port: Port) -> Element {
+    TransitJourney(port.0)
+}
+
+#[component]
+fn TransitView(port: Port, slug: String, id: String) -> Element {
+    TransitRecord(port.0, slug, id)
 }
 
 #[component]
@@ -727,6 +792,16 @@ fn CountTransitionView(port: Port, id: String, on_done: Callback<String>) -> Ele
 pub fn SupplyStandalone() -> Element {
     let stand = crate::select::stand("SUPPLY");
     let port = use_signal(|| standalone_supply_port(&stand));
+    let Some(port_arc) = port.read().clone() else {
+        return rsx! {
+            div { class: "sup-root",
+                section { class: "sup-card", aria_label: "Supply sign in required",
+                    h2 { class: "sup-h2", "Sign in required" }
+                    p { class: "sup-muted", "Sign in and choose a company workspace to open Supply." }
+                }
+            }
+        };
+    };
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
     let linked_screen = match &entry {
@@ -771,6 +846,8 @@ pub fn SupplyStandalone() -> Element {
     let count_revise_id = use_signal(|| None::<String>);
     let count_transition_text = use_signal(String::new);
     let count_transition_id = use_signal(|| None::<String>);
+    let transit_text = use_signal(String::new);
+    let transit_id = use_signal(|| None::<String>);
     let lot_text = use_signal(String::new);
     let lot_id = use_signal(|| None::<String>);
     let landed_cost_text = use_signal(String::new);
@@ -803,6 +880,7 @@ pub fn SupplyStandalone() -> Element {
     let open_count = count_id.read().clone();
     let open_count_revise = count_revise_id.read().clone();
     let open_count_transition = count_transition_id.read().clone();
+    let open_transit = transit_id.read().clone();
     let open_lot = lot_id.read().clone();
     let open_landed_cost = landed_cost_id.read().clone();
     let open_movement = movement_id.read().clone();
@@ -814,7 +892,7 @@ pub fn SupplyStandalone() -> Element {
     let open_warehouse = warehouse_id.read().clone();
     let open_stock_position_warehouse = stock_position_warehouse_id.read().clone();
     let open_stock_position_product = stock_position_product_id.read().clone();
-    let view = Port(port.read().clone());
+    let view = Port(port_arc);
     let rfq_created = Callback::new(move |id: String| {
         rfq_text.set(id.clone());
         rfq_id.set(Some(id));
@@ -998,6 +1076,24 @@ pub fn SupplyStandalone() -> Element {
                 PromiseView { port: view.clone() }
             }
         },
+        Screen::Transits => rsx! {
+            div { key: "{Screen::Transits.key()}",
+                TransitsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::TransitJourney => rsx! {
+            div { key: "{Screen::TransitJourney.key()}",
+                TransitJourneyView { port: view.clone() }
+            }
+        },
+        Screen::Transit => rsx! {
+            { lookup("Goods in transit", "Open transit", transit_text, transit_id) }
+            if let Some(id) = &open_transit {
+                div { key: "sup-transit-{id}",
+                    TransitView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
         Screen::Quality => rsx! {
             div { key: "{Screen::Quality.key()}",
                 QualityView { port: view.clone(), slug: slug.clone() }
@@ -1145,14 +1241,139 @@ pub fn SupplyStandalone() -> Element {
 #[cfg(test)]
 mod screen_tests {
     use super::{
-        Entry, Link, Screen, bootstrapped_supply_port, clean_id, entry_for, id_ok,
-        synthesized_route,
+        Entry, Gate, Link, Screen, bootstrapped_supply_port, clean_id, entry_for, gate, id_ok,
+        resolve_context, stamp, synthesized_route,
     };
+
+    struct Nop;
+
+    impl std::task::Wake for Nop {
+        fn wake(self: std::sync::Arc<Self>) {}
+    }
+
+    fn run_blocking<F: std::future::Future>(future: F) -> F::Output {
+        let waker = std::sync::Arc::new(Nop).into();
+        let mut cx = std::task::Context::from_waker(&waker);
+        let mut future = Box::pin(future);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(value) => return value,
+                std::task::Poll::Pending => panic!("future pending"),
+            }
+        }
+    }
+
+    fn ok_response(body: &str) -> Result<erpx_client::TransportResponse, String> {
+        Ok(erpx_client::TransportResponse {
+            status: 200,
+            body: body.to_owned(),
+        })
+    }
+
+    struct SyncMock {
+        get: std::sync::Arc<
+            std::sync::Mutex<
+                std::collections::VecDeque<Result<erpx_client::TransportResponse, String>>,
+            >,
+        >,
+        calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        headers: std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>,
+    }
+
+    impl SyncMock {
+        fn new(get: Vec<Result<erpx_client::TransportResponse, String>>) -> Self {
+            Self {
+                get: std::sync::Arc::new(std::sync::Mutex::new(get.into())),
+                calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                headers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    impl erpx_client::Transport for SyncMock {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            if url.ends_with("/api/health") {
+                return ok_response(r#"{"status":"ok","client":{"apiMin":1,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":true},"attachments":{}}"#);
+            }
+            self.calls.lock().expect("calls").push(format!("GET {url}"));
+            self.headers
+                .lock()
+                .expect("headers")
+                .push(headers.to_vec());
+            self.get
+                .lock()
+                .expect("queue")
+                .pop_front()
+                .expect("canned GET response")
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("post is not used here".into())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("patch is not used here".into())
+        }
+    }
+
+    const CONTEXT_BODY: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#;
+
+    fn held_context() -> erpx_client::Context {
+        erpx_client::Context::new("co-acme", "as-7", 42, 3, None, None).expect("context")
+    }
+
+    fn supply_port_with(
+        inbox_get: Vec<Result<erpx_client::TransportResponse, String>>,
+        fallback: Option<erpx_client::Context>,
+    ) -> (
+        Option<erpx_supply_product_ui::HttpSupplyPort<SyncMock>>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>,
+    ) {
+        let inbox_mock = SyncMock::new(inbox_get);
+        let inbox_calls = inbox_mock.calls.clone();
+        let inbox = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            inbox_mock,
+        );
+        let supply_mock = SyncMock::new(vec![ok_response(r#"{"data":{"rfqs":[]}}"#)]);
+        let supply_calls = supply_mock.calls.clone();
+        let supply_headers = supply_mock.headers.clone();
+        let supply = erpx_supply_product_ui::HttpSupplyPort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            supply_mock,
+        );
+        (
+            bootstrapped_supply_port(inbox, supply, fallback),
+            inbox_calls,
+            supply_calls,
+            supply_headers,
+        )
+    }
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 40);
+        assert_eq!(all.len(), 43);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -1259,6 +1480,8 @@ mod screen_tests {
         let boot = mount.find("standalone_supply_port").expect("bootstrap");
         let tabs = mount.find("HomeView").expect("tabs");
         assert!(boot < tabs);
+        let sign_in = mount.find("Sign in required").expect("sign-in card");
+        assert!(sign_in < tabs);
         assert!(!mount.contains("HttpSupplyPort::new"));
         assert!(!mount.contains("with_context"));
     }
@@ -1290,107 +1513,11 @@ mod screen_tests {
 
     #[test]
     fn bootstrapped_supply_port_holds_context_before_its_first_fetch() {
-        struct Nop;
-
-        impl std::task::Wake for Nop {
-            fn wake(self: std::sync::Arc<Self>) {}
-        }
-
-        fn run_blocking<F: std::future::Future>(future: F) -> F::Output {
-            let waker = std::sync::Arc::new(Nop).into();
-            let mut cx = std::task::Context::from_waker(&waker);
-            let mut future = Box::pin(future);
-            loop {
-                match future.as_mut().poll(&mut cx) {
-                    std::task::Poll::Ready(value) => return value,
-                    std::task::Poll::Pending => panic!("future pending"),
-                }
-            }
-        }
-
-        fn ok(body: &str) -> Result<erpx_client::TransportResponse, String> {
-            Ok(erpx_client::TransportResponse {
-                status: 200,
-                body: body.to_owned(),
-            })
-        }
-
-        struct SyncMock {
-            get: std::sync::Arc<
-                std::sync::Mutex<
-                    std::collections::VecDeque<Result<erpx_client::TransportResponse, String>>,
-                >,
-            >,
-            calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-            headers: std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>,
-        }
-
-        impl SyncMock {
-            fn new(get: Vec<Result<erpx_client::TransportResponse, String>>) -> Self {
-                Self {
-                    get: std::sync::Arc::new(std::sync::Mutex::new(get.into())),
-                    calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-                    headers: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-                }
-            }
-        }
-
-        impl erpx_client::Transport for SyncMock {
-            fn get(
-                &self,
-                url: &str,
-                headers: &[(String, String)],
-            ) -> Result<erpx_client::TransportResponse, String> {
-                if url.ends_with("/api/health") {
-                    return ok(r#"{"status":"ok","client":{"apiMin":1,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":true},"attachments":{}}"#);
-                }
-                self.calls.lock().expect("calls").push(format!("GET {url}"));
-                self.headers
-                    .lock()
-                    .expect("headers")
-                    .push(headers.to_vec());
-                self.get
-                    .lock()
-                    .expect("queue")
-                    .pop_front()
-                    .expect("canned GET response")
-            }
-
-            fn post(
-                &self,
-                _url: &str,
-                _headers: &[(String, String)],
-                _body: &str,
-            ) -> Result<erpx_client::TransportResponse, String> {
-                Err("post is not used here".into())
-            }
-
-            fn patch(
-                &self,
-                _url: &str,
-                _headers: &[(String, String)],
-                _body: &str,
-            ) -> Result<erpx_client::TransportResponse, String> {
-                Err("patch is not used here".into())
-            }
-        }
-
-        let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#;
-        let inbox_mock = SyncMock::new(vec![ok(context_body)]);
-        let inbox_calls = inbox_mock.calls.clone();
-        let inbox =
-            erpx_client::HttpInbox::new("https://acme.example.test", "acme", Vec::new(), inbox_mock);
-        let supply_mock = SyncMock::new(vec![ok(r#"{"data":{"rfqs":[]}}"#)]);
-        let supply_calls = supply_mock.calls.clone();
-        let supply_headers = supply_mock.headers.clone();
-        let supply = erpx_supply_product_ui::HttpSupplyPort::new(
-            "https://acme.example.test",
-            "acme",
-            Vec::new(),
-            supply_mock,
-        );
-
-        let port = bootstrapped_supply_port(inbox, supply, None);
+        let (port, inbox_calls, supply_calls, supply_headers) =
+            supply_port_with(vec![ok_response(CONTEXT_BODY)], None);
+        let Some(port) = port else {
+            panic!("live context must open the supply gate");
+        };
 
         assert_eq!(inbox_calls.lock().expect("calls").len(), 1);
         assert!(
@@ -1402,15 +1529,104 @@ mod screen_tests {
             supply_calls.lock().expect("calls")[0].contains("/procurement-rfqs")
         );
         let sent = supply_headers.lock().expect("headers");
-        let stamp = |name: &str| {
+        let sent_stamp = |name: &str| {
             sent[0]
                 .iter()
                 .find(|(seen, _)| seen == name)
                 .map(|(_, value)| value.as_str())
         };
-        assert_eq!(stamp("x-erpx-context-company"), Some("co-acme"));
-        assert_eq!(stamp("x-erpx-context-assignment"), Some("as-7"));
-        assert_eq!(stamp("x-erpx-context-revision"), Some("42"));
-        assert_eq!(stamp("x-erpx-context-assignment-version"), Some("3"));
+        assert_eq!(sent_stamp("x-erpx-context-company"), Some("co-acme"));
+        assert_eq!(sent_stamp("x-erpx-context-assignment"), Some("as-7"));
+        assert_eq!(sent_stamp("x-erpx-context-revision"), Some("42"));
+        assert_eq!(sent_stamp("x-erpx-context-assignment-version"), Some("3"));
+        assert_eq!(sent_stamp("x-erpx-context-module"), Some("supply"));
+        assert_eq!(sent_stamp("x-erpx-context-destination"), Some("supply"));
+    }
+
+    #[test]
+    fn gate_requires_a_context_and_open_carries_the_four_stamps() {
+        assert_eq!(gate(None), Gate::SignInRequired);
+        let Gate::Open(open) = gate(Some(held_context())) else {
+            panic!("held context must open the gate");
+        };
+        assert_eq!(open.company(), "co-acme");
+        assert_eq!(open.assignment(), "as-7");
+        assert_eq!(open.revision(), 42);
+        assert_eq!(open.assignment_version(), 3);
+        let stamped = stamp(held_context());
+        assert_eq!(stamped.module(), Some("supply"));
+        assert_eq!(stamped.destination(), Some("supply"));
+    }
+
+    #[test]
+    fn resolve_context_prefers_live_and_fails_closed_when_stamps_contest() {
+        let live = held_context();
+        assert_eq!(resolve_context(None, None), Ok(None));
+        assert_eq!(
+            resolve_context(Some(held_context()), None),
+            Ok(Some(held_context()))
+        );
+        assert_eq!(
+            resolve_context(None, Some(held_context())),
+            Ok(Some(held_context()))
+        );
+        assert_eq!(
+            resolve_context(Some(live.clone()), Some(live)),
+            Ok(Some(held_context()))
+        );
+        for fallback in [
+            erpx_client::Context::new("co-other", "as-7", 42, 3, None, None),
+            erpx_client::Context::new("co-acme", "as-9", 42, 3, None, None),
+            erpx_client::Context::new("co-acme", "as-7", 43, 3, None, None),
+            erpx_client::Context::new("co-acme", "as-7", 42, 4, None, None),
+        ] {
+            assert_eq!(
+                resolve_context(Some(held_context()), fallback),
+                Err(()),
+                "contested fallback must fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn bootstrapped_supply_port_denies_without_a_live_or_fallback_context() {
+        let (port, _inbox_calls, supply_calls, _supply_headers) =
+            supply_port_with(vec![Err("unauthorized".into())], None);
+        assert!(port.is_none());
+        assert!(supply_calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn bootstrapped_supply_port_denies_when_live_and_fallback_contest() {
+        let fallback =
+            erpx_client::Context::new("co-acme", "as-7", 43, 3, None, None).expect("context");
+        let (port, _inbox_calls, supply_calls, _supply_headers) =
+            supply_port_with(vec![ok_response(CONTEXT_BODY)], Some(fallback));
+        assert!(port.is_none());
+        assert!(supply_calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn bootstrapped_supply_port_opens_on_fallback_context_without_live_session() {
+        let (port, _inbox_calls, supply_calls, supply_headers) =
+            supply_port_with(vec![Err("unauthorized".into())], Some(held_context()));
+        let Some(port) = port else {
+            panic!("fallback context must open the supply gate");
+        };
+        assert!(supply_calls.lock().expect("calls").is_empty());
+        run_blocking(erpx_supply_product_ui::SupplyPort::list_rfqs(&port)).expect("rfq page");
+        let sent = supply_headers.lock().expect("headers");
+        let sent_stamp = |name: &str| {
+            sent[0]
+                .iter()
+                .find(|(seen, _)| seen == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(sent_stamp("x-erpx-context-company"), Some("co-acme"));
+        assert_eq!(sent_stamp("x-erpx-context-assignment"), Some("as-7"));
+        assert_eq!(sent_stamp("x-erpx-context-revision"), Some("42"));
+        assert_eq!(sent_stamp("x-erpx-context-assignment-version"), Some("3"));
+        assert_eq!(sent_stamp("x-erpx-context-module"), Some("supply"));
+        assert_eq!(sent_stamp("x-erpx-context-destination"), Some("supply"));
     }
 }
