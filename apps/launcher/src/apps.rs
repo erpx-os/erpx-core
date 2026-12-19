@@ -3,9 +3,10 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_apps_product_ui::screens::error_line;
 use erpx_apps_product_ui::{
-    AppsHome, AppsPort, Calendar, CalendarView, CalendarViewAt, HttpAppsPort, MenuForm,
-    NoticeCompose, NoticeList, NoticeRecord, NotificationList, PostActions, PostComments,
-    PostCompose, PostList, PostRecord,
+    AnnouncementCompose, Announcements, AppointmentCompose, Appointments, AppsHome, AppsPort,
+    Calendar, CalendarView, CalendarViewAt, HttpAppsPort, MenuForm, NoticeCompose, NoticeList,
+    NoticeRecord, NotificationList, PostActions, PostComments, PostCompose, PostList, PostRecord,
+    StoryCompose, StoryList, TopicFollowForm,
 };
 
 #[derive(Clone)]
@@ -33,10 +34,17 @@ enum Screen {
     Calendar,
     CalendarView,
     CalendarViewAt,
+    Stories,
+    StoryCompose,
+    TopicFollow,
+    Appointments,
+    AppointmentCompose,
+    Announcements,
+    AnnouncementCompose,
 }
 
 impl Screen {
-    fn all() -> [Screen; 14] {
+    fn all() -> [Screen; 21] {
         [
             Screen::Home,
             Screen::Posts,
@@ -52,6 +60,13 @@ impl Screen {
             Screen::Calendar,
             Screen::CalendarView,
             Screen::CalendarViewAt,
+            Screen::Stories,
+            Screen::StoryCompose,
+            Screen::TopicFollow,
+            Screen::Appointments,
+            Screen::AppointmentCompose,
+            Screen::Announcements,
+            Screen::AnnouncementCompose,
         ]
     }
 
@@ -71,6 +86,13 @@ impl Screen {
             Screen::Calendar => "apps-calendar",
             Screen::CalendarView => "apps-calendar-view",
             Screen::CalendarViewAt => "apps-calendar-view-at",
+            Screen::Stories => "apps-stories",
+            Screen::StoryCompose => "apps-story-compose",
+            Screen::TopicFollow => "apps-topic-follow",
+            Screen::Appointments => "apps-appointments",
+            Screen::AppointmentCompose => "apps-appointment-compose",
+            Screen::Announcements => "apps-announcements",
+            Screen::AnnouncementCompose => "apps-announcement-compose",
         }
     }
 
@@ -90,6 +112,13 @@ impl Screen {
             Screen::Calendar => "Calendar",
             Screen::CalendarView => "Calendar view",
             Screen::CalendarViewAt => "Calendar at offset",
+            Screen::Stories => "Stories",
+            Screen::StoryCompose => "New story",
+            Screen::TopicFollow => "Topic follow",
+            Screen::Appointments => "Appointments",
+            Screen::AppointmentCompose => "New appointment",
+            Screen::Announcements => "Announcements",
+            Screen::AnnouncementCompose => "New announcement",
         }
     }
 }
@@ -264,6 +293,41 @@ fn CalendarViewAtScreen(port: Port) -> Element {
             p { class: "app-muted", "Loading…" }
         },
     }
+}
+
+#[component]
+fn StoriesView(port: Port, slug: String) -> Element {
+    StoryList(port.0, slug)
+}
+
+#[component]
+fn StoryComposeView(port: Port, slug: String) -> Element {
+    StoryCompose(port.0, slug, "standalone")
+}
+
+#[component]
+fn TopicFollowView(port: Port, slug: String) -> Element {
+    TopicFollowForm(port.0, slug, "standalone")
+}
+
+#[component]
+fn AppointmentsView(port: Port, slug: String) -> Element {
+    Appointments(port.0, slug)
+}
+
+#[component]
+fn AppointmentComposeView(port: Port, slug: String) -> Element {
+    AppointmentCompose(port.0, slug, None, "standalone")
+}
+
+#[component]
+fn AnnouncementsView(port: Port, slug: String) -> Element {
+    Announcements(port.0, slug)
+}
+
+#[component]
+fn AnnouncementComposeView(port: Port, slug: String) -> Element {
+    AnnouncementCompose(port.0, slug, None, "standalone")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -460,6 +524,41 @@ pub fn AppsStandalone() -> Element {
                 CalendarViewAtScreen { port: view.clone() }
             }
         },
+        Screen::Stories => rsx! {
+            div { key: "{Screen::Stories.key()}",
+                StoriesView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::StoryCompose => rsx! {
+            div { key: "{Screen::StoryCompose.key()}",
+                StoryComposeView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::TopicFollow => rsx! {
+            div { key: "{Screen::TopicFollow.key()}",
+                TopicFollowView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Appointments => rsx! {
+            div { key: "{Screen::Appointments.key()}",
+                AppointmentsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::AppointmentCompose => rsx! {
+            div { key: "{Screen::AppointmentCompose.key()}",
+                AppointmentComposeView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Announcements => rsx! {
+            div { key: "{Screen::Announcements.key()}",
+                AnnouncementsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::AnnouncementCompose => rsx! {
+            div { key: "{Screen::AnnouncementCompose.key()}",
+                AnnouncementComposeView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { class: "app-scope-row", aria_label: "Apps screens",
@@ -485,7 +584,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 14);
+        assert_eq!(all.len(), 21);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -549,5 +648,41 @@ mod screen_tests {
         assert!(!erpx_ui::valid_return_path("/%5cevil.example"));
         assert!(!erpx_ui::valid_return_path("relative/path"));
         assert!(!erpx_ui::valid_return_path("/has space"));
+    }
+
+    #[test]
+    fn standalone_mounts_first_seven_journey_screens_behind_the_gate() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        for view in [
+            "StoriesView",
+            "StoryComposeView",
+            "TopicFollowView",
+            "AppointmentsView",
+            "AppointmentComposeView",
+            "AnnouncementsView",
+            "AnnouncementComposeView",
+        ] {
+            let at = mount.find(view).expect("mounted view");
+            assert!(gate_at < at, "{view} must mount behind the gate");
+        }
+        assert_eq!(Screen::Stories.key(), "apps-stories");
+        assert_eq!(Screen::Stories.label(), "Stories");
+        assert_eq!(Screen::StoryCompose.key(), "apps-story-compose");
+        assert_eq!(Screen::StoryCompose.label(), "New story");
+        assert_eq!(Screen::TopicFollow.key(), "apps-topic-follow");
+        assert_eq!(Screen::TopicFollow.label(), "Topic follow");
+        assert_eq!(Screen::Appointments.key(), "apps-appointments");
+        assert_eq!(Screen::Appointments.label(), "Appointments");
+        assert_eq!(Screen::AppointmentCompose.key(), "apps-appointment-compose");
+        assert_eq!(Screen::AppointmentCompose.label(), "New appointment");
+        assert_eq!(Screen::Announcements.key(), "apps-announcements");
+        assert_eq!(Screen::Announcements.label(), "Announcements");
+        assert_eq!(Screen::AnnouncementCompose.key(), "apps-announcement-compose");
+        assert_eq!(Screen::AnnouncementCompose.label(), "New announcement");
     }
 }
