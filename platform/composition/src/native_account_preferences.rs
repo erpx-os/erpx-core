@@ -169,7 +169,7 @@ impl<C: Clock + Send + Sync + 'static> NativeAccountPreferenceService<C> {
         let inspector = self.inspector.clone();
         let host_arg = host.clone();
         inspector
-            .with_holding_account_and_control(
+            .with_holding_account_and_control_write(
                 &host_arg,
                 proof.clone(),
                 CompanyPreferenceSources,
@@ -296,11 +296,9 @@ impl<C: Clock + Send + Sync + 'static> NativeAccountPreferenceService<C> {
         let clock = self.clock.clone();
         let inspector = self.inspector.clone();
         PgUnitOfWork::new(self.control.clone()).run(TransactionOptions::default(),move|c|{let policy=policy.clone();let registry=registry.clone();let proof=proof.clone();let host=host.clone();let clock=clock.clone();let inspector=inspector.clone();let path=path.clone();let requested=requested.clone();Box::pin(async move{
-   lock_account_workspace_preferences(c,true).await?;
    let account=verify_holding_account_control(c,&host,proof.clone(),(*policy).clone(),registry,clock.now().get()).await?;
    let selectors=erpx_work_projection_server::public::workspace_preference::workspace_preference_scope(&path,account.holding_slug())?;
    if selectors.branch_slug!=requested.branch_slug||selectors.department_slug!=requested.department_slug{return Err(BusinessError::new(FailureKind::Conflict,"WORK_CONTEXT_CHANGED","Review the current requested workspace.").into());}
-   let preferences=read_account_workspace_preferences(c,account.user_id(),account.holding_id()).await?;
    let observed_clock=clock.clone();
    let (holding,user,session,company,deadline)=inspector.with_account_work(&host,proof,requested,WorkspaceSources,move|h,scope|{let clock=observed_clock.clone();Box::pin(async move{
     let presentation=erpx_identity_access_server::public::account_work_presentation::read_account_work_presentation(h,scope,"home",false,clock.now().get()).await?;
@@ -308,6 +306,8 @@ impl<C: Clock + Send + Sync + 'static> NativeAccountPreferenceService<C> {
     Ok((scope.request().holding_id.as_str().to_owned(),scope.request().user_id.as_str().to_owned(),scope.request().session_id.as_str().to_owned(),scope.request().company_id.as_str().to_owned(),presentation.context.expires_at()))
    })}).await?;
    if holding!=account.holding_id().as_str()||user!=account.user_id().as_str()||session!=account.session().id||clock.now().get()>=deadline{return Err(BusinessError::new(FailureKind::Conflict,"WORK_CONTEXT_CHANGED","Review your current selected workspace.").into());}
+   lock_account_workspace_preferences(c,true).await?;
+   let preferences=read_account_workspace_preferences(c,account.user_id(),account.holding_id()).await?;
    account.require_current(c,clock.now().get()).await?;
    let saved=preferences.remember_workspace(c,&path,Some(&company),clock.now().get()).await?;
    sqlx::raw_sql("SET CONSTRAINTS ALL IMMEDIATE").execute(&mut *c).await?;
