@@ -5,7 +5,7 @@ use erpx_sales_product_ui::{
     FollowupList, FollowupRecord, HttpSalesPort, InvoiceSettlement, OrderList, OrderRecord,
     PostingSettings, PricingList, PricingRecord, QuoteList, QuoteRecord, SalesCustomers,
     SalesHome, SalesPort,
-    SalesReturns, ServiceCatalogue,
+    SalesReturns, SalesToday, ServiceCatalogue,
 };
 
 #[derive(Clone)]
@@ -33,10 +33,11 @@ enum Screen {
     Returns,
     Settlement,
     PostingSettings,
+    SalesToday,
 }
 
 impl Screen {
-    fn all() -> [Screen; 14] {
+    fn all() -> [Screen; 15] {
         [
             Screen::Home,
             Screen::Quotes,
@@ -52,6 +53,7 @@ impl Screen {
             Screen::Returns,
             Screen::Settlement,
             Screen::PostingSettings,
+            Screen::SalesToday,
         ]
     }
 
@@ -71,6 +73,7 @@ impl Screen {
             Screen::Returns => "sal-returns",
             Screen::Settlement => "sal-settlement",
             Screen::PostingSettings => "sal-posting",
+            Screen::SalesToday => "sal-today",
         }
     }
 
@@ -90,6 +93,7 @@ impl Screen {
             Screen::Returns => "Returns",
             Screen::Settlement => "Invoice settlement",
             Screen::PostingSettings => "Posting settings",
+            Screen::SalesToday => "Today",
         }
     }
 }
@@ -398,6 +402,11 @@ fn PostingSettingsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn SalesTodayView(port: Port, slug: String) -> Element {
+    SalesToday(port.0, slug)
+}
+
+#[component]
 pub fn SalesStandalone() -> Element {
     let stand = crate::select::stand("SALES");
     let fallback = match crate::select::context_checked("SALES") {
@@ -589,6 +598,11 @@ pub fn SalesStandalone() -> Element {
                 PostingSettingsView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::SalesToday => rsx! {
+            div { key: "{active.key()}",
+                SalesTodayView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { aria_label: "Sales screens",
@@ -617,7 +631,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 14);
+        assert_eq!(all.len(), 15);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -924,5 +938,19 @@ mod tests {
         assert!(gate_at < at, "PostingSettingsView must mount behind the gate");
         assert_eq!(Screen::PostingSettings.key(), "sal-posting");
         assert_eq!(Screen::PostingSettings.label(), "Posting settings");
+    }
+
+    #[test]
+    fn standalone_mounts_sales_today_behind_the_gate() {
+        let source = include_str!("sales.rs");
+        let start = source.find("pub fn SalesStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let at = mount.find("SalesTodayView").expect("mounted view");
+        assert!(gate_at < at, "SalesTodayView must mount behind the gate");
+        assert_eq!(Screen::SalesToday.key(), "sal-today");
+        assert_eq!(Screen::SalesToday.label(), "Today");
     }
 }
