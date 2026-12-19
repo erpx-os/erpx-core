@@ -3,14 +3,17 @@
 mod fixture;
 
 use erpx_identity_access_server::public::field_sharing::{
-    AppGrantBatch, AppGrantChange, CommandEnvelope, CommandInput, CommandStatus, CommandTarget,
-    CommandTransportOutcome, DecidePair, FieldAccess, FieldAccessGrant, FieldClass,
-    FieldDisposition, FieldSharingError, FieldSharingKey, FieldSharingPolicy, InstallationId,
+    AppGrantBatch, AppGrantChange, CommandCallerBinding, CommandEnvelope, CommandInput,
+    CommandStatus, CommandTarget, CommandTransportOutcome, DecidePair, FieldAccess,
+    FieldAccessGrant, FieldClass, FieldDisposition, FieldSharingAuthoritativeSource,
+    FieldSharingError, FieldSharingKey, FieldSharingPolicy, InstallationId, PairCommandRepository,
     PairCommandTransport, PairDirection, PairFuture, PgFieldSharing, ProjectedField, ProposePair,
-    QueuedReplayTrigger, ReceiptOutcome, SharingDisposition, TransportReply,
-    apply_pair_app_grant_batch, command_payload_hash_targeted, decide_installation_pair,
-    pair_app_grant_revision, prepare_and_send_pair_command, propose_installation_pair,
-    reconcile_queued_pair_commands, verify_pair_command,
+    QueuedReplayTrigger, ReceiptOutcome, RestoreBarrierReceipt, RestoreBarrierRequest,
+    SharingDisposition, TransportReply, apply_pair_app_grant_batch, command_payload_hash_targeted,
+    decide_installation_pair, pair_app_grant_revision, prepare_and_send_pair_command,
+    propose_installation_pair, reapply_pending_revocations_after_restore,
+    reconcile_queued_pair_commands, require_restored_state_current, revoke_installation_pair,
+    verify_pair_command,
 };
 use erpx_identity_access_server::public::permission_catalog::{
     PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
@@ -31,6 +34,7 @@ use erpx_platform_shared_server::public::{
 use erpx_pms_server::public::guest_account::PmsGuestAccountActor;
 use erpx_pms_server::public::room_board::PmsBoardActor;
 use serde_json::json;
+use sqlx::Connection as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -695,6 +699,7 @@ async fn pos_pair_cross_server_charge_to_room_two_installations() {
             assert_eq!(due(&pms).await, 4500);
 
             let mut fresh = sealed_transport(port);
+            seed_binding(&pos, "pair-xserver-0003").await;
             let report = run_reconcile(&pos, &mut fresh, "pair-xserver-0003", 800)
                 .await
                 .unwrap();
@@ -1122,6 +1127,7 @@ async fn pos_pair_backend_verify_restart_no_resend() {
             assert_eq!(due(&pms).await, 2000);
 
             let mut fresh = sealed_transport(port);
+            seed_binding(&pos, "pair-restart-0003").await;
             let delivered = run_reconcile(&pos, &mut fresh, "pair-restart-0003", 1400)
                 .await
                 .unwrap();
@@ -1290,6 +1296,7 @@ async fn pos_pair_targeted_room_replay_restart_sealed_postgres() {
             assert_eq!(seen_log(&seen).len(), 4);
 
             let mut fresh = sealed_transport(port);
+            seed_binding(&pos, "pair-room-0003").await;
             let report = run_reconcile(&pos, &mut fresh, "pair-room-0003", 900)
                 .await
                 .unwrap();
@@ -1340,6 +1347,7 @@ async fn pos_pair_targeted_room_replay_restart_sealed_postgres() {
             assert_eq!(seen_log(&seen).len(), 6);
 
             let mut fresh = sealed_transport(port);
+            seed_binding(&pos, "pair-room-0004").await;
             let report = run_reconcile(&pos, &mut fresh, "pair-room-0004", 1200)
                 .await
                 .unwrap();
@@ -1351,6 +1359,298 @@ async fn pos_pair_targeted_room_replay_restart_sealed_postgres() {
             assert_eq!(count(&pms, entries, "pair-room-0004").await, 1);
             assert_eq!(due(&pms).await, 5200);
             assert_eq!(seen_log(&seen).len(), 7);
+        })
+        .await
+    })
+    .await;
+}
+
+async fn pg_now(pool: &DatabasePool) -> i64 {
+    sqlx::query_scalar::<_, i64>("SELECT floor(extract(epoch from clock_timestamp())*1000)::bigint")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+async fn seed_binding(pool: &DatabasePool, command_id: &str) {
+    let binding = CommandCallerBinding {
+        command_id: command_id.to_owned(),
+        pair_id: pair_id(),
+        company_id: CompanyId::new("company-1").unwrap(),
+        holding_id: HoldingId::new("holding-1").unwrap(),
+        branch_id: RecordId::new("north").unwrap(),
+        user_id: UserId::new("user-1").unwrap(),
+        submitted_at: 350,
+    };
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let binding = binding.clone();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                repository.save_command_caller_binding(&binding).await
+            })
+        })
+        .await
+        .unwrap();
+}
+
+async fn insert_field_tombstone(pool: &DatabasePool) {
+    sqlx::query(
+        "INSERT INTO installation_pair_field_revocations(pair_id,scope,app_id,module_id,\
+         record_type,field_id,grant_revision,field_version,revoked_at,approver_person_id,\
+         reason,retention,evidence_under_hold,created_at,updated_at) VALUES \
+         ('pair-1','field','pos','pos','room_charge','room_charge.amount',$1,1,450,\
+         'person-peer','field-revoked-test','retain',true,450,450) \
+         ON CONFLICT(pair_id,scope,app_id,module_id,record_type,field_id,field_version) DO NOTHING",
+    )
+    .bind(revision())
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn tombstone_count(pool: &DatabasePool) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM installation_pair_field_revocations WHERE pair_id='pair-1'",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+async fn pair_state(pool: &DatabasePool) -> String {
+    sqlx::query_scalar::<_, String>("SELECT state FROM installation_pairs WHERE id='pair-1'")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+async fn run_revoke(pool: &DatabasePool, now: i64) {
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                revoke_installation_pair(&mut repository, "pair-1", 2, now).await
+            })
+        })
+        .await
+        .unwrap();
+}
+
+async fn run_restore(
+    restored: &DatabasePool,
+    authoritative: &DatabasePool,
+    apply: bool,
+) -> Result<RestoreBarrierReceipt, FieldSharingError> {
+    let request = RestoreBarrierRequest {
+        pair_id: pair_id(),
+        holding_id: HoldingId::new("holding-1").unwrap(),
+        company_id: CompanyId::new("company-1").unwrap(),
+        backup_at: 400,
+    };
+    let now = 4_000_000_000_000_000i64;
+    let mut restored_connection = restored.raw().acquire().await.unwrap();
+    let mut source_connection = authoritative.raw().acquire().await.unwrap();
+    let begin = if apply {
+        "BEGIN ISOLATION LEVEL SERIALIZABLE"
+    } else {
+        "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY"
+    };
+    let mut transaction = (&mut *restored_connection).begin_with(begin).await.unwrap();
+    let source = FieldSharingAuthoritativeSource::new(
+        &mut *source_connection,
+        pair_id(),
+        HoldingId::new("holding-1").unwrap(),
+        CompanyId::new("company-1").unwrap(),
+        InstallationId::new("install-a").unwrap(),
+    );
+    let mut repository = PgFieldSharing::with_authoritative_source(&mut transaction, source);
+    let result = if apply {
+        reapply_pending_revocations_after_restore(&mut repository, &request, now).await
+    } else {
+        require_restored_state_current(&mut repository, &request, now).await
+    };
+    drop(repository);
+    match result {
+        Ok(receipt) => {
+            if apply {
+                transaction.commit().await.unwrap();
+            } else {
+                transaction.rollback().await.unwrap();
+            }
+            Ok(receipt)
+        }
+        Err(error) => {
+            transaction.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+fn business_code(error: &FieldSharingError) -> &'static str {
+    match error {
+        erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(e) => e.code,
+        erpx_platform_runtime_server::public::postgres::PgTransactionError::Persistence(e) => {
+            panic!("persistence: {e}")
+        }
+    }
+}
+
+#[tokio::test]
+async fn pos_pair_revocation_blocks_stale_queue_and_peer_delivery_postgres() {
+    fixture::with_database(6, |pos| async move {
+        fixture::with_database(6, |pms| async move {
+            migrate(&pos).await;
+            migrate(&pms).await;
+            seed_pair(&pos).await;
+            seed_pair(&pms).await;
+            seed_pms(&pms).await;
+            seed_stays(&pms).await;
+            let seen: Seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let backend = PairCommandBackend::new(
+                [("holding-1".to_owned(), pms.clone())],
+                owner(&pms),
+                Some(local_identity()),
+                BTreeMap::new(),
+            )
+            .with_charge_verifier(seal_key().verifying_key());
+            let destination: Arc<dyn PairCommandDestination> = Arc::new(backend);
+            let app = pair_command_router(destination)
+                .layer(axum::middleware::from_fn_with_state(seen.clone(), record));
+            let addr = serve(app).await;
+            let port = addr.port();
+            let receipts =
+                "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1";
+            let entries =
+                "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1";
+            let post = "POST /internal/installation-pairs/pair-1/commands".to_owned();
+            assert_eq!(pair_state(&pos).await, "active");
+            assert_eq!(tombstone_count(&pos).await, 0);
+            let mut sealed = sealed_transport(port);
+            let happy = run_prepare(
+                &pos,
+                &mut sealed,
+                targeted_input("rev-0001", 1500, "stay-1"),
+                300,
+            )
+            .await
+            .unwrap();
+            assert_eq!(happy.status, CommandStatus::Confirmed, "{happy:?}");
+            assert_eq!(count(&pos, receipts, "rev-0001").await, 1);
+            assert_eq!(count(&pms, receipts, "rev-0001").await, 1);
+            assert_eq!(count(&pms, entries, "rev-0001").await, 1);
+            assert_eq!(due(&pms).await, 1500);
+            assert_eq!(seen_log(&seen), vec![post.clone()]);
+            let mut fail_before = FailBeforeSend;
+            for (command_id, amount) in [("rev-0002", 2500), ("rev-0003", 700)] {
+                let queued = run_prepare(
+                    &pos,
+                    &mut fail_before,
+                    targeted_input(command_id, amount, "stay-1"),
+                    400,
+                )
+                .await
+                .unwrap();
+                assert_eq!(queued.status, CommandStatus::AwaitingOutcome, "{queued:?}");
+                assert!(queued.receipt.is_none());
+                assert_eq!(count(&pos, receipts, command_id).await, 0);
+                assert_eq!(count(&pms, entries, command_id).await, 0);
+                seed_binding(&pos, command_id).await;
+            }
+            assert_eq!(due(&pms).await, 1500);
+            assert_eq!(seen_log(&seen), vec![post.clone()]);
+            insert_field_tombstone(&pos).await;
+            assert_eq!(tombstone_count(&pos).await, 1);
+            let mut fresh = sealed_transport(port);
+            let held2 = run_reconcile(&pos, &mut fresh, "rev-0002", 500).await.unwrap();
+            assert_eq!(held2.outcomes.len(), 1, "{held2:?}");
+            assert_eq!(
+                held2.outcomes[0].held.as_deref(),
+                Some("FIELD_SHARING_REVOKED"),
+                "{held2:?}"
+            );
+            assert!(!held2.outcomes[0].resent, "{held2:?}");
+            assert_eq!(
+                held2.outcomes[0].status,
+                CommandStatus::AwaitingOutcome,
+                "{held2:?}"
+            );
+            assert_eq!(count(&pos, receipts, "rev-0002").await, 0);
+            assert_eq!(count(&pms, entries, "rev-0002").await, 0);
+            assert_eq!(due(&pms).await, 1500);
+            assert_eq!(seen_log(&seen).iter().filter(|line| **line == post).count(), 1);
+            let blocked = run_prepare(
+                &pos,
+                &mut fresh,
+                targeted_input("rev-0004", 900, "stay-1"),
+                550,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(business_code(&blocked), "FIELD_SHARING_REVOKED");
+            assert_eq!(count(&pos, receipts, "rev-0004").await, 0);
+            assert_eq!(count(&pms, entries, "rev-0004").await, 0);
+            insert_field_tombstone(&pms).await;
+            assert_eq!(tombstone_count(&pms).await, 1);
+            let mut sealed2 = sealed_transport(port);
+            let stale = envelope("rev-0002", "company-1", 2500);
+            let reply = sealed2.send(&stale).await.unwrap();
+            let TransportReply::Receipt(denied) = reply else {
+                panic!("stale envelope must return a receipt reply");
+            };
+            assert_eq!(denied.outcome, ReceiptOutcome::Denied, "{denied:?}");
+            assert_eq!(
+                denied.reason.as_deref(),
+                Some("FIELD_SHARING_REVOKED"),
+                "{denied:?}"
+            );
+            assert_eq!(count(&pms, receipts, "rev-0002").await, 1);
+            assert_eq!(count(&pms, entries, "rev-0002").await, 0);
+            assert_eq!(due(&pms).await, 1500);
+            let mut fresh2 = sealed_transport(port);
+            let verify_error = run_verify(&pos, &mut fresh2, "rev-0002", 600).await.unwrap_err();
+            assert_eq!(business_code(&verify_error), "FIELD_SHARING_REVOKED");
+            assert_eq!(count(&pms, entries, "rev-0002").await, 0);
+            assert_eq!(due(&pms).await, 1500);
+            let revoke_now = pg_now(&pos).await;
+            run_revoke(&pos, revoke_now).await;
+            assert_eq!(pair_state(&pos).await, "revoked");
+            assert_eq!(tombstone_count(&pos).await, 2);
+            let mut fresh3 = sealed_transport(port);
+            let held3 = run_reconcile(&pos, &mut fresh3, "rev-0003", revoke_now + 1000)
+                .await
+                .unwrap();
+            assert_eq!(held3.outcomes.len(), 1, "{held3:?}");
+            assert_eq!(
+                held3.outcomes[0].held.as_deref(),
+                Some("INSTALLATION_PAIR_REVOKED"),
+                "{held3:?}"
+            );
+            assert!(!held3.outcomes[0].resent, "{held3:?}");
+            assert_eq!(count(&pos, receipts, "rev-0003").await, 0);
+            assert_eq!(count(&pms, entries, "rev-0003").await, 0);
+            assert_eq!(due(&pms).await, 1500);
+            assert_eq!(seen_log(&seen).iter().filter(|line| **line == post).count(), 2);
+            assert_eq!(pair_state(&pms).await, "active");
+            let pending_error = run_restore(&pms, &pos, false).await.unwrap_err();
+            assert_eq!(business_code(&pending_error), "RESTORE_BARRIER_PENDING");
+            assert_eq!(pair_state(&pms).await, "active");
+            assert_eq!(tombstone_count(&pms).await, 1);
+            let applied = run_restore(&pms, &pos, true).await.unwrap();
+            assert_eq!(applied.pending_count, 2, "{applied:?}");
+            assert_eq!(applied.applied_count, 1, "{applied:?}");
+            assert_eq!(applied.already_present_count, 1, "{applied:?}");
+            assert!(applied.pair_reconciled, "{applied:?}");
+            assert_eq!(pair_state(&pms).await, "revoked");
+            assert_eq!(tombstone_count(&pms).await, 2);
+            assert_eq!(count(&pms, entries, "rev-0002").await, 0);
+            assert_eq!(due(&pms).await, 1500);
+            let again = run_restore(&pms, &pos, true).await.unwrap();
+            assert_eq!(again.applied_count, 0, "{again:?}");
+            assert_eq!(again.already_present_count, 2, "{again:?}");
+            assert!(!again.pair_reconciled, "{again:?}");
+            assert_eq!(tombstone_count(&pms).await, 2);
+            assert_eq!(pair_state(&pms).await, "revoked");
         })
         .await
     })
