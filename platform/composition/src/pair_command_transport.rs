@@ -6,7 +6,8 @@ use axum::{
     routing::{get, post},
 };
 use erpx_identity_access_server::public::field_sharing::{
-    CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus, DetachApproval,
+    CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus, CommandTransportOutcome,
+    DetachApproval,
     DetachSuccessorProof, DetachWithClearanceOutcome, DetachWorkDisposition, DetachWorkItem,
     DetachWorkKind, FieldClass, FieldPublication, FieldSharingError, FieldSharingKey,
     InstallationPair, InstallationPairRepository,
@@ -1624,6 +1625,32 @@ pub trait PairCommandDestination: Send + Sync {
     ) -> PairDestinationFuture<'a, Option<CommandReceipt>>;
 }
 
+async fn seed_lookup<R>(
+    repo: &mut R,
+    transport: &mut HttpPairCommandTransport,
+    pair_id: &str,
+    command_id: &str,
+) -> Result<Option<CommandIntent>, FieldSharingError>
+where
+    R: PairCommandRepository<Error = FieldSharingError>,
+{
+    let Some(intent) = repo.load_command_intent(command_id).await? else {
+        return Ok(None);
+    };
+    if intent.pair_id.as_str() != pair_id {
+        return Err(pair_not_found().into());
+    }
+    if let Some(receipt) = repo.load_command_receipt(command_id).await? {
+        if receipt.pair_id.as_str() != pair_id {
+            return Err(pair_not_found().into());
+        }
+    }
+    transport
+        .known
+        .insert(intent.command_id.clone(), pair_id.to_owned());
+    Ok(Some(intent))
+}
+
 pub struct PairCommandBackend {
     holdings: BTreeMap<String, DatabasePool>,
     owner: Arc<dyn PairCommandOwner>,
@@ -1833,6 +1860,40 @@ impl PairCommandBackend {
         Ok(report)
     }
 
+    pub async fn verify_pair_command(
+        &self,
+        pair_id: &str,
+        command_id: &str,
+        now: i64,
+    ) -> Result<CommandTransportOutcome, BusinessError> {
+        let pool = self.pool_for_pair(pair_id).await?;
+        let transport =
+            HttpPairCommandTransport::new_pinned(self.peers.clone(), self.local.clone());
+        let pair_owned = pair_id.to_owned();
+        let command_owned = command_id.to_owned();
+        PgUnitOfWork::new(pool)
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let pair_owned = pair_owned.clone();
+                let command_owned = command_owned.clone();
+                Box::pin(async move {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    let mut transport = transport;
+                    seed_lookup(&mut repo, &mut transport, &pair_owned, &command_owned).await?;
+                    let outcome =
+                        erpx_identity_access_server::public::field_sharing::verify_pair_command(
+                            &mut repo,
+                            &mut transport,
+                            &command_owned,
+                            now,
+                        )
+                        .await?;
+                    Ok(outcome)
+                })
+            })
+            .await
+            .map_err(business)
+    }
+
     async fn replay_batch(
         &self,
         pair_id: &str,
@@ -1871,6 +1932,10 @@ impl PairCommandBackend {
         let started = Instant::now();
         let mut outcomes = Vec::with_capacity(queued.len());
         for intent in &queued {
+            if intent.pair_id.as_str() != pair_id {
+                outcomes.push(replay_held_outcome(intent, pair_not_found().code));
+                continue;
+            }
             let mut transport =
                 match HttpPairCommandTransport::validated(self.peers.clone(), self.local.clone()) {
                     Ok(transport) => transport,
@@ -1882,10 +1947,9 @@ impl PairCommandBackend {
             let intent_now = poll_command_now(now, started);
             let pair_owned = pair_id.to_owned();
             let intent_owned = intent.clone();
-            transport.known.insert(
-                intent_owned.command_id.clone(),
-                intent_owned.pair_id.as_str().to_owned(),
-            );
+            transport
+                .known
+                .insert(intent_owned.command_id.clone(), pair_id.to_owned());
             let result = PgUnitOfWork::new(pool.clone())
                 .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let pair_owned = pair_owned.clone();
@@ -4575,6 +4639,232 @@ mod tests {
         assert!(seen[0].contains("/internal/installation-pairs/pair-1/commands"));
         assert!(seen[1].contains("GET "));
         assert!(seen[1].contains("/internal/installation-pairs/pair-1/commands/cmd-0001"));
+    }
+
+    #[tokio::test]
+    async fn pair_command_verify_seed_rejects_cross_pair_intent_without_peer_call() {
+        let (base, requests) = stub_server(StubMode::LostReplyConfirmLookup).await;
+        let mut fake = repo();
+        let mut intent = queued_intent("cmd-0001", 200);
+        intent.sent_at = Some(200);
+        fake.intents = vec![intent];
+        let mut transport = transport_to(base);
+        let error = seed_lookup(&mut fake, &mut transport, "pair-2", "cmd-0001")
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(&error), "INSTALLATION_PAIR_NOT_FOUND");
+        assert!(transport.known.is_empty());
+        assert!(requests.lock().unwrap().is_empty());
+        assert!(fake.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pair_command_verify_seed_rejects_cross_pair_receipt_without_peer_call() {
+        let (base, requests) = stub_server(StubMode::LostReplyConfirmLookup).await;
+        let mut fake = repo();
+        let mut intent = queued_intent("cmd-0001", 200);
+        intent.sent_at = Some(200);
+        fake.intents = vec![intent];
+        fake.receipts = vec![CommandReceipt {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-2").unwrap(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            payload_hash: envelope().payload_hash,
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: 200,
+            checked_at: 200,
+        }];
+        let mut transport = transport_to(base);
+        let error = seed_lookup(&mut fake, &mut transport, "pair-1", "cmd-0001")
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(&error), "INSTALLATION_PAIR_NOT_FOUND");
+        assert!(transport.known.is_empty());
+        assert!(requests.lock().unwrap().is_empty());
+        assert_eq!(fake.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pair_command_verify_seed_confirms_owned_pair_by_get_only() {
+        let (base, requests) = stub_server(StubMode::LostReplyConfirmLookup).await;
+        let mut fake = repo();
+        let mut transport = transport_to(base.clone());
+        let outcome = prepare_and_send_pair_command(&mut fake, &mut transport, &input(), 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        let mut fresh = transport_to(base);
+        let seeded = seed_lookup(&mut fake, &mut fresh, "pair-1", "cmd-0001")
+            .await
+            .unwrap();
+        assert!(seeded.is_some());
+        assert_eq!(
+            fresh.known.get("cmd-0001").map(String::as_str),
+            Some("pair-1")
+        );
+        let verified = verify_pair_command(&mut fake, &mut fresh, "cmd-0001", 400)
+            .await
+            .unwrap();
+        assert_eq!(verified.status, CommandStatus::Confirmed);
+        assert_eq!(fake.receipts.len(), 1);
+        let seen = requests.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].contains("GET "));
+        assert!(seen[1].contains("/internal/installation-pairs/pair-1/commands/cmd-0001"));
+    }
+
+    #[tokio::test]
+    async fn pair_command_verify_seed_unknown_command_seeds_nothing() {
+        let (base, requests) = stub_server(StubMode::NotFound).await;
+        let mut fake = repo();
+        let mut transport = transport_to(base);
+        let seeded = seed_lookup(&mut fake, &mut transport, "pair-1", "cmd-missing")
+            .await
+            .unwrap();
+        assert!(seeded.is_none());
+        assert!(transport.known.is_empty());
+        assert!(requests.lock().unwrap().is_empty());
+        let error = verify_pair_command(&mut fake, &mut transport, "cmd-missing", 300)
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_COMMAND_NOT_FOUND");
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pair_command_verify_stored_receipt_short_circuits_invalid_peer_map() {
+        let (base, requests) = stub_server(StubMode::NotFound).await;
+        let mut fake = repo();
+        let mut intent = queued_intent("cmd-0001", 200);
+        intent.sent_at = Some(200);
+        fake.intents = vec![intent];
+        fake.receipts = vec![CommandReceipt {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            payload_hash: envelope().payload_hash,
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: 200,
+            checked_at: 200,
+        }];
+        let peer = PairPeerDestination::new(base);
+        let peers = BTreeMap::from([
+            ("pair-1".to_owned(), peer.clone()),
+            ("pair-2".to_owned(), peer),
+        ]);
+        let mut transport =
+            HttpPairCommandTransport::new_pinned(peers, Some(source_identity()));
+        seed_lookup(&mut fake, &mut transport, "pair-1", "cmd-0001")
+            .await
+            .unwrap();
+        let verified = verify_pair_command(&mut fake, &mut transport, "cmd-0001", 400)
+            .await
+            .unwrap();
+        assert_eq!(verified.status, CommandStatus::Confirmed);
+        assert_eq!(fake.receipts.len(), 1);
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pair_command_verify_invalid_peer_map_without_receipt_stays_awaiting() {
+        let (base, requests) = stub_server(StubMode::NotFound).await;
+        let mut fake = repo();
+        let mut intent = queued_intent("cmd-0001", 200);
+        intent.sent_at = Some(200);
+        fake.intents = vec![intent];
+        let peer = PairPeerDestination::new(base);
+        let peers = BTreeMap::from([
+            ("pair-1".to_owned(), peer.clone()),
+            ("pair-2".to_owned(), peer),
+        ]);
+        let mut transport =
+            HttpPairCommandTransport::new_pinned(peers, Some(source_identity()));
+        seed_lookup(&mut fake, &mut transport, "pair-1", "cmd-0001")
+            .await
+            .unwrap();
+        let verified = verify_pair_command(&mut fake, &mut transport, "cmd-0001", 400)
+            .await
+            .unwrap();
+        assert_eq!(verified.status, CommandStatus::AwaitingOutcome);
+        assert!(verified.receipt.is_none());
+        assert!(fake.receipts.is_empty());
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pair_command_destination_rejects_cross_pair_envelope_before_owner() {
+        let mut fake = repo();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let owner = CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        };
+        let mut foreign = envelope();
+        foreign.pair_id = RecordId::new("pair-2").unwrap();
+        foreign.payload_hash = command_payload_hash(
+            &foreign.pair_id,
+            &foreign.package_id,
+            &foreign.kind,
+            &foreign.purpose,
+            &foreign.fields,
+        )
+        .unwrap();
+        let error = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &foreign,
+            300,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_code(&error), "PAIR_COMMAND_INVALID");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(fake.intents.is_empty());
+        assert!(fake.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pair_command_destination_lookup_hides_cross_pair_receipt() {
+        let mut fake = repo();
+        fake.receipts = vec![CommandReceipt {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-2").unwrap(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            payload_hash: envelope().payload_hash,
+            outcome: ReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: 200,
+            checked_at: 200,
+        }];
+        let hidden = lookup_pair_command_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            "cmd-0001",
+        )
+        .await
+        .unwrap();
+        assert!(hidden.is_none());
+        let found = lookup_pair_command_destination(
+            &mut fake,
+            &sender(),
+            Some(&local()),
+            "pair-2",
+            "cmd-0001",
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.unwrap().pair_id.as_str(), "pair-2");
     }
 
     #[tokio::test]
