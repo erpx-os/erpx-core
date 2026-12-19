@@ -2337,7 +2337,7 @@ fn http_get_published_menu_by_id_semantics() {
         r#"{"error":{"code":"MEMBERSHIP_REQUIRED","message":"No access"}}"#,
     ));
     let err = run(port.get_published_menu("shift-record")).expect_err("denied must fail");
-    assert_eq!(err, AppsError::Unauthorized);
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_published_menu("shift-record")).expect_err("transport must fail");
     assert_eq!(
@@ -2367,8 +2367,8 @@ fn http_unauthorized_maps_to_error() {
         403,
         r#"{"error":{"code":"MEMBERSHIP_REQUIRED","message":"No access"}}"#,
     ));
-    let err = run(port.get_notice("notice1")).expect_err("must be unauthorized");
-    assert_eq!(err, AppsError::Unauthorized);
+    let err = run(port.get_notice("notice1")).expect_err("must be forbidden");
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
 }
 
 #[test]
@@ -2485,7 +2485,10 @@ fn http_detail_denied_and_transport_are_errors() {
         r#"{"error":{"code":"COLLABORATION_SCOPE_REQUIRED","message":"Choose the current authorized Company workspace."}}"#,
     ));
     let err = run(port.get_post("post1")).expect_err("denied post must fail");
-    assert_eq!(err, AppsError::Unauthorized);
+    assert_eq!(
+        err,
+        AppsError::Forbidden("Choose the current authorized Company workspace.".to_owned())
+    );
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_post("post1")).expect_err("transport post must fail");
     assert_eq!(
@@ -2851,7 +2854,7 @@ fn http_publish_notice_shape_and_generic_denied() {
         "key-00000001",
     ))
     .expect_err("generic denial must fail");
-    assert_eq!(err, AppsError::Unauthorized);
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
 }
 
 #[test]
@@ -5997,7 +6000,7 @@ fn http_feed_writes_forbidden_and_mismatch() {
     let port = http(rec);
     assert_eq!(
         run(port.report_post("post1", "Spam", "key-00000001")),
-        Err(AppsError::Unauthorized)
+        Err(AppsError::Forbidden("No access".to_owned()))
     );
     let rec = Rec::postable(
         409,

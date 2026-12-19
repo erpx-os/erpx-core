@@ -11154,7 +11154,7 @@ mod executive_port_tests {
                 r#"{"error":{"code":"FORBIDDEN","message":"no"}}"#
             )]))
             .list_executive_reports()),
-            Err(AppsError::Unauthorized)
+            Err(AppsError::Forbidden("no".to_owned()))
         );
     }
 
@@ -11303,7 +11303,7 @@ mod executive_port_tests {
         )]);
         assert_eq!(
             run(port(denied).get_executive_data("report-1", None)),
-            Err(AppsError::Unauthorized)
+            Err(AppsError::Forbidden("no".to_owned()))
         );
         let down = Stub::new(vec![]);
         assert!(matches!(
