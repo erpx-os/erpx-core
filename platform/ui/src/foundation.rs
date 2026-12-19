@@ -826,6 +826,7 @@ struct UrlQuery {
     filter: Filter,
     q: String,
     task: Option<String>,
+    area: Option<String>,
     tiles: bool,
 }
 
@@ -886,11 +887,13 @@ fn parse_query(search: &str) -> UrlQuery {
         filter: Filter::Open,
         q: String::new(),
         task: None,
+        area: None,
         tiles: false,
     };
     let mut seen_filter = false;
     let mut seen_q = false;
     let mut seen_task = false;
+    let mut seen_area = false;
     let mut seen_tiles = false;
     for pair in search.trim_start_matches('?').split('&') {
         if pair.is_empty() {
@@ -915,6 +918,12 @@ fn parse_query(search: &str) -> UrlQuery {
                 let task = task.trim();
                 query.task = (!task.is_empty()).then(|| task.to_owned());
             }
+            "area" if !seen_area => {
+                seen_area = true;
+                let area = decode_part(value);
+                let area = area.trim();
+                query.area = (!area.is_empty()).then(|| area.to_owned());
+            }
             "tiles" if !seen_tiles => {
                 seen_tiles = true;
                 query.tiles = decode_part(value) == "1";
@@ -925,7 +934,13 @@ fn parse_query(search: &str) -> UrlQuery {
     query
 }
 
-fn build_query(filter: Filter, q: &str, task: Option<&str>, tiles: bool) -> String {
+fn build_query(
+    filter: Filter,
+    q: &str,
+    task: Option<&str>,
+    area: Option<&str>,
+    tiles: bool,
+) -> String {
     let mut parts = Vec::new();
     if filter != Filter::Open {
         parts.push(format!("filter={}", filter_name(filter)));
@@ -935,6 +950,9 @@ fn build_query(filter: Filter, q: &str, task: Option<&str>, tiles: bool) -> Stri
     }
     if let Some(task) = task.filter(|task| !task.trim().is_empty()) {
         parts.push(format!("task={}", encode_part(task.trim())));
+    }
+    if let Some(area) = area.filter(|area| !area.trim().is_empty()) {
+        parts.push(format!("area={}", encode_part(area.trim())));
     }
     if tiles {
         parts.push("tiles=1".to_owned());
@@ -951,9 +969,10 @@ fn needs_replace(
     filter: Filter,
     q: &str,
     task: Option<&str>,
+    area: Option<&str>,
     tiles: bool,
 ) -> Option<String> {
-    let next = build_query(filter, q, task, tiles);
+    let next = build_query(filter, q, task, area, tiles);
     (next != current).then_some(next)
 }
 
@@ -981,6 +1000,10 @@ fn link(rows: &[Row], want: Option<&str>, expired: bool, failed: bool, more: boo
         None if more => Link::Continue,
         None => Link::Gone(want.to_owned()),
     }
+}
+
+fn url_area(area: Option<&str>, land: Option<&str>) -> Option<String> {
+    area.filter(|term| Some(*term) != land).map(str::to_owned)
 }
 
 fn task_param(rows: &[Row], selected: Option<u64>, want: Option<&str>) -> Option<String> {
@@ -2155,7 +2178,13 @@ fn url_search() -> String {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn reflect_url(filter: Filter, query: &str, task: Option<&str>, tiles: bool) {
+fn reflect_url(
+    filter: Filter,
+    query: &str,
+    task: Option<&str>,
+    area: Option<&str>,
+    tiles: bool,
+) {
     let Some(window) = web_sys::window() else {
         return;
     };
@@ -2165,6 +2194,7 @@ fn reflect_url(filter: Filter, query: &str, task: Option<&str>, tiles: bool) {
         filter,
         query,
         task,
+        area,
         tiles,
     ) else {
         return;
@@ -2179,8 +2209,14 @@ fn reflect_url(filter: Filter, query: &str, task: Option<&str>, tiles: bool) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn reflect_url(filter: Filter, query: &str, task: Option<&str>, tiles: bool) {
-    let _ = needs_replace("", filter, query, task, tiles);
+fn reflect_url(
+    filter: Filter,
+    query: &str,
+    task: Option<&str>,
+    area: Option<&str>,
+    tiles: bool,
+) {
+    let _ = needs_replace("", filter, query, task, area, tiles);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -15248,6 +15284,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         filter: initial_filter,
         q: initial_q,
         task: initial_task,
+        area: initial_area,
         tiles: tiles_on,
     } = parse_query(&url_search());
     let mut selected = use_signal(|| None::<u64>);
@@ -15274,7 +15311,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         .preference()
         .map(|saved| saved.revision())
         .unwrap_or(0);
-    let mut area = use_signal(|| land.clone());
+    let mut area = use_signal(|| initial_area.clone().or_else(|| land.clone()));
     let mut draft = use_signal(|| land.clone());
     let mut draft_origin = use_signal(|| land.clone());
     let mut draft_base = use_signal(|| land_rev);
@@ -15326,13 +15363,23 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         let current_query = query.read().clone();
         let current_selected = *selected.read();
         let current_want = want.read().clone();
-        let task = {
+        let raw_area = area.read().clone();
+        let (task, land_now) = {
             let guard = state.read();
             let pending_now = guard.0.pending_completions();
             let rows_now = wire_rows(&guard.0, &pending_now);
-            task_param(&rows_now, current_selected, current_want.as_deref())
+            (
+                task_param(&rows_now, current_selected, current_want.as_deref()),
+                landing(guard.0.work_context(), guard.0.preference()),
+            )
         };
-        reflect_url(current_filter, &current_query, task.as_deref(), tiles_on);
+        reflect_url(
+            current_filter,
+            &current_query,
+            task.as_deref(),
+            url_area(raw_area.as_deref(), land_now.as_deref()).as_deref(),
+            tiles_on,
+        );
     });
     use_effect(move || {
         let wanted = want.read().clone();
@@ -18927,6 +18974,7 @@ mod tests {
                 filter: Filter::All,
                 q: "invoice".to_owned(),
                 task: None,
+                area: None,
                 tiles: false,
             }
         );
@@ -18936,6 +18984,7 @@ mod tests {
                 filter: Filter::Done,
                 q: "payroll".to_owned(),
                 task: None,
+                area: None,
                 tiles: false,
             }
         );
@@ -18945,6 +18994,7 @@ mod tests {
                 filter: Filter::All,
                 q: "one".to_owned(),
                 task: None,
+                area: None,
                 tiles: false,
             }
         );
@@ -18984,21 +19034,21 @@ mod tests {
 
     #[test]
     fn build_query_omits_the_defaults_and_encodes_the_search() {
-        assert_eq!(build_query(Filter::Open, "", None, false), "");
-        assert_eq!(build_query(Filter::All, "", None, false), "?filter=all");
-        assert_eq!(build_query(Filter::Done, "", None, false), "?filter=done");
-        assert_eq!(build_query(Filter::Open, "x y", None, false), "?q=x%20y");
+        assert_eq!(build_query(Filter::Open, "", None, None, false), "");
+        assert_eq!(build_query(Filter::All, "", None, None, false), "?filter=all");
+        assert_eq!(build_query(Filter::Done, "", None, None, false), "?filter=done");
+        assert_eq!(build_query(Filter::Open, "x y", None, None, false), "?q=x%20y");
         assert_eq!(
-            build_query(Filter::All, "a&b=c", None, false),
+            build_query(Filter::All, "a&b=c", None, None, false),
             "?filter=all&q=a%26b%3Dc"
         );
         assert_eq!(
-            build_query(Filter::Open, "สวัสดี", None, false),
+            build_query(Filter::Open, "สวัสดี", None, None, false),
             "?q=%E0%B8%AA%E0%B8%A7%E0%B8%B1%E0%B8%AA%E0%B8%94%E0%B8%B5"
         );
-        assert_eq!(build_query(Filter::Open, "", None, true), "?tiles=1");
+        assert_eq!(build_query(Filter::Open, "", None, None, true), "?tiles=1");
         assert_eq!(
-            build_query(Filter::All, "x y", None, true),
+            build_query(Filter::All, "x y", None, None, true),
             "?filter=all&q=x%20y&tiles=1"
         );
     }
@@ -19012,21 +19062,23 @@ mod tests {
             (Filter::Open, "สวัสดี"),
         ] {
             assert_eq!(
-                parse_query(&build_query(filter, q, None, false)),
+                parse_query(&build_query(filter, q, None, None, false)),
                 UrlQuery {
                     filter,
                     q: q.to_owned(),
                     task: None,
+                    area: None,
                     tiles: false,
                 }
             );
         }
         assert_eq!(
-            parse_query(&build_query(Filter::All, "invoice", None, true)),
+            parse_query(&build_query(Filter::All, "invoice", None, None, true)),
             UrlQuery {
                 filter: Filter::All,
                 q: "invoice".to_owned(),
                 task: None,
+                area: None,
                 tiles: true,
             }
         );
@@ -19034,29 +19086,29 @@ mod tests {
 
     #[test]
     fn needs_replace_is_none_when_the_url_already_matches() {
-        assert_eq!(needs_replace("", Filter::Open, "", None, false), None);
+        assert_eq!(needs_replace("", Filter::Open, "", None, None, false), None);
         assert_eq!(
-            needs_replace("?filter=all", Filter::All, "", None, false),
+            needs_replace("?filter=all", Filter::All, "", None, None, false),
             None
         );
         assert_eq!(
-            needs_replace("?q=x%20y", Filter::Open, "x y", None, false),
+            needs_replace("?q=x%20y", Filter::Open, "x y", None, None, false),
             None
         );
         assert_eq!(
-            needs_replace("?tiles=1", Filter::Open, "", None, true),
+            needs_replace("?tiles=1", Filter::Open, "", None, None, true),
             None
         );
         assert_eq!(
-            needs_replace("", Filter::All, "", None, false),
+            needs_replace("", Filter::All, "", None, None, false),
             Some("?filter=all".to_owned())
         );
         assert_eq!(
-            needs_replace("?filter=open", Filter::Open, "", None, false),
+            needs_replace("?filter=open", Filter::Open, "", None, None, false),
             Some(String::new())
         );
         assert_eq!(
-            needs_replace("", Filter::Open, "", None, true),
+            needs_replace("", Filter::Open, "", None, None, true),
             Some("?tiles=1".to_owned())
         );
     }
@@ -19083,35 +19135,199 @@ mod tests {
     #[test]
     fn build_query_includes_the_task_and_round_trips_it() {
         assert_eq!(
-            build_query(Filter::Open, "", Some("n-1"), false),
+            build_query(Filter::Open, "", Some("n-1"), None, false),
             "?task=n-1"
         );
         assert_eq!(
-            build_query(Filter::All, "x y", Some("n-2"), true),
+            build_query(Filter::All, "x y", Some("n-2"), None, true),
             "?filter=all&q=x%20y&task=n-2&tiles=1"
         );
-        assert_eq!(build_query(Filter::Open, "", Some(""), false), "");
-        assert_eq!(build_query(Filter::Open, "", Some("  "), false), "");
+        assert_eq!(build_query(Filter::Open, "", Some(""), None, false), "");
+        assert_eq!(build_query(Filter::Open, "", Some("  "), None, false), "");
         assert_eq!(
-            parse_query(&build_query(Filter::Done, "payroll", Some("n-9"), true)),
+            parse_query(&build_query(Filter::Done, "payroll", Some("n-9"), None, true)),
             UrlQuery {
                 filter: Filter::Done,
                 q: "payroll".to_owned(),
                 task: Some("n-9".to_owned()),
+                area: None,
                 tiles: true,
             }
         );
         assert_eq!(
-            needs_replace("?task=n-1", Filter::Open, "", Some("n-1"), false),
+            needs_replace("?task=n-1", Filter::Open, "", Some("n-1"), None, false),
             None
         );
         assert_eq!(
-            needs_replace("", Filter::Open, "", Some("n-1"), false),
+            needs_replace("", Filter::Open, "", Some("n-1"), None, false),
             Some("?task=n-1".to_owned())
         );
         assert_eq!(
-            needs_replace("?task=n-1", Filter::Open, "", Some("n-2"), false),
+            needs_replace("?task=n-1", Filter::Open, "", Some("n-2"), None, false),
             Some("?task=n-2".to_owned())
+        );
+    }
+
+    #[test]
+    fn parse_query_reads_the_area_term_first_value_only() {
+        assert_eq!(parse_query("?area=payroll").area, Some("payroll".to_owned()));
+        assert_eq!(
+            parse_query("?filter=all&q=x&area=finance&task=n-2&tiles=1").area,
+            Some("finance".to_owned())
+        );
+        assert_eq!(parse_query("?area=").area, None);
+        assert_eq!(parse_query("?area").area, None);
+        assert_eq!(parse_query("?area=%20%20").area, None);
+        assert_eq!(parse_query("").area, None);
+        assert_eq!(
+            parse_query("?area=finance&area=payroll").area,
+            Some("finance".to_owned())
+        );
+        assert_eq!(
+            parse_query("?area=%20finance%20").area,
+            Some("finance".to_owned())
+        );
+        assert_eq!(parse_query("?area=a%26b").area, Some("a&b".to_owned()));
+    }
+
+    #[test]
+    fn build_query_includes_the_area_and_round_trips_it() {
+        assert_eq!(
+            build_query(Filter::Open, "", None, Some("payroll"), false),
+            "?area=payroll"
+        );
+        assert_eq!(
+            build_query(Filter::All, "x y", Some("n-2"), Some("finance"), true),
+            "?filter=all&q=x%20y&task=n-2&area=finance&tiles=1"
+        );
+        assert_eq!(build_query(Filter::Open, "", None, Some(""), false), "");
+        assert_eq!(build_query(Filter::Open, "", None, Some("  "), false), "");
+        assert_eq!(
+            parse_query(&build_query(
+                Filter::Done,
+                "payroll",
+                Some("n-9"),
+                Some("admin"),
+                true
+            )),
+            UrlQuery {
+                filter: Filter::Done,
+                q: "payroll".to_owned(),
+                task: Some("n-9".to_owned()),
+                area: Some("admin".to_owned()),
+                tiles: true,
+            }
+        );
+        assert_eq!(
+            needs_replace(
+                "?area=admin",
+                Filter::Open,
+                "",
+                None,
+                Some("admin"),
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            needs_replace("", Filter::Open, "", None, Some("admin"), false),
+            Some("?area=admin".to_owned())
+        );
+        assert_eq!(
+            needs_replace(
+                "?area=admin",
+                Filter::Open,
+                "",
+                None,
+                Some("payroll"),
+                false
+            ),
+            Some("?area=payroll".to_owned())
+        );
+    }
+
+    #[test]
+    fn query_area_mounts_the_denied_line_only_outside_the_permitted_sections() {
+        let work = sections_work();
+        let saved = erpx_client::Preference::new(Some("finance".to_owned()), 3);
+        let denied = parse_query("?area=admin").area;
+        let permitted = parse_query("?area=payroll").area;
+        let garbage = parse_query("?area=garbage").area;
+        let upper = parse_query("?area=FINANCE").area;
+        let absent = parse_query("").area;
+        let tile_work = work_context(true, &["finance.read"]);
+        let tile_area = parse_query("?area=finance").area;
+        let payroll_work = work_context(true, &["payroll.read"]);
+        let finance_link = parse_query("?area=finance").area;
+        let sections = ordered_sections(Some(&payroll_work), None);
+        let tiles = area_tiles(Some(&payroll_work));
+
+        assert_eq!(
+            denied_area(denied.as_deref(), Some(&work), Some(&saved)),
+            Some("admin".to_owned())
+        );
+        assert_eq!(
+            denied_area(garbage.as_deref(), Some(&work), Some(&saved)),
+            Some("garbage".to_owned())
+        );
+        assert_eq!(
+            denied_area(upper.as_deref(), Some(&work), Some(&saved)),
+            Some("FINANCE".to_owned())
+        );
+        assert_eq!(
+            denied_area(finance_link.as_deref(), Some(&payroll_work), None),
+            Some("finance".to_owned())
+        );
+        assert_eq!(
+            visible_area(finance_link.as_deref(), Some(&payroll_work), None),
+            None
+        );
+        assert!(!finance_active(
+            visible_area(finance_link.as_deref(), Some(&payroll_work), None).as_deref(),
+            &sections,
+            &tiles
+        ));
+        assert_eq!(
+            denied_area(permitted.as_deref(), Some(&work), Some(&saved)),
+            None
+        );
+        assert_eq!(
+            visible_area(permitted.as_deref(), Some(&work), Some(&saved)),
+            Some("payroll".to_owned())
+        );
+        assert_eq!(denied_area(tile_area.as_deref(), Some(&tile_work), None), None);
+        assert_eq!(
+            visible_area(tile_area.as_deref(), Some(&tile_work), None),
+            Some("finance".to_owned())
+        );
+        assert!(finance_active(
+            visible_area(tile_area.as_deref(), Some(&tile_work), None).as_deref(),
+            &ordered_sections(Some(&tile_work), None),
+            &area_tiles(Some(&tile_work))
+        ));
+        assert_eq!(
+            absent.clone().or_else(|| landing(Some(&work), Some(&saved))),
+            Some("finance".to_owned())
+        );
+        assert_eq!(denied_area(absent.as_deref(), Some(&work), Some(&saved)), None);
+        assert_eq!(visible_area(absent.as_deref(), Some(&work), Some(&saved)), None);
+    }
+
+    #[test]
+    fn url_area_keeps_explicit_selections_and_omits_the_landing_default() {
+        assert_eq!(url_area(Some("finance"), Some("finance")), None);
+        assert_eq!(
+            url_area(Some("payroll"), Some("finance")),
+            Some("payroll".to_owned())
+        );
+        assert_eq!(
+            url_area(Some("admin"), Some("finance")),
+            Some("admin".to_owned())
+        );
+        assert_eq!(url_area(None, Some("finance")), None);
+        assert_eq!(
+            url_area(Some("finance"), None),
+            Some("finance".to_owned())
         );
     }
 
@@ -19276,6 +19492,7 @@ mod tests {
                 Filter::Open,
                 "",
                 task_param(&rows, None, Some("n-2")).as_deref(),
+                None,
                 false
             ),
             "?task=n-2"
