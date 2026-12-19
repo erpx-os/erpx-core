@@ -180,6 +180,62 @@ impl proj::WorkerStartupStorePort for FakeProjectWrites {
     }
 }
 
+struct HeaderProjectAuthority;
+
+impl proj::WorkerStartupAuthority for HeaderProjectAuthority {
+    fn authorize<'a>(
+        &'a self,
+        request: &'a proj::WorkerStartupAuthorityRequest,
+    ) -> proj::WorkerStartupFuture<'a, proj::WorkerStartupActor> {
+        let headers = request.headers.clone();
+        Box::pin(async move {
+            use erpx_platform_runtime_server::public::http_support::HeaderName;
+            let one = |name: &'static str| {
+                let mut values = headers.get_all(HeaderName::from_static(name)).iter();
+                let first = values.next();
+                if values.next().is_some() {
+                    return Err(BusinessError::invalid("VALIDATION_FAILED", "Duplicate header."));
+                }
+                match first {
+                    Some(value) => value
+                        .to_str()
+                        .map_err(|_| BusinessError::invalid("VALIDATION_FAILED", "Invalid header.")),
+                    None => Err(BusinessError::invalid(
+                        "VALIDATION_FAILED",
+                        "Missing context header.",
+                    )),
+                }
+            };
+            let required = |name: &'static str| {
+                one(name).and_then(|value| {
+                    if proj::valid_id(value) {
+                        Ok(value.to_owned())
+                    } else {
+                        Err(BusinessError::invalid(
+                            "VALIDATION_FAILED",
+                            "Missing context header.",
+                        ))
+                    }
+                })
+            };
+            let permissions = one("x-erpx-context-permissions")
+                .map(|raw| {
+                    raw.split(',')
+                        .map(|p| p.trim().to_owned())
+                        .filter(|p| !p.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(proj::WorkerStartupActor {
+                company_id: required("x-erpx-context-company")?,
+                user_id: required("x-erpx-context-user")?,
+                assignment_id: required("x-erpx-context-assignment")?,
+                permissions,
+            })
+        })
+    }
+}
+
 struct FakeLearn {
     seen: Arc<Mutex<Vec<String>>>,
 }
@@ -798,7 +854,12 @@ fn post_req(path: &str, body: &Value, extra: &str) -> String {
 #[tokio::test]
 async fn project_router_dispatch_guards_origin_key_body_and_literals() {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let router = proj::router(vec![(project_target(), project_ports(seen.clone()))]).unwrap();
+    let router = proj::router_with_authority(vec![(
+        project_target(),
+        project_ports(seen.clone()),
+        Arc::new(HeaderProjectAuthority) as Arc<dyn proj::WorkerStartupAuthority>,
+    )])
+    .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {

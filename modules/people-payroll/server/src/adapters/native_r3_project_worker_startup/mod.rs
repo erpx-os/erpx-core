@@ -29,7 +29,10 @@ pub use domain::{
     valid_placement, valid_prepare, valid_profile, valid_slug,
 };
 pub use engine::ProjectWorkerStartupEngine;
-pub use http::{WorkerStartupPorts, router, router_with_ports};
+pub use http::{
+    UnconfiguredWorkerStartupAuthority, WorkerStartupAuthority, WorkerStartupAuthorityRequest,
+    WorkerStartupPorts, router, router_with_authority, router_with_ports,
+};
 pub use postgres::{
     ALL_STATEMENTS, PgWorkerStartupStore, SQL_ORACLE_SHA256, SQL_WORKER_PLACEMENT_INSERT,
     SQL_WORKER_STARTER_INSERT, SQL_WORKER_STARTUP_RECEIPT, SQL_WORKER_STARTUP_SCHEMA,

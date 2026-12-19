@@ -5790,6 +5790,125 @@ fn people_access_error(error: BusinessError) -> Response {
 }
 
 #[cfg(feature = "existing-business")]
+struct ProjectWorkerStartupBackend {
+    policy: Arc<AccountPolicy>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding_id: HoldingId,
+    company: CompanyId,
+}
+
+#[cfg(feature = "existing-business")]
+#[derive(Clone, Copy)]
+struct ProjectWorkerStartupSources;
+
+#[cfg(feature = "existing-business")]
+impl erpx_identity_access_server::public::effective_authority::HoldingWorkSourcePreparation
+    for ProjectWorkerStartupSources
+{
+    fn prepare<'c>(
+        &'c self,
+        _: &'c mut sqlx::PgConnection,
+    ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn project_worker_startup_scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PROJECT_WORKER_SCOPE_REQUIRED",
+        "Choose the current authorized Company workspace.",
+    )
+}
+
+#[cfg(feature = "existing-business")]
+fn project_worker_startup_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PEOPLE_PAYROLL_WORKER_STARTUP_UNAVAILABLE",
+        "The native People Payroll worker-startup service is unavailable.",
+    )
+}
+
+#[cfg(feature = "existing-business")]
+fn project_worker_startup_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => project_worker_startup_unavailable(),
+    }
+}
+
+#[cfg(feature = "existing-business")]
+impl erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupAuthority
+    for ProjectWorkerStartupBackend
+{
+    fn authorize<'a>(
+        &'a self,
+        request: &'a erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupAuthorityRequest,
+    ) -> erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupFuture<
+        'a,
+        erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupActor,
+    > {
+        Box::pin(async move {
+            let inbound = parse_inbound_account_request(&self.policy, &request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ));
+            }
+            let (branch, department) = FinanceJournalReadScopeHeaders.slugs(&request.headers)?;
+            let captured =
+                CapturedHoldingMutation::capture(&request.headers, branch, department);
+            let holding_id = self.holding_id.clone();
+            let company = self.company.clone();
+            self.authorizer
+                .execute_with_sources_deferred(
+                    &request.host,
+                    inbound.into_proof(),
+                    move || captured.resolve_rendered_read(),
+                    WorkAuthorizationRequest {
+                        permission: WorkPermissionRequirement::SelectedAssignment,
+                        module: Some("people_payroll".to_owned()),
+                        destination: "people/project-worker-startup".to_owned(),
+                        api: true,
+                    },
+                    ProjectWorkerStartupSources,
+                    move |_connection, current| {
+                        let holding_id = holding_id.clone();
+                        let company = company.clone();
+                        Box::pin(async move {
+                            if current.holding_id() != &holding_id {
+                                return Err(PgTransactionError::Business(
+                                    project_worker_startup_scope(),
+                                ));
+                            }
+                            let selected = current.selection();
+                            let workspace = selected.workspace();
+                            if workspace.company_id != company {
+                                return Err(PgTransactionError::Business(
+                                    project_worker_startup_scope(),
+                                ));
+                            }
+                            let assignment = selected.assignment();
+                            Ok(erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupActor {
+                                company_id: workspace.company_id.as_str().to_owned(),
+                                user_id: current.user_id().as_str().to_owned(),
+                                assignment_id: assignment.id.as_str().to_owned(),
+                                permissions: current.command_iam_metadata().permissions.clone(),
+                            })
+                        })
+                    },
+                )
+                .await
+                .map_err(project_worker_startup_business)
+        })
+    }
+}
+
+#[cfg(feature = "existing-business")]
 struct PeopleAccessGate {
     authorizer: Arc<HoldingWorkAuthorizer>,
     policy: Arc<AccountPolicy>,
@@ -21723,9 +21842,75 @@ if !finance_payment_export_stub_targets.is_empty() {
         }
         #[cfg(feature = "existing-business")]
         if !project_worker_startup_targets.is_empty() {
+            let mut project_worker_startup_authority_targets = Vec::new();
+            for target in project_worker_startup_targets {
+                let holding_id = HoldingId::new(&target.holding_id)
+                    .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?;
+                let company = config
+                    .holding_company(&holding_id)
+                    .ok_or("PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")
+                    .and_then(|company| {
+                        CompanyId::new(company)
+                            .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")
+                    })?;
+                let authorizer = Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        target.control_pool.clone(),
+                        target.pool.clone(),
+                        holding_id.clone(),
+                        (*config.policy).clone(),
+                        Arc::new(SystemAccountClock),
+                        config.holdings_registry.clone(),
+                    )
+                    .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
+                );
+                let backend = Arc::new(
+                    erpx_people_payroll_server::public::native_r3_learning_worker_startup::PgWsPoolBackend::new(
+                        target.pool.clone(),
+                        target.control_pool.clone(),
+                        target.catalogue,
+                        target.holding_id.clone(),
+                    ),
+                );
+                let writes: Arc<
+                    dyn erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupStorePort,
+                > = Arc::new(
+                    erpx_people_payroll_server::public::native_r3_project_worker_startup::PgWorkerStartupStore::new(
+                        target.pool.clone(),
+                    ),
+                );
+                let engine: Arc<
+                    dyn erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupEnginePort,
+                > = Arc::new(
+                    erpx_people_payroll_server::public::native_r3_project_worker_startup::ProjectWorkerStartupEngine::new(
+                        backend,
+                        writes,
+                    ),
+                );
+                let authority: Arc<
+                    dyn erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupAuthority,
+                > = Arc::new(ProjectWorkerStartupBackend {
+                    policy: config.account_policy(),
+                    authorizer,
+                    holding_id,
+                    company,
+                });
+                project_worker_startup_authority_targets.push((
+                    erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupTarget {
+                        host: target.host.clone(),
+                        holding_slug: target.holding_slug.clone(),
+                        origin: target.origin.clone(),
+                    },
+                    erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupPorts::with_pg(
+                        target.pool.clone(),
+                        engine,
+                    ),
+                    authority,
+                ));
+            }
             router = router.merge(
-                erpx_projects_server::public::project_worker_startup_http::project_worker_startup_router_for_holdings_without_people(
-                    project_worker_startup_targets,
+                erpx_people_payroll_server::public::native_r3_project_worker_startup::router_with_authority(
+                    project_worker_startup_authority_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
             );
