@@ -2,6 +2,7 @@ import { createServer, request, type IncomingMessage, type ServerResponse } from
 import { PassThrough, type Duplex } from 'node:stream';
 import { hasPortListener } from './port-listeners';
 import { accountNativeRoute, accountNativeTransportOptions, accountSsoRoute, proxyNativeAccount } from './native-account-cutover';
+import { edgeSsoBase, edgeSsoDelegated, proxyEdgeSso } from './edge-sso-proxy';
 import { appIds } from '@erpx/platform-contracts/apps';
 import { holdingUiUrl, oasisDemoAccountHost, oasisDemoHolding, parseHoldingRoute } from '@erpx/platform-contracts/holding-hosts';
 import { holdingHostForHost } from '@erpx/platform-runtime-ui/lib/holding-hosts';
@@ -201,6 +202,8 @@ export async function startCompiledWorkspaceGateway(routing: CompiledGatewayRout
   const config = demo ? null : validateCompiledRouting(routing as CompiledGatewayRouting);
   if (demo && port !== oasisDemoRouting.gateway || config && (!Number.isInteger(port) || port < 1024 || port > 65535 || [3000,3001,8080,...Object.values(config.ports)].includes(port))) throw new Error('EXPLICIT_GATEWAY_PORT_REQUIRED');
   if(hasPortListener(port))throw new Error('GATEWAY_PORT_OCCUPIED');
+  const edgeBase = !demo && process.env.ERPX_DEV_EDGE_SSO === 'enabled' ? edgeSsoBase(process.env) : undefined;
+  if (!demo && process.env.ERPX_DEV_EDGE_SSO === 'enabled' && !edgeBase) throw new Error('INVALID_DEV_EDGE_SSO_UPSTREAM');
   const sockets = new Set<Duplex>();
   const selected = (req: IncomingMessage) => {
     if (!config) return undefined;
@@ -211,6 +214,10 @@ export async function startCompiledWorkspaceGateway(routing: CompiledGatewayRout
   };
   const server = createServer((req,res) => {
     if (demo) { void proxyOasisDemo(req,res).catch(() => unavailable(res)); return; }
+    if (edgeSsoDelegated(process.env, req.headers.host, req.method, req.url ?? '/')) {
+      void proxyEdgeSso({ base: edgeBase, req, res }).catch(() => unavailable(res));
+      return;
+    }
     if (accountNativeRoute(req.url ?? '/')) {
       const host = req.headers.host;
       const ssoClient = accountSsoRoute(req.url ?? '/') === 'sso-client';

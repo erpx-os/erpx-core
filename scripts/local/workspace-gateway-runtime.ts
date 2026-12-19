@@ -16,6 +16,7 @@ import { accountNativeRoute, accountNativeTransportOptions, accountSsoRoute, bro
 import {holdingGatewayApp,holdingGatewayLocation} from './holding-gateway';
 import { consoleWorkspaceCutoverBlockers } from "./console-workspace-cutover";
 import {consoleRetirementResult,developmentConsoleRetired} from '@erpx/platform-contracts/console-retirement';
+import { edgeSsoBase, edgeSsoDelegated, proxyEdgeSso } from "./edge-sso-proxy";
 import { proxyOperatorReadiness, readinessPath } from "./native-api-proxy";
 import { isPlatformBillingForecastPath, marketingPublicRoute, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic } from "./native-api-proxy";
 import { holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods } from "./native-cutover-routes";
@@ -54,6 +55,8 @@ if (process.version !== "v26.11.1" || !node || !node.startsWith("/") || execFile
 if (![3100,3104].includes(options.port)) throw new Error("OWNED_GATEWAY_PORT_REQUIRED");
 // Fail before lease recovery, file writes or app startup on premature cutover.
 settings();
+const edgeBase = environment.ERPX_DEV_EDGE_SSO === "enabled" ? edgeSsoBase(environment) : undefined;
+if (environment.ERPX_DEV_EDGE_SSO === "enabled" && !edgeBase) throw new Error("INVALID_DEV_EDGE_SSO_UPSTREAM");
 const assignedPorts = new Map(options.appPorts ?? appDefinitions.map(app=>[app.id,app.port] as [string,number]));
 const observedPorts = new Set<number>();
 for (const [id,port] of assignedPorts) {
@@ -364,6 +367,10 @@ const server = createServer(async (req, res) => {
   if (nativeBase && readinessPath(requestUrl)) {
     try { target(req); } catch (error) { failed(res, error); return; }
     await proxyOperatorReadiness(nativeBase, req.method, res);
+    return;
+  }
+  if (edgeSsoDelegated(environment, req.headers.host, req.method, requestUrl)) {
+    await proxyEdgeSso({ base: edgeBase, req, res }).catch(error => failed(res, error));
     return;
   }
   if (accountNativeRoute(requestUrl)) {
