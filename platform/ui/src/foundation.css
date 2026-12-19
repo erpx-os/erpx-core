@@ -257,6 +257,7 @@ body {
   position: absolute;
   top: 14px;
   right: 16px;
+  font-size: 20px;
   font-weight: 700;
   color: var(--fx-muted-2);
   pointer-events: none;

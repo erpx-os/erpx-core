@@ -3185,6 +3185,22 @@ fn finance_id_trims_and_rejects_empty() {
     assert_eq!(finance_id("   "), None);
 }
 
+#[cfg(test)]
+#[test]
+fn tile_arrow_glyph_is_covered_by_the_embedded_font() {
+    let source = include_str!("foundation.rs");
+    assert!(
+        !source.contains('\u{2192}'),
+        "U+2192 is absent from the embedded Noto Sans Thai subset and renders as tofu in Blitz"
+    );
+    assert!(
+        source
+            .lines()
+            .any(|line| line.contains("fx-tile-arrow") && line.contains('\u{203a}')),
+        "tile arrow must use U+203A, which the embedded font covers"
+    );
+}
+
 #[component]
 fn FinanceHomeView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::FinanceHome(port.0, slug)
@@ -3337,7 +3353,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(0),
                     onclick: move |_| screen.set(FinanceScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Invoices { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3347,7 +3363,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(1),
                     onclick: move |_| screen.set(FinanceScreen::Invoices),
                     span { class: "fx-tile-label", "Invoices" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Invoice { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3357,7 +3373,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(2),
                     onclick: move |_| screen.set(FinanceScreen::Invoice),
                     span { class: "fx-tile-label", "Invoice" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Journals { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3367,7 +3383,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(3),
                     onclick: move |_| screen.set(FinanceScreen::Journals),
                     span { class: "fx-tile-label", "Journals" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::NewJournal { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3377,7 +3393,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(4),
                     onclick: move |_| screen.set(FinanceScreen::NewJournal),
                     span { class: "fx-tile-label", "New journal" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Journal { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3387,7 +3403,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(5),
                     onclick: move |_| screen.set(FinanceScreen::Journal),
                     span { class: "fx-tile-label", "Journal" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Bank { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3397,7 +3413,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(6),
                     onclick: move |_| screen.set(FinanceScreen::Bank),
                     span { class: "fx-tile-label", "Bank reconciliation" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Payments { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3407,7 +3423,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(7),
                     onclick: move |_| screen.set(FinanceScreen::Payments),
                     span { class: "fx-tile-label", "Payments" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Payment { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3417,7 +3433,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(8),
                     onclick: move |_| screen.set(FinanceScreen::Payment),
                     span { class: "fx-tile-label", "Payment" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Refunds { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3427,7 +3443,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(9),
                     onclick: move |_| screen.set(FinanceScreen::Refunds),
                     span { class: "fx-tile-label", "Refunds" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Refund { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3437,7 +3453,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(10),
                     onclick: move |_| screen.set(FinanceScreen::Refund),
                     span { class: "fx-tile-label", "Refund" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Books { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3447,7 +3463,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(11),
                     onclick: move |_| screen.set(FinanceScreen::Books),
                     span { class: "fx-tile-label", "Books" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::DueDrafts { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3457,7 +3473,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(12),
                     onclick: move |_| screen.set(FinanceScreen::DueDrafts),
                     span { class: "fx-tile-label", "Due drafts" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::BookAdjustments { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3467,7 +3483,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(13),
                     onclick: move |_| screen.set(FinanceScreen::BookAdjustments),
                     span { class: "fx-tile-label", "Book adjustments" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Accruals { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3477,7 +3493,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(14),
                     onclick: move |_| screen.set(FinanceScreen::Accruals),
                     span { class: "fx-tile-label", "Accruals" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::YearClosings { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3487,7 +3503,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(15),
                     onclick: move |_| screen.set(FinanceScreen::YearClosings),
                     span { class: "fx-tile-label", "Fiscal closings" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Periods { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3497,7 +3513,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(16),
                     onclick: move |_| screen.set(FinanceScreen::Periods),
                     span { class: "fx-tile-label", "Periods" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::Engines { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3507,7 +3523,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(17),
                     onclick: move |_| screen.set(FinanceScreen::Engines),
                     span { class: "fx-tile-label", "Calculations" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::AssetPolicies { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3517,7 +3533,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(18),
                     onclick: move |_| screen.set(FinanceScreen::AssetPolicies),
                     span { class: "fx-tile-label", "Asset policies" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::AccountingProfiles { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3527,7 +3543,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(19),
                     onclick: move |_| screen.set(FinanceScreen::AccountingProfiles),
                     span { class: "fx-tile-label", "Accounting profiles" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == FinanceScreen::App { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3537,7 +3553,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     onfocus: move |_| fin_focus.set(20),
                     onclick: move |_| screen.set(FinanceScreen::App),
                     span { class: "fx-tile-label", "Finance app" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -3953,7 +3969,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open sales home",
                     onclick: move |_| screen.set(SalesScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Quotes { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3961,7 +3977,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open quotations",
                     onclick: move |_| screen.set(SalesScreen::Quotes),
                     span { class: "fx-tile-label", "Quotations" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Quote { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3969,7 +3985,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open quotation",
                     onclick: move |_| screen.set(SalesScreen::Quote),
                     span { class: "fx-tile-label", "Quotation" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Orders { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3977,7 +3993,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open sales orders",
                     onclick: move |_| screen.set(SalesScreen::Orders),
                     span { class: "fx-tile-label", "Sales orders" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Order { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3985,7 +4001,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open sales order",
                     onclick: move |_| screen.set(SalesScreen::Order),
                     span { class: "fx-tile-label", "Sales order" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Pricing { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -3993,7 +4009,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open pricing",
                     onclick: move |_| screen.set(SalesScreen::Pricing),
                     span { class: "fx-tile-label", "Pricing" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Price { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4001,7 +4017,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open price list",
                     onclick: move |_| screen.set(SalesScreen::Price),
                     span { class: "fx-tile-label", "Price list" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Services { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4009,7 +4025,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open services",
                     onclick: move |_| screen.set(SalesScreen::Services),
                     span { class: "fx-tile-label", "Services" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Followups { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4017,7 +4033,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open follow-ups",
                     onclick: move |_| screen.set(SalesScreen::Followups),
                     span { class: "fx-tile-label", "Follow-ups" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Followup { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4025,7 +4041,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open follow-up",
                     onclick: move |_| screen.set(SalesScreen::Followup),
                     span { class: "fx-tile-label", "Follow-up" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Today { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4033,7 +4049,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open sales today",
                     onclick: move |_| screen.set(SalesScreen::Today),
                     span { class: "fx-tile-label", "Today" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Pipeline { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4041,7 +4057,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open sales pipeline",
                     onclick: move |_| screen.set(SalesScreen::Pipeline),
                     span { class: "fx-tile-label", "Pipeline" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Reports { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4049,7 +4065,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open sales reports",
                     onclick: move |_| screen.set(SalesScreen::Reports),
                     span { class: "fx-tile-label", "Reports" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Notes { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4057,7 +4073,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open document notes",
                     onclick: move |_| screen.set(SalesScreen::Notes),
                     span { class: "fx-tile-label", "Document notes" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Posting { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4065,7 +4081,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open posting settings",
                     onclick: move |_| screen.set(SalesScreen::Posting),
                     span { class: "fx-tile-label", "Posting settings" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Notifications { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4073,7 +4089,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open customer delivery notifications",
                     onclick: move |_| screen.set(SalesScreen::Notifications),
                     span { class: "fx-tile-label", "Notifications" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Notification { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4081,7 +4097,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open customer notification",
                     onclick: move |_| screen.set(SalesScreen::Notification),
                     span { class: "fx-tile-label", "Notification" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::InitialStock { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4089,7 +4105,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open initial stock settings",
                     onclick: move |_| screen.set(SalesScreen::InitialStock),
                     span { class: "fx-tile-label", "Initial stock settings" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::InitialStockRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4097,7 +4113,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open initial stock count",
                     onclick: move |_| screen.set(SalesScreen::InitialStockRecord),
                     span { class: "fx-tile-label", "Initial stock count" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Customers { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4105,7 +4121,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open customers",
                     onclick: move |_| screen.set(SalesScreen::Customers),
                     span { class: "fx-tile-label", "Customers" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Returns { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4113,7 +4129,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open returns",
                     onclick: move |_| screen.set(SalesScreen::Returns),
                     span { class: "fx-tile-label", "Returns" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SalesScreen::Settlement { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4121,7 +4137,7 @@ fn SalesPanel(port: SalesPort, slug: String, record: Option<SalesRecord>) -> Ele
                     aria_label: "Open invoice settlement",
                     onclick: move |_| screen.set(SalesScreen::Settlement),
                     span { class: "fx-tile-label", "Invoice settlement" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -4538,7 +4554,7 @@ fn AssetsPanel(port: AssetPort, slug: String) -> Element {
                     aria_label: "Open assets home",
                     onclick: move |_| screen.set(AssetsScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AssetsScreen::Assets { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4546,7 +4562,7 @@ fn AssetsPanel(port: AssetPort, slug: String) -> Element {
                     aria_label: "Open assets",
                     onclick: move |_| screen.set(AssetsScreen::Assets),
                     span { class: "fx-tile-label", "Assets" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AssetsScreen::Asset { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4554,7 +4570,7 @@ fn AssetsPanel(port: AssetPort, slug: String) -> Element {
                     aria_label: "Open asset",
                     onclick: move |_| screen.set(AssetsScreen::Asset),
                     span { class: "fx-tile-label", "Asset" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AssetsScreen::WorkOrders { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4562,7 +4578,7 @@ fn AssetsPanel(port: AssetPort, slug: String) -> Element {
                     aria_label: "Open work orders",
                     onclick: move |_| screen.set(AssetsScreen::WorkOrders),
                     span { class: "fx-tile-label", "Work orders" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AssetsScreen::WorkOrder { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4570,7 +4586,7 @@ fn AssetsPanel(port: AssetPort, slug: String) -> Element {
                     aria_label: "Open work order",
                     onclick: move |_| screen.set(AssetsScreen::WorkOrder),
                     span { class: "fx-tile-label", "Work order" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AssetsScreen::Plans { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4578,7 +4594,7 @@ fn AssetsPanel(port: AssetPort, slug: String) -> Element {
                     aria_label: "Open preventive plans",
                     onclick: move |_| screen.set(AssetsScreen::Plans),
                     span { class: "fx-tile-label", "Preventive plans" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AssetsScreen::Plan { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4586,7 +4602,7 @@ fn AssetsPanel(port: AssetPort, slug: String) -> Element {
                     aria_label: "Open preventive plan",
                     onclick: move |_| screen.set(AssetsScreen::Plan),
                     span { class: "fx-tile-label", "Preventive plan" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AssetsScreen::FinancialAssets { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4594,7 +4610,7 @@ fn AssetsPanel(port: AssetPort, slug: String) -> Element {
                     aria_label: "Open financial assets",
                     onclick: move |_| screen.set(AssetsScreen::FinancialAssets),
                     span { class: "fx-tile-label", "Financial assets" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AssetsScreen::FinancialAsset { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4602,7 +4618,7 @@ fn AssetsPanel(port: AssetPort, slug: String) -> Element {
                     aria_label: "Open financial asset",
                     onclick: move |_| screen.set(AssetsScreen::FinancialAsset),
                     span { class: "fx-tile-label", "Financial asset" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AssetsScreen::App { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -4610,7 +4626,7 @@ fn AssetsPanel(port: AssetPort, slug: String) -> Element {
                     aria_label: "Open assets app",
                     onclick: move |_| screen.set(AssetsScreen::App),
                     span { class: "fx-tile-label", "Assets app" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -5013,7 +5029,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open point of sale home",
                     onclick: move |_| screen.set(PosScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::Sales { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5021,7 +5037,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open sales",
                     onclick: move |_| screen.set(PosScreen::Sales),
                     span { class: "fx-tile-label", "Sales" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::Ticket { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5029,7 +5045,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open cash ticket",
                     onclick: move |_| screen.set(PosScreen::Ticket),
                     span { class: "fx-tile-label", "Ticket" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::Shifts { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5037,7 +5053,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open shifts",
                     onclick: move |_| screen.set(PosScreen::Shifts),
                     span { class: "fx-tile-label", "Shifts" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::SaleRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5045,7 +5061,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open sale record",
                     onclick: move |_| screen.set(PosScreen::SaleRecord),
                     span { class: "fx-tile-label", "Sale record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::ShiftRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5053,7 +5069,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open shift record",
                     onclick: move |_| screen.set(PosScreen::ShiftRecord),
                     span { class: "fx-tile-label", "Shift record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::Kitchen { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5061,7 +5077,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open kitchen",
                     onclick: move |_| screen.set(PosScreen::Kitchen),
                     span { class: "fx-tile-label", "Kitchen" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::History { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5069,7 +5085,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open history",
                     onclick: move |_| screen.set(PosScreen::History),
                     span { class: "fx-tile-label", "History" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::DayClose { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5077,7 +5093,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open day close",
                     onclick: move |_| screen.set(PosScreen::DayClose),
                     span { class: "fx-tile-label", "Day close" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::Settings { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5085,7 +5101,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open settings",
                     onclick: move |_| screen.set(PosScreen::Settings),
                     span { class: "fx-tile-label", "Settings" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::DayReport { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5093,7 +5109,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open day report",
                     onclick: move |_| screen.set(PosScreen::DayReport),
                     span { class: "fx-tile-label", "Day report" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::InitialStock { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5101,7 +5117,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open initial stock",
                     onclick: move |_| screen.set(PosScreen::InitialStock),
                     span { class: "fx-tile-label", "Initial stock" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::InitialStockRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5109,7 +5125,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open initial stock record",
                     onclick: move |_| screen.set(PosScreen::InitialStockRecord),
                     span { class: "fx-tile-label", "Initial stock record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::RoomCharges { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5117,7 +5133,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open room charges",
                     onclick: move |_| screen.set(PosScreen::RoomCharges),
                     span { class: "fx-tile-label", "Room charges" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::ProviderPayments { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5125,7 +5141,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open provider payments",
                     onclick: move |_| screen.set(PosScreen::ProviderPayments),
                     span { class: "fx-tile-label", "Provider payments" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::Receipt { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5133,7 +5149,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open receipt",
                     onclick: move |_| screen.set(PosScreen::Receipt),
                     span { class: "fx-tile-label", "Receipt" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::PendingTransfers { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5141,7 +5157,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open pending transfers",
                     onclick: move |_| screen.set(PosScreen::PendingTransfers),
                     span { class: "fx-tile-label", "Pending transfers" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::Readiness { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5149,7 +5165,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open readiness",
                     onclick: move |_| screen.set(PosScreen::Readiness),
                     span { class: "fx-tile-label", "Readiness" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PosScreen::Startup { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5157,7 +5173,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     aria_label: "Open startup",
                     onclick: move |_| screen.set(PosScreen::Startup),
                     span { class: "fx-tile-label", "Startup" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -5541,7 +5557,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open home",
                     onclick: move |_| screen.set(ProjectsScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ProjectsScreen::Projects { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5549,7 +5565,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open projects",
                     onclick: move |_| screen.set(ProjectsScreen::Projects),
                     span { class: "fx-tile-label", "Projects" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ProjectsScreen::Record { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5557,7 +5573,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open project record",
                     onclick: move |_| screen.set(ProjectsScreen::Record),
                     span { class: "fx-tile-label", "Project record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ProjectsScreen::Milestones { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5565,7 +5581,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open milestones",
                     onclick: move |_| screen.set(ProjectsScreen::Milestones),
                     span { class: "fx-tile-label", "Milestones" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ProjectsScreen::Members { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5573,7 +5589,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open members",
                     onclick: move |_| screen.set(ProjectsScreen::Members),
                     span { class: "fx-tile-label", "Members" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ProjectsScreen::Wbs { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5581,7 +5597,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open work breakdown",
                     onclick: move |_| screen.set(ProjectsScreen::Wbs),
                     span { class: "fx-tile-label", "Work breakdown" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ProjectsScreen::Actuals { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5589,7 +5605,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open actuals",
                     onclick: move |_| screen.set(ProjectsScreen::Actuals),
                     span { class: "fx-tile-label", "Actuals" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ProjectsScreen::Graph { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5597,7 +5613,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open project graph",
                     onclick: move |_| screen.set(ProjectsScreen::Graph),
                     span { class: "fx-tile-label", "Project graph" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ProjectsScreen::Handoffs { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5605,7 +5621,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open handoffs",
                     onclick: move |_| screen.set(ProjectsScreen::Handoffs),
                     span { class: "fx-tile-label", "Handoffs" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ProjectsScreen::Tasks { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5613,7 +5629,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open project tasks",
                     onclick: move |_| screen.set(ProjectsScreen::Tasks),
                     span { class: "fx-tile-label", "Project tasks" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ProjectsScreen::Structure { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5621,7 +5637,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open structure",
                     onclick: move |_| screen.set(ProjectsScreen::Structure),
                     span { class: "fx-tile-label", "Structure" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ProjectsScreen::Attachments { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5629,7 +5645,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open attachments",
                     onclick: move |_| screen.set(ProjectsScreen::Attachments),
                     span { class: "fx-tile-label", "Attachments" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ProjectsScreen::Workers { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -5637,7 +5653,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     aria_label: "Open project workers",
                     onclick: move |_| screen.set(ProjectsScreen::Workers),
                     span { class: "fx-tile-label", "Project workers" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -6126,7 +6142,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open support home",
                     onclick: move |_| screen.set(SupportScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::Tickets { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6134,7 +6150,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open tickets",
                     onclick: move |_| screen.set(SupportScreen::Tickets),
                     span { class: "fx-tile-label", "Tickets" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::Ticket { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6142,7 +6158,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open ticket",
                     onclick: move |_| screen.set(SupportScreen::Ticket),
                     span { class: "fx-tile-label", "Ticket" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::DeskTickets { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6150,7 +6166,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open desk tickets",
                     onclick: move |_| screen.set(SupportScreen::DeskTickets),
                     span { class: "fx-tile-label", "Desk tickets" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::DeskTicket { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6158,7 +6174,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open desk ticket",
                     onclick: move |_| screen.set(SupportScreen::DeskTicket),
                     span { class: "fx-tile-label", "Desk ticket" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::CaseTickets { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6166,7 +6182,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open cases",
                     onclick: move |_| screen.set(SupportScreen::CaseTickets),
                     span { class: "fx-tile-label", "Cases" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::CaseTicket { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6174,7 +6190,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open case",
                     onclick: move |_| screen.set(SupportScreen::CaseTicket),
                     span { class: "fx-tile-label", "Case" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::Incidents { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6182,7 +6198,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open incidents",
                     onclick: move |_| screen.set(SupportScreen::Incidents),
                     span { class: "fx-tile-label", "Incidents" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::Incident { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6190,7 +6206,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open incident",
                     onclick: move |_| screen.set(SupportScreen::Incident),
                     span { class: "fx-tile-label", "Incident" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::Sessions { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6198,7 +6214,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open sessions",
                     onclick: move |_| screen.set(SupportScreen::Sessions),
                     span { class: "fx-tile-label", "Sessions" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::Session { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6206,7 +6222,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open session",
                     onclick: move |_| screen.set(SupportScreen::Session),
                     span { class: "fx-tile-label", "Session" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::Sla { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6214,7 +6230,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open SLA",
                     onclick: move |_| screen.set(SupportScreen::Sla),
                     span { class: "fx-tile-label", "SLA" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::SlaRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6222,7 +6238,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open SLA record",
                     onclick: move |_| screen.set(SupportScreen::SlaRecord),
                     span { class: "fx-tile-label", "SLA record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::Portal { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6230,7 +6246,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open portal",
                     onclick: move |_| screen.set(SupportScreen::Portal),
                     span { class: "fx-tile-label", "Portal" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::PortalRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6238,7 +6254,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open portal record",
                     onclick: move |_| screen.set(SupportScreen::PortalRecord),
                     span { class: "fx-tile-label", "Portal record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::ServiceTeams { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6246,7 +6262,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open service teams",
                     onclick: move |_| screen.set(SupportScreen::ServiceTeams),
                     span { class: "fx-tile-label", "Service teams" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupportScreen::ServiceTeamRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6254,7 +6270,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open service team record",
                     onclick: move |_| screen.set(SupportScreen::ServiceTeamRecord),
                     span { class: "fx-tile-label", "Service team record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -6720,7 +6736,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open manufacturing home",
                     onclick: move |_| screen.set(MfgScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::Specs { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6728,7 +6744,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open specifications",
                     onclick: move |_| screen.set(MfgScreen::Specs),
                     span { class: "fx-tile-label", "Specifications" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::Spec { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6736,7 +6752,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open specification",
                     onclick: move |_| screen.set(MfgScreen::Spec),
                     span { class: "fx-tile-label", "Specification" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::Scenarios { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6744,7 +6760,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open scenarios",
                     onclick: move |_| screen.set(MfgScreen::Scenarios),
                     span { class: "fx-tile-label", "Scenarios" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::Scenario { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6752,7 +6768,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open scenario",
                     onclick: move |_| screen.set(MfgScreen::Scenario),
                     span { class: "fx-tile-label", "Scenario" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::Orders { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6760,7 +6776,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open work orders",
                     onclick: move |_| screen.set(MfgScreen::Orders),
                     span { class: "fx-tile-label", "Work orders" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::Order { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6768,7 +6784,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open work order",
                     onclick: move |_| screen.set(MfgScreen::Order),
                     span { class: "fx-tile-label", "Work order" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::OrderList { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6776,7 +6792,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open work order list",
                     onclick: move |_| screen.set(MfgScreen::OrderList),
                     span { class: "fx-tile-label", "Work order list" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::Resources { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6784,7 +6800,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open resources",
                     onclick: move |_| screen.set(MfgScreen::Resources),
                     span { class: "fx-tile-label", "Resources" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::Settings { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6792,7 +6808,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open settings",
                     onclick: move |_| screen.set(MfgScreen::Settings),
                     span { class: "fx-tile-label", "Settings" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::PostingSettings { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6800,7 +6816,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open posting settings",
                     onclick: move |_| screen.set(MfgScreen::PostingSettings),
                     span { class: "fx-tile-label", "Posting settings" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::PostingPreparation { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6808,7 +6824,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open posting preparation",
                     onclick: move |_| screen.set(MfgScreen::PostingPreparation),
                     span { class: "fx-tile-label", "Posting preparation" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::ExistingPostingSetup { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6816,7 +6832,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open existing posting setup",
                     onclick: move |_| screen.set(MfgScreen::ExistingPostingSetup),
                     span { class: "fx-tile-label", "Existing posting setup" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::InitialStock { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6824,7 +6840,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open initial stock settings",
                     onclick: move |_| screen.set(MfgScreen::InitialStock),
                     span { class: "fx-tile-label", "Initial stock settings" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == MfgScreen::InitialStockRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -6832,7 +6848,7 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String) -> Element {
                     aria_label: "Open initial stock count",
                     onclick: move |_| screen.set(MfgScreen::InitialStockRecord),
                     span { class: "fx-tile-label", "Initial stock count" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -7196,7 +7212,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open PMS home",
                     onclick: move |_| screen.set(PmsScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::Rooms { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7204,7 +7220,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open rooms",
                     onclick: move |_| screen.set(PmsScreen::Rooms),
                     span { class: "fx-tile-label", "Rooms" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::RoomRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7212,7 +7228,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open room record",
                     onclick: move |_| screen.set(PmsScreen::RoomRecord),
                     span { class: "fx-tile-label", "Room record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::Stays { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7220,7 +7236,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open stays",
                     onclick: move |_| screen.set(PmsScreen::Stays),
                     span { class: "fx-tile-label", "Stays" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::StayRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7228,7 +7244,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open stay record",
                     onclick: move |_| screen.set(PmsScreen::StayRecord),
                     span { class: "fx-tile-label", "Stay record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::Housekeeping { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7236,7 +7252,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open housekeeping",
                     onclick: move |_| screen.set(PmsScreen::Housekeeping),
                     span { class: "fx-tile-label", "Housekeeping" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::NightAudit { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7244,7 +7260,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open night audit",
                     onclick: move |_| screen.set(PmsScreen::NightAudit),
                     span { class: "fx-tile-label", "Night audit" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::Cashier { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7252,7 +7268,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open cashier",
                     onclick: move |_| screen.set(PmsScreen::Cashier),
                     span { class: "fx-tile-label", "Cashier" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::Today { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7260,7 +7276,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open today",
                     onclick: move |_| screen.set(PmsScreen::Today),
                     span { class: "fx-tile-label", "Today" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::GuestAccounts { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7268,7 +7284,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open guest accounts",
                     onclick: move |_| screen.set(PmsScreen::GuestAccounts),
                     span { class: "fx-tile-label", "Guest accounts" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::Guests { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7276,7 +7292,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open guests",
                     onclick: move |_| screen.set(PmsScreen::Guests),
                     span { class: "fx-tile-label", "Guests" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::Reservations { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7284,7 +7300,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open reservations",
                     onclick: move |_| screen.set(PmsScreen::Reservations),
                     span { class: "fx-tile-label", "Reservations" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::ReservationRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7292,7 +7308,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open reservation record",
                     onclick: move |_| screen.set(PmsScreen::ReservationRecord),
                     span { class: "fx-tile-label", "Reservation record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::Inventory { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7300,7 +7316,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open inventory",
                     onclick: move |_| screen.set(PmsScreen::Inventory),
                     span { class: "fx-tile-label", "Inventory" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::Reports { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7308,7 +7324,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open reports",
                     onclick: move |_| screen.set(PmsScreen::Reports),
                     span { class: "fx-tile-label", "Reports" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::Settings { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7316,7 +7332,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open settings",
                     onclick: move |_| screen.set(PmsScreen::Settings),
                     span { class: "fx-tile-label", "Settings" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PmsScreen::DocumentRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7324,7 +7340,7 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     aria_label: "Open document record",
                     onclick: move |_| screen.set(PmsScreen::DocumentRecord),
                     span { class: "fx-tile-label", "Document record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -7677,7 +7693,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open CRM home",
                     onclick: move |_| screen.set(CrmScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CrmScreen::Leads { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7685,7 +7701,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open leads",
                     onclick: move |_| screen.set(CrmScreen::Leads),
                     span { class: "fx-tile-label", "Leads" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CrmScreen::Capture { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7693,7 +7709,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open lead capture",
                     onclick: move |_| screen.set(CrmScreen::Capture),
                     span { class: "fx-tile-label", "Capture lead" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CrmScreen::Lead { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7701,7 +7717,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open lead record",
                     onclick: move |_| screen.set(CrmScreen::Lead),
                     span { class: "fx-tile-label", "Lead record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CrmScreen::Opportunity { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7709,7 +7725,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open opportunity",
                     onclick: move |_| screen.set(CrmScreen::Opportunity),
                     span { class: "fx-tile-label", "Opportunity" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CrmScreen::Activities { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7717,7 +7733,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open activities",
                     onclick: move |_| screen.set(CrmScreen::Activities),
                     span { class: "fx-tile-label", "Activities" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CrmScreen::Activity { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7725,7 +7741,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open activity record",
                     onclick: move |_| screen.set(CrmScreen::Activity),
                     span { class: "fx-tile-label", "Activity record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CrmScreen::ActivityChange { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7733,7 +7749,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open activity change",
                     onclick: move |_| screen.set(CrmScreen::ActivityChange),
                     span { class: "fx-tile-label", "Activity change" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CrmScreen::Identities { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7741,7 +7757,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open identities",
                     onclick: move |_| screen.set(CrmScreen::Identities),
                     span { class: "fx-tile-label", "Identities" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CrmScreen::Reports { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7749,7 +7765,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open reports",
                     onclick: move |_| screen.set(CrmScreen::Reports),
                     span { class: "fx-tile-label", "Reports" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CrmScreen::Work { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7757,7 +7773,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open work queue",
                     onclick: move |_| screen.set(CrmScreen::Work),
                     span { class: "fx-tile-label", "Work queue" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CrmScreen::Calendar { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7765,7 +7781,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open calendar",
                     onclick: move |_| screen.set(CrmScreen::Calendar),
                     span { class: "fx-tile-label", "Calendar" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CrmScreen::CaseHistory { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -7773,7 +7789,7 @@ fn CrmPanel(port: CrmPort, slug: String) -> Element {
                     aria_label: "Open case history",
                     onclick: move |_| screen.set(CrmScreen::CaseHistory),
                     span { class: "fx-tile-label", "Case history" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -8339,7 +8355,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open customer home",
                     onclick: move |_| screen.set(CustomerScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::PortalHome { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8347,7 +8363,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open customer portal home",
                     onclick: move |_| screen.set(CustomerScreen::PortalHome),
                     span { class: "fx-tile-label", "Portal home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::Customers { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8355,7 +8371,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open customers",
                     onclick: move |_| screen.set(CustomerScreen::Customers),
                     span { class: "fx-tile-label", "Customers" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::Customer { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8363,7 +8379,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open customer record",
                     onclick: move |_| screen.set(CustomerScreen::Customer),
                     span { class: "fx-tile-label", "Customer record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::Documents { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8371,7 +8387,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open customer documents",
                     onclick: move |_| screen.set(CustomerScreen::Documents),
                     span { class: "fx-tile-label", "Documents" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::Document { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8379,7 +8395,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open customer document",
                     onclick: move |_| screen.set(CustomerScreen::Document),
                     span { class: "fx-tile-label", "Document record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::Upload { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8387,7 +8403,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open evidence upload",
                     onclick: move |_| screen.set(CustomerScreen::Upload),
                     span { class: "fx-tile-label", "Upload evidence" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::SupportThreads { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8395,7 +8411,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open support threads",
                     onclick: move |_| screen.set(CustomerScreen::SupportThreads),
                     span { class: "fx-tile-label", "Support threads" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::Duplicates { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8403,7 +8419,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open customer duplicates",
                     onclick: move |_| screen.set(CustomerScreen::Duplicates),
                     span { class: "fx-tile-label", "Duplicates" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::DuplicateReview { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8411,7 +8427,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open duplicate review",
                     onclick: move |_| screen.set(CustomerScreen::DuplicateReview),
                     span { class: "fx-tile-label", "Duplicate review" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::Identity { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8419,7 +8435,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open customer identity",
                     onclick: move |_| screen.set(CustomerScreen::Identity),
                     span { class: "fx-tile-label", "Identity" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::IdentityReview { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8427,7 +8443,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open identity review",
                     onclick: move |_| screen.set(CustomerScreen::IdentityReview),
                     span { class: "fx-tile-label", "Identity review" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::CustomerIdentity { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8435,7 +8451,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open identity for customer",
                     onclick: move |_| screen.set(CustomerScreen::CustomerIdentity),
                     span { class: "fx-tile-label", "Customer identity" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::Notes { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8443,7 +8459,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open customer notes",
                     onclick: move |_| screen.set(CustomerScreen::Notes),
                     span { class: "fx-tile-label", "Notes" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::Legal { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8451,7 +8467,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open legal documents",
                     onclick: move |_| screen.set(CustomerScreen::Legal),
                     span { class: "fx-tile-label", "Legal documents" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::LegalPreselected { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8459,7 +8475,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open preselected legal documents",
                     onclick: move |_| screen.set(CustomerScreen::LegalPreselected),
                     span { class: "fx-tile-label", "Legal preselected" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::LegalEnroll { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8467,7 +8483,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open legal enrollment",
                     onclick: move |_| screen.set(CustomerScreen::LegalEnroll),
                     span { class: "fx-tile-label", "Legal enroll" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::Tickets { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8475,7 +8491,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open support tickets",
                     onclick: move |_| screen.set(CustomerScreen::Tickets),
                     span { class: "fx-tile-label", "Tickets" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::Ticket { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8483,7 +8499,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open support ticket",
                     onclick: move |_| screen.set(CustomerScreen::Ticket),
                     span { class: "fx-tile-label", "Ticket record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::Booking { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8491,7 +8507,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open booking",
                     onclick: move |_| screen.set(CustomerScreen::Booking),
                     span { class: "fx-tile-label", "Booking" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::PortalEnroll { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8499,7 +8515,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open portal enrollment",
                     onclick: move |_| screen.set(CustomerScreen::PortalEnroll),
                     span { class: "fx-tile-label", "Portal enroll" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::PublicForm { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8507,7 +8523,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open public contact form",
                     onclick: move |_| screen.set(CustomerScreen::PublicForm),
                     span { class: "fx-tile-label", "Public form" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == CustomerScreen::PublicRoute { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -8515,7 +8531,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     aria_label: "Open public customer route",
                     onclick: move |_| screen.set(CustomerScreen::PublicRoute),
                     span { class: "fx-tile-label", "Public route" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -9106,7 +9122,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open legal home",
                     onclick: move |_| screen.set(LegalScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Deadlines { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9114,7 +9130,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open deadlines",
                     onclick: move |_| screen.set(LegalScreen::Deadlines),
                     span { class: "fx-tile-label", "Deadlines" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Mine { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9122,7 +9138,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open my legal work",
                     onclick: move |_| screen.set(LegalScreen::Mine),
                     span { class: "fx-tile-label", "Mine" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Citations { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9130,7 +9146,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open citations",
                     onclick: move |_| screen.set(LegalScreen::Citations),
                     span { class: "fx-tile-label", "Citations" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Citation { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9138,7 +9154,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open citation record",
                     onclick: move |_| screen.set(LegalScreen::Citation),
                     span { class: "fx-tile-label", "Citation" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Knowledge { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9146,7 +9162,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open knowledge",
                     onclick: move |_| screen.set(LegalScreen::Knowledge),
                     span { class: "fx-tile-label", "Knowledge" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Laws { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9154,7 +9170,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open laws",
                     onclick: move |_| screen.set(LegalScreen::Laws),
                     span { class: "fx-tile-label", "Laws" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Thailand { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9162,7 +9178,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open Thailand",
                     onclick: move |_| screen.set(LegalScreen::Thailand),
                     span { class: "fx-tile-label", "Thailand" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Reports { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9170,7 +9186,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open reports",
                     onclick: move |_| screen.set(LegalScreen::Reports),
                     span { class: "fx-tile-label", "Reports" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Releases { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9178,7 +9194,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open releases",
                     onclick: move |_| screen.set(LegalScreen::Releases),
                     span { class: "fx-tile-label", "Releases" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Requests { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9186,7 +9202,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open requests",
                     onclick: move |_| screen.set(LegalScreen::Requests),
                     span { class: "fx-tile-label", "Requests" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Matters { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9194,7 +9210,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open matters",
                     onclick: move |_| screen.set(LegalScreen::Matters),
                     span { class: "fx-tile-label", "Matters" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Contracts { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9202,7 +9218,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open contracts",
                     onclick: move |_| screen.set(LegalScreen::Contracts),
                     span { class: "fx-tile-label", "Contracts" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Kinds { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9210,7 +9226,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open legal kinds",
                     onclick: move |_| screen.set(LegalScreen::Kinds),
                     span { class: "fx-tile-label", "Kinds" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Create { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9218,7 +9234,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open create record",
                     onclick: move |_| screen.set(LegalScreen::Create),
                     span { class: "fx-tile-label", "Create" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LegalScreen::Record { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9226,7 +9242,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                     aria_label: "Open legal record",
                     onclick: move |_| screen.set(LegalScreen::Record),
                     span { class: "fx-tile-label", "Record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -9302,7 +9318,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                                 aria_label: "Open {erpx_legal_product_ui::kind_title(kind)}",
                                 onclick: move |_| kind_pick.set(kind),
                                 span { class: "fx-tile-label", "{erpx_legal_product_ui::kind_title(kind)}" }
-                                span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                                span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                             }
                         }
                     }
@@ -9320,7 +9336,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                                 aria_label: "Open {erpx_legal_product_ui::kind_title(kind)}",
                                 onclick: move |_| kind_pick.set(kind),
                                 span { class: "fx-tile-label", "{erpx_legal_product_ui::kind_title(kind)}" }
-                                span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                                span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                             }
                         }
                     }
@@ -9341,7 +9357,7 @@ fn LegalPanel(port: LegalPort, slug: String) -> Element {
                                     record_pick.set(None);
                                 },
                                 span { class: "fx-tile-label", "{erpx_legal_product_ui::kind_title(kind)}" }
-                                span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                                span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                             }
                         }
                     }
@@ -9529,7 +9545,7 @@ fn PortalPanel(port: PortalPort, slug: String) -> Element {
                     aria_label: "Open customer documents",
                     onclick: move |_| screen.set(PortalScreen::Home),
                     span { class: "fx-tile-label", "Documents" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PortalScreen::Tickets { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9537,7 +9553,7 @@ fn PortalPanel(port: PortalPort, slug: String) -> Element {
                     aria_label: "Open support tickets",
                     onclick: move |_| screen.set(PortalScreen::Tickets),
                     span { class: "fx-tile-label", "Tickets" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PortalScreen::Ticket { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9545,7 +9561,7 @@ fn PortalPanel(port: PortalPort, slug: String) -> Element {
                     aria_label: "Open support ticket",
                     onclick: move |_| screen.set(PortalScreen::Ticket),
                     span { class: "fx-tile-label", "Ticket" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PortalScreen::Enroll { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9553,7 +9569,7 @@ fn PortalPanel(port: PortalPort, slug: String) -> Element {
                     aria_label: "Open portal enrollment",
                     onclick: move |_| screen.set(PortalScreen::Enroll),
                     span { class: "fx-tile-label", "Enroll" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PortalScreen::EnrollNotice { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9561,7 +9577,7 @@ fn PortalPanel(port: PortalPort, slug: String) -> Element {
                     aria_label: "Open enrollment notice",
                     onclick: move |_| screen.set(PortalScreen::EnrollNotice),
                     span { class: "fx-tile-label", "Enroll notice" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             if now == PortalScreen::Enroll || now == PortalScreen::EnrollNotice {
@@ -9935,7 +9951,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open technology home",
                     onclick: move |_| screen.set(ItScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::Entries { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9943,7 +9959,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open entries",
                     onclick: move |_| screen.set(ItScreen::Entries),
                     span { class: "fx-tile-label", "Entries" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::Entry { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9951,7 +9967,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open entry",
                     onclick: move |_| screen.set(ItScreen::Entry),
                     span { class: "fx-tile-label", "Entry" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::Assignments { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9959,7 +9975,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open assignments",
                     onclick: move |_| screen.set(ItScreen::Assignments),
                     span { class: "fx-tile-label", "Assignments" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::Assignment { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9967,7 +9983,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open assignment",
                     onclick: move |_| screen.set(ItScreen::Assignment),
                     span { class: "fx-tile-label", "Assignment" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::Agents { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9975,7 +9991,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open agents",
                     onclick: move |_| screen.set(ItScreen::Agents),
                     span { class: "fx-tile-label", "Agents" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::Agent { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9983,7 +9999,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open agent",
                     onclick: move |_| screen.set(ItScreen::Agent),
                     span { class: "fx-tile-label", "Agent" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::AccessSetup { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9991,7 +10007,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open access setup",
                     onclick: move |_| screen.set(ItScreen::AccessSetup),
                     span { class: "fx-tile-label", "Access setup" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::Approvals { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -9999,7 +10015,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open approvals",
                     onclick: move |_| screen.set(ItScreen::Approvals),
                     span { class: "fx-tile-label", "Approvals" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::ApprovalRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10007,7 +10023,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open approval record",
                     onclick: move |_| screen.set(ItScreen::ApprovalRecord),
                     span { class: "fx-tile-label", "Approval record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::AiProviders { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10015,7 +10031,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open AI providers",
                     onclick: move |_| screen.set(ItScreen::AiProviders),
                     span { class: "fx-tile-label", "AI providers" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::Notifications { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10023,7 +10039,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open notifications",
                     onclick: move |_| screen.set(ItScreen::Notifications),
                     span { class: "fx-tile-label", "Notifications" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::ExecutiveReports { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10031,7 +10047,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open executive reports",
                     onclick: move |_| screen.set(ItScreen::ExecutiveReports),
                     span { class: "fx-tile-label", "Executive reports" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::ExecutiveRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10039,7 +10055,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open executive record",
                     onclick: move |_| screen.set(ItScreen::ExecutiveRecord),
                     span { class: "fx-tile-label", "Executive record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::Readiness { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10047,7 +10063,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open readiness",
                     onclick: move |_| screen.set(ItScreen::Readiness),
                     span { class: "fx-tile-label", "Readiness" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::Usage { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10055,7 +10071,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open usage",
                     onclick: move |_| screen.set(ItScreen::Usage),
                     span { class: "fx-tile-label", "Usage" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::UsageRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10063,7 +10079,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open usage record",
                     onclick: move |_| screen.set(ItScreen::UsageRecord),
                     span { class: "fx-tile-label", "Usage record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::PlatformUsage { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10071,7 +10087,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open platform usage",
                     onclick: move |_| screen.set(ItScreen::PlatformUsage),
                     span { class: "fx-tile-label", "Platform usage" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ItScreen::Suite { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10079,7 +10095,7 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open suite",
                     onclick: move |_| screen.set(ItScreen::Suite),
                     span { class: "fx-tile-label", "Suite" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -10788,7 +10804,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open people home",
                     onclick: move |_| screen.set(PeopleScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::People { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10796,7 +10812,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open people",
                     onclick: move |_| screen.set(PeopleScreen::People),
                     span { class: "fx-tile-label", "People" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Person { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10804,7 +10820,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open person",
                     onclick: move |_| screen.set(PeopleScreen::Person),
                     span { class: "fx-tile-label", "Person" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::NewPerson { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10812,7 +10828,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open new person",
                     onclick: move |_| screen.set(PeopleScreen::NewPerson),
                     span { class: "fx-tile-label", "New person" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::PersonManage { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10820,7 +10836,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open manage person",
                     onclick: move |_| screen.set(PeopleScreen::PersonManage),
                     span { class: "fx-tile-label", "Manage person" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Runs { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10828,7 +10844,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open payroll runs",
                     onclick: move |_| screen.set(PeopleScreen::Runs),
                     span { class: "fx-tile-label", "Payroll runs" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Run { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10836,7 +10852,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open payroll run",
                     onclick: move |_| screen.set(PeopleScreen::Run),
                     span { class: "fx-tile-label", "Payroll run" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Leave { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10844,7 +10860,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open leave",
                     onclick: move |_| screen.set(PeopleScreen::Leave),
                     span { class: "fx-tile-label", "Leave" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Overtime { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10852,7 +10868,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open overtime",
                     onclick: move |_| screen.set(PeopleScreen::Overtime),
                     span { class: "fx-tile-label", "Overtime" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Payslips { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10860,7 +10876,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open payslips",
                     onclick: move |_| screen.set(PeopleScreen::Payslips),
                     span { class: "fx-tile-label", "Payslips" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::RunPayslips { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10868,7 +10884,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open run payslips",
                     onclick: move |_| screen.set(PeopleScreen::RunPayslips),
                     span { class: "fx-tile-label", "Run payslips" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Payslip { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10876,7 +10892,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open payslip",
                     onclick: move |_| screen.set(PeopleScreen::Payslip),
                     span { class: "fx-tile-label", "Payslip" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Benefits { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10884,7 +10900,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open benefits",
                     onclick: move |_| screen.set(PeopleScreen::Benefits),
                     span { class: "fx-tile-label", "Benefits" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::MyBenefits { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10892,7 +10908,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open my benefits",
                     onclick: move |_| screen.set(PeopleScreen::MyBenefits),
                     span { class: "fx-tile-label", "My benefits" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Benefit { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10900,7 +10916,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open benefit",
                     onclick: move |_| screen.set(PeopleScreen::Benefit),
                     span { class: "fx-tile-label", "Benefit" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::OrgDrafts { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10908,7 +10924,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open org drafts",
                     onclick: move |_| screen.set(PeopleScreen::OrgDrafts),
                     span { class: "fx-tile-label", "Org drafts" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::OrgDraft { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10916,7 +10932,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open org draft",
                     onclick: move |_| screen.set(PeopleScreen::OrgDraft),
                     span { class: "fx-tile-label", "Org draft" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::OrgMoves { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10924,7 +10940,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open org moves",
                     onclick: move |_| screen.set(PeopleScreen::OrgMoves),
                     span { class: "fx-tile-label", "Org moves" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::OrgMove { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10932,7 +10948,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open org move",
                     onclick: move |_| screen.set(PeopleScreen::OrgMove),
                     span { class: "fx-tile-label", "Org move" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Roster { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10940,7 +10956,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open roster",
                     onclick: move |_| screen.set(PeopleScreen::Roster),
                     span { class: "fx-tile-label", "Roster" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Relationships { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10948,7 +10964,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open relationships",
                     onclick: move |_| screen.set(PeopleScreen::Relationships),
                     span { class: "fx-tile-label", "Relationships" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::HireHandoffs { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10956,7 +10972,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open hire handoffs",
                     onclick: move |_| screen.set(PeopleScreen::HireHandoffs),
                     span { class: "fx-tile-label", "Hire handoffs" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::HireHandoff { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10964,7 +10980,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open hire handoff",
                     onclick: move |_| screen.set(PeopleScreen::HireHandoff),
                     span { class: "fx-tile-label", "Hire handoff" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Advances { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10972,7 +10988,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open advances",
                     onclick: move |_| screen.set(PeopleScreen::Advances),
                     span { class: "fx-tile-label", "Advances" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Advance { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10980,7 +10996,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open advance",
                     onclick: move |_| screen.set(PeopleScreen::Advance),
                     span { class: "fx-tile-label", "Advance" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Recoveries { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10988,7 +11004,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open recoveries",
                     onclick: move |_| screen.set(PeopleScreen::Recoveries),
                     span { class: "fx-tile-label", "Recoveries" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Recovery { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -10996,7 +11012,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open recovery",
                     onclick: move |_| screen.set(PeopleScreen::Recovery),
                     span { class: "fx-tile-label", "Recovery" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Evaluations { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11004,7 +11020,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open evaluations",
                     onclick: move |_| screen.set(PeopleScreen::Evaluations),
                     span { class: "fx-tile-label", "Evaluations" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Evaluation { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11012,7 +11028,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open evaluation",
                     onclick: move |_| screen.set(PeopleScreen::Evaluation),
                     span { class: "fx-tile-label", "Evaluation" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::HrSettings { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11020,7 +11036,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open HR settings",
                     onclick: move |_| screen.set(PeopleScreen::HrSettings),
                     span { class: "fx-tile-label", "HR settings" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Retirement { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11028,7 +11044,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open retirement",
                     onclick: move |_| screen.set(PeopleScreen::Retirement),
                     span { class: "fx-tile-label", "Retirement" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::MoveBatch { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11036,7 +11052,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open move batch",
                     onclick: move |_| screen.set(PeopleScreen::MoveBatch),
                     span { class: "fx-tile-label", "Move batch" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::PayrollDashboard { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11044,7 +11060,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open payroll dashboard",
                     onclick: move |_| screen.set(PeopleScreen::PayrollDashboard),
                     span { class: "fx-tile-label", "Payroll dashboard" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::PayrollSettings { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11052,7 +11068,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open payroll settings",
                     onclick: move |_| screen.set(PeopleScreen::PayrollSettings),
                     span { class: "fx-tile-label", "Payroll settings" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::PayrollPosting { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11060,7 +11076,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open payroll posting",
                     onclick: move |_| screen.set(PeopleScreen::PayrollPosting),
                     span { class: "fx-tile-label", "Payroll posting" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Explorer { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11068,7 +11084,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open explorer",
                     onclick: move |_| screen.set(PeopleScreen::Explorer),
                     span { class: "fx-tile-label", "Explorer" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::CountryPacks { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11076,7 +11092,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open country packs",
                     onclick: move |_| screen.set(PeopleScreen::CountryPacks),
                     span { class: "fx-tile-label", "Country packs" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::TimeEntries { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11084,7 +11100,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open time entries",
                     onclick: move |_| screen.set(PeopleScreen::TimeEntries),
                     span { class: "fx-tile-label", "Time entries" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::LeaveAdmin { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11092,7 +11108,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open leave admin",
                     onclick: move |_| screen.set(PeopleScreen::LeaveAdmin),
                     span { class: "fx-tile-label", "Leave admin" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::LifecycleOpen { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11100,7 +11116,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open open lifecycle",
                     onclick: move |_| screen.set(PeopleScreen::LifecycleOpen),
                     span { class: "fx-tile-label", "Open lifecycle" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::LifecycleManage { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11108,7 +11124,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open manage lifecycle",
                     onclick: move |_| screen.set(PeopleScreen::LifecycleManage),
                     span { class: "fx-tile-label", "Manage lifecycle" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::HoldingTemplates { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11116,7 +11132,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open holding templates",
                     onclick: move |_| screen.set(PeopleScreen::HoldingTemplates),
                     span { class: "fx-tile-label", "Holding templates" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::EvaluationGraph { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11124,7 +11140,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open evaluation graph",
                     onclick: move |_| screen.set(PeopleScreen::EvaluationGraph),
                     span { class: "fx-tile-label", "Evaluation graph" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Enrollments { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11132,7 +11148,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open enrollments",
                     onclick: move |_| screen.set(PeopleScreen::Enrollments),
                     span { class: "fx-tile-label", "Enrollments" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::BenefitPlan { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11140,7 +11156,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open benefit plan",
                     onclick: move |_| screen.set(PeopleScreen::BenefitPlan),
                     span { class: "fx-tile-label", "Benefit plan" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::Clearance { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11148,7 +11164,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open clearance",
                     onclick: move |_| screen.set(PeopleScreen::Clearance),
                     span { class: "fx-tile-label", "Clearance" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::PayrollMonth { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11156,7 +11172,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open payroll month",
                     onclick: move |_| screen.set(PeopleScreen::PayrollMonth),
                     span { class: "fx-tile-label", "Payroll month" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::UsersAccessUsers { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11164,7 +11180,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open access users",
                     onclick: move |_| screen.set(PeopleScreen::UsersAccessUsers),
                     span { class: "fx-tile-label", "Access users" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::UsersAccessRoles { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11172,7 +11188,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open access roles",
                     onclick: move |_| screen.set(PeopleScreen::UsersAccessRoles),
                     span { class: "fx-tile-label", "Access roles" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::UsersAccessTeams { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11180,7 +11196,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open access teams",
                     onclick: move |_| screen.set(PeopleScreen::UsersAccessTeams),
                     span { class: "fx-tile-label", "Access teams" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::UsersAccessOrganizations { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11188,7 +11204,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open access organizations",
                     onclick: move |_| screen.set(PeopleScreen::UsersAccessOrganizations),
                     span { class: "fx-tile-label", "Access organizations" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::MoveReview { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11196,7 +11212,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open move review",
                     onclick: move |_| screen.set(PeopleScreen::MoveReview),
                     span { class: "fx-tile-label", "Move review" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::EngagementSetup { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11204,7 +11220,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open engagement setup",
                     onclick: move |_| screen.set(PeopleScreen::EngagementSetup),
                     span { class: "fx-tile-label", "Engagement setup" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == PeopleScreen::PayrollMappings { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -11212,7 +11228,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     aria_label: "Open payroll mappings",
                     onclick: move |_| screen.set(PeopleScreen::PayrollMappings),
                     span { class: "fx-tile-label", "Payroll mappings" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -12561,7 +12577,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open supply home",
                     onclick: move |_| screen.set(SupplyScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Stock { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12569,7 +12585,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open stock movements",
                     onclick: move |_| screen.set(SupplyScreen::Stock),
                     span { class: "fx-tile-label", "Stock movements" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Rfqs { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12577,7 +12593,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open RFQs",
                     onclick: move |_| screen.set(SupplyScreen::Rfqs),
                     span { class: "fx-tile-label", "RFQs" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::NewRfq { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12585,7 +12601,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open new RFQ",
                     onclick: move |_| screen.set(SupplyScreen::NewRfq),
                     span { class: "fx-tile-label", "New RFQ" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Rfq { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12593,7 +12609,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open RFQ record",
                     onclick: move |_| screen.set(SupplyScreen::Rfq),
                     span { class: "fx-tile-label", "RFQ record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::RfqAct { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12601,7 +12617,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open RFQ act",
                     onclick: move |_| screen.set(SupplyScreen::RfqAct),
                     span { class: "fx-tile-label", "RFQ act" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Bills { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12609,7 +12625,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open supplier bills",
                     onclick: move |_| screen.set(SupplyScreen::Bills),
                     span { class: "fx-tile-label", "Supplier bills" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Bill { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12617,7 +12633,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open bill record",
                     onclick: move |_| screen.set(SupplyScreen::Bill),
                     span { class: "fx-tile-label", "Bill record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::BillCapture { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12625,7 +12641,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open capture bill",
                     onclick: move |_| screen.set(SupplyScreen::BillCapture),
                     span { class: "fx-tile-label", "Capture bill" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::BillDecision { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12633,7 +12649,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open bill decision",
                     onclick: move |_| screen.set(SupplyScreen::BillDecision),
                     span { class: "fx-tile-label", "Bill decision" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Transfers { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12641,7 +12657,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open transfers",
                     onclick: move |_| screen.set(SupplyScreen::Transfers),
                     span { class: "fx-tile-label", "Transfers" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::TransferJourney { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12649,7 +12665,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open transfer journey",
                     onclick: move |_| screen.set(SupplyScreen::TransferJourney),
                     span { class: "fx-tile-label", "Transfer journey" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::NewTransfer { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12657,7 +12673,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open new transfer",
                     onclick: move |_| screen.set(SupplyScreen::NewTransfer),
                     span { class: "fx-tile-label", "New transfer" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Transfer { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12665,7 +12681,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open transfer record",
                     onclick: move |_| screen.set(SupplyScreen::Transfer),
                     span { class: "fx-tile-label", "Transfer record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::TransferTransition { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12673,7 +12689,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open transfer transition",
                     onclick: move |_| screen.set(SupplyScreen::TransferTransition),
                     span { class: "fx-tile-label", "Transfer transition" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Counts { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12681,7 +12697,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open stock counts",
                     onclick: move |_| screen.set(SupplyScreen::Counts),
                     span { class: "fx-tile-label", "Stock counts" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::CountJourney { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12689,7 +12705,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open stock count journey",
                     onclick: move |_| screen.set(SupplyScreen::CountJourney),
                     span { class: "fx-tile-label", "Stock count journey" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::NewCount { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12697,7 +12713,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open new stock count",
                     onclick: move |_| screen.set(SupplyScreen::NewCount),
                     span { class: "fx-tile-label", "New stock count" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Count { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12705,7 +12721,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open stock count record",
                     onclick: move |_| screen.set(SupplyScreen::Count),
                     span { class: "fx-tile-label", "Stock count record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::CountRevise { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12713,7 +12729,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open revise count",
                     onclick: move |_| screen.set(SupplyScreen::CountRevise),
                     span { class: "fx-tile-label", "Revise count" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::CountTransition { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12721,7 +12737,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open count transition",
                     onclick: move |_| screen.set(SupplyScreen::CountTransition),
                     span { class: "fx-tile-label", "Count transition" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Promise { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12729,7 +12745,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open supplier promise",
                     onclick: move |_| screen.set(SupplyScreen::Promise),
                     span { class: "fx-tile-label", "Supplier promise" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Transits { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12737,7 +12753,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open stock in transit",
                     onclick: move |_| screen.set(SupplyScreen::Transits),
                     span { class: "fx-tile-label", "Stock in transit" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::TransitJourney { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12745,7 +12761,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open transit journey",
                     onclick: move |_| screen.set(SupplyScreen::TransitJourney),
                     span { class: "fx-tile-label", "Transit journey" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Transit { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12753,7 +12769,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open transit record",
                     onclick: move |_| screen.set(SupplyScreen::Transit),
                     span { class: "fx-tile-label", "Transit record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::TransitDispatch { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12761,7 +12777,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open transit dispatch",
                     onclick: move |_| screen.set(SupplyScreen::TransitDispatch),
                     span { class: "fx-tile-label", "Transit dispatch" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::TransitCancel { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12769,7 +12785,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open transit cancel",
                     onclick: move |_| screen.set(SupplyScreen::TransitCancel),
                     span { class: "fx-tile-label", "Transit cancel" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::TransitReceive { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12777,7 +12793,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open transit receive",
                     onclick: move |_| screen.set(SupplyScreen::TransitReceive),
                     span { class: "fx-tile-label", "Transit receive" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::TransitLoss { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12785,7 +12801,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open transit loss decision",
                     onclick: move |_| screen.set(SupplyScreen::TransitLoss),
                     span { class: "fx-tile-label", "Transit loss decision" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Quality { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12793,7 +12809,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open quality holds",
                     onclick: move |_| screen.set(SupplyScreen::Quality),
                     span { class: "fx-tile-label", "Quality holds" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Lot { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12801,7 +12817,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open inventory lot",
                     onclick: move |_| screen.set(SupplyScreen::Lot),
                     span { class: "fx-tile-label", "Inventory lot" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::LandedCosts { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12809,7 +12825,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open landed costs",
                     onclick: move |_| screen.set(SupplyScreen::LandedCosts),
                     span { class: "fx-tile-label", "Landed costs" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Products { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12817,7 +12833,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open products",
                     onclick: move |_| screen.set(SupplyScreen::Products),
                     span { class: "fx-tile-label", "Products" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::PurchaseOrders { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12825,7 +12841,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open purchase orders",
                     onclick: move |_| screen.set(SupplyScreen::PurchaseOrders),
                     span { class: "fx-tile-label", "Purchase orders" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::ReorderPolicies { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12833,7 +12849,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open reorder policies",
                     onclick: move |_| screen.set(SupplyScreen::ReorderPolicies),
                     span { class: "fx-tile-label", "Reorder policies" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::StockRegister { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12841,7 +12857,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open stock register",
                     onclick: move |_| screen.set(SupplyScreen::StockRegister),
                     span { class: "fx-tile-label", "Stock register" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Suppliers { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12849,7 +12865,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open suppliers",
                     onclick: move |_| screen.set(SupplyScreen::Suppliers),
                     span { class: "fx-tile-label", "Suppliers" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Warehouses { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12857,7 +12873,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open warehouses",
                     onclick: move |_| screen.set(SupplyScreen::Warehouses),
                     span { class: "fx-tile-label", "Warehouses" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::PostingSetup { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12865,7 +12881,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open posting setup",
                     onclick: move |_| screen.set(SupplyScreen::PostingSetup),
                     span { class: "fx-tile-label", "Posting setup" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::LandedCost { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12873,7 +12889,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open landed cost",
                     onclick: move |_| screen.set(SupplyScreen::LandedCost),
                     span { class: "fx-tile-label", "Landed cost" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::InventoryMovement { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12881,7 +12897,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open inventory movement",
                     onclick: move |_| screen.set(SupplyScreen::InventoryMovement),
                     span { class: "fx-tile-label", "Inventory movement" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Product { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12889,7 +12905,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open product",
                     onclick: move |_| screen.set(SupplyScreen::Product),
                     span { class: "fx-tile-label", "Product" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::PurchaseOrder { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12897,7 +12913,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open purchase order",
                     onclick: move |_| screen.set(SupplyScreen::PurchaseOrder),
                     span { class: "fx-tile-label", "Purchase order" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::QualityHold { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12905,7 +12921,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open quality hold",
                     onclick: move |_| screen.set(SupplyScreen::QualityHold),
                     span { class: "fx-tile-label", "Quality hold" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::ReorderPolicy { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12913,7 +12929,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open reorder policy",
                     onclick: move |_| screen.set(SupplyScreen::ReorderPolicy),
                     span { class: "fx-tile-label", "Reorder policy" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Supplier { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12921,7 +12937,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open supplier",
                     onclick: move |_| screen.set(SupplyScreen::Supplier),
                     span { class: "fx-tile-label", "Supplier" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::Warehouse { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12929,7 +12945,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open warehouse",
                     onclick: move |_| screen.set(SupplyScreen::Warehouse),
                     span { class: "fx-tile-label", "Warehouse" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == SupplyScreen::StockPosition { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -12937,7 +12953,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open stock position",
                     onclick: move |_| screen.set(SupplyScreen::StockPosition),
                     span { class: "fx-tile-label", "Stock position" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -13797,7 +13813,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     aria_label: "Open learn home",
                     onclick: move |_| screen.set(LearnScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LearnScreen::Courses { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -13805,7 +13821,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     aria_label: "Open courses",
                     onclick: move |_| screen.set(LearnScreen::Courses),
                     span { class: "fx-tile-label", "Courses" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LearnScreen::Course { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -13813,7 +13829,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     aria_label: "Open course record",
                     onclick: move |_| screen.set(LearnScreen::Course),
                     span { class: "fx-tile-label", "Course record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LearnScreen::Assignments { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -13821,7 +13837,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     aria_label: "Open assignments",
                     onclick: move |_| screen.set(LearnScreen::Assignments),
                     span { class: "fx-tile-label", "Assignments" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LearnScreen::Assignment { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -13829,7 +13845,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     aria_label: "Open assignment record",
                     onclick: move |_| screen.set(LearnScreen::Assignment),
                     span { class: "fx-tile-label", "Assignment record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LearnScreen::Mine { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -13837,7 +13853,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     aria_label: "Open my learning",
                     onclick: move |_| screen.set(LearnScreen::Mine),
                     span { class: "fx-tile-label", "My learning" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LearnScreen::LearnerSettings { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -13845,7 +13861,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     aria_label: "Open learner settings",
                     onclick: move |_| screen.set(LearnScreen::LearnerSettings),
                     span { class: "fx-tile-label", "Learner settings" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == LearnScreen::LearnerRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -13853,7 +13869,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     aria_label: "Open learner record",
                     onclick: move |_| screen.set(LearnScreen::LearnerRecord),
                     span { class: "fx-tile-label", "Learner record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -14119,7 +14135,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     aria_label: "Open home",
                     onclick: move |_| screen.set(RecruitScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == RecruitScreen::Requisitions { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14127,7 +14143,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     aria_label: "Open requisitions",
                     onclick: move |_| screen.set(RecruitScreen::Requisitions),
                     span { class: "fx-tile-label", "Requisitions" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == RecruitScreen::Requisition { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14135,7 +14151,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     aria_label: "Open requisition",
                     onclick: move |_| screen.set(RecruitScreen::Requisition),
                     span { class: "fx-tile-label", "Requisition" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == RecruitScreen::Pipeline { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14143,7 +14159,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     aria_label: "Open candidate pipeline",
                     onclick: move |_| screen.set(RecruitScreen::Pipeline),
                     span { class: "fx-tile-label", "Candidate pipeline" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == RecruitScreen::Applications { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14151,7 +14167,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     aria_label: "Open applications",
                     onclick: move |_| screen.set(RecruitScreen::Applications),
                     span { class: "fx-tile-label", "Applications" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == RecruitScreen::Application { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14159,7 +14175,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     aria_label: "Open application",
                     onclick: move |_| screen.set(RecruitScreen::Application),
                     span { class: "fx-tile-label", "Application" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == RecruitScreen::Candidate { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14167,7 +14183,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     aria_label: "Open candidate",
                     onclick: move |_| screen.set(RecruitScreen::Candidate),
                     span { class: "fx-tile-label", "Candidate" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == RecruitScreen::Privacy { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14175,7 +14191,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     aria_label: "Open candidate privacy",
                     onclick: move |_| screen.set(RecruitScreen::Privacy),
                     span { class: "fx-tile-label", "Candidate privacy" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == RecruitScreen::RequisitionPane { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14183,7 +14199,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     aria_label: "Open requisition record pane",
                     onclick: move |_| screen.set(RecruitScreen::RequisitionPane),
                     span { class: "fx-tile-label", "Requisition record pane" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == RecruitScreen::ApplicationPane { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14191,7 +14207,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     aria_label: "Open application record pane",
                     onclick: move |_| screen.set(RecruitScreen::ApplicationPane),
                     span { class: "fx-tile-label", "Application record pane" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == RecruitScreen::CandidatePane { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14199,7 +14215,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     aria_label: "Open candidate record pane",
                     onclick: move |_| screen.set(RecruitScreen::CandidatePane),
                     span { class: "fx-tile-label", "Candidate record pane" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -14603,7 +14619,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open service home",
                     onclick: move |_| screen.set(ServiceScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::Jobs { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14611,7 +14627,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open jobs",
                     onclick: move |_| screen.set(ServiceScreen::Jobs),
                     span { class: "fx-tile-label", "Jobs" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::Job { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14619,7 +14635,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open job",
                     onclick: move |_| screen.set(ServiceScreen::Job),
                     span { class: "fx-tile-label", "Job" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::Exceptions { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14627,7 +14643,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open exceptions",
                     onclick: move |_| screen.set(ServiceScreen::Exceptions),
                     span { class: "fx-tile-label", "Exceptions" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::Exception { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14635,7 +14651,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open exception",
                     onclick: move |_| screen.set(ServiceScreen::Exception),
                     span { class: "fx-tile-label", "Exception" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::SupportCase { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14643,7 +14659,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open support case",
                     onclick: move |_| screen.set(ServiceScreen::SupportCase),
                     span { class: "fx-tile-label", "Support case" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::Customers { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14651,7 +14667,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open customers",
                     onclick: move |_| screen.set(ServiceScreen::Customers),
                     span { class: "fx-tile-label", "Customers" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::Requests { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14659,7 +14675,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open requests",
                     onclick: move |_| screen.set(ServiceScreen::Requests),
                     span { class: "fx-tile-label", "Requests" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::Orders { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14667,7 +14683,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open create order",
                     onclick: move |_| screen.set(ServiceScreen::Orders),
                     span { class: "fx-tile-label", "Create order" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::Agreements { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14675,7 +14691,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open agreements",
                     onclick: move |_| screen.set(ServiceScreen::Agreements),
                     span { class: "fx-tile-label", "Agreements" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::PartsSetup { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14683,7 +14699,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open parts setup",
                     onclick: move |_| screen.set(ServiceScreen::PartsSetup),
                     span { class: "fx-tile-label", "Parts setup" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::InitialCounts { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14691,7 +14707,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open initial counts",
                     onclick: move |_| screen.set(ServiceScreen::InitialCounts),
                     span { class: "fx-tile-label", "Initial counts" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::InitialCount { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14699,7 +14715,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open initial count",
                     onclick: move |_| screen.set(ServiceScreen::InitialCount),
                     span { class: "fx-tile-label", "Initial count" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::Collaboration { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14707,7 +14723,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open collaboration",
                     onclick: move |_| screen.set(ServiceScreen::Collaboration),
                     span { class: "fx-tile-label", "Collaboration" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::Inbox { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14715,7 +14731,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open inbox",
                     onclick: move |_| screen.set(ServiceScreen::Inbox),
                     span { class: "fx-tile-label", "Inbox" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::Evidence { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14723,7 +14739,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open field visit evidence",
                     onclick: move |_| screen.set(ServiceScreen::Evidence),
                     span { class: "fx-tile-label", "Field visit evidence" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::Reports { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14731,7 +14747,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open field reports",
                     onclick: move |_| screen.set(ServiceScreen::Reports),
                     span { class: "fx-tile-label", "Field reports" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == ServiceScreen::PartsPrerequisites { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -14739,7 +14755,7 @@ fn ServicePanel(port: ServicePort, slug: String) -> Element {
                     aria_label: "Open service parts prerequisites",
                     onclick: move |_| screen.set(ServiceScreen::PartsPrerequisites),
                     span { class: "fx-tile-label", "Service parts prerequisites" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -15621,7 +15637,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open apps home",
                     onclick: move |_| screen.set(AppsScreen::Home),
                     span { class: "fx-tile-label", "Home" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Posts { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15629,7 +15645,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open posts",
                     onclick: move |_| screen.set(AppsScreen::Posts),
                     span { class: "fx-tile-label", "Posts" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Post { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15637,7 +15653,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open post",
                     onclick: move |_| screen.set(AppsScreen::Post),
                     span { class: "fx-tile-label", "Post" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::PostCompose { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15645,7 +15661,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open new post",
                     onclick: move |_| screen.set(AppsScreen::PostCompose),
                     span { class: "fx-tile-label", "New post" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::PostActions { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15653,7 +15669,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open post actions",
                     onclick: move |_| screen.set(AppsScreen::PostActions),
                     span { class: "fx-tile-label", "Post actions" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::PostComments { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15661,7 +15677,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open post comments",
                     onclick: move |_| screen.set(AppsScreen::PostComments),
                     span { class: "fx-tile-label", "Post comments" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::PostRevisions { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15669,7 +15685,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open post revisions",
                     onclick: move |_| screen.set(AppsScreen::PostRevisions),
                     span { class: "fx-tile-label", "Post revisions" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::PostRecordActions { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15677,7 +15693,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open post record actions",
                     onclick: move |_| screen.set(AppsScreen::PostRecordActions),
                     span { class: "fx-tile-label", "Post record actions" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Report { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15685,7 +15701,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open report post",
                     onclick: move |_| screen.set(AppsScreen::Report),
                     span { class: "fx-tile-label", "Report post" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::CommentActions { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15693,7 +15709,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open comment actions",
                     onclick: move |_| screen.set(AppsScreen::CommentActions),
                     span { class: "fx-tile-label", "Comment actions" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Stories { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15701,7 +15717,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open stories",
                     onclick: move |_| screen.set(AppsScreen::Stories),
                     span { class: "fx-tile-label", "Stories" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::StoryCompose { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15709,7 +15725,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open new story",
                     onclick: move |_| screen.set(AppsScreen::StoryCompose),
                     span { class: "fx-tile-label", "New story" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::TopicFollow { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15717,7 +15733,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open topic follow",
                     onclick: move |_| screen.set(AppsScreen::TopicFollow),
                     span { class: "fx-tile-label", "Topic follow" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Notices { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15725,7 +15741,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open notices",
                     onclick: move |_| screen.set(AppsScreen::Notices),
                     span { class: "fx-tile-label", "Notices" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::NoticeCompose { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15733,7 +15749,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open new notice",
                     onclick: move |_| screen.set(AppsScreen::NoticeCompose),
                     span { class: "fx-tile-label", "New notice" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Notice { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15741,7 +15757,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open notice",
                     onclick: move |_| screen.set(AppsScreen::Notice),
                     span { class: "fx-tile-label", "Notice" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Notifications { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15749,7 +15765,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open notifications",
                     onclick: move |_| screen.set(AppsScreen::Notifications),
                     span { class: "fx-tile-label", "Notifications" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Forms { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15757,7 +15773,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open forms",
                     onclick: move |_| screen.set(AppsScreen::Forms),
                     span { class: "fx-tile-label", "Forms" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Calendar { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15765,7 +15781,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open calendar",
                     onclick: move |_| screen.set(AppsScreen::Calendar),
                     span { class: "fx-tile-label", "Calendar" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::CalendarView { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15773,7 +15789,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open calendar view",
                     onclick: move |_| screen.set(AppsScreen::CalendarView),
                     span { class: "fx-tile-label", "Calendar view" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::CalendarAt { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15781,7 +15797,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open calendar at offset",
                     onclick: move |_| screen.set(AppsScreen::CalendarAt),
                     span { class: "fx-tile-label", "Calendar at offset" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Appointments { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15789,7 +15805,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open appointments",
                     onclick: move |_| screen.set(AppsScreen::Appointments),
                     span { class: "fx-tile-label", "Appointments" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::AppointmentCompose { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15797,7 +15813,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open new appointment",
                     onclick: move |_| screen.set(AppsScreen::AppointmentCompose),
                     span { class: "fx-tile-label", "New appointment" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::AppointmentActions { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15805,7 +15821,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open appointment actions",
                     onclick: move |_| screen.set(AppsScreen::AppointmentActions),
                     span { class: "fx-tile-label", "Appointment actions" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Announcements { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15813,7 +15829,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open announcements",
                     onclick: move |_| screen.set(AppsScreen::Announcements),
                     span { class: "fx-tile-label", "Announcements" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::AnnouncementCompose { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15821,7 +15837,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open new announcement",
                     onclick: move |_| screen.set(AppsScreen::AnnouncementCompose),
                     span { class: "fx-tile-label", "New announcement" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::AnnouncementActions { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15829,7 +15845,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open announcement actions",
                     onclick: move |_| screen.set(AppsScreen::AnnouncementActions),
                     span { class: "fx-tile-label", "Announcement actions" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Hierarchy { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15837,7 +15853,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open hierarchy",
                     onclick: move |_| screen.set(AppsScreen::Hierarchy),
                     span { class: "fx-tile-label", "Hierarchy" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::DailyPlan { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15845,7 +15861,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open daily plan",
                     onclick: move |_| screen.set(AppsScreen::DailyPlan),
                     span { class: "fx-tile-label", "Daily plan" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Conversations { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15853,7 +15869,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open conversations",
                     onclick: move |_| screen.set(AppsScreen::Conversations),
                     span { class: "fx-tile-label", "Conversations" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Conversation { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15861,7 +15877,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open conversation",
                     onclick: move |_| screen.set(AppsScreen::Conversation),
                     span { class: "fx-tile-label", "Conversation" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::People { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15869,7 +15885,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open people",
                     onclick: move |_| screen.set(AppsScreen::People),
                     span { class: "fx-tile-label", "People" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Team { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15877,7 +15893,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open team",
                     onclick: move |_| screen.set(AppsScreen::Team),
                     span { class: "fx-tile-label", "Team" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::RoomCompose { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15885,7 +15901,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open new room",
                     onclick: move |_| screen.set(AppsScreen::RoomCompose),
                     span { class: "fx-tile-label", "New room" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::TeamCompose { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15893,7 +15909,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open new team",
                     onclick: move |_| screen.set(AppsScreen::TeamCompose),
                     span { class: "fx-tile-label", "New team" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::ChannelCompose { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15901,7 +15917,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open new channel",
                     onclick: move |_| screen.set(AppsScreen::ChannelCompose),
                     span { class: "fx-tile-label", "New channel" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::MessageCompose { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15909,7 +15925,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open new message",
                     onclick: move |_| screen.set(AppsScreen::MessageCompose),
                     span { class: "fx-tile-label", "New message" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::RoomManage { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15917,7 +15933,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open manage room",
                     onclick: move |_| screen.set(AppsScreen::RoomManage),
                     span { class: "fx-tile-label", "Manage room" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::TeamManage { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15925,7 +15941,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open manage team",
                     onclick: move |_| screen.set(AppsScreen::TeamManage),
                     span { class: "fx-tile-label", "Manage team" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Handbook { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15933,7 +15949,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open handbook",
                     onclick: move |_| screen.set(AppsScreen::Handbook),
                     span { class: "fx-tile-label", "Handbook" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::HandbookRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15941,7 +15957,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open handbook article",
                     onclick: move |_| screen.set(AppsScreen::HandbookRecord),
                     span { class: "fx-tile-label", "Handbook article" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::HandbookCompose { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15949,7 +15965,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open new article",
                     onclick: move |_| screen.set(AppsScreen::HandbookCompose),
                     span { class: "fx-tile-label", "New article" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::HandbookActions { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15957,7 +15973,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open article actions",
                     onclick: move |_| screen.set(AppsScreen::HandbookActions),
                     span { class: "fx-tile-label", "Article actions" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::HandbookUpdate { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15965,7 +15981,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open edit article",
                     onclick: move |_| screen.set(AppsScreen::HandbookUpdate),
                     span { class: "fx-tile-label", "Edit article" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::HandbookEditors { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15973,7 +15989,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open editors",
                     onclick: move |_| screen.set(AppsScreen::HandbookEditors),
                     span { class: "fx-tile-label", "Editors" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::Executive { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15981,7 +15997,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open executive",
                     onclick: move |_| screen.set(AppsScreen::Executive),
                     span { class: "fx-tile-label", "Executive" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::ExecutiveRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15989,7 +16005,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open executive report",
                     onclick: move |_| screen.set(AppsScreen::ExecutiveRecord),
                     span { class: "fx-tile-label", "Executive report" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == AppsScreen::ExecutiveData { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -15997,7 +16013,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     aria_label: "Open executive data",
                     onclick: move |_| screen.set(AppsScreen::ExecutiveData),
                     span { class: "fx-tile-label", "Executive data" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -16861,7 +16877,7 @@ fn BookingPanel(port: BookPort, slug: String) -> Element {
                     aria_label: "Open hotels",
                     onclick: move |_| screen.set(BookingScreen::Hotels),
                     span { class: "fx-tile-label", "Hotels" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == BookingScreen::Hotel { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -16869,7 +16885,7 @@ fn BookingPanel(port: BookPort, slug: String) -> Element {
                     aria_label: "Open hotel record",
                     onclick: move |_| screen.set(BookingScreen::Hotel),
                     span { class: "fx-tile-label", "Hotel record" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == BookingScreen::Payment { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -16877,7 +16893,7 @@ fn BookingPanel(port: BookPort, slug: String) -> Element {
                     aria_label: "Open payment",
                     onclick: move |_| screen.set(BookingScreen::Payment),
                     span { class: "fx-tile-label", "Payment" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == BookingScreen::Manage { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -16885,7 +16901,7 @@ fn BookingPanel(port: BookPort, slug: String) -> Element {
                     aria_label: "Open manage booking",
                     onclick: move |_| screen.set(BookingScreen::Manage),
                     span { class: "fx-tile-label", "Manage booking" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == BookingScreen::Document { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -16893,7 +16909,7 @@ fn BookingPanel(port: BookPort, slug: String) -> Element {
                     aria_label: "Open booking document",
                     onclick: move |_| screen.set(BookingScreen::Document),
                     span { class: "fx-tile-label", "Booking document" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     class: if now == BookingScreen::Recover { "fx-tile fx-tile-active" } else { "fx-tile" },
@@ -16901,7 +16917,7 @@ fn BookingPanel(port: BookPort, slug: String) -> Element {
                     aria_label: "Open find booking",
                     onclick: move |_| screen.set(BookingScreen::Recover),
                     span { class: "fx-tile-label", "Find booking" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             match now {
@@ -17785,7 +17801,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         if let Some(label) = &workspace {
                             span { class: "fx-tile-caption", "{label}" }
                         }
-                        span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                        span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                     }
                     for (i, item) in ctx_nav.clone().into_iter().enumerate() {
                         button {
@@ -17801,7 +17817,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                 focus_id(TASKS_ID);
                             },
                             span { class: "fx-tile-label", "{item.label}" }
-                            span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                            span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                         }
                     }
                 }
@@ -17829,7 +17845,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     span { class: "fx-tile-value", "{open_count}" }
                     span { class: "fx-tile-caption", "Waiting for you" }
                     span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-open", style: format!("width: {}%;", 100 - pct) } }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     id: sum_ids[1],
@@ -17844,7 +17860,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     span { class: "fx-tile-value", "{done_count}" }
                     span { class: "fx-tile-caption", "Read so far" }
                     span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-done", style: format!("width: {}%;", pct) } }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
                     id: sum_ids[2],
@@ -17860,7 +17876,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     span { class: "fx-tile-value", "{total}" }
                     span { class: "fx-tile-caption", "{all_caption}" }
                     span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-all", style: "width: 100%;" } }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
             if recovery {
@@ -17933,7 +17949,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             span { class: "fx-tile-value", "{count}" }
                             span { class: "fx-tile-caption", "{caption}" }
                             span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-open", style: "width: 100%;" } }
-                            span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                            span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                         }
                     }
                 }
@@ -17965,7 +17981,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             span { class: "fx-tile-label", "{label}" }
                             span { class: "fx-tile-caption", "{caption}" }
                             span { class: "fx-tile-bar", span { class: "fx-tile-fill fx-fill-open", style: "width: 100%;" } }
-                            span { class: "fx-tile-arrow", aria_hidden: "true", "→" }
+                            span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                         }
                     }
                 }
