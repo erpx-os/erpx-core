@@ -226,6 +226,22 @@ What remains partial:
 - Read-all rows still disclose every submitter's `actor_id` to the
   reader (unchanged from the review baseline).
 
+Lead decision — record scope (2026-12-19, Ember lead; lane 316
+STOP-report, gaps D1–D8): placement is captured on the submission at
+create time from the submitter's assignment (branch + department;
+rows have no placement today, so legacy rows carry NULL placement).
+Visibility: submitter always; `read_all`/`write_all` tiers as today;
+otherwise a reader sees the record only when reader branch AND
+reader department both equal the record's stored placement
+(conjunctive exact-node; no subtree inheritance, no manager
+override — fail-closed, inheritance is a later explicit decision).
+NULL-placement legacy rows are visible only to submitter + tiers.
+`actor_id` is disclosed to the submitter and the read-all/write-all
+tiers; same-scope readers receive it redacted. The same scope gates
+read, export, and edit (edit additionally requires write_all or
+ownership as today). New catalogue strings are NOT introduced for
+scope itself — existing assignment placement facts are the input.
+
 ## C7. Field read/write/export — PARTIAL (mounted read/export now wired)
 
 Field logic is unchanged (write audience + `authorized_fields`
