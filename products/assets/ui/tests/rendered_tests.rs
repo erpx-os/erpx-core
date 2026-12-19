@@ -916,6 +916,57 @@ fn assets_home_unauthorized_shows_sign_in_message() {
 }
 
 #[test]
+fn financial_list_unauthorized_shows_sign_in_without_expiry() {
+    let rendered = render(
+        financial_list_root,
+        props(Fake::failing(AssetsError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "Sign in to view financial assets");
+    assert_lacks(&rendered, "session has expired");
+    assert_lacks(&rendered, "expired");
+}
+
+#[test]
+fn financial_record_unauthorized_shows_sign_in_without_expiry() {
+    let rendered = render(
+        financial_record_root,
+        props(Fake::failing(AssetsError::Unauthorized), "fa1"),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "Sign in to view financial assets");
+    assert_lacks(&rendered, "session has expired");
+    assert_lacks(&rendered, "expired");
+}
+
+#[test]
+fn financial_list_unavailable_shows_exact_message_not_sign_in() {
+    let rendered = render(
+        financial_list_root,
+        props(
+            Fake::failing(AssetsError::Unavailable(
+                "The native Assets financial read is unavailable.".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "The native Assets financial read is unavailable.");
+    assert_lacks(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "session has expired");
+}
+
+#[test]
+fn financial_list_forbidden_shows_permission_not_sign_in() {
+    let rendered = render(
+        financial_list_root,
+        props(Fake::failing(AssetsError::Forbidden), ""),
+    );
+    assert_has(&rendered, "permission");
+    assert_lacks(&rendered, "Sign-in required");
+    assert_lacks(&rendered, "session has expired");
+}
+
+#[test]
 fn work_list_renders_rows() {
     let rendered = render(work_list_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Assets · acme");

@@ -27,6 +27,8 @@ use crate::port::{
 const CSS: &str = include_str!("assets.css");
 const SIGN_IN_TEXT: &str =
     "Sign-in required — your session has expired. Sign in again, then try again.";
+const FINANCIAL_SIGN_IN_TEXT: &str =
+    "Sign-in required. Sign in to view financial assets, then try again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -92,6 +94,13 @@ pub fn error_line(error: &AssetsError) -> String {
         }
         AssetsError::Unavailable(message) => message.clone(),
         AssetsError::Invalid(message) => message.clone(),
+    }
+}
+
+pub fn financial_error_line(error: &AssetsError) -> String {
+    match error {
+        AssetsError::Unauthorized => FINANCIAL_SIGN_IN_TEXT.to_owned(),
+        _ => error_line(error),
     }
 }
 
@@ -1973,6 +1982,14 @@ fn head(title: &str, slug: &str) -> Element {
 }
 
 fn fail_block(error: &AssetsError, retry: Callback<()>) -> Element {
+    fail_block_as(error, retry, SIGN_IN_TEXT)
+}
+
+fn financial_fail_block(error: &AssetsError, retry: Callback<()>) -> Element {
+    fail_block_as(error, retry, FINANCIAL_SIGN_IN_TEXT)
+}
+
+fn fail_block_as(error: &AssetsError, retry: Callback<()>, sign_in_text: &str) -> Element {
     if *error == AssetsError::Forbidden {
         rsx! {
             div { class: "ast-signin", role: "alert",
@@ -1989,7 +2006,7 @@ fn fail_block(error: &AssetsError, retry: Callback<()>) -> Element {
         rsx! {
             div { class: "ast-signin", role: "alert",
                 p { class: "ast-signin-title", "Sign-in required" }
-                p { class: "ast-muted", "{SIGN_IN_TEXT}" }
+                p { class: "ast-muted", "{sign_in_text}" }
                 button {
                     class: "ast-btn ast-btn-ghost",
                     onclick: move |_| retry.call(()),
@@ -6966,7 +6983,7 @@ fn FinancialCreate(
                 p { class: "ast-muted", "Preparing creates an unrecognised draft. A different authorised Finance approver must recognise it before it can be linked or placed. Your permission is checked again when it is recorded." }
                 if let Some(error) = &submit_error {
                     div { class: "ast-load-error",
-                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        p { class: "ast-error", role: "alert", "{financial_error_line(error)}" }
                         div { class: "ast-form-actions",
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -7364,7 +7381,7 @@ fn FinancialSetup(
                 p { class: "ast-muted", "Charts, accounts, periods and manual rates are reviewed posting references. Your permission is checked again when the setup is recorded." }
                 if let Some(error) = &submit_error {
                     div { class: "ast-load-error",
-                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        p { class: "ast-error", role: "alert", "{financial_error_line(error)}" }
                         div { class: "ast-form-actions",
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -8025,7 +8042,7 @@ fn FinancialDetailActions(
                 p { class: "ast-muted", "Recognition and disposal posting require a different authorised reviewer. Your permission is checked again when the action is recorded." }
                 if let Some(error) = &submit_error {
                     div { class: "ast-load-error",
-                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        p { class: "ast-error", role: "alert", "{financial_error_line(error)}" }
                         div { class: "ast-form-actions",
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -8612,7 +8629,7 @@ fn FinancialDisposalActions(
                 p { class: "ast-muted", "Posting a disposal requires a different authorised Finance approver. Your permission is checked again when the decision is recorded." }
                 if let Some(error) = &submit_error {
                     div { class: "ast-load-error",
-                        p { class: "ast-error", role: "alert", "{error_line(error)}" }
+                        p { class: "ast-error", role: "alert", "{financial_error_line(error)}" }
                         div { class: "ast-form-actions",
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -8903,7 +8920,7 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
                     p { class: "ast-muted", "Loading…" }
                 }
                 if let Some(error) = &list_error {
-                    {fail_block(error, retry_list)}
+                    {financial_fail_block(error, retry_list)}
                 }
                 if !waiting && list_error.is_none() {
                     if let Some(blocker) = &create_blocker {
@@ -9017,7 +9034,7 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
                     }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Fail(error) => financial_fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
                             {financial_detail_view(detail)}
                             FinancialDetailPanel {
@@ -9063,7 +9080,7 @@ pub fn FinancialRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: Stri
                 h2 { class: "ast-h2", "Financial asset {id}" }
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
+                    View::Fail(error) => financial_fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
                         {financial_detail_view(detail)}
                         FinancialDetailPanel {

@@ -29,7 +29,8 @@ use erpx_assets_product_ui::screens::{
     financial_account_input_error, financial_account_label, financial_account_options,
     financial_action_blocker, financial_action_label, financial_asset_input_error,
     financial_chart_input_error, financial_create_blocker, financial_decision_label,
-    financial_disposal_input_error, financial_event_row, financial_key, financial_link_row,
+    financial_disposal_input_error, financial_error_line, financial_event_row, financial_key,
+    financial_link_row,
     financial_open_periods, financial_period_input_error, financial_rate_input_error,
     financial_recognize_input_error, financial_row, financial_rows, financial_setup_blocker,
     financial_setup_label, has_next_page, issue_blocker, issue_input_error, link_blocker,
@@ -4535,6 +4536,91 @@ fn http_financial_503_renders_unavailable_not_sign_in() {
     let page = run(port.list_financial()).expect("200 unaffected");
     assert!(page.available);
     assert_eq!(page.items.len(), 1);
+}
+
+#[test]
+fn http_financial_unstamped_401_renders_sign_in_without_expiry() {
+    let rec = Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in to continue."}}"#,
+    );
+    let port = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    let err = run(port.list_financial()).expect_err("unstamped 401 must fail");
+    assert_eq!(err, AssetsError::Unauthorized);
+    assert!(rec.calls()[0]
+        .2
+        .iter()
+        .all(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-company")));
+    let line = financial_error_line(&err);
+    assert_eq!(
+        line,
+        "Sign-in required. Sign in to view financial assets, then try again."
+    );
+    assert!(!line.contains("expired"), "{line}");
+    assert!(!line.contains("session has expired"), "{line}");
+    assert!(retryable(&err));
+    assert!(error_line(&err).contains("session has expired"));
+    let rec = Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in to continue."}}"#,
+    );
+    let port = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec,
+    );
+    let err = run(port.get_financial_detail("fa1")).expect_err("unstamped detail 401 must fail");
+    assert_eq!(err, AssetsError::Unauthorized);
+    assert_eq!(
+        financial_error_line(&err),
+        "Sign-in required. Sign in to view financial assets, then try again."
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"ASSETS_FINANCIAL_READ_UNAVAILABLE","message":"The native Assets financial read is unavailable."}}"#,
+    ));
+    let err = run(port.list_financial()).expect_err("stamped 503 must fail");
+    assert_eq!(
+        err,
+        AssetsError::Unavailable("The native Assets financial read is unavailable.".to_owned())
+    );
+    assert_eq!(
+        financial_error_line(&err),
+        "The native Assets financial read is unavailable."
+    );
+    assert!(!financial_error_line(&err).contains("Sign-in required"));
+    assert!(retryable(&err));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access."}}"#,
+    ));
+    let err = run(port.list_financial()).expect_err("403 must fail");
+    assert_eq!(err, AssetsError::Forbidden);
+    assert_eq!(financial_error_line(&err), error_line(&err));
+    assert!(financial_error_line(&err).contains("permission"));
+    let port = http(Rec::new(
+        400,
+        r#"{"error":{"code":"BAD_REQUEST","message":"Bad financial request."}}"#,
+    ));
+    let err = run(port.list_financial()).expect_err("400 must fail");
+    assert_eq!(
+        err,
+        AssetsError::Invalid("Bad financial request.".to_owned())
+    );
+    assert_eq!(financial_error_line(&err), "Bad financial request.");
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_financial()).expect_err("transport must fail");
+    assert_eq!(
+        err,
+        AssetsError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(financial_error_line(&err), "connection refused");
 }
 
 fn fin_page(available: bool, can_create: bool, reason: Option<&str>) -> FinancialPage {
