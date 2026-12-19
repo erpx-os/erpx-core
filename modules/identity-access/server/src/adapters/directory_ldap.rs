@@ -290,7 +290,9 @@ async fn complete_ranges<S: AsyncRead + AsyncWrite + Unpin>(
             return Err(incomplete());
         }
         for value in &range.vals {
-            if value.chars().count() > 16_384 || members.len() >= MAX_DIRECTORY_EDGES {
+            if String::from_utf8_lossy(value).chars().count() > 16_384
+                || members.len() >= MAX_DIRECTORY_EDGES
+            {
                 return Err(incomplete());
             }
             members.push(value.clone());
