@@ -465,6 +465,13 @@ pub fn validate_field_sharing_register(
     Ok(())
 }
 
+fn require_pair_unexpired(pair: &InstallationPair, now: i64) -> Result<(), BusinessError> {
+    if pair.expires_at.is_some_and(|expiry| now >= expiry) {
+        return Err(pair_expired());
+    }
+    Ok(())
+}
+
 pub fn decide_field_sharing(
     pair: &InstallationPair,
     policies: &[FieldSharingPolicy],
@@ -474,6 +481,7 @@ pub fn decide_field_sharing(
     now: i64,
 ) -> Result<SharingDecision, BusinessError> {
     pair.require_active()?;
+    require_pair_unexpired(pair, now)?;
     if pair.initiator_company_id != pair.company_id || pair.peer_company_id != pair.company_id {
         return Err(cross_company_forbidden());
     }
@@ -494,7 +502,7 @@ pub fn decide_field_sharing(
     if policy.effective_at > now {
         return Err(field_policy_not_effective());
     }
-    if policy.fresh_until.is_some_and(|until| now >= until) {
+    if policy.fresh_until.is_none_or(|until| now >= until) {
         return Err(field_policy_expired());
     }
     match policy.sharing {
@@ -539,6 +547,7 @@ fn field_access_gate(
     now: i64,
 ) -> Result<(), BusinessError> {
     pair.require_active()?;
+    require_pair_unexpired(pair, now)?;
     if pair.initiator_company_id != pair.company_id || pair.peer_company_id != pair.company_id {
         return Err(cross_company_forbidden());
     }
@@ -552,7 +561,7 @@ fn field_access_gate(
     if policy.effective_at > now {
         return Err(field_policy_not_effective());
     }
-    if policy.fresh_until.is_some_and(|until| now >= until) {
+    if policy.fresh_until.is_none_or(|until| now >= until) {
         return Err(field_policy_expired());
     }
     Ok(())
@@ -659,6 +668,7 @@ pub fn admit_field_write_most_recent_fresh(
     now: i64,
 ) -> Result<(), BusinessError> {
     pair.require_active()?;
+    require_pair_unexpired(pair, now)?;
     if pair.initiator_company_id != pair.company_id || pair.peer_company_id != pair.company_id {
         return Err(cross_company_forbidden());
     }
@@ -1292,6 +1302,7 @@ pub fn assess_freshness(
     now: i64,
 ) -> Result<FreshnessDecision, BusinessError> {
     pair.require_active()?;
+    require_pair_unexpired(pair, now)?;
     incoming.validate()?;
     if incoming.source_installation_id != pair.initiator_installation_id
         && incoming.source_installation_id != pair.peer_installation_id
@@ -1464,6 +1475,7 @@ pub fn project_publication<V: Clone>(
     fields: &[(FieldSharingKey, V)],
 ) -> Result<Vec<ProjectedField<V>>, BusinessError> {
     pair.require_active()?;
+    require_pair_unexpired(pair, now)?;
     if pair.initiator_company_id != pair.company_id
         || pair.peer_company_id != pair.company_id
         || registry.company_id != pair.company_id
@@ -1596,6 +1608,14 @@ pub fn pair_proposal_expired() -> BusinessError {
         FailureKind::Conflict,
         "INSTALLATION_PAIR_PROPOSAL_EXPIRED",
         "This installation pair proposal expired. Propose a new pair.",
+    )
+}
+
+pub fn pair_expired() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "INSTALLATION_PAIR_EXPIRED",
+        "This installation pair expired. Reconnect and request a new agreement.",
     )
 }
 
@@ -2614,7 +2634,7 @@ mod tests {
             initiator_user_id: UserId::new("user-initiator").unwrap(),
             proposed_at: 100,
             effective_at: None,
-            expires_at: Some(1_000),
+            expires_at: Some(2_000_000),
         }
     }
 
@@ -2652,7 +2672,7 @@ mod tests {
             grant_revision: revision(),
             version: 1,
             field_class: None,
-            fresh_until: None,
+            fresh_until: Some(2_000_000),
         }
     }
 
@@ -2769,7 +2789,7 @@ mod tests {
     #[test]
     fn expired_proposal_is_refused() {
         let mut pair = proposed();
-        let error = pair.activate(&decide(), 1_000).unwrap_err();
+        let error = pair.activate(&decide(), 2_000_000).unwrap_err();
         assert_eq!(code(&error), "INSTALLATION_PAIR_PROPOSAL_EXPIRED");
     }
 
@@ -4486,10 +4506,9 @@ mod tests {
             code(&admit_freshest(&pair, &expired, &[], 2_100, 500).unwrap_err()),
             "FIELD_SHARING_POLICY_EXPIRED"
         );
-        let unbounded = vec![delegated(
-            policy(SharingDisposition::Shareable, "customer.phone"),
-            ranged(2_000, 3_000),
-        )];
+        let mut unbounded_row = policy(SharingDisposition::Shareable, "customer.phone");
+        unbounded_row.fresh_until = None;
+        let unbounded = vec![delegated(unbounded_row, ranged(2_000, 3_000))];
         assert_eq!(
             code(&admit_freshest(&pair, &unbounded, &[], 2_100, 500).unwrap_err()),
             "FIELD_SHARING_POLICY_EXPIRED"
@@ -4590,20 +4609,91 @@ mod tests {
                 );
             }
         }
+        let mut pair = active();
+        pair.expires_at = None;
         let mut open = fresh_policy(500);
         open.fresh_until = None;
-        assert_eq!(
-            decide_field_sharing(
-                &pair,
-                &[open],
-                &key("customer.phone"),
-                "contact",
-                &revision(),
-                999_999
-            )
-            .unwrap(),
-            SharingDecision::Share
-        );
+        for now in [499, 999_999] {
+            assert_eq!(
+                code(
+                    &decide_field_sharing(
+                        &pair,
+                        &[open.clone()],
+                        &key("customer.phone"),
+                        "contact",
+                        &revision(),
+                        now
+                    )
+                    .unwrap_err()
+                ),
+                "FIELD_SHARING_POLICY_EXPIRED"
+            );
+            assert_eq!(
+                code(
+                    &admit_field_write(
+                        &pair,
+                        &open,
+                        &ranged(2_000, 3_000),
+                        2_500,
+                        &revision(),
+                        now
+                    )
+                    .unwrap_err()
+                ),
+                "FIELD_SHARING_POLICY_EXPIRED"
+            );
+        }
+    }
+
+    #[test]
+    fn expired_pair_stops_share_write_read_and_export() {
+        let mut pair = active();
+        pair.expires_at = Some(1_000);
+        let row = fresh_policy(2_000);
+        let rule = ranged(2_000, 3_000);
+        decide_field_sharing(
+            &pair,
+            &[row.clone()],
+            &key("customer.phone"),
+            "contact",
+            &revision(),
+            999,
+        )
+        .unwrap();
+        admit_field_write(&pair, &row, &rule, 2_500, &revision(), 999).unwrap();
+        admit_field_read(&pair, &row, &rule, &revision(), 999).unwrap();
+        admit_field_export(&pair, &row, &rule, &revision(), 999).unwrap();
+        for now in [1_000, 1_001] {
+            assert_eq!(
+                code(
+                    &decide_field_sharing(
+                        &pair,
+                        &[row.clone()],
+                        &key("customer.phone"),
+                        "contact",
+                        &revision(),
+                        now
+                    )
+                    .unwrap_err()
+                ),
+                "INSTALLATION_PAIR_EXPIRED"
+            );
+            assert_eq!(
+                code(
+                    &admit_field_write(&pair, &row, &rule, 2_500, &revision(), now)
+                        .unwrap_err()
+                ),
+                "INSTALLATION_PAIR_EXPIRED"
+            );
+            assert_eq!(
+                code(&admit_field_read(&pair, &row, &rule, &revision(), now).unwrap_err()),
+                "INSTALLATION_PAIR_EXPIRED"
+            );
+            assert_eq!(
+                code(&admit_field_export(&pair, &row, &rule, &revision(), now).unwrap_err()),
+                "INSTALLATION_PAIR_EXPIRED"
+            );
+        }
     }
 
     #[test]

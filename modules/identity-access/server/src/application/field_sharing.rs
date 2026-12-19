@@ -1618,7 +1618,7 @@ mod tests {
             grant_revision: revision(),
             version: 1,
             field_class: None,
-            fresh_until: None,
+            fresh_until: Some(2_000_000),
         }
     }
 
@@ -3353,6 +3353,84 @@ mod tests {
         assert!(!report.outcomes[0].resent);
         assert_eq!(transport.sent.len(), 1);
         assert_eq!(transport.dest.len(), 1);
+        assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn branch_disconnect_queues_restart_replays_in_order_with_per_field_conflict() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Fail);
+        let first =
+            prepare_and_send_pair_command(&mut repo, &mut transport, &cmd_input(2_100), 300)
+                .await
+                .unwrap();
+        assert_eq!(first.command_id, "cmd-0001");
+        assert_eq!(first.status, CommandStatus::AwaitingOutcome);
+        assert!(first.receipt.is_none());
+        let mut second_input = cmd_input(2_400);
+        second_input.command_id = "cmd-0002".to_owned();
+        let second =
+            prepare_and_send_pair_command(&mut repo, &mut transport, &second_input, 310)
+                .await
+                .unwrap();
+        assert_eq!(second.command_id, "cmd-0002");
+        assert_eq!(second.status, CommandStatus::AwaitingOutcome);
+        assert!(second.receipt.is_none());
+        assert_eq!(repo.intents.len(), 2);
+        assert_eq!(repo.intents[0].command_id, "cmd-0001");
+        assert_eq!(repo.intents[0].prepared_at, 300);
+        assert_eq!(repo.intents[1].command_id, "cmd-0002");
+        assert_eq!(repo.intents[1].prepared_at, 310);
+        assert!(repo.receipts.is_empty());
+        drop(transport);
+        repo.access[0].access.disposition = FieldDisposition::Ranged {
+            min: 2_300,
+            max: 3_000,
+        };
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 2);
+        assert_eq!(report.outcomes[0].command_id, "cmd-0001");
+        assert_eq!(report.outcomes[0].status, CommandStatus::AwaitingOutcome);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_VALUE_OUT_OF_RANGE")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert!(report.outcomes[0].receipt.is_none());
+        assert_eq!(report.outcomes[1].command_id, "cmd-0002");
+        assert_eq!(report.outcomes[1].status, CommandStatus::Confirmed);
+        assert_eq!(report.outcomes[1].held, None);
+        assert!(report.outcomes[1].resent);
+        assert!(report.outcomes[1].receipt.is_some());
+        assert_eq!(transport.sent.len(), 1);
+        assert_eq!(transport.sent[0].command_id, "cmd-0002");
+        assert_eq!(repo.receipts.len(), 1);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            600,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        assert_eq!(report.outcomes[0].command_id, "cmd-0001");
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("FIELD_SHARING_VALUE_OUT_OF_RANGE")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 1);
         assert_eq!(repo.receipts.len(), 1);
     }
 
