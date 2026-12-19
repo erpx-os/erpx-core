@@ -13781,6 +13781,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::invoice_http::BillingInvoiceHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: billing_backend.clone(),
                     },
@@ -13789,6 +13790,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::billing_http::BillingHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: billing_backend.clone(),
                     },
@@ -13797,6 +13799,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::holding_target_http::BillingHoldingTargetHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(crate::billing::BillingTargetBackend::new(
                             config.policy.clone(),
@@ -13809,6 +13812,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::admin_command_http::BillingAdminCommandHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(crate::billing::BillingAdminBackend::new(
                             config.policy.clone(),
@@ -13821,6 +13825,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::enrollment_command_http::BillingEnrollmentCommandHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(crate::billing::BillingEnrollmentBackend::new(
                             config.policy.clone(),
@@ -13833,6 +13838,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::enroll_http::BillingEnrollHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(crate::billing::BillingEnrollBackend::new(
                             config.policy.clone(),
@@ -13845,6 +13851,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::target_approve_http::BillingApproveTargetHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(crate::billing::BillingApproveTargetBackend::new(
                             config.policy.clone(),
@@ -13857,6 +13864,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::forecast_http::BillingForecastHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(crate::billing::BillingForecastBackend::new(
                             config.policy.clone(),
@@ -13869,6 +13877,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::target_rollout_http::BillingTargetRolloutHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: billing_backend.clone(),
                     },
@@ -13877,6 +13886,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::target_provider_http::BillingTargetProviderHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: billing_backend.clone(),
                     },
@@ -13885,6 +13895,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::retry_job_http::BillingRetryJobHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: billing_backend.clone(),
                     },
@@ -13893,6 +13904,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::access_event_http::BillingAccessEventHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: billing_backend.clone(),
                     },
@@ -14023,6 +14035,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::target_evidence_http::BillingTargetEvidenceHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: billing_backend.clone(),
                     },
@@ -14031,6 +14044,7 @@ async fn assemble_checked(
                     erpx_billing_server::public::target_rate_http::BillingRateTargetHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: billing_backend,
                     },
@@ -14909,6 +14923,7 @@ async fn assemble_checked(
                     erpx_finance_server::public::finance_report_http::FinanceReportHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(
                             crate::finance_journal_detail_http::FinanceReportBackend::new(
@@ -15492,6 +15507,7 @@ finance_statement_package_targets.push(
                     erpx_finance_server::public::finance_money_http::FinanceMoneyHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(
                             crate::finance_journal_detail_http::FinanceMoneyBackend::new(
@@ -15642,6 +15658,7 @@ finance_withholding_month_workspace_targets.push(
                     erpx_finance_server::public::sales_workspace_http::FinanceSalesWorkspaceHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(
                             crate::finance_journal_detail_http::FinanceSalesWorkspaceBackend::new(
@@ -15870,6 +15887,7 @@ finance_payment_export_stub_targets.push(
                     erpx_finance_server::public::revenue_recognition::RevenueRecognitionHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(
                             crate::finance_journal_detail_http::RevenueRecognitionBackend::new(
@@ -15881,6 +15899,397 @@ finance_payment_export_stub_targets.push(
                     },
                 );
             }
+        }
+        {
+            let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+            finance_due_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_instrument_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_asset_policy_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_book_adjustment_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_business_contract_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_company_tools_list_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_book_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_accounting_profiles_list_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_financial_events_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_engine_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_instrument_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_asset_policy_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_book_adjustment_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_business_contract_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_acquisition_edition_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_recognition_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_billing_correction_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_period_close_check_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_calculation_run_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_year_closing_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_fx_revaluation_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_zero_usage_bill_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_plan_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_group_edition_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_ownership_edition_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_company_tool_set_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_book_rule_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_dimension_create_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_intercompany_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_accrual_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_calculation_run_detail_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_periods_list_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_charts_list_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_aging_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_statement_package_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_export_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_company_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_ops_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_tax_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_group_edition_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_refund_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_refund_export_recovery_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_withholding_month_workspace_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_accounting_profiles_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_bank_match_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_collection_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_intercompany_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_asset_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_accrual_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_consolidation_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_configuration_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_refund_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_starter_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_tax_identity_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_payment_export_stub_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            account_time_preference_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            account_profile_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            session_preference_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            provider_context_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            pms_import_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            pos_day_close_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            member_profile_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            member_profile_view_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            agent_evidence_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            sales_cancellation_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            portal_support_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            sales_notification_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            sales_followup_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            sales_notification_reconciliation_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            sales_documents_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            sales_price_lists_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            commerce_overview_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            commerce_pricing_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            commerce_pricing_commands_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            commerce_notifications_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            records_context_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            records_registry_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            records_requests_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            records_details_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            records_details_query_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            files_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            portal_attachment_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            people_payroll_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            people_payroll_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            workforce_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            handbook_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            approval_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            organization_setup_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            organization_position_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            batch_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            people_access_targets.retain(|(target, _ports, _gate)| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            people_evaluation_targets.retain(|(target, _ports)| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            let mut seen_hosts: BTreeSet<String> = BTreeSet::new();
+            manage_erpx_targets.retain(|target| seen_hosts.insert(target.host.clone()));
+            seen_hosts.clear();
+            manage_erpx_command_targets.retain(|target| {
+                seen_hosts.insert(target.host.clone())
+            });
+            seen_hosts.clear();
+            records_point_gate_holdings.retain(|holding| seen_hosts.insert(holding.0.clone()));
+            asset_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            asset_financial_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            asset_accounting_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
         }
         for (i, holding) in config.holdings.iter().enumerate() {
             flow_http_targets.push(erpx_workflow_server::public::flow_http::FlowHttpTarget {

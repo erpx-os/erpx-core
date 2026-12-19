@@ -93,6 +93,7 @@ fn target(backend: Arc<dyn BillingHttpBackend>) -> BillingHttpTarget {
     BillingHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
+        company_id: "acme-co".into(),
         origin: "https://acme.example.test".into(),
         backend,
     }
@@ -181,6 +182,7 @@ fn platform_read_keeps_the_internal_holding_and_parses_one_customer() {
             BillingHttpTarget {
                 host: "admin.example.test".into(),
                 holding_slug: "erpx".into(),
+                company_id: "acme-co".into(),
                 origin: "https://admin.example.test".into(),
                 backend: probe.clone(),
             },
@@ -395,6 +397,7 @@ fn bad_receipts_and_invalid_configuration_fail_closed() {
         let state = BillingHttpState::new(vec![BillingHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: "https://acme.example.test".into(),
             backend: Arc::new(Bad),
         }])
@@ -418,24 +421,28 @@ fn bad_receipts_and_invalid_configuration_fail_closed() {
             BillingHttpTarget {
                 host: "".into(),
                 holding_slug: "acme".into(),
+                company_id: "acme-co".into(),
                 origin: "https://acme.example.test".into(),
                 backend: Arc::new(Probe::default()),
             },
             BillingHttpTarget {
                 host: "acme.example.test".into(),
                 holding_slug: "ACME".into(),
+                company_id: "acme-co".into(),
                 origin: "https://acme.example.test".into(),
                 backend: Arc::new(Probe::default()),
             },
             BillingHttpTarget {
                 host: "acme.example.test".into(),
                 holding_slug: "acme".into(),
+                company_id: "acme-co".into(),
                 origin: "http://acme.example.test".into(),
                 backend: Arc::new(Probe::default()),
             },
             BillingHttpTarget {
                 host: "acme.example.test".into(),
                 holding_slug: "acme".into(),
+                company_id: "acme-co".into(),
                 origin: "https://acme.example.test/path".into(),
                 backend: Arc::new(Probe::default()),
             },

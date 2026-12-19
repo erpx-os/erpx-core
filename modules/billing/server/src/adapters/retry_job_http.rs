@@ -46,13 +46,14 @@ pub trait BillingRetryJobHttpBackend: Send + Sync {
 pub struct BillingRetryJobHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding.
     pub origin: String,
     pub backend: Arc<dyn BillingRetryJobHttpBackend>,
 }
 
 pub struct BillingRetryJobHttpState {
-    targets: BTreeMap<(String, String), BillingRetryJobHttpTarget>,
+    targets: BTreeMap<(String, String, String), BillingRetryJobHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
@@ -168,6 +169,7 @@ impl BillingRetryJobHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
+                || target.company_id.is_empty()
                 || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
@@ -176,7 +178,14 @@ impl BillingRetryJobHttpState {
                 })
                 || !valid_origin(&target.origin)
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(BusinessError::invalid(
@@ -196,10 +205,40 @@ impl BillingRetryJobHttpState {
         holding_slug: &str,
     ) -> Result<ParsedTarget<'a>, BusinessError> {
         let host = unique_header(headers, "host")?.ok_or_else(missing)?;
-        let target = self
-            .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let selected = requested.and_then(|company| {
+            self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            ))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = self
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == host && s == holding_slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if candidates.next().is_some() {
+                    return Err(if requested.is_some() {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your work role changed. Reload and review before submitting.",
+                        )
+                    } else {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_COMPANY_REQUIRED",
+                            "Select the Company before reading this Holding workspace.",
+                        )
+                    });
+                }
+                target
+            }
+        };
         if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
@@ -401,9 +440,40 @@ mod tests {
         BillingRetryJobHttpTarget {
             host: HOST.into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: ORIGIN.into(),
             backend,
         }
+    }
+
+    #[test]
+    fn routes_by_context_company_and_rejects_closed() {
+        fn company_headers(company: Option<&str>) -> HeaderMap {
+            let mut headers = headers(Some(ORIGIN), None);
+            if let Some(company) = company {
+                headers.insert("x-erpx-context-company", company.parse().unwrap());
+            }
+            headers
+        }
+        let mut beta = target(Arc::new(Fake::ok()));
+        beta.company_id = "beacon-co".into();
+        let state =
+            BillingRetryJobHttpState::new(vec![target(Arc::new(Fake::ok())), beta]).unwrap();
+        let beacon_headers = company_headers(Some("beacon-co"));
+        let parsed = state.target(&beacon_headers, "acme").unwrap();
+        assert_eq!(parsed.target.company_id, "beacon-co");
+        let acme_headers = company_headers(Some("acme-co"));
+        let parsed = state.target(&acme_headers, "acme").unwrap();
+        assert_eq!(parsed.target.company_id, "acme-co");
+        let error = state
+            .target(&company_headers(Some("other-co")), "acme")
+            .err()
+            .unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        let error = state.target(&company_headers(None), "acme").err().unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_COMPANY_REQUIRED");
     }
 
     fn state_with(fake: Arc<Fake>) -> BillingRetryJobHttpState {

@@ -79,6 +79,7 @@ fn target(backend: Arc<dyn BillingInvoiceHttpBackend>) -> BillingInvoiceHttpTarg
     BillingInvoiceHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
+        company_id: "acme-co".into(),
         origin: "https://acme.example.test".into(),
         backend,
     }
@@ -287,6 +288,7 @@ fn router_and_configuration_reject_duplicate_targets() {
     let duplicate = || BillingInvoiceHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
+        company_id: "acme-co".into(),
         origin: "https://acme.example.test".into(),
         backend: probe.clone(),
     };

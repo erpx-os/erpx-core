@@ -193,6 +193,7 @@ async fn handler_pins_month_forwarding_and_envelope() {
     let state = BillingHoldingTargetHttpState::new(vec![BillingHoldingTargetHttpTarget {
         host: "holding.erpxbrowser.test:3102".into(),
         holding_slug: "acme".into(),
+        company_id: "acme-co".into(),
         origin: "http://127.0.0.1:3102".into(),
         backend,
     }])
