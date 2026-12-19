@@ -201,3 +201,138 @@ isolated data-plane backup/restore/data-comparison steps from [p08-upgrade.md](p
 section 7, and lead review of the family's `-02`/`-03`/`-05` chain. Until then: **216 cells
 unrun/blocked, 0 pass, approvals not-submitted; deferred verification recorded, nothing passed.**
 
+## 7. Lane 323 live recompute: readiness matrix by app, version, OS, and install mode
+
+This section is a new live fill of the skeleton in sections 1–6. It adds no pass mark and no
+approval state. Every cell below that lacks reviewed `done` queue evidence reads `unverified`
+(`blocked`/`unrun`), never `pass`. Development readiness and release approval stay separate
+([GOAL.md](../../../../GOAL.md) P08 row; `P08-RELEASE` in [queue.json](../queue.json)).
+
+```text
+candidate_sha: 3a6a6ab39cb3fd4f2b8fae14a7cb15baf146c9ed   (HEAD `3a6a6ab39c` 2026-12-19)
+branch: codex/erpx-dioxus-foundation
+queue: version 1.5, 141 tasks — 44 done / 1 waived / 1 blocked / 7 in_progress / 82 review / 6 planned
+weighted reviewed completion (GOAL.md weights): 29.67% (recomputed below; cannot trigger final CI)
+dirty tree: clean at extraction (`git status --short` count 0); this lane ran no rehearsal and
+binds no cell to a run on this SHA
+tester: lane 323 (P08 readiness matrix, docs-only)   reviewer: foundation lead (pending)   tested_at: 2026-12-19
+```
+
+Schema and pass rule are unchanged from [p08-matrix.md](p08-matrix.md) sections 1–2: one cell is
+product × version relation (`N`, `N-1`) × operating system (`macos`, `linux`, `wsl2`) × install
+mode (`standalone`, `shell`) at one candidate SHA; 12 cells per product, 216 total. Sources for
+this fill: [production-plan.md](../../../production-plan.md) Foundation section (points to
+[GOAL.md](../../../../GOAL.md) and [queue.json](../queue.json) for this branch; migration-first
+sections below it govern the other branch), [GOAL.md](../../../../GOAL.md) P08 row and progress
+weights, [queue.json](../queue.json) recomputed live in this lane, generated
+[progress.md](../progress.md) (corroborates the per-task P05/P08 statuses below), and
+[p08-matrix.md](p08-matrix.md). Sections 3–4 above are preserved as dated evidence at their
+earlier HEADs; this section supersedes their counts.
+
+### 7.1 Queue recompute at HEAD `3a6a6ab39c`
+
+Counted directly from [queue.json](../queue.json) (version 1.5) in this lane:
+
+| Phase | Done | Waived | Blocked | In progress | Review | Planned | Total |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| M00 | 5 | 1 | 0 | 0 | 0 | 0 | 6 |
+| P00 | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
+| P01 | 6 | 0 | 0 | 0 | 0 | 0 | 6 |
+| P02 | 8 | 0 | 0 | 0 | 0 | 0 | 8 |
+| P03 | 2 | 0 | 1 | 1 | 1 | 0 | 5 |
+| P04 | 1 | 0 | 0 | 0 | 3 | 0 | 4 |
+| P05 products | 18 | 0 | 0 | 0 | 72 | 0 | 90 |
+| P05-EXIT-NEXT | 0 | 0 | 0 | 1 | 0 | 4 | 5 |
+| P06 | 0 | 0 | 0 | 3 | 1 | 1 | 5 |
+| P07 | 0 | 0 | 0 | 1 | 3 | 0 | 4 |
+| P08 | 0 | 0 | 0 | 1 | 2 | 1 | 4 |
+| **Total** | **44** | **1** | **1** | **7** | **82** | **6** | **141** |
+
+Weighted reviewed completion ([GOAL.md](../../../../GOAL.md) weights; fraction = reviewed `done`
+in group; no credit for dispatch or pending review): M00 5/6 × 5 = 4.17, P00 4/4 × 2 = 2.00,
+P01 6/6 × 3 = 3.00, P02 8/8 × 5 = 5.00, P03 2/5 × 15 = 6.00, P04 1/4 × 10 = 2.50,
+P05 products 18/90 × 35 = 7.00, P05-EXIT-NEXT/P06/P07/P08 0. **Total 29.67%.** Open work is 96
+tasks (141 − 44 done − 1 waived). Delta against section 3 (HEAD `6777bc0f`): done 60 → 44,
+review 66 → 82, P05 products done 34 → 18, and the 16 `-04` correctness `done` marks in
+section 4 now read `review` for all 18 families; weighted completion 35.89% → 29.67%. The
+percentage cannot trigger the final CI gate.
+
+P08 tasks live: `P08-MATRIX` `review`, `P08-UPGRADE` `in_progress`, `P08-NOTES` `review`,
+`P08-RELEASE` `planned` — 0 of 4 `done`.
+
+### 7.2 Readiness matrix by product, version, OS, and install mode (live)
+
+Each version column expands to 3 OS × 2 install modes = 6 cells per product; each OS entry
+counts both install modes (2 cells). Each install-mode entry counts both version relations ×
+3 OS (6 cells). `0/N pass` with `unverified` means no cell in that slice has reviewed `done`
+evidence plus a `P08-UPGRADE` rehearsal row on one candidate SHA; absence of a run is
+`blocked`/`unrun`, never `fail` and never `pass`.
+
+| Product | Queue chain `-01`/`-02`/`-03`/`-04`/`-05` | `N`: `macos` / `linux` / `wsl2` (standalone+shell) | `N-1`: `macos` / `linux` / `wsl2` (standalone+shell) | Install modes: `standalone` (N+N-1) / `shell` (N+N-1) | Pass | Approval |
+| --- | --- | --- | --- | --- | --- | --- |
+| APPS | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| POS | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| PMS | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| FINANCE | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| PEOPLE | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| SALES | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| SUPPLY | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| ASSETS | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| PROJECTS | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| RECRUIT | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| LEARN | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| SUPPORT | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| SERVICE | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| LEGAL | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| MANUFACTURING | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| IT | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| CRM | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+| CUSTOMER | `done`/`review`/`review`/`review`/`review` | 0/2 · 0/2 · 0/2 unverified | 0/2 · 0/2 · 0/2 unverified | 0/6 · 0/6 unverified | 0/12 | `not-submitted` |
+
+Family evidence (all rows): [p05-apps.md](p05-apps.md), [p05-pos.md](p05-pos.md),
+[p05-pms.md](p05-pms.md), [p05-finance.md](p05-finance.md), [p05-people.md](p05-people.md),
+[p05-sales.md](p05-sales.md), [p05-supply.md](p05-supply.md), [p05-assets.md](p05-assets.md),
+[p05-projects.md](p05-projects.md), [p05-recruit.md](p05-recruit.md), [p05-learn.md](p05-learn.md),
+[p05-support.md](p05-support.md), [p05-service.md](p05-service.md), [p05-legal.md](p05-legal.md),
+[p05-manufacturing.md](p05-manufacturing.md), [p05-it.md](p05-it.md), [p05-crm.md](p05-crm.md),
+[p05-customer.md](p05-customer.md). Scope `-01` `done` evidences row identity only, never a cell
+pass.
+
+Cell accounting at this HEAD (216 required = 18 × 2 versions × 3 OS × 2 install modes):
+`pass` 0, `fail` 0, `unverified` (`blocked`/`unrun`) 216. Slice totals, all unverified:
+`N` 108 and `N-1` 108; `macos` 72, `linux` 72, `wsl2` 72; `standalone` 108 and `shell` 108;
+12 per product. No readiness CSV register rows exist yet ([p08-matrix.md](p08-matrix.md)
+section 2 is spec only until `P08-UPGRADE` rehearsals produce rows).
+
+Blocker attribution per slice (live queue states; `review`/`in_progress` earn 0 credited cells):
+
+| Slice | Binding blockers beyond the CORE gate and `P08-UPGRADE` `in_progress` |
+| --- | --- |
+| `standalone` (108 cells) | Own-family `-02` `review` (18 tasks); `-04` `review` for data/denial sub-results |
+| `shell` (108 cells) | Own-family `-03` `review` (18 tasks) plus `P04-SHELL`/`P04-READY` `review` |
+| `linux` (72) and `wsl2` (72) | `P03-DEV` `in_progress` (native Linux AMD64 / WSL 2 measurement outstanding) |
+| `N-1` (108) | `P08-UPGRADE` `in_progress` with no rehearsal rows; upgrade/restore/denial sub-results unrun |
+| All 216 | Own-family `-05` `review` (approval stays `not-submitted`); `P03-QUALITY` `blocked`; `P03-RENDER` `review`; P06/P07/P05-EXIT-NEXT chains open (section 7.3) |
+
+### 7.3 Platform (non-product) readiness rows
+
+CORE is a prerequisite gate row-set, not a 19th product in the 216. Live: 3 of 9 tasks `done`.
+
+| Group | Tasks and live states | Readiness effect |
+| --- | --- | --- |
+| CORE base (P03/P04) | `P03-CUT` `done`, `P03-CAT` `done`, `P04-LOGIN` `done`; `P03-DEV` `in_progress`, `P03-RENDER` `review`, `P03-QUALITY` `blocked`, `P04-SHELL` `review`, `P04-LOCAL` `review`, `P04-READY` `review` | Sign-in is `done`; Shell opening, install modes, and shared-base certification are uncertified, so every product cell inherits `unverified` |
+| Sharing/offline (P06) | `P06-LINK` `in_progress`, `P06-OFF` `planned`, `P06-RETRY` `review`, `P06-REVOKE` `in_progress`, `P06-EXIT` `in_progress` (0/5 `done`) | `restore_result` and `data_verification_result` unverified in all 216 cells |
+| AI menus (P07) | `P07-MENU` `review`, `P07-REVIEW` `in_progress`, `P07-BILL` `review`, `P07-ENT` `review` (0/4 `done`) | AI-menu claims unverified; products record the limitation instead of passing silently |
+| Next.js retirement | `P05-EXIT-NEXT-MAP` `in_progress`; `-RUNTIME`/`-DEPS`/`-BUILD`/`-VERIFY` `planned` (0/5 `done`) | Clean-install claims unverified in all 216 cells |
+| P08 itself | `P08-MATRIX` `review`, `P08-UPGRADE` `in_progress`, `P08-NOTES` `review`, `P08-RELEASE` `planned` (0/4 `done`) | No rehearsal rows and no approval decisions exist; all approvals `not-submitted` |
+
+### 7.4 What can be evidenced today, exactly (live)
+
+- 18/18 product scope rows (`-01` `done`) with evidence links; 0 of 72 `-02`..`-05` product
+  tasks `done` (all 72 `review`).
+- Design contracts `P02-APP`, `P02-OPS`, `P02-TEST` (all `done`, design only).
+- The schema/CSV spec in [p08-matrix.md](p08-matrix.md), this live fill, and the recomputed
+  counts above. Deferred verification is recorded explicitly: **216 cells unverified
+  (`blocked`/`unrun`), 0 pass, 0 fail, approvals `not-submitted` for all 18 products; nothing
+  unverified is marked passed.**
+
