@@ -1080,6 +1080,25 @@ fn support_section(
     }
 }
 
+#[derive(Clone)]
+struct DocPort(Arc<dyn CustomerPort>);
+
+impl PartialEq for DocPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn DocSupportThreadsView(port: DocPort, doc: Doc) -> Element {
+    SupportThreads(port.0, doc)
+}
+
+#[component]
+fn DocEvidenceUploadView(port: DocPort, doc: Doc, on_evidence_added: Callback<()>) -> Element {
+    EvidenceUploadForm(port.0, doc, on_evidence_added)
+}
+
 fn doc_detail(
     doc: &Doc,
     ack: &AckView,
@@ -1116,10 +1135,14 @@ fn doc_detail(
         {ack_section(doc, ack, on_ack, on_retry, on_refresh)}
         {support_section(doc, support, support_note, on_support_note, on_support, on_retry_support, on_refresh, evidence, selected_sets, on_load_evidence, on_toggle_set)}
         if thread_visible(doc) {
-            { SupportThreads(port.clone(), doc.clone()) }
+            DocSupportThreadsView { port: DocPort(port.clone()), doc: doc.clone() }
         }
         if supportable(doc) {
-            { EvidenceUploadForm(port, doc.clone(), on_evidence_added) }
+            DocEvidenceUploadView {
+                port: DocPort(port.clone()),
+                doc: doc.clone(),
+                on_evidence_added,
+            }
         }
     }
 }
