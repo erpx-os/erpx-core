@@ -9771,6 +9771,276 @@ fn people_id_trims_and_rejects_blank_control_or_overlong_text() {
 }
 
 #[component]
+fn PplPeopleHomeView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::PeopleHome(port.0, slug)
+}
+
+#[component]
+fn PplPersonListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::PersonList(port.0, slug)
+}
+
+#[component]
+fn PplPersonRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::PersonRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplPersonCreateView(port: PeoplePort, created: Callback<()>) -> Element {
+    erpx_people_product_ui::PersonCreate(port.0, created)
+}
+
+#[component]
+fn PplPersonManageFormView(port: PeoplePort, id: String) -> Element {
+    erpx_people_product_ui::PersonManageForm(port.0, id)
+}
+
+#[component]
+fn PplRunListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::RunList(port.0, slug)
+}
+
+#[component]
+fn PplRunRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::RunRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplLeaveListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::LeaveList(port.0, slug)
+}
+
+#[component]
+fn PplOvertimeListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::OvertimeList(port.0, slug)
+}
+
+#[component]
+fn PplPayslipListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::PayslipList(port.0, slug)
+}
+
+#[component]
+fn PplRunPayslipListView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::RunPayslipList(port.0, slug, id)
+}
+
+#[component]
+fn PplPayslipRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::PayslipRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplBenefitsListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::BenefitsList(port.0, slug)
+}
+
+#[component]
+fn PplMyBenefitsListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::MyBenefitsList(port.0, slug)
+}
+
+#[component]
+fn PplBenefitRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::BenefitRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplOrgDraftListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::OrgDraftList(port.0, slug)
+}
+
+#[component]
+fn PplOrgDraftRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::OrgDraftRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplOrgMoveListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::OrgMoveList(port.0, slug)
+}
+
+#[component]
+fn PplOrgMoveRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::OrgMoveRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplRosterListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::RosterList(port.0, slug)
+}
+
+#[component]
+fn PplRelationshipsListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::RelationshipsList(port.0, slug)
+}
+
+#[component]
+fn PplHireHandoffListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::HireHandoffList(port.0, slug)
+}
+
+#[component]
+fn PplHireHandoffRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::HireHandoffRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplAdvanceListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::AdvanceList(port.0, slug)
+}
+
+#[component]
+fn PplAdvanceRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::AdvanceRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplRecoveryListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::RecoveryList(port.0, slug)
+}
+
+#[component]
+fn PplRecoveryRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::RecoveryRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplEvaluationListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::EvaluationList(port.0, slug)
+}
+
+#[component]
+fn PplEvaluationRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::EvaluationRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplHrSettingsListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::HrSettingsList(port.0, slug)
+}
+
+#[component]
+fn PplRetirementListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::RetirementList(port.0, slug)
+}
+
+#[component]
+fn PplMoveBatchReviewView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::MoveBatchReview(port.0, slug)
+}
+
+#[component]
+fn PplPayrollDashboardView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::PayrollDashboard(port.0, slug)
+}
+
+#[component]
+fn PplPayrollSettingsView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::PayrollSettings(port.0, slug)
+}
+
+#[component]
+fn PplPayrollPostingView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::PayrollPosting(port.0, slug)
+}
+
+#[component]
+fn PplExplorerListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::ExplorerList(port.0, slug)
+}
+
+#[component]
+fn PplCountryPacksListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::CountryPacksList(port.0, slug)
+}
+
+#[component]
+fn PplTimeEntriesView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::TimeEntries(port.0, slug)
+}
+
+#[component]
+fn PplLeaveAdminView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::LeaveAdmin(port.0, slug)
+}
+
+#[component]
+fn PplLifecycleOpenView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::LifecycleOpen(port.0, slug)
+}
+
+#[component]
+fn PplLifecycleManageView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::LifecycleManage(port.0, slug)
+}
+
+#[component]
+fn PplHoldingTemplatesListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::HoldingTemplatesList(port.0, slug)
+}
+
+#[component]
+fn PplEvaluationGraphView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::EvaluationGraph(port.0, slug)
+}
+
+#[component]
+fn PplBenefitsEnrollmentsListView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::BenefitsEnrollmentsList(port.0, slug)
+}
+
+#[component]
+fn PplBenefitPlanRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::BenefitPlanRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplClearanceRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::ClearanceRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplPayrollMonthRecordView(port: PeoplePort, slug: String, id: String) -> Element {
+    erpx_people_product_ui::PayrollMonthRecord(port.0, slug, id)
+}
+
+#[component]
+fn PplUsersAccessUsersView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::UsersAccessUsers(port.0, slug)
+}
+
+#[component]
+fn PplUsersAccessRolesView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::UsersAccessRoles(port.0, slug)
+}
+
+#[component]
+fn PplUsersAccessTeamsView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::UsersAccessTeams(port.0, slug)
+}
+
+#[component]
+fn PplUsersAccessOrganizationsView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::UsersAccessOrganizations(port.0, slug)
+}
+
+#[component]
+fn PplMoveReviewView(port: PeoplePort, slug: String, kind: String, id: String, target_kind: String, target_id: String) -> Element {
+    erpx_people_product_ui::MoveReview(port.0, slug, kind, id, target_kind, target_id)
+}
+
+#[component]
+fn PplEngagementSetupView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::EngagementSetup(port.0, slug)
+}
+
+#[component]
+fn PplPayrollMappingsView(port: PeoplePort, slug: String) -> Element {
+    erpx_people_product_ui::PayrollMappings(port.0, slug)
+}
+
+#[component]
 fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
     let mut screen = use_signal(|| PeopleScreen::Home);
     let mut person_text = use_signal(String::new);
@@ -10283,10 +10553,10 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
             }
             match now {
                 PeopleScreen::Home => rsx! {
-                    { erpx_people_product_ui::PeopleHome(port.0.clone(), slug.clone()) }
+                    PplPeopleHomeView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::People => rsx! {
-                    { erpx_people_product_ui::PersonList(port.0.clone(), slug.clone()) }
+                    PplPersonListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::Person => rsx! {
                     div {
@@ -10308,14 +10578,14 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &person {
                         div { key: "people-person-{id}",
-                            { erpx_people_product_ui::PersonRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplPersonRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a person ID to open the person." }
                     }
                 },
                 PeopleScreen::NewPerson => rsx! {
-                    { erpx_people_product_ui::PersonCreate(port.0.clone(), created) }
+                    PplPersonCreateView { port: port.clone(), created: created }
                 },
                 PeopleScreen::PersonManage => rsx! {
                     div {
@@ -10337,14 +10607,14 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &manage {
                         div { key: "people-manage-{id}",
-                            { erpx_people_product_ui::PersonManageForm(port.0.clone(), id.clone()) }
+                            PplPersonManageFormView { port: port.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a person ID to open the manage form." }
                     }
                 },
                 PeopleScreen::Runs => rsx! {
-                    { erpx_people_product_ui::RunList(port.0.clone(), slug.clone()) }
+                    PplRunListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::Run => rsx! {
                     div {
@@ -10366,20 +10636,20 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &run {
                         div { key: "people-run-{id}",
-                            { erpx_people_product_ui::RunRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplRunRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a run ID to open the payroll run." }
                     }
                 },
                 PeopleScreen::Leave => rsx! {
-                    { erpx_people_product_ui::LeaveList(port.0.clone(), slug.clone()) }
+                    PplLeaveListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::Overtime => rsx! {
-                    { erpx_people_product_ui::OvertimeList(port.0.clone(), slug.clone()) }
+                    PplOvertimeListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::Payslips => rsx! {
-                    { erpx_people_product_ui::PayslipList(port.0.clone(), slug.clone()) }
+                    PplPayslipListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::RunPayslips => rsx! {
                     div {
@@ -10401,7 +10671,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &run_payslips {
                         div { key: "people-run-payslips-{id}",
-                            { erpx_people_product_ui::RunPayslipList(port.0.clone(), slug.clone(), id.clone()) }
+                            PplRunPayslipListView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a run ID to open the run payslips." }
@@ -10427,17 +10697,17 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &payslip {
                         div { key: "people-payslip-{id}",
-                            { erpx_people_product_ui::PayslipRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplPayslipRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a payslip ID to open the payslip." }
                     }
                 },
                 PeopleScreen::Benefits => rsx! {
-                    { erpx_people_product_ui::BenefitsList(port.0.clone(), slug.clone()) }
+                    PplBenefitsListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::MyBenefits => rsx! {
-                    { erpx_people_product_ui::MyBenefitsList(port.0.clone(), slug.clone()) }
+                    PplMyBenefitsListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::Benefit => rsx! {
                     div {
@@ -10459,14 +10729,14 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &benefit {
                         div { key: "people-benefit-{id}",
-                            { erpx_people_product_ui::BenefitRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplBenefitRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a benefit election ID to open the benefit." }
                     }
                 },
                 PeopleScreen::OrgDrafts => rsx! {
-                    { erpx_people_product_ui::OrgDraftList(port.0.clone(), slug.clone()) }
+                    PplOrgDraftListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::OrgDraft => rsx! {
                     div {
@@ -10488,14 +10758,14 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &org_draft {
                         div { key: "people-org-draft-{id}",
-                            { erpx_people_product_ui::OrgDraftRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplOrgDraftRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a draft ID to open the org draft." }
                     }
                 },
                 PeopleScreen::OrgMoves => rsx! {
-                    { erpx_people_product_ui::OrgMoveList(port.0.clone(), slug.clone()) }
+                    PplOrgMoveListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::OrgMove => rsx! {
                     div {
@@ -10517,20 +10787,20 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &org_move {
                         div { key: "people-org-move-{id}",
-                            { erpx_people_product_ui::OrgMoveRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplOrgMoveRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a move ID to open the org move." }
                     }
                 },
                 PeopleScreen::Roster => rsx! {
-                    { erpx_people_product_ui::RosterList(port.0.clone(), slug.clone()) }
+                    PplRosterListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::Relationships => rsx! {
-                    { erpx_people_product_ui::RelationshipsList(port.0.clone(), slug.clone()) }
+                    PplRelationshipsListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::HireHandoffs => rsx! {
-                    { erpx_people_product_ui::HireHandoffList(port.0.clone(), slug.clone()) }
+                    PplHireHandoffListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::HireHandoff => rsx! {
                     div {
@@ -10552,14 +10822,14 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &hire {
                         div { key: "people-hire-handoff-{id}",
-                            { erpx_people_product_ui::HireHandoffRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplHireHandoffRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a handoff ID to open the hire handoff." }
                     }
                 },
                 PeopleScreen::Advances => rsx! {
-                    { erpx_people_product_ui::AdvanceList(port.0.clone(), slug.clone()) }
+                    PplAdvanceListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::Advance => rsx! {
                     div {
@@ -10581,14 +10851,14 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &advance {
                         div { key: "people-advance-{id}",
-                            { erpx_people_product_ui::AdvanceRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplAdvanceRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter an advance ID to open the advance." }
                     }
                 },
                 PeopleScreen::Recoveries => rsx! {
-                    { erpx_people_product_ui::RecoveryList(port.0.clone(), slug.clone()) }
+                    PplRecoveryListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::Recovery => rsx! {
                     div {
@@ -10610,14 +10880,14 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &recovery {
                         div { key: "people-recovery-{id}",
-                            { erpx_people_product_ui::RecoveryRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplRecoveryRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a recovery ID to open the recovery." }
                     }
                 },
                 PeopleScreen::Evaluations => rsx! {
-                    { erpx_people_product_ui::EvaluationList(port.0.clone(), slug.clone()) }
+                    PplEvaluationListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::Evaluation => rsx! {
                     div {
@@ -10639,56 +10909,56 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &evaluation {
                         div { key: "people-evaluation-{id}",
-                            { erpx_people_product_ui::EvaluationRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplEvaluationRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter an evaluation ID to open the evaluation." }
                     }
                 },
                 PeopleScreen::HrSettings => rsx! {
-                    { erpx_people_product_ui::HrSettingsList(port.0.clone(), slug.clone()) }
+                    PplHrSettingsListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::Retirement => rsx! {
-                    { erpx_people_product_ui::RetirementList(port.0.clone(), slug.clone()) }
+                    PplRetirementListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::MoveBatch => rsx! {
-                    { erpx_people_product_ui::MoveBatchReview(port.0.clone(), slug.clone()) }
+                    PplMoveBatchReviewView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::PayrollDashboard => rsx! {
-                    { erpx_people_product_ui::PayrollDashboard(port.0.clone(), slug.clone()) }
+                    PplPayrollDashboardView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::PayrollSettings => rsx! {
-                    { erpx_people_product_ui::PayrollSettings(port.0.clone(), slug.clone()) }
+                    PplPayrollSettingsView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::PayrollPosting => rsx! {
-                    { erpx_people_product_ui::PayrollPosting(port.0.clone(), slug.clone()) }
+                    PplPayrollPostingView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::Explorer => rsx! {
-                    { erpx_people_product_ui::ExplorerList(port.0.clone(), slug.clone()) }
+                    PplExplorerListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::CountryPacks => rsx! {
-                    { erpx_people_product_ui::CountryPacksList(port.0.clone(), slug.clone()) }
+                    PplCountryPacksListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::TimeEntries => rsx! {
-                    { erpx_people_product_ui::TimeEntries(port.0.clone(), slug.clone()) }
+                    PplTimeEntriesView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::LeaveAdmin => rsx! {
-                    { erpx_people_product_ui::LeaveAdmin(port.0.clone(), slug.clone()) }
+                    PplLeaveAdminView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::LifecycleOpen => rsx! {
-                    { erpx_people_product_ui::LifecycleOpen(port.0.clone(), slug.clone()) }
+                    PplLifecycleOpenView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::LifecycleManage => rsx! {
-                    { erpx_people_product_ui::LifecycleManage(port.0.clone(), slug.clone()) }
+                    PplLifecycleManageView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::HoldingTemplates => rsx! {
-                    { erpx_people_product_ui::HoldingTemplatesList(port.0.clone(), slug.clone()) }
+                    PplHoldingTemplatesListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::EvaluationGraph => rsx! {
-                    { erpx_people_product_ui::EvaluationGraph(port.0.clone(), slug.clone()) }
+                    PplEvaluationGraphView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::Enrollments => rsx! {
-                    { erpx_people_product_ui::BenefitsEnrollmentsList(port.0.clone(), slug.clone()) }
+                    PplBenefitsEnrollmentsListView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::BenefitPlan => rsx! {
                     div {
@@ -10710,7 +10980,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &benefit_plan {
                         div { key: "people-benefit-plan-{id}",
-                            { erpx_people_product_ui::BenefitPlanRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplBenefitPlanRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a benefit plan ID to open the benefit plan." }
@@ -10736,7 +11006,7 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &clearance {
                         div { key: "people-clearance-{id}",
-                            { erpx_people_product_ui::ClearanceRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplClearanceRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a clearance ID to open the clearance." }
@@ -10762,23 +11032,23 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some(id) = &payroll_month {
                         div { key: "people-payroll-month-{id}",
-                            { erpx_people_product_ui::PayrollMonthRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            PplPayrollMonthRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a payroll month (YYYY-MM) to open the payroll month." }
                     }
                 },
                 PeopleScreen::UsersAccessUsers => rsx! {
-                    { erpx_people_product_ui::UsersAccessUsers(port.0.clone(), slug.clone()) }
+                    PplUsersAccessUsersView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::UsersAccessRoles => rsx! {
-                    { erpx_people_product_ui::UsersAccessRoles(port.0.clone(), slug.clone()) }
+                    PplUsersAccessRolesView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::UsersAccessTeams => rsx! {
-                    { erpx_people_product_ui::UsersAccessTeams(port.0.clone(), slug.clone()) }
+                    PplUsersAccessTeamsView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::UsersAccessOrganizations => rsx! {
-                    { erpx_people_product_ui::UsersAccessOrganizations(port.0.clone(), slug.clone()) }
+                    PplUsersAccessOrganizationsView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::MoveReview => rsx! {
                     div {
@@ -10831,17 +11101,17 @@ fn PeoplePanel(port: PeoplePort, slug: String) -> Element {
                     }
                     if let Some((kind, id, target_kind, target_id)) = &move_review {
                         div { key: "people-move-review-{kind}-{id}-{target_kind}-{target_id}",
-                            { erpx_people_product_ui::MoveReview(port.0.clone(), slug.clone(), kind.clone(), id.clone(), target_kind.clone(), target_id.clone()) }
+                            PplMoveReviewView { port: port.clone(), slug: slug.clone(), kind: kind.clone(), id: id.clone(), target_kind: target_kind.clone(), target_id: target_id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a move kind, ID, target kind, and target ID to open the move review." }
                     }
                 },
                 PeopleScreen::EngagementSetup => rsx! {
-                    { erpx_people_product_ui::EngagementSetup(port.0.clone(), slug.clone()) }
+                    PplEngagementSetupView { port: port.clone(), slug: slug.clone() }
                 },
                 PeopleScreen::PayrollMappings => rsx! {
-                    { erpx_people_product_ui::PayrollMappings(port.0.clone(), slug.clone()) }
+                    PplPayrollMappingsView { port: port.clone(), slug: slug.clone() }
                 },
             }
         }
@@ -11222,6 +11492,201 @@ fn SupplyTransitLossView(port: SupplyPort, id: String, on_done: Callback<String>
             }
         }
     }
+}
+
+#[component]
+fn SupSupplyHomeView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::SupplyHome(port.0, slug)
+}
+
+#[component]
+fn SupStockMovementJourneyView(port: SupplyPort) -> Element {
+    erpx_supply_product_ui::StockMovementJourney(port.0)
+}
+
+#[component]
+fn SupRfqListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::RfqList(port.0, slug)
+}
+
+#[component]
+fn SupRfqCreateJourneyView(port: SupplyPort, rfq_created: Callback<String>) -> Element {
+    erpx_supply_product_ui::RfqCreateJourney(port.0, rfq_created)
+}
+
+#[component]
+fn SupRfqRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::RfqRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupBillListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::BillList(port.0, slug)
+}
+
+#[component]
+fn SupBillRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::BillRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupBillCaptureJourneyView(port: SupplyPort, bill_captured: Callback<String>) -> Element {
+    erpx_supply_product_ui::BillCaptureJourney(port.0, bill_captured)
+}
+
+#[component]
+fn SupTransferListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::TransferList(port.0, slug)
+}
+
+#[component]
+fn SupTransferJourneyView(port: SupplyPort) -> Element {
+    erpx_supply_product_ui::TransferJourney(port.0)
+}
+
+#[component]
+fn SupTransferCreateJourneyView(port: SupplyPort, transfer_created: Callback<String>) -> Element {
+    erpx_supply_product_ui::TransferCreateJourney(port.0, transfer_created)
+}
+
+#[component]
+fn SupTransferRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::TransferRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupStockCountListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::StockCountList(port.0, slug)
+}
+
+#[component]
+fn SupStockCountJourneyView(port: SupplyPort) -> Element {
+    erpx_supply_product_ui::StockCountJourney(port.0)
+}
+
+#[component]
+fn SupStockCountSaveJourneyView(port: SupplyPort, count_saved: Callback<String>) -> Element {
+    erpx_supply_product_ui::StockCountSaveJourney(port.0, count_saved)
+}
+
+#[component]
+fn SupStockCountRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::StockCountRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupSupplierPromiseJourneyView(port: SupplyPort) -> Element {
+    erpx_supply_product_ui::SupplierPromiseJourney(port.0)
+}
+
+#[component]
+fn SupTransitListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::TransitList(port.0, slug)
+}
+
+#[component]
+fn SupTransitJourneyView(port: SupplyPort) -> Element {
+    erpx_supply_product_ui::TransitJourney(port.0)
+}
+
+#[component]
+fn SupTransitRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::TransitRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupQualityHoldListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::QualityHoldList(port.0, slug)
+}
+
+#[component]
+fn SupInventoryLotRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::InventoryLotRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupLandedCostListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::LandedCostList(port.0, slug)
+}
+
+#[component]
+fn SupProductListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::ProductList(port.0, slug)
+}
+
+#[component]
+fn SupPurchaseOrderListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::PurchaseOrderList(port.0, slug)
+}
+
+#[component]
+fn SupReorderPolicyListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::ReorderPolicyList(port.0, slug)
+}
+
+#[component]
+fn SupStockRegisterListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::StockRegisterList(port.0, slug)
+}
+
+#[component]
+fn SupSupplierListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::SupplierList(port.0, slug)
+}
+
+#[component]
+fn SupWarehouseListView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::WarehouseList(port.0, slug)
+}
+
+#[component]
+fn SupPostingSetupPageView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::PostingSetupPage(port.0, slug)
+}
+
+#[component]
+fn SupLandedCostRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::LandedCostRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupMovementRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::MovementRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupProductRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::ProductRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupPurchaseOrderRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::PurchaseOrderRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupQualityHoldRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::QualityHoldRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupReorderPolicyRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::ReorderPolicyRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupSupplierRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::SupplierRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupWarehouseRecordView(port: SupplyPort, slug: String, id: String) -> Element {
+    erpx_supply_product_ui::WarehouseRecord(port.0, slug, id)
+}
+
+#[component]
+fn SupStockPositionRecordView(port: SupplyPort, slug: String, warehouse_id: String, product_id: String) -> Element {
+    erpx_supply_product_ui::StockPositionRecord(port.0, slug, warehouse_id, product_id)
 }
 
 #[component]
@@ -11768,16 +12233,16 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
             }
             match now {
                 SupplyScreen::Home => rsx! {
-                    { erpx_supply_product_ui::SupplyHome(port.0.clone(), slug.clone()) }
+                    SupSupplyHomeView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::Stock => rsx! {
-                    { erpx_supply_product_ui::StockMovementJourney(port.0.clone()) }
+                    SupStockMovementJourneyView { port: port.clone() }
                 },
                 SupplyScreen::Rfqs => rsx! {
-                    { erpx_supply_product_ui::RfqList(port.0.clone(), slug.clone()) }
+                    SupRfqListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::NewRfq => rsx! {
-                    { erpx_supply_product_ui::RfqCreateJourney(port.0.clone(), rfq_created) }
+                    SupRfqCreateJourneyView { port: port.clone(), rfq_created: rfq_created }
                 },
                 SupplyScreen::Rfq => rsx! {
                     div {
@@ -11799,7 +12264,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &rfq {
                         div { key: "sup-rfq-{id}",
-                            { erpx_supply_product_ui::RfqRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupRfqRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a request for quotation number or ID to open the RFQ record." }
@@ -11832,7 +12297,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                 },
                 SupplyScreen::Bills => rsx! {
-                    { erpx_supply_product_ui::BillList(port.0.clone(), slug.clone()) }
+                    SupBillListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::Bill => rsx! {
                     div {
@@ -11854,14 +12319,14 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &bill {
                         div { key: "sup-bill-{id}",
-                            { erpx_supply_product_ui::BillRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupBillRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a supplier bill number or ID to open the bill record." }
                     }
                 },
                 SupplyScreen::BillCapture => rsx! {
-                    { erpx_supply_product_ui::BillCaptureJourney(port.0.clone(), bill_captured) }
+                    SupBillCaptureJourneyView { port: port.clone(), bill_captured: bill_captured }
                 },
                 SupplyScreen::BillDecision => rsx! {
                     div {
@@ -11890,13 +12355,13 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                 },
                 SupplyScreen::Transfers => rsx! {
-                    { erpx_supply_product_ui::TransferList(port.0.clone(), slug.clone()) }
+                    SupTransferListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::TransferJourney => rsx! {
-                    { erpx_supply_product_ui::TransferJourney(port.0.clone()) }
+                    SupTransferJourneyView { port: port.clone() }
                 },
                 SupplyScreen::NewTransfer => rsx! {
-                    { erpx_supply_product_ui::TransferCreateJourney(port.0.clone(), transfer_created) }
+                    SupTransferCreateJourneyView { port: port.clone(), transfer_created: transfer_created }
                 },
                 SupplyScreen::Transfer => rsx! {
                     div {
@@ -11918,7 +12383,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &transfer {
                         div { key: "sup-transfer-{id}",
-                            { erpx_supply_product_ui::TransferRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupTransferRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a warehouse transfer number or ID to open the transfer record." }
@@ -11951,13 +12416,13 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                 },
                 SupplyScreen::Counts => rsx! {
-                    { erpx_supply_product_ui::StockCountList(port.0.clone(), slug.clone()) }
+                    SupStockCountListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::CountJourney => rsx! {
-                    { erpx_supply_product_ui::StockCountJourney(port.0.clone()) }
+                    SupStockCountJourneyView { port: port.clone() }
                 },
                 SupplyScreen::NewCount => rsx! {
-                    { erpx_supply_product_ui::StockCountSaveJourney(port.0.clone(), count_saved) }
+                    SupStockCountSaveJourneyView { port: port.clone(), count_saved: count_saved }
                 },
                 SupplyScreen::Count => rsx! {
                     div {
@@ -11979,7 +12444,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &count {
                         div { key: "sup-count-{id}",
-                            { erpx_supply_product_ui::StockCountRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupStockCountRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a stock count number or ID to open the stock count record." }
@@ -12038,13 +12503,13 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                 },
                 SupplyScreen::Promise => rsx! {
-                    { erpx_supply_product_ui::SupplierPromiseJourney(port.0.clone()) }
+                    SupSupplierPromiseJourneyView { port: port.clone() }
                 },
                 SupplyScreen::Transits => rsx! {
-                    { erpx_supply_product_ui::TransitList(port.0.clone(), slug.clone()) }
+                    SupTransitListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::TransitJourney => rsx! {
-                    { erpx_supply_product_ui::TransitJourney(port.0.clone()) }
+                    SupTransitJourneyView { port: port.clone() }
                 },
                 SupplyScreen::Transit => rsx! {
                     div {
@@ -12066,7 +12531,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &transit {
                         div { key: "sup-transit-{id}",
-                            { erpx_supply_product_ui::TransitRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupTransitRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a stock in transit number or ID to open the transit record." }
@@ -12177,7 +12642,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                 },
                 SupplyScreen::Quality => rsx! {
-                    { erpx_supply_product_ui::QualityHoldList(port.0.clone(), slug.clone()) }
+                    SupQualityHoldListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::Lot => rsx! {
                     div {
@@ -12199,35 +12664,35 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &lot {
                         div { key: "sup-lot-{id}",
-                            { erpx_supply_product_ui::InventoryLotRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupInventoryLotRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter an inventory lot number or ID to open the inventory lot record." }
                     }
                 },
                 SupplyScreen::LandedCosts => rsx! {
-                    { erpx_supply_product_ui::LandedCostList(port.0.clone(), slug.clone()) }
+                    SupLandedCostListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::Products => rsx! {
-                    { erpx_supply_product_ui::ProductList(port.0.clone(), slug.clone()) }
+                    SupProductListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::PurchaseOrders => rsx! {
-                    { erpx_supply_product_ui::PurchaseOrderList(port.0.clone(), slug.clone()) }
+                    SupPurchaseOrderListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::ReorderPolicies => rsx! {
-                    { erpx_supply_product_ui::ReorderPolicyList(port.0.clone(), slug.clone()) }
+                    SupReorderPolicyListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::StockRegister => rsx! {
-                    { erpx_supply_product_ui::StockRegisterList(port.0.clone(), slug.clone()) }
+                    SupStockRegisterListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::Suppliers => rsx! {
-                    { erpx_supply_product_ui::SupplierList(port.0.clone(), slug.clone()) }
+                    SupSupplierListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::Warehouses => rsx! {
-                    { erpx_supply_product_ui::WarehouseList(port.0.clone(), slug.clone()) }
+                    SupWarehouseListView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::PostingSetup => rsx! {
-                    { erpx_supply_product_ui::PostingSetupPage(port.0.clone(), slug.clone()) }
+                    SupPostingSetupPageView { port: port.clone(), slug: slug.clone() }
                 },
                 SupplyScreen::LandedCost => rsx! {
                     div {
@@ -12249,7 +12714,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &landed_cost {
                         div { key: "sup-landed-cost-{id}",
-                            { erpx_supply_product_ui::LandedCostRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupLandedCostRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a landed cost number or ID to open the landed cost record." }
@@ -12275,7 +12740,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &movement {
                         div { key: "sup-inventory-movement-{id}",
-                            { erpx_supply_product_ui::MovementRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupMovementRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter an inventory movement number or ID to open the inventory movement record." }
@@ -12301,7 +12766,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &product {
                         div { key: "sup-product-{id}",
-                            { erpx_supply_product_ui::ProductRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupProductRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a product number or ID to open the product record." }
@@ -12327,7 +12792,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &purchase_order {
                         div { key: "sup-purchase-order-{id}",
-                            { erpx_supply_product_ui::PurchaseOrderRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupPurchaseOrderRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a purchase order number or ID to open the purchase order record." }
@@ -12353,7 +12818,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &quality_hold {
                         div { key: "sup-quality-hold-{id}",
-                            { erpx_supply_product_ui::QualityHoldRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupQualityHoldRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a quality hold number or ID to open the quality hold record." }
@@ -12379,7 +12844,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &reorder_policy {
                         div { key: "sup-reorder-policy-{id}",
-                            { erpx_supply_product_ui::ReorderPolicyRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupReorderPolicyRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a reorder policy number or ID to open the reorder policy record." }
@@ -12405,7 +12870,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &supplier {
                         div { key: "sup-supplier-{id}",
-                            { erpx_supply_product_ui::SupplierRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupSupplierRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a supplier number or ID to open the supplier record." }
@@ -12431,7 +12896,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let Some(id) = &warehouse {
                         div { key: "sup-warehouse-{id}",
-                            { erpx_supply_product_ui::WarehouseRecord(port.0.clone(), slug.clone(), id.clone()) }
+                            SupWarehouseRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a warehouse number or ID to open the warehouse record." }
@@ -12474,7 +12939,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     }
                     if let (Some(warehouse_id), Some(product_id)) = (&stock_position_warehouse, &stock_position_product) {
                         div { key: "sup-stock-position-{warehouse_id}-{product_id}",
-                            { erpx_supply_product_ui::StockPositionRecord(port.0.clone(), slug.clone(), warehouse_id.clone(), product_id.clone()) }
+                            SupStockPositionRecordView { port: port.clone(), slug: slug.clone(), warehouse_id: warehouse_id.clone(), product_id: product_id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a warehouse number or ID and a product number or ID to open the stock position record." }
@@ -12854,6 +13319,46 @@ fn recruit_id_trims_and_rejects_empty() {
 }
 
 #[component]
+fn RecRecruitHomeView(port: RecruitPort, slug: String) -> Element {
+    erpx_recruit_product_ui::RecruitHome(port.0, slug)
+}
+
+#[component]
+fn RecRequisitionListView(port: RecruitPort, slug: String) -> Element {
+    erpx_recruit_product_ui::RequisitionList(port.0, slug)
+}
+
+#[component]
+fn RecRequisitionRecordView(port: RecruitPort, slug: String, id: String) -> Element {
+    erpx_recruit_product_ui::RequisitionRecord(port.0, slug, id)
+}
+
+#[component]
+fn RecCandidatePipelineView(port: RecruitPort, slug: String) -> Element {
+    erpx_recruit_product_ui::CandidatePipeline(port.0, slug)
+}
+
+#[component]
+fn RecApplicationListView(port: RecruitPort, slug: String) -> Element {
+    erpx_recruit_product_ui::ApplicationList(port.0, slug)
+}
+
+#[component]
+fn RecApplicationRecordView(port: RecruitPort, slug: String, id: String) -> Element {
+    erpx_recruit_product_ui::ApplicationRecord(port.0, slug, id)
+}
+
+#[component]
+fn RecCandidateRecordView(port: RecruitPort, slug: String, id: String) -> Element {
+    erpx_recruit_product_ui::CandidateRecord(port.0, slug, id)
+}
+
+#[component]
+fn RecCandidatePrivacyRecordView(port: RecruitPort, slug: String, id: String) -> Element {
+    erpx_recruit_product_ui::CandidatePrivacyRecord(port.0, slug, id)
+}
+
+#[component]
 fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
     let port = port.0.clone();
     let mut screen = use_signal(|| RecruitScreen::Home);
@@ -12944,10 +13449,10 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
             }
             match now {
                 RecruitScreen::Home => rsx! {
-                    { erpx_recruit_product_ui::RecruitHome(port.clone(), slug.clone()) }
+                    RecRecruitHomeView { port: RecruitPort(port.clone()), slug: slug.clone() }
                 },
                 RecruitScreen::Requisitions => rsx! {
-                    { erpx_recruit_product_ui::RequisitionList(port.clone(), slug.clone()) }
+                    RecRequisitionListView { port: RecruitPort(port.clone()), slug: slug.clone() }
                 },
                 RecruitScreen::Requisition => rsx! {
                     div {
@@ -12969,17 +13474,17 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     }
                     if let Some(id) = &req {
                         div { key: "rec-requisition-{id}",
-                            { erpx_recruit_product_ui::RequisitionRecord(port.clone(), slug.clone(), id.clone()) }
+                            RecRequisitionRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a requisition ID to open the requisition." }
                     }
                 },
                 RecruitScreen::Pipeline => rsx! {
-                    { erpx_recruit_product_ui::CandidatePipeline(port.clone(), slug.clone()) }
+                    RecCandidatePipelineView { port: RecruitPort(port.clone()), slug: slug.clone() }
                 },
                 RecruitScreen::Applications => rsx! {
-                    { erpx_recruit_product_ui::ApplicationList(port.clone(), slug.clone()) }
+                    RecApplicationListView { port: RecruitPort(port.clone()), slug: slug.clone() }
                 },
                 RecruitScreen::Application => rsx! {
                     div {
@@ -13001,7 +13506,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     }
                     if let Some(id) = &app {
                         div { key: "rec-application-{id}",
-                            { erpx_recruit_product_ui::ApplicationRecord(port.clone(), slug.clone(), id.clone()) }
+                            RecApplicationRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter an application ID to open the application." }
@@ -13027,7 +13532,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     }
                     if let Some(id) = &cand {
                         div { key: "rec-candidate-{id}",
-                            { erpx_recruit_product_ui::CandidateRecord(port.clone(), slug.clone(), id.clone()) }
+                            RecCandidateRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a candidate ID to open the candidate." }
@@ -13053,7 +13558,7 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     }
                     if let Some(id) = &priv_id_value {
                         div { key: "rec-privacy-{id}",
-                            { erpx_recruit_product_ui::CandidatePrivacyRecord(port.clone(), slug.clone(), id.clone()) }
+                            RecCandidatePrivacyRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a candidate ID to open candidate privacy." }
@@ -13998,6 +14503,186 @@ fn AppsCalendarAtScreen(port: AppsPort) -> Element {
 }
 
 #[component]
+fn ApsAppsHomeView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::AppsHome(port.0, slug)
+}
+
+#[component]
+fn ApsPostListView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::PostList(port.0, slug)
+}
+
+#[component]
+fn ApsPostRecordView(port: AppsPort, slug: String, id: String) -> Element {
+    erpx_apps_product_ui::PostRecord(port.0, slug, id)
+}
+
+#[component]
+fn ApsPostComposeView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::PostCompose(port.0, slug, "panel")
+}
+
+#[component]
+fn ApsPostCommentsView(port: AppsPort, slug: String, id: String) -> Element {
+    erpx_apps_product_ui::PostComments(port.0, slug, id, "panel")
+}
+
+#[component]
+fn ApsPostRevisionListView(port: AppsPort, slug: String, id: String) -> Element {
+    erpx_apps_product_ui::PostRevisionList(port.0, slug, id)
+}
+
+#[component]
+fn ApsReportFormView(port: AppsPort, slug: String, id: String) -> Element {
+    erpx_apps_product_ui::ReportForm(port.0, slug, id, "panel")
+}
+
+#[component]
+fn ApsStoryListView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::StoryList(port.0, slug)
+}
+
+#[component]
+fn ApsStoryComposeView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::StoryCompose(port.0, slug, "panel")
+}
+
+#[component]
+fn ApsTopicFollowFormView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::TopicFollowForm(port.0, slug, "panel")
+}
+
+#[component]
+fn ApsNoticeListView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::NoticeList(port.0, slug)
+}
+
+#[component]
+fn ApsNoticeComposeView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::NoticeCompose(port.0, slug, "panel")
+}
+
+#[component]
+fn ApsNoticeRecordView(port: AppsPort, slug: String, id: String) -> Element {
+    erpx_apps_product_ui::NoticeRecord(port.0, slug, id)
+}
+
+#[component]
+fn ApsNotificationListView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::NotificationList(port.0, slug)
+}
+
+#[component]
+fn ApsMenuFormView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::MenuForm(port.0, slug)
+}
+
+#[component]
+fn ApsCalendarView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::Calendar(port.0, slug, 0)
+}
+
+#[component]
+fn ApsAppointmentsView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::Appointments(port.0, slug)
+}
+
+#[component]
+fn ApsAppointmentComposeView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::AppointmentCompose(port.0, slug, None, "panel")
+}
+
+#[component]
+fn ApsAnnouncementsView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::Announcements(port.0, slug)
+}
+
+#[component]
+fn ApsAnnouncementComposeView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::AnnouncementCompose(port.0, slug, None, "panel")
+}
+
+#[component]
+fn ApsHierarchyListView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::HierarchyList(port.0, slug)
+}
+
+#[component]
+fn ApsDailyPlanView(port: AppsPort, slug: String, date: String) -> Element {
+    erpx_apps_product_ui::DailyPlan(port.0, slug, date)
+}
+
+#[component]
+fn ApsConversationListView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::ConversationList(port.0, slug)
+}
+
+#[component]
+fn ApsConversationView(port: AppsPort, slug: String, id: String) -> Element {
+    erpx_apps_product_ui::Conversation(port.0, slug, id)
+}
+
+#[component]
+fn ApsPeopleListView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::PeopleList(port.0, slug)
+}
+
+#[component]
+fn ApsTeamScreenView(port: AppsPort, slug: String, id: String) -> Element {
+    erpx_apps_product_ui::TeamScreen(port.0, slug, id)
+}
+
+#[component]
+fn ApsRoomComposeView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::RoomCompose(port.0, slug, "panel")
+}
+
+#[component]
+fn ApsTeamComposeView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::TeamCompose(port.0, slug, "panel")
+}
+
+#[component]
+fn ApsChannelComposeView(port: AppsPort, slug: String, id: String) -> Element {
+    erpx_apps_product_ui::ChannelCompose(port.0, slug, id, "panel")
+}
+
+#[component]
+fn ApsMessageComposeView(port: AppsPort, slug: String, id: String) -> Element {
+    erpx_apps_product_ui::MessageCompose(port.0, slug, id, "panel")
+}
+
+#[component]
+fn ApsHandbookListView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::HandbookList(port.0, slug)
+}
+
+#[component]
+fn ApsHandbookRecordView(port: AppsPort, slug: String, id: String) -> Element {
+    erpx_apps_product_ui::HandbookRecord(port.0, slug, id)
+}
+
+#[component]
+fn ApsHandbookComposeView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::HandbookCompose(port.0, slug, "panel")
+}
+
+#[component]
+fn ApsHandbookEditorListView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::HandbookEditorList(port.0, slug)
+}
+
+#[component]
+fn ApsExecutiveListView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::ExecutiveList(port.0, slug)
+}
+
+#[component]
+fn ApsExecutiveRecordView(port: AppsPort, slug: String, id: String) -> Element {
+    erpx_apps_product_ui::ExecutiveRecord(port.0, slug, id)
+}
+
+#[component]
 fn AppsPanel(port: AppsPort, slug: String) -> Element {
     let live = port.0.clone();
     let mut screen = use_signal(|| AppsScreen::Home);
@@ -14484,10 +15169,10 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
             }
             match now {
                 AppsScreen::Home => rsx! {
-                    { erpx_apps_product_ui::AppsHome(live.clone(), slug.clone()) }
+                    ApsAppsHomeView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::Posts => rsx! {
-                    { erpx_apps_product_ui::PostList(live.clone(), slug.clone()) }
+                    ApsPostListView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::Post => rsx! {
                     div {
@@ -14509,14 +15194,14 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                     if let Some(id) = &post {
                         div { key: "app-post-{id}",
-                            { erpx_apps_product_ui::PostRecord(live.clone(), slug.clone(), id.clone()) }
+                            ApsPostRecordView { port: AppsPort(live.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a post ID to open the post." }
                     }
                 },
                 AppsScreen::PostCompose => rsx! {
-                    { erpx_apps_product_ui::PostCompose(live.clone(), slug.clone(), "panel") }
+                    ApsPostComposeView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::PostActions => rsx! {
                     div {
@@ -14564,7 +15249,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                     if let Some(id) = &pcom {
                         div { key: "app-post-comments-{id}",
-                            { erpx_apps_product_ui::PostComments(live.clone(), slug.clone(), id.clone(), "panel") }
+                            ApsPostCommentsView { port: AppsPort(live.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a post ID to open post comments." }
@@ -14590,7 +15275,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                     if let Some(id) = &prev {
                         div { key: "app-post-revisions-{id}",
-                            { erpx_apps_product_ui::PostRevisionList(live.clone(), slug.clone(), id.clone()) }
+                            ApsPostRevisionListView { port: AppsPort(live.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a post ID to open post revisions." }
@@ -14642,7 +15327,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                     if let Some(id) = &report {
                         div { key: "app-report-{id}",
-                            { erpx_apps_product_ui::ReportForm(live.clone(), slug.clone(), id.clone(), "panel") }
+                            ApsReportFormView { port: AppsPort(live.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a post ID to open the report form." }
@@ -14686,19 +15371,19 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                 },
                 AppsScreen::Stories => rsx! {
-                    { erpx_apps_product_ui::StoryList(live.clone(), slug.clone()) }
+                    ApsStoryListView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::StoryCompose => rsx! {
-                    { erpx_apps_product_ui::StoryCompose(live.clone(), slug.clone(), "panel") }
+                    ApsStoryComposeView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::TopicFollow => rsx! {
-                    { erpx_apps_product_ui::TopicFollowForm(live.clone(), slug.clone(), "panel") }
+                    ApsTopicFollowFormView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::Notices => rsx! {
-                    { erpx_apps_product_ui::NoticeList(live.clone(), slug.clone()) }
+                    ApsNoticeListView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::NoticeCompose => rsx! {
-                    { erpx_apps_product_ui::NoticeCompose(live.clone(), slug.clone(), "panel") }
+                    ApsNoticeComposeView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::Notice => rsx! {
                     div {
@@ -14720,20 +15405,20 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                     if let Some(id) = &notice {
                         div { key: "app-notice-{id}",
-                            { erpx_apps_product_ui::NoticeRecord(live.clone(), slug.clone(), id.clone()) }
+                            ApsNoticeRecordView { port: AppsPort(live.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a notice ID to open the notice." }
                     }
                 },
                 AppsScreen::Notifications => rsx! {
-                    { erpx_apps_product_ui::NotificationList(live.clone(), slug.clone()) }
+                    ApsNotificationListView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::Forms => rsx! {
-                    { erpx_apps_product_ui::MenuForm(live.clone(), slug.clone()) }
+                    ApsMenuFormView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::Calendar => rsx! {
-                    { erpx_apps_product_ui::Calendar(live.clone(), slug.clone(), 0) }
+                    ApsCalendarView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::CalendarView => rsx! {
                     AppsCalendarViewScreen { port: port.clone() }
@@ -14742,10 +15427,10 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     AppsCalendarAtScreen { port: port.clone() }
                 },
                 AppsScreen::Appointments => rsx! {
-                    { erpx_apps_product_ui::Appointments(live.clone(), slug.clone()) }
+                    ApsAppointmentsView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::AppointmentCompose => rsx! {
-                    { erpx_apps_product_ui::AppointmentCompose(live.clone(), slug.clone(), None, "panel") }
+                    ApsAppointmentComposeView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::AppointmentActions => rsx! {
                     div {
@@ -14774,10 +15459,10 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                 },
                 AppsScreen::Announcements => rsx! {
-                    { erpx_apps_product_ui::Announcements(live.clone(), slug.clone()) }
+                    ApsAnnouncementsView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::AnnouncementCompose => rsx! {
-                    { erpx_apps_product_ui::AnnouncementCompose(live.clone(), slug.clone(), None, "panel") }
+                    ApsAnnouncementComposeView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::AnnouncementActions => rsx! {
                     div {
@@ -14806,7 +15491,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                 },
                 AppsScreen::Hierarchy => rsx! {
-                    { erpx_apps_product_ui::HierarchyList(live.clone(), slug.clone()) }
+                    ApsHierarchyListView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::DailyPlan => rsx! {
                     div {
@@ -14830,14 +15515,14 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                     if let Some(date) = &plan {
                         div { key: "app-plan-{date}",
-                            { erpx_apps_product_ui::DailyPlan(live.clone(), slug.clone(), date.clone()) }
+                            ApsDailyPlanView { port: AppsPort(live.clone()), slug: slug.clone(), date: date.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a valid plan date to open the daily plan." }
                     }
                 },
                 AppsScreen::Conversations => rsx! {
-                    { erpx_apps_product_ui::ConversationList(live.clone(), slug.clone()) }
+                    ApsConversationListView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::Conversation => rsx! {
                     div {
@@ -14859,14 +15544,14 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                     if let Some(id) = &room {
                         div { key: "app-conversation-{id}",
-                            { erpx_apps_product_ui::Conversation(live.clone(), slug.clone(), id.clone()) }
+                            ApsConversationView { port: AppsPort(live.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a room ID to open the conversation." }
                     }
                 },
                 AppsScreen::People => rsx! {
-                    { erpx_apps_product_ui::PeopleList(live.clone(), slug.clone()) }
+                    ApsPeopleListView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::Team => rsx! {
                     div {
@@ -14888,17 +15573,17 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                     if let Some(id) = &team {
                         div { key: "app-team-{id}",
-                            { erpx_apps_product_ui::TeamScreen(live.clone(), slug.clone(), id.clone()) }
+                            ApsTeamScreenView { port: AppsPort(live.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a team ID to open the team." }
                     }
                 },
                 AppsScreen::RoomCompose => rsx! {
-                    { erpx_apps_product_ui::RoomCompose(live.clone(), slug.clone(), "panel") }
+                    ApsRoomComposeView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::TeamCompose => rsx! {
-                    { erpx_apps_product_ui::TeamCompose(live.clone(), slug.clone(), "panel") }
+                    ApsTeamComposeView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::ChannelCompose => rsx! {
                     div {
@@ -14920,7 +15605,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                     if let Some(id) = &chan {
                         div { key: "app-channel-{id}",
-                            { erpx_apps_product_ui::ChannelCompose(live.clone(), slug.clone(), id.clone(), "panel") }
+                            ApsChannelComposeView { port: AppsPort(live.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a team ID to open the new channel form." }
@@ -14946,7 +15631,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                     if let Some(id) = &msg {
                         div { key: "app-message-{id}",
-                            { erpx_apps_product_ui::MessageCompose(live.clone(), slug.clone(), id.clone(), "panel") }
+                            ApsMessageComposeView { port: AppsPort(live.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a room ID to open the new message form." }
@@ -15005,7 +15690,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                 },
                 AppsScreen::Handbook => rsx! {
-                    { erpx_apps_product_ui::HandbookList(live.clone(), slug.clone()) }
+                    ApsHandbookListView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::HandbookRecord => rsx! {
                     div {
@@ -15027,14 +15712,14 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                     if let Some(id) = &hb {
                         div { key: "app-handbook-{id}",
-                            { erpx_apps_product_ui::HandbookRecord(live.clone(), slug.clone(), id.clone()) }
+                            ApsHandbookRecordView { port: AppsPort(live.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter an article ID to open the handbook article." }
                     }
                 },
                 AppsScreen::HandbookCompose => rsx! {
-                    { erpx_apps_product_ui::HandbookCompose(live.clone(), slug.clone(), "panel") }
+                    ApsHandbookComposeView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::HandbookActions => rsx! {
                     div {
@@ -15089,10 +15774,10 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                 },
                 AppsScreen::HandbookEditors => rsx! {
-                    { erpx_apps_product_ui::HandbookEditorList(live.clone(), slug.clone()) }
+                    ApsHandbookEditorListView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::Executive => rsx! {
-                    { erpx_apps_product_ui::ExecutiveList(live.clone(), slug.clone()) }
+                    ApsExecutiveListView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
                 AppsScreen::ExecutiveRecord => rsx! {
                     div {
@@ -15114,7 +15799,7 @@ fn AppsPanel(port: AppsPort, slug: String) -> Element {
                     }
                     if let Some(id) = &exec {
                         div { key: "app-executive-{id}",
-                            { erpx_apps_product_ui::ExecutiveRecord(live.clone(), slug.clone(), id.clone()) }
+                            ApsExecutiveRecordView { port: AppsPort(live.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a report ID to open the executive report." }
@@ -15276,6 +15961,36 @@ fn booking_search() -> erpx_booking_product_ui::SearchInput {
 }
 
 #[component]
+fn BokHotelListView(port: BookPort, slug: String) -> Element {
+    erpx_booking_product_ui::HotelList(port.0, slug, booking_search())
+}
+
+#[component]
+fn BokHotelRecordScreenView(port: BookPort, slug: String, id: String) -> Element {
+    erpx_booking_product_ui::HotelRecordScreen(port.0, slug, id, booking_search())
+}
+
+#[component]
+fn BokPaymentRecordView(port: BookPort, slug: String, id: String, property: Option<String>) -> Element {
+    erpx_booking_product_ui::PaymentRecord(port.0, slug, id, property)
+}
+
+#[component]
+fn BokManageRecordView(port: BookPort, slug: String, id: String) -> Element {
+    erpx_booking_product_ui::ManageRecord(port.0, slug, id)
+}
+
+#[component]
+fn BokDocumentRecordView(port: BookPort, slug: String, manage: String, id: String) -> Element {
+    erpx_booking_product_ui::DocumentRecord(port.0, slug, manage, id)
+}
+
+#[component]
+fn BokRecoverRecordView(port: BookPort, slug: String) -> Element {
+    erpx_booking_product_ui::RecoverRecord(port.0, slug)
+}
+
+#[component]
 fn BookingPanel(port: BookPort, slug: String) -> Element {
     let port = port.0.clone();
     let mut screen = use_signal(|| BookingScreen::Hotels);
@@ -15358,7 +16073,7 @@ fn BookingPanel(port: BookPort, slug: String) -> Element {
             }
             match now {
                 BookingScreen::Hotels => rsx! {
-                    { erpx_booking_product_ui::HotelList(port.clone(), slug.clone(), booking_search()) }
+                    BokHotelListView { port: BookPort(port.clone()), slug: slug.clone() }
                 },
                 BookingScreen::Hotel => rsx! {
                     div {
@@ -15380,7 +16095,7 @@ fn BookingPanel(port: BookPort, slug: String) -> Element {
                     }
                     if let Some(id) = &hotel {
                         div { key: "bk-hotel-{id}",
-                            { erpx_booking_product_ui::HotelRecordScreen(port.clone(), slug.clone(), id.clone(), booking_search()) }
+                            BokHotelRecordScreenView { port: BookPort(port.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a hotel ID to open the hotel." }
@@ -15417,7 +16132,7 @@ fn BookingPanel(port: BookPort, slug: String) -> Element {
                     }
                     if let Some(id) = &attempt {
                         div { key: "bk-payment-{id}",
-                            { erpx_booking_product_ui::PaymentRecord(port.clone(), slug.clone(), id.clone(), property.clone()) }
+                            BokPaymentRecordView { port: BookPort(port.clone()), slug: slug.clone(), id: id.clone(), property: property.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a payment attempt token to open the payment." }
@@ -15443,7 +16158,7 @@ fn BookingPanel(port: BookPort, slug: String) -> Element {
                     }
                     if let Some(id) = &token {
                         div { key: "bk-manage-{id}",
-                            { erpx_booking_product_ui::ManageRecord(port.clone(), slug.clone(), id.clone()) }
+                            BokManageRecordView { port: BookPort(port.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a management token to open the booking." }
@@ -15480,14 +16195,14 @@ fn BookingPanel(port: BookPort, slug: String) -> Element {
                     }
                     if let (Some(manage), Some(id)) = (&doc_token, &doc) {
                         div { key: "bk-document-{id}",
-                            { erpx_booking_product_ui::DocumentRecord(port.clone(), slug.clone(), manage.clone(), id.clone()) }
+                            BokDocumentRecordView { port: BookPort(port.clone()), slug: slug.clone(), manage: manage.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a management token and document ID to open the document." }
                     }
                 },
                 BookingScreen::Recover => rsx! {
-                    { erpx_booking_product_ui::RecoverRecord(port.clone(), slug.clone()) }
+                    BokRecoverRecordView { port: BookPort(port.clone()), slug: slug.clone() }
                 },
             }
         }
@@ -21707,6 +22422,246 @@ mod tests {
         ))
     }
 
+
+    #[test]
+    fn people_panel_tile_switches_render_each_screen() {
+        let http = erpx_people_product_ui::HttpPeoplePort::new("https://localhost:57325", "local", Vec::new(), FailTransport);
+        let mut live = PanelLive::start(
+            people_root,
+            PeopleRootProps {
+                port: PeoplePort(Arc::new(http)),
+                slug: "local".to_owned(),
+            },
+        );
+        assert!(!live.text().is_empty());
+        live.click("Open people home");
+        live.click("Open people");
+        live.click("Open person");
+        live.click("Open new person");
+        live.click("Open manage person");
+        live.click("Open payroll runs");
+        live.click("Open payroll run");
+        live.click("Open leave");
+        live.click("Open overtime");
+        live.click("Open payslips");
+        live.click("Open run payslips");
+        live.click("Open payslip");
+        live.click("Open benefits");
+        live.click("Open my benefits");
+        live.click("Open benefit");
+        live.click("Open org drafts");
+        live.click("Open org draft");
+        live.click("Open org moves");
+        live.click("Open org move");
+        live.click("Open roster");
+        live.click("Open relationships");
+        live.click("Open hire handoffs");
+        live.click("Open hire handoff");
+        live.click("Open advances");
+        live.click("Open advance");
+        live.click("Open recoveries");
+        live.click("Open recovery");
+        live.click("Open evaluations");
+        live.click("Open evaluation");
+        live.click("Open HR settings");
+        live.click("Open retirement");
+        live.click("Open move batch");
+        live.click("Open payroll dashboard");
+        live.click("Open payroll settings");
+        live.click("Open payroll posting");
+        live.click("Open explorer");
+        live.click("Open country packs");
+        live.click("Open time entries");
+        live.click("Open leave admin");
+        live.click("Open open lifecycle");
+        live.click("Open manage lifecycle");
+        live.click("Open holding templates");
+        live.click("Open evaluation graph");
+        live.click("Open enrollments");
+        live.click("Open benefit plan");
+        live.click("Open clearance");
+        live.click("Open payroll month");
+        live.click("Open access users");
+        live.click("Open access roles");
+        live.click("Open access teams");
+        live.click("Open access organizations");
+        live.click("Open move review");
+        live.click("Open engagement setup");
+        live.click("Open payroll mappings");
+        live.click("Open people home");
+        assert!(!live.text().is_empty());
+    }
+
+    #[test]
+    fn supply_panel_tile_switches_render_each_screen() {
+        let http = erpx_supply_product_ui::HttpSupplyPort::new("https://localhost:57325", "local", Vec::new(), FailTransport);
+        let mut live = PanelLive::start(
+            supply_root,
+            SupplyRootProps {
+                port: SupplyPort(Arc::new(http)),
+                slug: "local".to_owned(),
+            },
+        );
+        assert!(!live.text().is_empty());
+        live.click("Open supply home");
+        live.click("Open stock movements");
+        live.click("Open RFQs");
+        live.click("Open new RFQ");
+        live.click("Open RFQ record");
+        live.click("Open RFQ act");
+        live.click("Open supplier bills");
+        live.click("Open bill record");
+        live.click("Open capture bill");
+        live.click("Open bill decision");
+        live.click("Open transfers");
+        live.click("Open transfer journey");
+        live.click("Open new transfer");
+        live.click("Open transfer record");
+        live.click("Open transfer transition");
+        live.click("Open stock counts");
+        live.click("Open stock count journey");
+        live.click("Open new stock count");
+        live.click("Open stock count record");
+        live.click("Open revise count");
+        live.click("Open count transition");
+        live.click("Open supplier promise");
+        live.click("Open stock in transit");
+        live.click("Open transit journey");
+        live.click("Open transit record");
+        live.click("Open transit dispatch");
+        live.click("Open transit cancel");
+        live.click("Open transit receive");
+        live.click("Open transit loss decision");
+        live.click("Open quality holds");
+        live.click("Open inventory lot");
+        live.click("Open landed costs");
+        live.click("Open products");
+        live.click("Open purchase orders");
+        live.click("Open reorder policies");
+        live.click("Open stock register");
+        live.click("Open suppliers");
+        live.click("Open warehouses");
+        live.click("Open posting setup");
+        live.click("Open landed cost");
+        live.click("Open inventory movement");
+        live.click("Open product");
+        live.click("Open purchase order");
+        live.click("Open quality hold");
+        live.click("Open reorder policy");
+        live.click("Open supplier");
+        live.click("Open warehouse");
+        live.click("Open stock position");
+        live.click("Open supply home");
+        assert!(!live.text().is_empty());
+    }
+
+    #[test]
+    fn recruit_panel_tile_switches_render_each_screen() {
+        let http = erpx_recruit_product_ui::HttpRecruitPort::new("https://localhost:57325", "local", Vec::new(), FailTransport);
+        let mut live = PanelLive::start(
+            recruit_root,
+            RecruitRootProps {
+                port: RecruitPort(Arc::new(http)),
+                slug: "local".to_owned(),
+            },
+        );
+        assert!(!live.text().is_empty());
+        live.click("Open home");
+        live.click("Open requisitions");
+        live.click("Open requisition");
+        live.click("Open candidate pipeline");
+        live.click("Open applications");
+        live.click("Open application");
+        live.click("Open candidate");
+        live.click("Open candidate privacy");
+        live.click("Open home");
+        assert!(!live.text().is_empty());
+    }
+
+    #[test]
+    fn apps_panel_tile_switches_render_each_screen() {
+        let http = erpx_apps_product_ui::HttpAppsPort::new("https://localhost:57325", "local", Vec::new(), FailTransport);
+        let mut live = PanelLive::start(
+            apps_root,
+            AppsRootProps {
+                port: AppsPort(Arc::new(http)),
+                slug: "local".to_owned(),
+            },
+        );
+        assert!(!live.text().is_empty());
+        live.click("Open apps home");
+        live.click("Open posts");
+        live.click("Open post");
+        live.click("Open new post");
+        live.click("Open post actions");
+        live.click("Open post comments");
+        live.click("Open post revisions");
+        live.click("Open post record actions");
+        live.click("Open report post");
+        live.click("Open comment actions");
+        live.click("Open stories");
+        live.click("Open new story");
+        live.click("Open topic follow");
+        live.click("Open notices");
+        live.click("Open new notice");
+        live.click("Open notice");
+        live.click("Open notifications");
+        live.click("Open forms");
+        live.click("Open calendar");
+        live.click("Open calendar view");
+        live.click("Open calendar at offset");
+        live.click("Open appointments");
+        live.click("Open new appointment");
+        live.click("Open appointment actions");
+        live.click("Open announcements");
+        live.click("Open new announcement");
+        live.click("Open announcement actions");
+        live.click("Open hierarchy");
+        live.click("Open daily plan");
+        live.click("Open conversations");
+        live.click("Open conversation");
+        live.click("Open people");
+        live.click("Open team");
+        live.click("Open new room");
+        live.click("Open new team");
+        live.click("Open new channel");
+        live.click("Open new message");
+        live.click("Open manage room");
+        live.click("Open manage team");
+        live.click("Open handbook");
+        live.click("Open handbook article");
+        live.click("Open new article");
+        live.click("Open article actions");
+        live.click("Open edit article");
+        live.click("Open editors");
+        live.click("Open executive");
+        live.click("Open executive report");
+        live.click("Open executive data");
+        live.click("Open apps home");
+        assert!(!live.text().is_empty());
+    }
+
+    #[test]
+    fn booking_panel_tile_switches_render_each_screen() {
+        let http = erpx_booking_product_ui::HttpBookingPort::new("https://localhost:57325", "local", "https://localhost:57325", Vec::new(), FailTransport).unwrap();
+        let mut live = PanelLive::start(
+            booking_root,
+            BookingRootProps {
+                port: BookPort(Arc::new(http)),
+                slug: "local".to_owned(),
+            },
+        );
+        assert!(!live.text().is_empty());
+        live.click("Open hotels");
+        live.click("Open hotel record");
+        live.click("Open payment");
+        live.click("Open manage booking");
+        live.click("Open booking document");
+        live.click("Open find booking");
+        live.click("Open hotels");
+        assert!(!live.text().is_empty());
+    }
+
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     #[test]
     fn read_client_file_enforces_permissions_symlink_and_relative_paths() {
@@ -21823,6 +22778,67 @@ mod tests {
             CustomerPanel { port: props.port, slug: props.slug }
         }
     }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct PeopleRootProps {
+        port: PeoplePort,
+        slug: String,
+    }
+
+    fn people_root(props: PeopleRootProps) -> Element {
+        rsx! {
+            PeoplePanel { port: props.port, slug: props.slug }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SupplyRootProps {
+        port: SupplyPort,
+        slug: String,
+    }
+
+    fn supply_root(props: SupplyRootProps) -> Element {
+        rsx! {
+            SupplyPanel { port: props.port, slug: props.slug }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct RecruitRootProps {
+        port: RecruitPort,
+        slug: String,
+    }
+
+    fn recruit_root(props: RecruitRootProps) -> Element {
+        rsx! {
+            RecruitPanel { port: props.port, slug: props.slug }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct AppsRootProps {
+        port: AppsPort,
+        slug: String,
+    }
+
+    fn apps_root(props: AppsRootProps) -> Element {
+        rsx! {
+            AppsPanel { port: props.port, slug: props.slug }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct BookingRootProps {
+        port: BookPort,
+        slug: String,
+    }
+
+    fn booking_root(props: BookingRootProps) -> Element {
+        rsx! {
+            BookingPanel { port: props.port, slug: props.slug }
+        }
+    }
+
 
     struct El {
         tag: String,
