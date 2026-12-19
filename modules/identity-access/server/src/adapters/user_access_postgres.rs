@@ -153,7 +153,7 @@ impl<'c> PgUserAccess<'c> {
         }
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM assignments a \
-             JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+             LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
              LEFT JOIN iam_identities i ON i.id=m.identity_id AND i.company_id=m.company_id \
              LEFT JOIN iam_connections c ON c.id=m.connection_id AND c.company_id=m.company_id \
              JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',a.company_id) AND r.status='active' \
@@ -164,8 +164,8 @@ impl<'c> PgUserAccess<'c> {
              AND ($5::text IS NULL OR a.role=$5::text) \
              AND ($6::bigint IS NULL OR a.version=$6::bigint) \
              AND ($7::integer IS NULL OR v.revision=$7::integer) \
-             AND iam_role_allows(a.role,a.company_id,'iam.manage') AND m.status='active' \
-             AND ($8::integer IS NULL OR m.version=$8::integer) \
+             AND iam_role_allows(a.role,a.company_id,'iam.manage') AND COALESCE(m.status,'active')='active' \
+             AND ($8::integer IS NULL OR m.version IS NULL OR m.version=$8::integer) \
              AND (m.login_policy IS DISTINCT FROM 'directory' OR (i.enabled=true \
               AND c.status='active' AND COALESCE(i.observed_at,0)>$4-300000)) \
              AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions x WHERE x.session_id=$9 \
@@ -654,5 +654,246 @@ impl UserAccessRepository for PgUserAccess<'_> {
             .await?;
             Ok(result)
         })
+    }
+}
+
+#[cfg(test)]
+mod postgres_tests {
+    use super::PgUserAccess;
+    use crate::application::user_access::revoke_user_sessions;
+    use crate::domain::user_access::UserAccessActor;
+    use crate::people_fixture as fixture;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
+    };
+    use erpx_platform_shared_server::public::{
+        AssignmentId, BusinessError, CommandKey, CompanyId, HoldingId, RecordId, UserId,
+    };
+    use serde_json::Value;
+
+    const NOW: i64 = 500;
+
+    fn actor() -> UserAccessActor {
+        UserAccessActor {
+            user_id: UserId::new("actor").unwrap(),
+            session_id: RecordId::new("session-actor").unwrap(),
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("company").unwrap(),
+            assignment_id: AssignmentId::new("assignment-actor").unwrap(),
+            scope_kind: "holding".into(),
+            role: Some("it_admin".into()),
+            role_revision: Some(99),
+            assignment_version: Some(1),
+            identity_version: Some(2),
+            authority_revision: Some(9),
+            permissions: vec!["iam.manage".into()],
+            person_id: None,
+            platform: false,
+            emergency_until: None,
+            expires_at: 1_000_000,
+            fresh_mfa: true,
+        }
+    }
+
+    fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
+        match error {
+            PgTransactionError::Business(error) => error,
+            other => panic!("expected an owner business failure, got {other:?}"),
+        }
+    }
+
+    async fn setup(pool: &DatabasePool) {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+        let files = load_migrations(root, MigrationTrack::HoldingWrite)
+            .await
+            .unwrap();
+        migrate_database(pool, MigrationTrack::HoldingWrite, &files)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
+             ('*','it_admin','IT administrator',true,99,'active'),\
+             ('*','employee','Employee',true,1,'active') \
+             ON CONFLICT(company_id,id) DO UPDATE SET published_revision=EXCLUDED.published_revision,status='active';\
+             INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
+             ('*','it_admin',99,'[\"iam.manage\"]','[]','[\"holding\"]','system',0),\
+             ('*','employee',1,'[\"iam.self\"]','[]','[\"holding\",\"branch\",\"department\"]','system',0) \
+             ON CONFLICT(company_id,role_id,revision) DO NOTHING;\
+             INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy,version) VALUES \
+             ('company','actor','local:actor',NULL,'active','local',2),\
+             ('company','target','local:target',NULL,'active','local',1);\
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,source,source_id) VALUES \
+             ('assignment-actor','actor','it_admin','[]','company',NULL,0,1000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+             ('assignment-target','target','employee','[\"collaboration\"]','company',NULL,0,1000000,NULL,1,'holding',NULL,NULL,'manual',NULL);\
+             INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at) VALUES \
+             ('session-actor','actor','company','assignment-actor',1,9,1000000,0);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+
+    async fn revoke(
+        pool: &DatabasePool,
+        actor: &UserAccessActor,
+        key: &str,
+    ) -> Result<Value, PgTransactionError<BusinessError>> {
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        let mut repository = PgUserAccess::new(&mut tx);
+        let result = revoke_user_sessions(
+            &mut repository,
+            actor,
+            &CommandKey::new(key).unwrap(),
+            "target",
+            &["session-target".to_owned()],
+            NOW,
+        )
+        .await;
+        match result {
+            Ok(value) => {
+                tx.commit().await.unwrap();
+                Ok(value)
+            }
+            Err(error) => {
+                tx.rollback().await.unwrap();
+                Err(error)
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ERPX_TEST_ADMIN_URL for the isolated local PostgreSQL fixture"]
+    async fn memberless_actor_passes_current_authority_while_suspended_stale_version_and_revoked_fail()
+    {
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            sqlx::query("DELETE FROM iam_members WHERE company_id='company' AND user_id='actor'")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+            let principal_active: bool =
+                sqlx::query_scalar("SELECT iam_principal_active('actor','company',$1)")
+                    .bind(NOW)
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            let role_allows: bool =
+                sqlx::query_scalar("SELECT iam_role_allows('it_admin','company','iam.manage')")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            let session_row: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM active_work_contexts WHERE session_id='session-actor' \
+                 AND company_id='company' AND assignment_id='assignment-actor' \
+                 AND assignment_version=1 AND revision=9)",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            let member_status_active: bool = sqlx::query_scalar(
+                "SELECT COALESCE(m.status,'active')='active' FROM assignments a \
+                 LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+                 WHERE a.id='assignment-actor'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            let identity_version_matches: bool = sqlx::query_scalar(
+                "SELECT (m.version=0) IS TRUE FROM assignments a \
+                 LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+                 WHERE a.id='assignment-actor'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert!(
+                principal_active && role_allows && session_row && member_status_active,
+                "memberless fixture must pass every non-member-link conjunct"
+            );
+            assert!(!identity_version_matches);
+            let memberless = UserAccessActor {
+                identity_version: Some(0),
+                ..actor()
+            };
+            assert!(
+                revoke(&pool, &memberless, "user-access-key-1").await.is_ok(),
+                "memberless legitimate assignment must pass current authority"
+            );
+
+            sqlx::query(
+                "INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) \
+                 VALUES('company','actor','local:actor','suspended','local',0)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                business(
+                    revoke(&pool, &memberless, "user-access-key-2")
+                        .await
+                        .unwrap_err()
+                )
+                .code,
+                "IAM_ACCESS_CHANGED"
+            );
+
+            sqlx::query("DELETE FROM iam_members WHERE company_id='company' AND user_id='actor'")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+            let stale_session = UserAccessActor {
+                authority_revision: Some(8),
+                identity_version: Some(0),
+                ..actor()
+            };
+            assert_eq!(
+                business(
+                    revoke(&pool, &stale_session, "user-access-key-3")
+                        .await
+                        .unwrap_err()
+                )
+                .code,
+                "IAM_ACCESS_CHANGED"
+            );
+
+            sqlx::query(
+                "INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) \
+                 VALUES('company','actor','local:actor','active','local',2)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let version_mismatch = UserAccessActor {
+                identity_version: Some(9),
+                ..actor()
+            };
+            assert_eq!(
+                business(
+                    revoke(&pool, &version_mismatch, "user-access-key-4")
+                        .await
+                        .unwrap_err()
+                )
+                .code,
+                "IAM_ACCESS_CHANGED"
+            );
+
+            sqlx::query(
+                "INSERT INTO iam_revoked_sessions(session_id,company_id,user_id,revoked_at) \
+                 VALUES('session-actor','company','actor',500)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                business(revoke(&pool, &actor(), "user-access-key-5").await.unwrap_err()).code,
+                "IAM_ACCESS_CHANGED"
+            );
+        })
+        .await;
     }
 }

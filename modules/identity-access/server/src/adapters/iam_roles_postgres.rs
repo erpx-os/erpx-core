@@ -108,7 +108,7 @@ impl<'c> PgIamRolesReviews<'c> {
     ) -> Result<bool, Error> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM assignments a \
-             JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+             LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
              LEFT JOIN iam_identities i ON i.id=m.identity_id AND i.company_id=m.company_id \
              LEFT JOIN iam_connections c ON c.id=m.connection_id AND c.company_id=m.company_id \
              JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',a.company_id) AND r.status='active' \
@@ -119,8 +119,8 @@ impl<'c> PgIamRolesReviews<'c> {
              AND ($5::text IS NULL OR a.role=$5::text) \
              AND ($6::bigint IS NULL OR a.version=$6::bigint) \
              AND ($7::integer IS NULL OR v.revision=$7::integer) \
-             AND iam_role_allows(a.role,a.company_id,$8) AND m.status='active' \
-             AND ($9::integer IS NULL OR m.version=$9::integer) \
+             AND iam_role_allows(a.role,a.company_id,$8) AND COALESCE(m.status,'active')='active' \
+             AND ($9::integer IS NULL OR m.version IS NULL OR m.version=$9::integer) \
              AND (m.login_policy IS DISTINCT FROM 'directory' OR (i.enabled=true \
               AND c.status='active' AND COALESCE(i.observed_at,0)>$4-300000)) \
              AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions x WHERE x.session_id=$10 \
