@@ -535,6 +535,12 @@ fn portal_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &
             || tiles.iter().any(|tile| area_term(tile) == "portal"))
 }
 
+fn legal_portal_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
+    area == Some("legal_portal")
+        && (sections.iter().any(|section| section.id() == "legal_portal")
+            || tiles.iter().any(|tile| area_term(tile) == "legal_portal"))
+}
+
 fn it_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("identity_access")
         && (sections
@@ -3287,6 +3293,14 @@ fn tile_arrow_glyph_is_covered_by_the_embedded_font() {
             .lines()
             .any(|line| line.contains("fx-tile-arrow") && line.contains('\u{203a}')),
         "tile arrow must use U+203A, which the embedded font covers"
+    );
+    assert!(
+        !source.contains('\u{2713}'),
+        "U+2713 is absent from the embedded Noto Sans Thai subset and renders as tofu in Blitz"
+    );
+    assert!(
+        source.contains("if row.done { \"OK\" }"),
+        "done rows must use plain OK text, which the embedded font covers"
     );
 }
 
@@ -7172,6 +7186,7 @@ enum PmsScreen {
     Reports,
     Settings,
     DocumentRecord,
+    Import,
 }
 
 fn pms_id(text: &str) -> Option<String> {
@@ -7270,6 +7285,11 @@ fn PmsSettingsView(port: PmsPort, slug: String) -> Element {
 #[component]
 fn PmsDocumentRecordView(port: PmsPort, slug: String, id: String) -> Element {
     erpx_pms_product_ui::DocumentRecord(port.0, slug, id)
+}
+
+#[component]
+fn PmsImportView(port: PmsPort, slug: String) -> Element {
+    erpx_pms_product_ui::Import(port.0, slug)
 }
 
 #[component]
@@ -7431,6 +7451,14 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     span { class: "fx-tile-label", "Document record" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
+                button {
+                    class: if now == PmsScreen::Import { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == PmsScreen::Import { "true" } else { "false" },
+                    aria_label: "Open import",
+                    onclick: move |_| screen.set(PmsScreen::Import),
+                    span { class: "fx-tile-label", "Import" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
             }
             match now {
                 PmsScreen::Home => rsx! {
@@ -7575,6 +7603,9 @@ fn PmsPanel(port: PmsPort, slug: String) -> Element {
                     } else {
                         p { class: "fx-muted", "Enter a document id to open the document record." }
                     }
+                },
+                PmsScreen::Import => rsx! {
+                    PmsImportView { port: port.clone(), slug: slug.clone() }
                 },
             }
         }
@@ -9543,6 +9574,86 @@ fn live_portal_port(held: Option<erpx_client::Context>) -> PortalPort {
     PortalPort(Arc::new(http))
 }
 
+#[derive(Clone)]
+struct LegalPortalPort(Arc<dyn erpx_legal_portal_product_ui::LegalPortalPort>);
+
+impl PartialEq for LegalPortalPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_legal_portal_port(held: Option<erpx_client::Context>) -> LegalPortalPort {
+    let context = held_context(held);
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
+    let mut http =
+        erpx_legal_portal_product_ui::HttpLegalPortalPort::new(base, slug, headers, transport);
+    if let Some(context) = context {
+        http = http.with_context(context);
+    }
+    LegalPortalPort(Arc::new(http))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl erpx_legal_portal_product_ui::UploadTransport for Live {
+    fn post_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        self.send("POST", url, headers, Some(body))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl erpx_legal_portal_product_ui::UploadTransport for Live {
+    fn post_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if let Some(error) = &self.blocked {
+            return Err(error.clone());
+        }
+        <erpx_client::Browser as erpx_legal_portal_product_ui::UploadTransport>::post_bytes(
+            &erpx_client::Browser,
+            url,
+            headers,
+            body,
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PortalScreen {
     Home,
@@ -9745,6 +9856,142 @@ fn PortalPanel(port: PortalPort, slug: String) -> Element {
                 },
                 PortalScreen::EnrollNotice => rsx! {
                     PortalEnrollNoticeView { verified: verified_now }
+                },
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LegalPortalScreen {
+    Home,
+    Continue,
+    Enroll,
+}
+
+fn legal_portal_share_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (!id.is_empty() && id.chars().count() <= 200 && !id.chars().any(char::is_control))
+        .then(|| id.to_owned())
+}
+
+fn legal_portal_enroll_token(text: &str) -> Option<String> {
+    let token = text.trim();
+    (!token.is_empty() && token.chars().count() <= 8000 && !token.chars().any(char::is_control))
+        .then(|| token.to_owned())
+}
+
+#[component]
+fn LegalPortalHomeView(port: LegalPortalPort, slug: String) -> Element {
+    erpx_legal_portal_product_ui::PortalHome(port.0, slug)
+}
+
+#[component]
+fn LegalPortalContinueView(port: LegalPortalPort, slug: String, share: String) -> Element {
+    erpx_legal_portal_product_ui::Continue(port.0, slug, share)
+}
+
+#[component]
+fn LegalPortalEnrollView(port: LegalPortalPort, token: String) -> Element {
+    erpx_legal_portal_product_ui::LegalEnroll(port.0, token, None)
+}
+
+#[component]
+fn LegalPortalPanel(port: LegalPortalPort, slug: String) -> Element {
+    let mut screen = use_signal(|| LegalPortalScreen::Home);
+    let mut share_text = use_signal(String::new);
+    let mut share_pick = use_signal(|| None::<String>);
+    let mut enroll_text = use_signal(String::new);
+    let mut enroll_pick = use_signal(|| None::<String>);
+    let now = *screen.read();
+    let share_value = share_text.read().clone();
+    let enroll_value = enroll_text.read().clone();
+    let share = share_pick.read().clone();
+    let enroll = enroll_pick.read().clone();
+    rsx! {
+        section { class: "fx-card", aria_label: "Legal portal",
+            nav { class: "fx-tiles", aria_label: "Legal portal screens",
+                button {
+                    class: if now == LegalPortalScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalPortalScreen::Home { "true" } else { "false" },
+                    aria_label: "Open legal portal documents",
+                    onclick: move |_| screen.set(LegalPortalScreen::Home),
+                    span { class: "fx-tile-label", "Documents" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "\u{203a}" }
+                }
+                button {
+                    class: if now == LegalPortalScreen::Continue { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalPortalScreen::Continue { "true" } else { "false" },
+                    aria_label: "Open shared document",
+                    onclick: move |_| screen.set(LegalPortalScreen::Continue),
+                    span { class: "fx-tile-label", "Continue" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "\u{203a}" }
+                }
+                button {
+                    class: if now == LegalPortalScreen::Enroll { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == LegalPortalScreen::Enroll { "true" } else { "false" },
+                    aria_label: "Open legal portal enrollment",
+                    onclick: move |_| screen.set(LegalPortalScreen::Enroll),
+                    span { class: "fx-tile-label", "Enroll" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "\u{203a}" }
+                }
+            }
+            match now {
+                LegalPortalScreen::Home => rsx! {
+                    LegalPortalHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                LegalPortalScreen::Continue => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{share_value}",
+                            placeholder: "Share ID",
+                            aria_label: "Share ID",
+                            oninput: move |evt| share_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: legal_portal_share_id(&share_value).is_none(),
+                            onclick: move |_| share_pick.set(legal_portal_share_id(&share_text.read())),
+                            "Open shared document"
+                        }
+                    }
+                    if let Some(id) = &share {
+                        div { key: "legal-portal-share-{id}",
+                            LegalPortalContinueView { port: port.clone(), slug: slug.clone(), share: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a share ID to open the shared document." }
+                    }
+                },
+                LegalPortalScreen::Enroll => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "password",
+                            value: "{enroll_value}",
+                            placeholder: "Invitation token",
+                            aria_label: "Invitation token",
+                            autocomplete: "off",
+                            oninput: move |evt| enroll_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: legal_portal_enroll_token(&enroll_value).is_none(),
+                            onclick: move |_| enroll_pick.set(legal_portal_enroll_token(&enroll_text.read())),
+                            "Open enrollment"
+                        }
+                    }
+                    if let Some(token) = &enroll {
+                        div { key: "legal-portal-enroll-{token}",
+                            LegalPortalEnrollView { port: port.clone(), token: token.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter the invitation token to open enrollment." }
+                    }
                 },
             }
         }
@@ -17449,6 +17696,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut customer_port = use_signal(|| live_customer_port(state.read().3.clone()));
     let mut legal_port = use_signal(|| live_legal_port(state.read().3.clone()));
     let mut portal_port = use_signal(|| live_portal_port(state.read().3.clone()));
+    let mut legal_portal_port = use_signal(|| live_legal_portal_port(state.read().3.clone()));
     let mut it_port = use_signal(|| live_it_port(state.read().3.clone()));
     let mut people_port = use_signal(|| {
         live_people_port(people_held_context(
@@ -17714,6 +17962,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             customer_port.set(live_customer_port(held_now.clone()));
             legal_port.set(live_legal_port(held_now.clone()));
             portal_port.set(live_portal_port(held_now.clone()));
+            legal_portal_port.set(live_legal_portal_port(held_now.clone()));
             it_port.set(live_it_port(held_now.clone()));
             supply_port.set(live_supply_port(held_now.clone()));
             learn_port.set(live_learn_port(held_now.clone()));
@@ -17783,6 +18032,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let legal = legal_port.read().clone();
     let portal_on = portal_active(area_now.as_deref(), &sections, &tiles);
     let portal = portal_port.read().clone();
+    let legal_portal_on = legal_portal_active(area_now.as_deref(), &sections, &tiles);
+    let legal_portal = legal_portal_port.read().clone();
     let it_on = it_active(area_now.as_deref(), &sections, &tiles);
     let it = it_port.read().clone();
     let people_on = people_active(area_now.as_deref(), &sections, &tiles);
@@ -18243,6 +18494,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if portal_on {
                     PortalPanel { port: portal.clone(), slug: panel_slug.clone() }
                 }
+                if legal_portal_on {
+                    LegalPortalPanel { port: legal_portal.clone(), slug: panel_slug.clone() }
+                }
                 if it_on {
                     ItPanel { port: it.clone(), slug: panel_slug.clone() }
                 }
@@ -18275,7 +18529,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if catalog_on {
                     CataloguePanel { work: work.clone(), preference: held_preference.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -18437,7 +18691,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     span {
                                         class: if row.done { "fx-check fx-check-done" } else { "fx-check" },
                                         aria_hidden: "true",
-                                        if row.done { "✓" } else { "" }
+                                        if row.done { "OK" } else { "" }
                                     }
                                     span { class: "fx-row-text",
                                         span { class: if row.done { "fx-row-title fx-done-text" } else { "fx-row-title" }, "{row.title}" }
@@ -18474,7 +18728,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -18543,7 +18797,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -19526,6 +19780,7 @@ mod tests {
             "PmsReportsView",
             "PmsSettingsView",
             "PmsDocumentRecordView",
+            "PmsImportView",
         ] {
             assert!(panel.contains(view), "{view} must mount in PmsPanel");
         }
@@ -19534,6 +19789,7 @@ mod tests {
             "PmsScreen::Reports",
             "PmsScreen::Settings",
             "PmsScreen::DocumentRecord",
+            "PmsScreen::Import",
         ] {
             assert!(panel.contains(screen), "{screen} must open in PmsPanel");
         }
@@ -19665,6 +19921,24 @@ mod tests {
         let module_work = work_context(true, &["module.portal.read"]);
         let module_tiles = area_tiles(Some(&module_work));
         assert!(!portal_active(Some("portal"), &[], &module_tiles));
+    }
+
+    #[test]
+    fn legal_portal_active_requires_the_legal_portal_area_and_an_entitlement() {
+        let work = work_context(true, &["module.legal_portal.read"]).with_sections(vec![
+            erpx_client::Section::new(
+                "legal_portal",
+                "Legal portal",
+                Some("module.legal_portal.read".to_owned()),
+            ),
+        ]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(legal_portal_active(Some("legal_portal"), &sections, &tiles));
+        assert!(!legal_portal_active(Some("legal"), &sections, &tiles));
+        assert!(!legal_portal_active(Some("portal"), &sections, &tiles));
+        assert!(!legal_portal_active(None, &sections, &tiles));
     }
 
     #[test]
