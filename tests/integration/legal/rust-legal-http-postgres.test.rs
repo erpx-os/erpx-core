@@ -92,15 +92,18 @@ async fn call(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Valu
     )
 }
 
-fn get(path: &str, token: &str) -> String {
+const MAKER_STAMPS: &str = "x-erpx-context-company: company\r\nx-erpx-context-assignment: finance-fixture-a\r\nx-erpx-context-revision: 7\r\nx-erpx-context-assignment-version: 3\r\n";
+const REVIEWER_STAMPS: &str = "x-erpx-context-company: company\r\nx-erpx-context-assignment: denied-fixture-b\r\nx-erpx-context-revision: 7\r\nx-erpx-context-assignment-version: 3\r\n";
+
+fn get(path: &str, token: &str, stamps: &str) -> String {
     format!(
-        "GET {path} HTTP/1.1\r\nhost: acme.example.test\r\ncookie: __Host-erpx-product={token}\r\nconnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nhost: acme.example.test\r\ncookie: __Host-erpx-product={token}\r\n{stamps}connection: close\r\n\r\n"
     )
 }
 
-fn post(path: &str, token: &str, key: &str, body: &str) -> String {
+fn post(path: &str, token: &str, stamps: &str, key: &str, body: &str) -> String {
     format!(
-        "POST {path} HTTP/1.1\r\nhost: acme.example.test\r\ncookie: __Host-erpx-product={token}\r\norigin: https://acme.example.test\r\nidempotency-key: {key}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "POST {path} HTTP/1.1\r\nhost: acme.example.test\r\ncookie: __Host-erpx-product={token}\r\n{stamps}origin: https://acme.example.test\r\nidempotency-key: {key}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     )
 }
@@ -122,7 +125,7 @@ async fn legal_http_round_trip_persists_document_and_rejects_denied_role() {
 
         let (status, value) = call(
             addr,
-            get("/api/v1/holdings/acme/legal/records", &maker),
+            get("/api/v1/holdings/acme/legal/records", &maker, MAKER_STAMPS),
         )
         .await;
         assert_eq!(status, 200, "{value}");
@@ -134,7 +137,7 @@ async fn legal_http_round_trip_persists_document_and_rejects_denied_role() {
 
         let (status, value) = call(
             addr,
-            get("/api/v1/holdings/acme/legal/records/contract-1", &maker),
+            get("/api/v1/holdings/acme/legal/records/contract-1", &maker, MAKER_STAMPS),
         )
         .await;
         assert_eq!(status, 200, "{value}");
@@ -149,6 +152,7 @@ async fn legal_http_round_trip_persists_document_and_rejects_denied_role() {
             post(
                 "/api/v1/holdings/acme/legal/commands",
                 &maker,
+                MAKER_STAMPS,
                 "legal-http-doc-1",
                 command,
             ),
@@ -175,20 +179,24 @@ async fn legal_http_round_trip_persists_document_and_rejects_denied_role() {
 
         let (status, value) = call(
             addr,
-            get("/api/v1/holdings/acme/legal/records/contract-1", &maker),
+            get("/api/v1/holdings/acme/legal/records/contract-1", &maker, MAKER_STAMPS),
         )
         .await;
         assert_eq!(status, 200, "{value}");
         assert_eq!(value["data"]["item"]["version"], 2);
         assert_eq!(value["data"]["documents"].as_array().unwrap().len(), 2);
-        assert_eq!(value["data"]["documents"][1]["body"], "Persisted over HTTP");
-        assert_eq!(value["data"]["documents"][1]["name"], "HTTP agreement");
+        assert_eq!(value["data"]["documents"][0]["body"], "Persisted over HTTP");
+        assert_eq!(value["data"]["documents"][0]["name"], "HTTP agreement");
+        assert_eq!(value["data"]["documents"][0]["version"], 2);
+        assert_eq!(value["data"]["documents"][1]["body"], "First text");
+        assert_eq!(value["data"]["documents"][1]["version"], 1);
 
         let (status, replay) = call(
             addr,
             post(
                 "/api/v1/holdings/acme/legal/commands",
                 &maker,
+                MAKER_STAMPS,
                 "legal-http-doc-1",
                 command,
             ),
@@ -206,11 +214,11 @@ async fn legal_http_round_trip_persists_document_and_rejects_denied_role() {
 
         let (status, value) = call(
             addr,
-            get("/api/v1/holdings/acme/legal/records", &reviewer),
+            get("/api/v1/holdings/acme/legal/records", &reviewer, REVIEWER_STAMPS),
         )
         .await;
         assert_eq!(status, 403, "{value}");
-        assert_eq!(value["error"]["code"], "PERMISSION_REQUIRED");
+        assert_eq!(value["error"]["code"], "MODULE_UNAVAILABLE");
 
         let denied = r#"{"action":"document","id":"contract-1","expectedVersion":2,"name":"Denied agreement","body":"Must not persist"}"#;
         let (status, value) = call(
@@ -218,13 +226,14 @@ async fn legal_http_round_trip_persists_document_and_rejects_denied_role() {
             post(
                 "/api/v1/holdings/acme/legal/commands",
                 &reviewer,
+                REVIEWER_STAMPS,
                 "legal-http-denied-1",
                 denied,
             ),
         )
         .await;
         assert_eq!(status, 403, "{value}");
-        assert_eq!(value["error"]["code"], "PERMISSION_REQUIRED");
+        assert_eq!(value["error"]["code"], "MODULE_UNAVAILABLE");
         let after: (i64, i64) = sqlx::query_as(
             "SELECT (SELECT count(*)::bigint FROM legal_documents WHERE item_id='contract-1'),\
              (SELECT count(*)::bigint FROM command_receipts WHERE command_id='legal-http-denied-1')",
