@@ -318,7 +318,17 @@ fn stored_company_selector() -> Option<String> {
 }
 
 fn apply_company_selector(work: Option<&erpx_client::WorkContext>, expired: bool, denied: bool) {
-    let Some(selector) = try_consume_context::<CompanySelector>() else {
+    let selector = try_consume_context::<CompanySelector>();
+    apply_selector(selector.as_ref(), work, expired, denied);
+}
+
+fn apply_selector(
+    selector: Option<&CompanySelector>,
+    work: Option<&erpx_client::WorkContext>,
+    expired: bool,
+    denied: bool,
+) {
+    let Some(selector) = selector else {
         return;
     };
     let next = selector_next(work, expired, denied, now_millis());
@@ -3029,7 +3039,7 @@ fn held_for_selector(
     held.filter(|context| Some(context.company()) == confirmed)
 }
 
-fn live_inbox() -> (
+fn live_inbox_with(selector: Option<CompanySelector>) -> (
     erpx_client::Inbox<erpx_client::HttpInbox<Live>>,
     Option<String>,
     String,
@@ -3049,7 +3059,7 @@ fn live_inbox() -> (
                 blocked_transport(message.clone()),
             );
             let wrapped = erpx_client::Inbox::new(http);
-            apply_company_selector(wrapped.work_context(), wrapped.session_expired(), false);
+            apply_selector(selector.as_ref(), wrapped.work_context(), wrapped.session_expired(), false);
             return (wrapped, Some(message), String::new(), None);
         }
     };
@@ -3068,7 +3078,7 @@ fn live_inbox() -> (
     load_preference(&mut wrapped);
     let denied = error.as_deref().is_some_and(is_denial_message)
         || wrapped.work_error().is_some_and(is_denial_message);
-    apply_company_selector(wrapped.work_context(), wrapped.session_expired(), denied);
+    apply_selector(selector.as_ref(), wrapped.work_context(), wrapped.session_expired(), denied);
     (wrapped, error, slug, held)
 }
 
@@ -17285,12 +17295,14 @@ fn AgentPanel(port: AgentPort, slug: String) -> Element {
 pub fn FoundationScreen() -> Element {
     let mut state = use_signal(live_inbox_shell);
     let mut loading = use_signal(|| true);
+    let selector = try_consume_context::<CompanySelector>();
     use_effect(move || {
         if !*loading.read() {
             return;
         }
+        let selector = selector.clone();
         defer_after_paints(move || {
-            *state.write() = live_inbox();
+            *state.write() = live_inbox_with(selector);
             loading.set(false);
         });
     });
