@@ -8,12 +8,12 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::{parse_inbound_account_request, unique_request_header},
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
-    work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_learning_server::public::eligibility_facts::{
     BenefitConsumptionActor, BenefitConsumptionCommand, EligibilityQuery, consume_benefit,
@@ -35,7 +35,7 @@ use erpx_learning_server::public::native_lane_31::{
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -770,42 +770,20 @@ impl<C: Clock + Send + Sync + 'static> LearningBackend<C> {
     fn context(
         &self,
         headers: &HeaderMap,
+        complete: bool,
     ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
         }
         let (branch, department) = self.scopes.slugs(headers)?;
-        Ok((
-            inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
-        ))
-    }
-
-    fn expected(headers: &HeaderMap) -> Result<ExpectedWorkSelection, BusinessError> {
-        Ok(ExpectedWorkSelection {
-            revision: unique_request_header(headers, "x-erpx-context-revision")?
-                .ok_or_else(scope)?
-                .parse()
-                .map_err(|_| scope())?,
-            assignment_id: AssignmentId::new(
-                unique_request_header(headers, "x-erpx-context-assignment")?
-                    .ok_or_else(scope)?,
-            )?,
-            assignment_version: unique_request_header(
-                headers,
-                "x-erpx-context-assignment-version",
-            )?
-            .ok_or_else(scope)?
-            .parse()
-            .map_err(|_| scope())?,
-        })
+        let captured = CapturedHoldingMutation::capture(headers, branch, department);
+        let selection = if complete {
+            captured.resolve()?
+        } else {
+            captured.resolve_read(self.service.company().clone())?
+        };
+        Ok((inbound.into_proof(), selection))
     }
 }
 
@@ -815,28 +793,19 @@ impl<C: Clock + Send + Sync + 'static> LearningHttpBackend for LearningBackend<C
         request: LearningHttpRequest<'a>,
     ) -> LearningHttpFuture<'a, LearningHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            if matches!(
+            let complete = matches!(
                 request.command,
-                LearningHttpCommand::ConsumeBenefit { .. }
+                LearningHttpCommand::ExecutiveMetric { .. }
+                    | LearningHttpCommand::ConsumeBenefit { .. }
                     | LearningHttpCommand::CreateCourse { .. }
                     | LearningHttpCommand::ChangeCourse { .. }
                     | LearningHttpCommand::CreateAssignment { .. }
                     | LearningHttpCommand::ChangeAssignment { .. }
                     | LearningHttpCommand::RevokeCertificate { .. }
-            ) {
-                selection.expected = Some(Self::expected(request.headers)?);
-            }
+            );
+            let (proof, selection) = self.context(request.headers, complete)?;
             match request.command {
                 LearningHttpCommand::ExecutiveMetric { projection, source, access_only } => {
-                    let mut selection = selection;
-                    let headers = request.headers;
-                    if unique_request_header(headers, "x-erpx-context-company")?
-                        != Some(selection.company_id.as_str())
-                    {
-                        return Err(scope());
-                    }
-                    selection.expected = Some(Self::expected(headers)?);
                     self.service
                         .executive_metric(
                             request.host,

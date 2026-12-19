@@ -611,6 +611,193 @@ async fn learn_live_course_assignment_completion_round_trip_and_denied_role() {
         let row = find(assignments, &aid).expect("assignment reread after denial");
         assert_eq!(row["status"], "completed", "{row}");
         assert_eq!(row["version"], 3, "{row}");
+
+        let bootstrap: Vec<(String, String)> = hdrs(&maker, "finance-fixture-a", "5", None)
+            .into_iter()
+            .filter(|(name, _)| !name.starts_with("x-erpx-context-"))
+            .collect();
+        let (status, bootstrapped) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/learning/workspace",
+            bootstrap.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{bootstrapped}");
+        assert_eq!(
+            bootstrapped["context"]["userId"], "fixture-a",
+            "{bootstrapped}"
+        );
+        let assignments = bootstrapped["data"]["assignments"]
+            .as_array()
+            .expect("assignments");
+        let row = find(assignments, &aid).expect("bootstrap assignment reread");
+        assert_eq!(row["status"], "completed", "{row}");
+        let (status, bootstrapped_detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/learning/assignments/{aid}"),
+            bootstrap,
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{bootstrapped_detail}");
+        assert_eq!(
+            bootstrapped_detail["data"]["assignment"]["status"], "completed",
+            "{bootstrapped_detail}"
+        );
+
+        let mut wrong_rev = hdrs(&maker, "finance-fixture-a", "5", None);
+        for (name, value) in &mut wrong_rev {
+            if name == "x-erpx-context-revision" {
+                *value = "6".to_owned();
+            }
+        }
+        let (status, stale) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/learning/workspace",
+            wrong_rev,
+            None,
+        )
+        .await;
+        assert_eq!(status, 409, "{stale}");
+        assert_eq!(stale["error"]["code"], "WORK_CONTEXT_CHANGED", "{stale}");
+
+        let mut forged = hdrs(&maker, "finance-fixture-a", "5", None);
+        for (name, value) in &mut forged {
+            if name == "x-erpx-context-company" {
+                *value = "other-company".to_owned();
+            }
+        }
+        let (status, forged_company) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/learning/workspace",
+            forged,
+            None,
+        )
+        .await;
+        assert_eq!(status, 409, "{forged_company}");
+        assert_eq!(
+            forged_company["error"]["code"], "WORK_CONTEXT_CHANGED",
+            "{forged_company}"
+        );
+
+        let partial: Vec<(String, String)> = hdrs(&maker, "finance-fixture-a", "5", None)
+            .into_iter()
+            .filter(|(name, _)| {
+                name != "x-erpx-context-revision"
+                    && name != "x-erpx-context-assignment-version"
+            })
+            .collect();
+        let (status, partial_read) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/learning/workspace",
+            partial,
+            None,
+        )
+        .await;
+        assert_eq!(status, 409, "{partial_read}");
+        assert_eq!(
+            partial_read["error"]["code"], "WORK_CONTEXT_CHANGED",
+            "{partial_read}"
+        );
+
+        let stamp_body = serde_json::json!({
+            "title": "Stamp rejected course",
+            "description": "Stamp rejected course description.",
+            "provider": "Internal academy",
+            "durationMinutes": 30,
+            "requiredFor": null
+        })
+        .to_string();
+        let mut partial_write = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "5",
+            Some("learn-live-partial-write"),
+        );
+        partial_write.retain(|(name, _)| name != "x-erpx-context-revision");
+        partial_write.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, partial_stamp) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/learning/courses",
+            partial_write,
+            Some(stamp_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 409, "{partial_stamp}");
+        assert_eq!(
+            partial_stamp["error"]["code"], "WORK_CONTEXT_CHANGED",
+            "{partial_stamp}"
+        );
+
+        let mut bootstrap_write: Vec<(String, String)> =
+            hdrs(&maker, "finance-fixture-a", "5", Some("learn-live-bootstrap-write"))
+                .into_iter()
+                .filter(|(name, _)| !name.starts_with("x-erpx-context-"))
+                .collect();
+        bootstrap_write.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, unstamped) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/learning/courses",
+            bootstrap_write,
+            Some(stamp_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 409, "{unstamped}");
+        assert_eq!(
+            unstamped["error"]["code"], "WORK_CONTEXT_CHANGED",
+            "{unstamped}"
+        );
+
+        let mut stale_write = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "5",
+            Some("learn-live-stale-write"),
+        );
+        for (name, value) in &mut stale_write {
+            if name == "x-erpx-context-revision" {
+                *value = "6".to_owned();
+            }
+        }
+        stale_write.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, stale_write_resp) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/learning/courses",
+            stale_write,
+            Some(stamp_body),
+        )
+        .await;
+        assert_eq!(status, 409, "{stale_write_resp}");
+        assert_eq!(
+            stale_write_resp["error"]["code"], "WORK_CONTEXT_CHANGED",
+            "{stale_write_resp}"
+        );
+
+        let courses_after: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM learning_courses WHERE company_id='company'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(courses_after, 1);
     })
     .await;
 }
