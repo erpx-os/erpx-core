@@ -301,3 +301,7 @@ git rev-parse HEAD
 git log --oneline -1 776553f403
 git log --oneline -1 94c871bd29
 ```
+
+#### R4 host-Mac Local attempt at HEAD `eacceb15e7` (lane 213, 2026-12-19): BLOCKED before install
+
+`install-local-api.sh --load` hardcodes `~/Library/LaunchAgents/com.erpx.local-api.plist` and label `com.erpx.local-api` (`install-local-api.sh:385-386,1254`; template `com.erpx.local-api.plist:5`) with no `--label`/`--plist-dir` option, so it cannot run scratch-only under a unique label (a scratch-HOME dry-run moves the path, not the label). The lane stopped at the hard-safety gate; no install, PG, first-admin, sign-in, or save leg ran. Before/after snapshot identical: 3100 (node, health 200 full, `schemaVersion 480`), 3101 (health 200 `{status:ok}`), 5432 listeners unchanged; canonical plist still absent; planned unused coordinates were `127.0.0.1:3343`, databasePort `55413`, label `com.erpx.lane213.local-api`. Secondary blockers found: no usable host binary (`/usr/local/bin/erpx-server` absent; `target/debug/erpx-server` lacks `private-field-api` — rebuild with `--features production-api`); the installer never sets `webBundleDir`; the rendered plist carries no scanner/preview env; the jobs worker needs manifest/jobs roles the installer does not create. C9 stays partial pending an installer lane (label/plist-dir options, `--web-bundle-dir`, env passthrough; canonical defaults unchanged) followed by an R4 rerun.
