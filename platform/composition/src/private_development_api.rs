@@ -3134,6 +3134,8 @@ struct LocalConfigurationDocument {
     lan_expires_at: Option<u64>,
     #[serde(default)]
     web_bundle_dir: Option<String>,
+    #[serde(default)]
+    finance_journal_reads: Option<Vec<FinanceReadDocument>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -3170,6 +3172,7 @@ pub struct LocalApiConfiguration {
     lan: Option<LocalLanConfiguration>,
     installation: Option<LocalInstallationIdentity>,
     web_bundle_dir: Option<std::path::PathBuf>,
+    finance_journal_reads: Option<BTreeSet<CompanyId>>,
 }
 impl fmt::Debug for LocalApiConfiguration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -3327,6 +3330,26 @@ impl LocalApiConfiguration {
             }
             None => None,
         };
+        let finance_journal_reads = match &doc.finance_journal_reads {
+            None => None,
+            Some(reads) if reads.is_empty() => {
+                return Err("PRIVATE_API_FINANCE_CONFIGURATION_INVALID");
+            }
+            Some(reads) => {
+                let mut companies = BTreeSet::new();
+                for read in reads {
+                    if read.holding_id != LOCAL_HOLDING_ID {
+                        return Err("PRIVATE_API_FINANCE_CONFIGURATION_INVALID");
+                    }
+                    let company = CompanyId::new(&read.company_id)
+                        .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?;
+                    if !companies.insert(company) {
+                        return Err("PRIVATE_API_FINANCE_CONFIGURATION_INVALID");
+                    }
+                }
+                Some(companies)
+            }
+        };
         Ok(Self {
             listen,
             data_home,
@@ -3338,6 +3361,7 @@ impl LocalApiConfiguration {
             lan,
             installation: None,
             web_bundle_dir,
+            finance_journal_reads,
         })
     }
     pub fn listen_address(&self) -> SocketAddr {
@@ -3894,8 +3918,13 @@ impl LocalApiConfiguration {
             products: Vec::new(),
             finance_journal_reads: BTreeMap::from([(
                 holding_id.clone(),
-                BTreeSet::from([CompanyId::new("local-co")
-                    .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
+                match self.finance_journal_reads {
+                    Some(companies) => companies,
+                    None => BTreeSet::from([
+                        CompanyId::new("local-co")
+                            .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?,
+                    ]),
+                },
             )]),
             pos_companies: BTreeMap::from([(
                 holding_id.clone(),
@@ -3971,7 +4000,7 @@ impl LocalApiConfiguration {
             field_attachment_binds: BTreeMap::new(),
             field_service_work_reads: BTreeSet::from([holding_id.clone()]),
             field_service_detail_reads: BTreeSet::from([holding_id.clone()]),
-            field_service_reservations: BTreeSet::new(),
+            field_service_reservations: BTreeSet::from([holding_id.clone()]),
             field_service_issues: BTreeSet::new(),
             field_service_requests: BTreeSet::new(),
             field_service_order_creates: BTreeSet::new(),
@@ -5978,7 +6007,7 @@ impl PeopleAccessGate {
                 move || Ok(workspace),
                 WorkAuthorizationRequest {
                     permission: "iam.read".into(),
-                    module: Some("iam".to_owned()),
+                    module: Some("identity_access".to_owned()),
                     destination: "iam".to_owned(),
                     api: true,
                 },
@@ -7122,6 +7151,17 @@ mod people_access_gate_tests {
         );
         assert_eq!(headers.get_all(PEOPLE_ACCESS_USER).iter().count(), 1);
         assert!(headers.get(PEOPLE_ACCESS_SCOPE_NODE).is_none());
+    }
+
+    #[test]
+    fn mint_uses_the_catalogue_module() {
+        let source = include_str!("private_development_api.rs");
+        let legacy_owned = concat!("Some(\"iam", "\".to_owned())");
+        assert!(!source.contains(legacy_owned));
+        let legacy_into = concat!("Some(\"iam", "\".into())");
+        assert!(!source.contains(legacy_into));
+        let catalogue = concat!("Some(\"identity", "_access\".to_owned())");
+        assert!(source.contains(catalogue));
     }
 }
 
@@ -10473,6 +10513,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut marketing_public_presentation_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut marketing_form_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut talent_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut talent_lifecycle_targets = Vec::new();
@@ -10480,6 +10522,8 @@ async fn assemble_checked(
         let mut talent_dispatcher_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut sales_documents_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut sales_today_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut sales_cancellation_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -13309,14 +13353,17 @@ async fn assemble_checked(
                     crate::identity_access::IdentityAccessBackend::new(
                         config.policy.clone(),
                         Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(crate::identity_access::IdentityAccessService::new(
-                            authorizer.clone(),
-                            crate::identity_access::IdentityAccessConfiguration::new(
-                                holding.registration.holding_id.clone(),
-                                company.clone(),
-                            ),
-                            Arc::new(SharedClock(clock.clone())),
-                        )),
+                        Arc::new(
+                            crate::identity_access::IdentityAccessService::new(
+                                authorizer.clone(),
+                                crate::identity_access::IdentityAccessConfiguration::new(
+                                    holding.registration.holding_id.clone(),
+                                    company.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                            )
+                            .with_control_pool(pools[0].clone()),
+                        ),
                     )
                     .with_delivery_databases(pools[0].clone(), pools[i + 1].clone()),
                 );
@@ -13731,6 +13778,30 @@ async fn assemble_checked(
                                 crate::marketing::WitnessedPublicSubmissionBackend::new(
                                     pools[i + 1].clone(),
                                     holding_id,
+                                    company.clone(),
+                                ),
+                            ),
+                        },
+                    );
+                    marketing_form_targets.push(
+                        erpx_marketing_server::public::native_public_marketing::Target {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            versioned: config.products.iter().any(|product| {
+                                product.host == holding.host && product.audience == "forms"
+                            }),
+                            presentation: Arc::new(
+                                crate::marketing::WitnessedPublicPresentationBackend::new(
+                                    pools[i + 1].clone(),
+                                    holding.registration.holding_id.clone(),
+                                    company.clone(),
+                                ),
+                            ),
+                            submission: Arc::new(
+                                crate::marketing::WitnessedPublicSubmissionBackend::new(
+                                    pools[i + 1].clone(),
+                                    holding.registration.holding_id.clone(),
                                     company.clone(),
                                 ),
                             ),
@@ -14301,6 +14372,28 @@ async fn assemble_checked(
                         clock: Arc::new(SharedClock(clock.clone())),
                     },
                 );
+                #[cfg(feature = "finance-field-write")]
+                if !config
+                    .finance_field_service_receipt_writes
+                    .contains(&holding.registration.holding_id)
+                {
+                    finance_service_receipt_targets
+                        .insert((holding.host.clone(), holding.registration.slug.clone()));
+                    receipt_targets.push(FinanceServiceReceiptTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        authorizer: authorizer.clone(),
+                        configuration: FinanceJournalCreateConfiguration::new(
+                            finance_composition_environment(config),
+                            holding.registration.holding_id.clone(),
+                            company.clone(),
+                            catalogue.clone(),
+                        )
+                        .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
+                        file_features: erpx_files_server::public::payment_proof_binding::PaymentProofBindingFeatures {enabled:false,read_only:false,uploads_frozen:true},
+                        clock: Arc::new(SharedClock(clock.clone())),
+                    });
+                }
                 bank_targets.push(crate::finance_bank_http::FinanceBankTarget {
                     host: holding.host.clone(),
                     holding_slug: holding.registration.slug.clone(),
@@ -14866,6 +14959,15 @@ async fn assemble_checked(
                 );
                 sales_documents_targets.push(
                     erpx_sales_server::public::sales_documents_http::SalesDocumentsHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: sales_backend.clone(),
+                    },
+                );
+                #[cfg(feature = "existing-business")]
+                sales_today_targets.push(
+                    erpx_sales_server::public::sales_today_http::SalesTodayHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
@@ -16777,6 +16879,12 @@ finance_payment_export_stub_targets.push(
             sales_documents_targets.retain(|target| {
                 seen.insert((target.host.clone(), target.holding_slug.clone()))
             });
+            seen.clear();
+            #[cfg(feature = "existing-business")]
+            sales_today_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            #[cfg(feature = "existing-business")]
             seen.clear();
             sales_price_lists_targets.retain(|target| {
                 seen.insert((target.host.clone(), target.holding_slug.clone()))
@@ -21742,6 +21850,18 @@ if !finance_payment_export_stub_targets.is_empty() {
             ));
         }
         #[cfg(feature = "existing-business")]
+        if !marketing_form_targets.is_empty() {
+            let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+            marketing_form_targets
+                .retain(|entry| seen.insert((entry.host.clone(), entry.holding_slug.clone())));
+            router = router.merge(
+                erpx_marketing_server::public::native_public_marketing::router(
+                    marketing_form_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MARKETING_PUBLIC_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
         #[cfg(feature = "existing-business")]
         if !talent_lifecycle_targets.is_empty() {
             router = router.merge(
@@ -21848,6 +21968,15 @@ if !finance_payment_export_stub_targets.is_empty() {
             router = router.merge(
                 erpx_sales_server::public::sales_documents_http::sales_documents_router(
                     sales_documents_targets,
+                )
+                .map_err(|_| "PRIVATE_API_SALES_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !sales_today_targets.is_empty() {
+            router = router.merge(
+                erpx_sales_server::public::sales_today_http::sales_today_router(
+                    sales_today_targets,
                 )
                 .map_err(|_| "PRIVATE_API_SALES_CONFIGURATION_INVALID")?,
             );
@@ -25754,14 +25883,9 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         ] if !id.is_empty() => state
             .finance_targets
             .contains(&(host.to_owned(), (*slug).to_owned())),
-        ["", "api", "v1", "holdings", slug, "finance", "journals", id] if !id.is_empty() => {
-            state
-                .service_issue_targets
-                .contains(&(host.to_owned(), (*slug).to_owned()))
-                && state
-                    .finance_targets
-                    .contains(&(host.to_owned(), (*slug).to_owned()))
-        }
+        ["", "api", "v1", "holdings", slug, "finance", "journals", id] if !id.is_empty() => state
+            .finance_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
         _ => false,
     };
     let finance_field_journal_flow = matches!(
@@ -32135,6 +32259,63 @@ mod local_configuration_tests {
             Some(1)
         );
         assert_eq!(converted.policy.account_host, "account.erpx.local");
+    }
+
+    #[test]
+    fn local_finance_reads_default_to_local_co() {
+        let parsed =
+            LocalApiConfiguration::parse(&document().to_string()).expect("valid local document");
+        let converted = parsed
+            .into_development_configuration()
+            .expect("local conversion");
+        let holding = &converted.holdings[0].registration.holding_id;
+        assert_eq!(
+            converted.finance_journal_reads.get(holding),
+            Some(&BTreeSet::from([CompanyId::new("local-co").unwrap()]))
+        );
+    }
+
+    #[test]
+    fn local_finance_reads_follow_configuration() {
+        let mut document = document();
+        document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "beacon-co"},
+            {"holdingId": "h001", "companyId": "local-co"}
+        ]);
+        let parsed =
+            LocalApiConfiguration::parse(&document.to_string()).expect("valid finance reads");
+        let converted = parsed
+            .into_development_configuration()
+            .expect("local conversion");
+        let holding = &converted.holdings[0].registration.holding_id;
+        assert_eq!(
+            converted.finance_journal_reads.get(holding),
+            Some(&BTreeSet::from([
+                CompanyId::new("beacon-co").unwrap(),
+                CompanyId::new("local-co").unwrap()
+            ]))
+        );
+    }
+
+    #[test]
+    fn local_finance_reads_reject_invalid_configuration() {
+        for reads in [
+            serde_json::json!([]),
+            serde_json::json!([{"holdingId": "h002", "companyId": "beacon-co"}]),
+            serde_json::json!([
+                {"holdingId": "h001", "companyId": "beacon-co"},
+                {"holdingId": "h001", "companyId": "beacon-co"}
+            ]),
+            serde_json::json!([{"holdingId": "h001", "companyId": ""}]),
+        ] {
+            let mut document = document();
+            document["financeJournalReads"] = reads;
+            assert_eq!(
+                LocalApiConfiguration::parse(&document.to_string()).err(),
+                Some("PRIVATE_API_FINANCE_CONFIGURATION_INVALID"),
+                "{reads}"
+            );
+        }
     }
 
     #[test]
