@@ -526,6 +526,147 @@ pub struct RoomChargeReview {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomChargeSubmit {
+    pub command_id: String,
+    pub pair_id: String,
+    pub amount_minor: i64,
+    pub property_id: String,
+    pub stay_id: String,
+    pub account_id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairCommandStatus {
+    NotYetSent,
+    AwaitingOutcome,
+    Denied,
+    Partial,
+    Confirmed,
+    Conflicted,
+}
+
+impl PairCommandStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::NotYetSent => "not_yet_sent",
+            Self::AwaitingOutcome => "awaiting_outcome",
+            Self::Denied => "denied",
+            Self::Partial => "partial",
+            Self::Confirmed => "confirmed",
+            Self::Conflicted => "conflicted",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "not_yet_sent" => Some(Self::NotYetSent),
+            "awaiting_outcome" => Some(Self::AwaitingOutcome),
+            "denied" => Some(Self::Denied),
+            "partial" => Some(Self::Partial),
+            "confirmed" => Some(Self::Confirmed),
+            "conflicted" => Some(Self::Conflicted),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairReceiptOutcome {
+    Confirmed,
+    Denied,
+    Partial,
+    Conflicted,
+}
+
+impl PairReceiptOutcome {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "confirmed" => Some(Self::Confirmed),
+            "denied" => Some(Self::Denied),
+            "partial" => Some(Self::Partial),
+            "conflicted" => Some(Self::Conflicted),
+            _ => None,
+        }
+    }
+
+    pub fn status(&self) -> PairCommandStatus {
+        match self {
+            Self::Confirmed => PairCommandStatus::Confirmed,
+            Self::Denied => PairCommandStatus::Denied,
+            Self::Partial => PairCommandStatus::Partial,
+            Self::Conflicted => PairCommandStatus::Conflicted,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomChargeReceipt {
+    pub command_id: String,
+    pub pair_id: String,
+    pub package_id: String,
+    pub kind: String,
+    pub payload_hash: String,
+    pub outcome: PairReceiptOutcome,
+    pub reason: Option<String>,
+    pub recorded_at: i64,
+    pub checked_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomChargeSubmitReply {
+    pub command_id: String,
+    pub status: PairCommandStatus,
+    pub payload_hash: String,
+    pub receipt: Option<RoomChargeReceipt>,
+}
+
+impl RoomChargeSubmitReply {
+    pub fn terminal(&self) -> bool {
+        matches!(
+            self.status,
+            PairCommandStatus::Denied
+                | PairCommandStatus::Partial
+                | PairCommandStatus::Confirmed
+                | PairCommandStatus::Conflicted
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairStatusReceipt {
+    pub outcome: PairReceiptOutcome,
+    pub reason: Option<String>,
+    pub recorded_at: i64,
+    pub checked_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairStatus {
+    pub command_id: String,
+    pub pair_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub holding_id: String,
+    pub user_id: String,
+    pub status: PairCommandStatus,
+    pub payload_hash: String,
+    pub checked_at: i64,
+    pub receipt: Option<PairStatusReceipt>,
+}
+
+impl PairStatus {
+    pub fn terminal(&self) -> bool {
+        matches!(
+            self.status,
+            PairCommandStatus::Denied
+                | PairCommandStatus::Partial
+                | PairCommandStatus::Confirmed
+                | PairCommandStatus::Conflicted
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlowPerson {
     pub user_id: String,
     pub name: String,
@@ -1301,6 +1442,23 @@ pub trait PosPort: Send + Sync {
             ))
         })
     }
+    fn submit_room_charge<'a>(
+        &'a self,
+        _request: &'a RoomChargeSubmit,
+    ) -> Fut<'a, RoomChargeSubmitReply> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Room-charge submission is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn pair_status<'a>(&'a self, _pair_id: &'a str, _command_id: &'a str) -> Fut<'a, PairStatus> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Room-charge status is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
     fn get_receipt<'a>(&'a self, _sale: &'a str) -> Fut<'a, Option<ReceiptSnapshot>> {
         Box::pin(async move {
             Err(PosError::Unavailable(
@@ -1571,6 +1729,55 @@ impl<T: Transport> HttpPosPort<T> {
         let reply = self
             .transport
             .post(&self.cmd_url(operation), &headers, &body.to_string())
+            .map_err(PosError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
+    fn pair_submit_url(&self) -> String {
+        format!("{}/pos/room-charges", self.base)
+    }
+
+    fn pair_status_url(&self, pair_id: &str, command_id: &str) -> String {
+        format!(
+            "{}/api/v1/pos/pair-commands/{}/{}/status",
+            self.base,
+            escape(pair_id),
+            escape(command_id)
+        )
+    }
+
+    fn post_pair_submit(&self, body: &str, key: &str) -> Result<TransportResponse, PosError> {
+        let mut headers = self.send_headers();
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let reply = self
+            .transport
+            .post(&self.pair_submit_url(), &headers, body)
+            .map_err(|error| {
+                PosError::Unavailable(format!(
+                    "Room-charge outcome unknown ({error}); check pair status before resubmitting."
+                ))
+            })?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
+    fn get_pair_status(
+        &self,
+        pair_id: &str,
+        command_id: &str,
+    ) -> Result<TransportResponse, PosError> {
+        let reply = self
+            .transport
+            .get(
+                &self.pair_status_url(pair_id, command_id),
+                &self.send_headers(),
+            )
             .map_err(PosError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -1945,6 +2152,211 @@ fn map_status(status: u16, body: &str) -> PosError {
         409 => PosError::Conflict(message),
         _ => PosError::Unavailable(message),
     }
+}
+
+fn pair_text(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
+        && !value.chars().any(char::is_whitespace)
+}
+
+fn pair_hex64(value: &str) -> bool {
+    value.chars().count() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn room_charge_submit_ok(request: &RoomChargeSubmit) -> bool {
+    request.amount_minor > 0
+        && pair_text(&request.command_id)
+        && pair_text(&request.pair_id)
+        && pair_text(&request.property_id)
+        && pair_text(&request.stay_id)
+        && pair_text(&request.account_id)
+}
+
+fn pair_scope_ok(headers: &[(String, String)]) -> bool {
+    let branch = headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("x-erpx-workspace-branch") && !value.is_empty()
+    });
+    let department = headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("x-erpx-workspace-department") && !value.is_empty()
+    });
+    branch && !department
+}
+
+fn opt_reason(row: &Value) -> Option<Option<String>> {
+    match row.get("reason") {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn pair_terminal(status: PairCommandStatus) -> bool {
+    matches!(
+        status,
+        PairCommandStatus::Denied
+            | PairCommandStatus::Partial
+            | PairCommandStatus::Confirmed
+            | PairCommandStatus::Conflicted
+    )
+}
+
+fn room_charge_receipt_of(
+    row: &Value,
+    request: &RoomChargeSubmit,
+    hash: &str,
+) -> Option<RoomChargeReceipt> {
+    let command_id = req_text(row, "command_id")?;
+    let pair_id = req_text(row, "pair_id")?;
+    let package_id = req_text(row, "package_id").filter(|value| !value.is_empty())?;
+    let kind = req_text(row, "kind").filter(|value| !value.is_empty())?;
+    let payload_hash = req_text(row, "payload_hash")?;
+    let outcome_text = text_of(row, &["outcome"]);
+    let outcome = PairReceiptOutcome::parse(&outcome_text)?;
+    let reason = opt_reason(row)?;
+    let recorded_at = present_minor(row, &["recorded_at"])?;
+    let checked_at = present_minor(row, &["checked_at"])?;
+    if command_id != request.command_id
+        || pair_id != request.pair_id
+        || payload_hash != hash
+        || recorded_at < 0
+        || checked_at < 0
+    {
+        return None;
+    }
+    Some(RoomChargeReceipt {
+        command_id,
+        pair_id,
+        package_id,
+        kind,
+        payload_hash,
+        outcome,
+        reason,
+        recorded_at,
+        checked_at,
+    })
+}
+
+fn room_charge_submit_of(
+    body: &str,
+    request: &RoomChargeSubmit,
+) -> Result<RoomChargeSubmitReply, PosError> {
+    let bad = || PosError::Unavailable("malformed room-charge reply".to_owned());
+    let root: Value = serde_json::from_str(body).map_err(|_| bad())?;
+    if !root.is_object() {
+        return Err(bad());
+    }
+    let command_id = req_text(&root, "command_id")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?;
+    let status_text = text_of(&root, &["status"]);
+    let status = PairCommandStatus::parse(&status_text).ok_or_else(bad)?;
+    let payload_hash = req_text(&root, "payload_hash")
+        .filter(|value| pair_hex64(value))
+        .ok_or_else(bad)?;
+    if command_id != request.command_id {
+        return Err(bad());
+    }
+    let receipt = match root.get("receipt") {
+        Some(Value::Null) | None => None,
+        Some(row) => Some(room_charge_receipt_of(row, request, &payload_hash).ok_or_else(bad)?),
+    };
+    if pair_terminal(status) != receipt.is_some()
+        || receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.outcome.status() != status)
+    {
+        return Err(bad());
+    }
+    Ok(RoomChargeSubmitReply {
+        command_id,
+        status,
+        payload_hash,
+        receipt,
+    })
+}
+
+fn pair_status_receipt_of(row: &Value) -> Option<PairStatusReceipt> {
+    let outcome_text = text_of(row, &["outcome"]);
+    let outcome = PairReceiptOutcome::parse(&outcome_text)?;
+    let reason = opt_reason(row)?;
+    let recorded_at = present_minor(row, &["recordedAt"])?;
+    let checked_at = present_minor(row, &["checkedAt"])?;
+    if recorded_at < 0 || checked_at < 0 {
+        return None;
+    }
+    Some(PairStatusReceipt {
+        outcome,
+        reason,
+        recorded_at,
+        checked_at,
+    })
+}
+
+fn pair_status_of(body: &str, pair_id: &str, command_id: &str) -> Result<PairStatus, PosError> {
+    let bad = || PosError::Unavailable("malformed pair status".to_owned());
+    let root: Value = serde_json::from_str(body).map_err(|_| bad())?;
+    if !root.is_object() {
+        return Err(bad());
+    }
+    let found_command = req_text(&root, "commandId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?;
+    let found_pair = req_text(&root, "pairId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?;
+    let company_id = req_text(&root, "companyId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?;
+    let branch_id = match root.get("branchId") {
+        Some(Value::Null) | None => None,
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => return Err(bad()),
+    };
+    let holding_id = req_text(&root, "holdingId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?;
+    let user_id = req_text(&root, "userId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?;
+    let status_text = text_of(&root, &["status"]);
+    let status = PairCommandStatus::parse(&status_text).ok_or_else(bad)?;
+    let payload_hash = req_text(&root, "payloadHash")
+        .filter(|value| pair_hex64(value))
+        .ok_or_else(bad)?;
+    let checked_at = present_minor(&root, &["checkedAt"])
+        .filter(|value| *value >= 0)
+        .ok_or_else(bad)?;
+    if found_command != command_id || found_pair != pair_id {
+        return Err(bad());
+    }
+    let receipt = match root.get("receipt") {
+        Some(Value::Null) | None => None,
+        Some(row) => Some(pair_status_receipt_of(row).ok_or_else(bad)?),
+    };
+    if receipt
+        .as_ref()
+        .is_some_and(|receipt| receipt.outcome.status() != status)
+    {
+        return Err(bad());
+    }
+    Ok(PairStatus {
+        command_id: found_command,
+        pair_id: found_pair,
+        company_id,
+        branch_id,
+        holding_id,
+        user_id,
+        status,
+        payload_hash,
+        checked_at,
+        receipt,
+    })
 }
 
 fn line_of(row: &Value) -> Option<Line> {
@@ -6040,6 +6452,46 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
         })
     }
 
+    fn submit_room_charge<'a>(
+        &'a self,
+        request: &'a RoomChargeSubmit,
+    ) -> Fut<'a, RoomChargeSubmitReply> {
+        Box::pin(async move {
+            if !room_charge_submit_ok(request) {
+                return Err(PosError::Invalid(
+                    "Review the room charge and try again.".into(),
+                ));
+            }
+            if !pair_scope_ok(&self.send_headers()) {
+                return Err(PosError::Invalid(
+                    "Select an authorized POS branch workspace.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "command_id": request.command_id,
+                "pair_id": request.pair_id,
+                "amount_minor": request.amount_minor,
+                "property_id": request.property_id,
+                "stay_id": request.stay_id,
+                "account_id": request.account_id,
+            });
+            let reply = self.post_pair_submit(&body.to_string(), &request.command_id)?;
+            room_charge_submit_of(&reply.body, request)
+        })
+    }
+
+    fn pair_status<'a>(&'a self, pair_id: &'a str, command_id: &'a str) -> Fut<'a, PairStatus> {
+        Box::pin(async move {
+            if !pair_text(pair_id) || !pair_text(command_id) {
+                return Err(PosError::Invalid(
+                    "Review the room charge and try again.".into(),
+                ));
+            }
+            let reply = self.get_pair_status(pair_id, command_id)?;
+            pair_status_of(&reply.body, pair_id, command_id)
+        })
+    }
+
     fn get_receipt<'a>(&'a self, sale: &'a str) -> Fut<'a, Option<ReceiptSnapshot>> {
         Box::pin(async move {
             if sale.is_empty() {
@@ -6609,6 +7061,555 @@ mod tests {
                 Poll::Pending => std::thread::yield_now(),
             }
         }
+    }
+
+    struct PairRec {
+        calls: std::sync::Mutex<Vec<(String, String, Vec<(String, String)>, String)>>,
+        get_status: u16,
+        get_body: String,
+        post_status: u16,
+        post_body: String,
+        fail_get: bool,
+        fail_post: bool,
+    }
+
+    impl PairRec {
+        fn new(get_status: u16, get_body: &str, post_status: u16, post_body: &str) -> Self {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                get_status,
+                get_body: get_body.to_owned(),
+                post_status,
+                post_body: post_body.to_owned(),
+                fail_get: false,
+                fail_post: false,
+            }
+        }
+
+        fn posts(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .iter()
+                .filter(|(method, _, _, _)| method == "POST")
+                .cloned()
+                .collect()
+        }
+
+        fn gets(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .iter()
+                .filter(|(method, _, _, _)| method == "GET")
+                .cloned()
+                .collect()
+        }
+    }
+
+    impl Transport for PairRec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            if self.fail_get {
+                return Err("pair get down".to_owned());
+            }
+            Ok(TransportResponse {
+                status: self.get_status,
+                body: self.get_body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            if self.fail_post {
+                return Err("pair post down".to_owned());
+            }
+            Ok(TransportResponse {
+                status: self.post_status,
+                body: self.post_body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch not used".to_owned())
+        }
+    }
+
+    fn pair_hash() -> String {
+        "a".repeat(64)
+    }
+
+    fn room_submit() -> RoomChargeSubmit {
+        RoomChargeSubmit {
+            command_id: "cmd-1".to_owned(),
+            pair_id: "pair-1".to_owned(),
+            amount_minor: 1500,
+            property_id: "prop-1".to_owned(),
+            stay_id: "stay-1".to_owned(),
+            account_id: "acct-1".to_owned(),
+        }
+    }
+
+    fn pair_port(rec: PairRec) -> HttpPosPort<PairRec> {
+        let context =
+            erpx_client::Context::new("company-1", "assign-1", 1, 1, Some("main".to_owned()), None)
+                .expect("test context");
+        HttpPosPort::new("http://pos.test", "acme", Vec::new(), rec).with_context(context)
+    }
+
+    fn submit_ok_body() -> String {
+        format!(
+            r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{h}","receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{h}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#,
+            h = pair_hash()
+        )
+    }
+
+    fn status_ok_body() -> String {
+        format!(
+            r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"confirmed","payloadHash":"{h}","checkedAt":120,"receipt":{{"outcome":"confirmed","reason":"posted","recordedAt":100,"checkedAt":120}}}}"#,
+            h = pair_hash()
+        )
+    }
+
+    #[test]
+    fn pair_status_strings_roundtrip() {
+        let known = [
+            (PairCommandStatus::NotYetSent, "not_yet_sent"),
+            (PairCommandStatus::AwaitingOutcome, "awaiting_outcome"),
+            (PairCommandStatus::Denied, "denied"),
+            (PairCommandStatus::Partial, "partial"),
+            (PairCommandStatus::Confirmed, "confirmed"),
+            (PairCommandStatus::Conflicted, "conflicted"),
+        ];
+        for (status, text) in known {
+            assert_eq!(status.as_str(), text);
+            assert_eq!(PairCommandStatus::parse(text), Some(status));
+        }
+        assert_eq!(PairCommandStatus::parse("done"), None);
+        assert_eq!(PairCommandStatus::parse(""), None);
+        assert_eq!(
+            PairReceiptOutcome::parse("confirmed"),
+            Some(PairReceiptOutcome::Confirmed)
+        );
+        assert_eq!(
+            PairReceiptOutcome::parse("denied").map(|outcome| outcome.status()),
+            Some(PairCommandStatus::Denied)
+        );
+        assert_eq!(
+            PairReceiptOutcome::parse("partial").map(|outcome| outcome.status()),
+            Some(PairCommandStatus::Partial)
+        );
+        assert_eq!(
+            PairReceiptOutcome::parse("conflicted").map(|outcome| outcome.status()),
+            Some(PairCommandStatus::Conflicted)
+        );
+        assert_eq!(PairReceiptOutcome::parse("awaiting_outcome"), None);
+    }
+
+    #[test]
+    fn submit_confirms_with_one_post() {
+        let port = pair_port(PairRec::new(200, "", 200, &submit_ok_body()));
+        let reply = run(port.submit_room_charge(&room_submit())).expect("confirmed reply");
+        assert_eq!(reply.command_id, "cmd-1");
+        assert_eq!(reply.status, PairCommandStatus::Confirmed);
+        assert!(reply.terminal());
+        assert_eq!(reply.payload_hash, pair_hash());
+        let receipt = reply.receipt.expect("receipt");
+        assert_eq!(receipt.pair_id, "pair-1");
+        assert_eq!(receipt.package_id, "pos");
+        assert_eq!(receipt.kind, "charge_to_room");
+        assert_eq!(receipt.outcome, PairReceiptOutcome::Confirmed);
+        assert_eq!(receipt.reason, None);
+        assert_eq!(receipt.recorded_at, 100);
+        assert_eq!(receipt.checked_at, 100);
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(port.transport.gets().is_empty());
+        assert_eq!(posts[0].1, "http://pos.test/pos/room-charges");
+        assert!(
+            posts[0]
+                .2
+                .iter()
+                .any(|(name, value)| name == "idempotency-key" && value == "cmd-1")
+        );
+        assert!(
+            posts[0]
+                .2
+                .iter()
+                .any(|(name, value)| name == "content-type" && value == "application/json")
+        );
+        let sent: Value = serde_json::from_str(&posts[0].3).expect("posted json");
+        let object = sent.as_object().expect("posted object");
+        assert_eq!(object.len(), 6);
+        assert_eq!(
+            object.get("command_id").and_then(Value::as_str),
+            Some("cmd-1")
+        );
+        assert_eq!(
+            object.get("pair_id").and_then(Value::as_str),
+            Some("pair-1")
+        );
+        assert_eq!(
+            object.get("amount_minor").and_then(Value::as_i64),
+            Some(1500)
+        );
+        assert_eq!(
+            object.get("property_id").and_then(Value::as_str),
+            Some("prop-1")
+        );
+        assert_eq!(
+            object.get("stay_id").and_then(Value::as_str),
+            Some("stay-1")
+        );
+        assert_eq!(
+            object.get("account_id").and_then(Value::as_str),
+            Some("acct-1")
+        );
+        assert!(!object.contains_key("company_id"));
+        assert!(!object.contains_key("purpose"));
+        assert!(!object.contains_key("payload_hash"));
+    }
+
+    #[test]
+    fn submit_awaiting_posts_once_without_status_call() {
+        let body = format!(
+            r#"{{"command_id":"cmd-1","status":"awaiting_outcome","payload_hash":"{}","receipt":null}}"#,
+            pair_hash()
+        );
+        let port = pair_port(PairRec::new(200, "", 200, &body));
+        let reply = run(port.submit_room_charge(&room_submit())).expect("awaiting reply");
+        assert_eq!(reply.status, PairCommandStatus::AwaitingOutcome);
+        assert!(!reply.terminal());
+        assert_eq!(reply.receipt, None);
+        assert_eq!(port.transport.posts().len(), 1);
+        assert!(port.transport.gets().is_empty());
+    }
+
+    #[test]
+    fn submit_transport_failure_posts_once() {
+        let mut rec = PairRec::new(200, "", 200, &submit_ok_body());
+        rec.fail_post = true;
+        let port = pair_port(rec);
+        let failed = run(port.submit_room_charge(&room_submit()));
+        assert!(matches!(failed, Err(PosError::Unavailable(_))));
+        assert_eq!(port.transport.posts().len(), 1);
+        assert!(port.transport.gets().is_empty());
+    }
+
+    #[test]
+    fn submit_error_statuses_post_once() {
+        let down = pair_port(PairRec::new(
+            200,
+            "",
+            503,
+            r#"{"error":{"code":"PAIR_DESTINATION_UNAVAILABLE","message":"down"}}"#,
+        ));
+        assert!(matches!(
+            run(down.submit_room_charge(&room_submit())),
+            Err(PosError::Unavailable(_))
+        ));
+        assert_eq!(down.transport.posts().len(), 1);
+        assert!(down.transport.gets().is_empty());
+        let conflict = pair_port(PairRec::new(
+            200,
+            "",
+            409,
+            r#"{"error":{"code":"PAIR_CHARGE_TARGET_MISMATCH","message":"target changed"}}"#,
+        ));
+        assert_eq!(
+            run(conflict.submit_room_charge(&room_submit())),
+            Err(PosError::Conflict("target changed".to_owned()))
+        );
+        assert_eq!(conflict.transport.posts().len(), 1);
+        let invalid = pair_port(PairRec::new(
+            200,
+            "",
+            422,
+            r#"{"error":{"code":"PAIR_COMMAND_INVALID","message":"bad amount"}}"#,
+        ));
+        assert_eq!(
+            run(invalid.submit_room_charge(&room_submit())),
+            Err(PosError::Invalid("bad amount".to_owned()))
+        );
+        assert_eq!(invalid.transport.posts().len(), 1);
+    }
+
+    #[test]
+    fn submit_invalid_requests_skip_transport() {
+        let mut zero_amount = room_submit();
+        zero_amount.amount_minor = 0;
+        let mut negative_amount = room_submit();
+        negative_amount.amount_minor = -1;
+        let mut empty_command = room_submit();
+        empty_command.command_id = String::new();
+        let mut spaced_pair = room_submit();
+        spaced_pair.pair_id = "pair 1".to_owned();
+        let mut empty_property = room_submit();
+        empty_property.property_id = String::new();
+        let mut long_stay = room_submit();
+        long_stay.stay_id = "s".repeat(201);
+        let mut control_account = room_submit();
+        control_account.account_id = "acct\u{1}1".to_owned();
+        let cases = [
+            zero_amount,
+            negative_amount,
+            empty_command,
+            spaced_pair,
+            empty_property,
+            long_stay,
+            control_account,
+        ];
+        for request in cases {
+            let port = pair_port(PairRec::new(200, "", 200, &submit_ok_body()));
+            assert!(matches!(
+                run(port.submit_room_charge(&request)),
+                Err(PosError::Invalid(_))
+            ));
+            assert!(port.transport.posts().is_empty());
+            assert!(port.transport.gets().is_empty());
+        }
+    }
+
+    #[test]
+    fn submit_scope_gates_skip_transport() {
+        let plain = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, "", 200, &submit_ok_body()),
+        );
+        assert!(matches!(
+            run(plain.submit_room_charge(&room_submit())),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(plain.transport.posts().is_empty());
+        let no_branch = erpx_client::Context::new("company-1", "assign-1", 1, 1, None, None)
+            .expect("test context");
+        let unbranched = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, "", 200, &submit_ok_body()),
+        )
+        .with_context(no_branch);
+        assert!(matches!(
+            run(unbranched.submit_room_charge(&room_submit())),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(unbranched.transport.posts().is_empty());
+        let with_department = erpx_client::Context::new(
+            "company-1",
+            "assign-1",
+            1,
+            1,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("test context");
+        let departmented = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            PairRec::new(200, "", 200, &submit_ok_body()),
+        )
+        .with_context(with_department);
+        assert!(matches!(
+            run(departmented.submit_room_charge(&room_submit())),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(departmented.transport.posts().is_empty());
+        assert!(departmented.transport.gets().is_empty());
+    }
+
+    #[test]
+    fn submit_malformed_replies_are_unavailable() {
+        let hash = pair_hash();
+        let cases = [
+            format!(
+                r#"{{"command_id":"cmd-9","status":"awaiting_outcome","payload_hash":"{hash}","receipt":null}}"#
+            ),
+            format!(
+                r#"{{"command_id":"cmd-1","status":"done","payload_hash":"{hash}","receipt":null}}"#
+            ),
+            r#"{"command_id":"cmd-1","status":"awaiting_outcome","payload_hash":"short","receipt":null}"#
+                .to_owned(),
+            format!(
+                r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{hash}","receipt":null}}"#
+            ),
+            format!(
+                r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{hash}","receipt":{{"command_id":"cmd-1","pair_id":"pair-9","package_id":"pos","kind":"charge_to_room","payload_hash":"{hash}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#
+            ),
+            format!(
+                r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{hash}","receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{hash}","outcome":"denied","reason":null,"recorded_at":100,"checked_at":100}}}}"#
+            ),
+            "{}".to_owned(),
+        ];
+        for body in cases {
+            let port = pair_port(PairRec::new(200, "", 200, &body));
+            assert!(matches!(
+                run(port.submit_room_charge(&room_submit())),
+                Err(PosError::Unavailable(_))
+            ));
+            assert_eq!(port.transport.posts().len(), 1);
+            assert!(port.transport.gets().is_empty());
+        }
+    }
+
+    #[test]
+    fn status_confirmed_parses_and_gets_once() {
+        let port = pair_port(PairRec::new(200, &status_ok_body(), 200, ""));
+        let status = run(port.pair_status("pair-1", "cmd-1")).expect("confirmed status");
+        assert_eq!(status.command_id, "cmd-1");
+        assert_eq!(status.pair_id, "pair-1");
+        assert_eq!(status.company_id, "company-1");
+        assert_eq!(status.branch_id.as_deref(), Some("branch-9"));
+        assert_eq!(status.holding_id, "holding-1");
+        assert_eq!(status.user_id, "user-1");
+        assert_eq!(status.status, PairCommandStatus::Confirmed);
+        assert!(status.terminal());
+        assert_eq!(status.payload_hash, pair_hash());
+        assert_eq!(status.checked_at, 120);
+        let receipt = status.receipt.expect("status receipt");
+        assert_eq!(receipt.outcome, PairReceiptOutcome::Confirmed);
+        assert_eq!(receipt.reason.as_deref(), Some("posted"));
+        assert_eq!(receipt.recorded_at, 100);
+        assert_eq!(receipt.checked_at, 120);
+        let gets = port.transport.gets();
+        assert_eq!(gets.len(), 1);
+        assert!(port.transport.posts().is_empty());
+        assert_eq!(
+            gets[0].1,
+            "http://pos.test/api/v1/pos/pair-commands/pair-1/cmd-1/status"
+        );
+    }
+
+    #[test]
+    fn status_awaiting_without_receipt_parses() {
+        let body = format!(
+            r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":null,"holdingId":"holding-1","userId":"user-1","status":"awaiting_outcome","payloadHash":"{}","checkedAt":90,"receipt":null}}"#,
+            pair_hash()
+        );
+        let port = pair_port(PairRec::new(200, &body, 200, ""));
+        let status = run(port.pair_status("pair-1", "cmd-1")).expect("awaiting status");
+        assert_eq!(status.status, PairCommandStatus::AwaitingOutcome);
+        assert!(!status.terminal());
+        assert_eq!(status.branch_id, None);
+        assert_eq!(status.receipt, None);
+        assert_eq!(status.checked_at, 90);
+        assert_eq!(port.transport.gets().len(), 1);
+        assert!(port.transport.posts().is_empty());
+    }
+
+    #[test]
+    fn status_mismatch_and_malformed_are_unavailable() {
+        let hash = pair_hash();
+        let cases = [
+            format!(
+                r#"{{"commandId":"cmd-9","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"awaiting_outcome","payloadHash":"{hash}","checkedAt":90,"receipt":null}}"#
+            ),
+            format!(
+                r#"{{"commandId":"cmd-1","pairId":"pair-9","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"awaiting_outcome","payloadHash":"{hash}","checkedAt":90,"receipt":null}}"#
+            ),
+            format!(
+                r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"settled","payloadHash":"{hash}","checkedAt":90,"receipt":null}}"#
+            ),
+            r#"{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"awaiting_outcome","payloadHash":"short","checkedAt":90,"receipt":null}"#
+                .to_owned(),
+            "{}".to_owned(),
+        ];
+        for body in cases {
+            let port = pair_port(PairRec::new(200, &body, 200, ""));
+            assert!(matches!(
+                run(port.pair_status("pair-1", "cmd-1")),
+                Err(PosError::Unavailable(_))
+            ));
+            assert_eq!(port.transport.gets().len(), 1);
+            assert!(port.transport.posts().is_empty());
+        }
+    }
+
+    #[test]
+    fn status_invalid_ids_skip_transport() {
+        let cases = [
+            ("", "cmd-1"),
+            ("pair 1", "cmd-1"),
+            ("pair-1", ""),
+            ("pair-1", "cmd 1"),
+        ];
+        for (pair_id, command_id) in cases {
+            let port = pair_port(PairRec::new(200, &status_ok_body(), 200, ""));
+            assert!(matches!(
+                run(port.pair_status(pair_id, command_id)),
+                Err(PosError::Invalid(_))
+            ));
+            assert!(port.transport.gets().is_empty());
+            assert!(port.transport.posts().is_empty());
+        }
+    }
+
+    #[test]
+    fn status_http_errors_map() {
+        let missing = pair_port(PairRec::new(
+            404,
+            r#"{"error":{"code":"INSTALLATION_PAIR_NOT_FOUND","message":"missing"}}"#,
+            200,
+            "",
+        ));
+        assert_eq!(
+            run(missing.pair_status("pair-1", "cmd-1")),
+            Err(PosError::NotFound)
+        );
+        assert_eq!(missing.transport.gets().len(), 1);
+        let denied = pair_port(PairRec::new(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"expired"}}"#,
+            200,
+            "",
+        ));
+        assert_eq!(
+            run(denied.pair_status("pair-1", "cmd-1")),
+            Err(PosError::Unauthorized)
+        );
+        assert_eq!(denied.transport.gets().len(), 1);
+        assert!(denied.transport.posts().is_empty());
+    }
+
+    #[test]
+    fn bare_port_pair_defaults_fail_closed() {
+        let port = BarePort;
+        let request = room_submit();
+        assert!(matches!(
+            run(port.submit_room_charge(&request)),
+            Err(PosError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(port.pair_status("pair-1", "cmd-1")),
+            Err(PosError::Unavailable(_))
+        ));
     }
 
     fn seat_port(get_body: &str, post_body: &str) -> HttpPosPort<SeatRec> {

@@ -7,8 +7,9 @@ use serde_json::Value as JsonValue;
 use crate::port::{
     BankTxn, CashMovement, CatalogEdit, CatalogItem, CustomerHit, DayClose, DayClosePage, DayReport, FlowPerson,
     FlowView, InitialPage, InitialRecord, KitchenItem, KitchenPage, Line, OpsPage, PackageNotice,
-    Pay, PendingPage, PosError, PosPort, ProviderConnectionPage, ProviderJob, ReceiptPay, Refund,
-    RoomChargeReview, Sale, SalePage, SeatTable, ServicePolicy, SettlementPage, SettlementRow,
+    PairCommandStatus, PairReceiptOutcome, PairStatus, Pay, PendingPage, PosError, PosPort,
+    ProviderConnectionPage, ProviderJob, ReceiptPay, Refund, RoomChargeReview, RoomChargeSubmit,
+    RoomChargeSubmitReply, Sale, SalePage, SeatTable, ServicePolicy, SettlementPage, SettlementRow,
     SettingsPage, SettingsRegister, SettingsSave, Shift, ShiftPage, StartupPage, Ticket,
     SETTINGS_ACCOUNT_KEYS,
 };
@@ -9578,6 +9579,393 @@ pub fn RoomChargeReviews(port: Arc<dyn PosPort>, holding_slug: String) -> Elemen
     }
 }
 
+pub fn room_submit_text_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
+        && !value.chars().any(char::is_whitespace)
+}
+
+pub fn room_submit_request(
+    command_id: &str,
+    pair_id: &str,
+    amount_text: &str,
+    property_id: &str,
+    stay_id: &str,
+    account_id: &str,
+) -> Option<RoomChargeSubmit> {
+    let amount_minor = minor_from_text(amount_text).filter(|amount| *amount > 0)?;
+    let fields = [command_id, pair_id, property_id, stay_id, account_id];
+    if !fields.iter().all(|value| room_submit_text_ok(value)) {
+        return None;
+    }
+    Some(RoomChargeSubmit {
+        command_id: command_id.to_owned(),
+        pair_id: pair_id.to_owned(),
+        amount_minor,
+        property_id: property_id.to_owned(),
+        stay_id: stay_id.to_owned(),
+        account_id: account_id.to_owned(),
+    })
+}
+
+pub fn room_status_matches(status: &PairStatus, request: &RoomChargeSubmit) -> bool {
+    status.pair_id == request.pair_id && status.command_id == request.command_id
+}
+
+pub fn room_charge_unknown(
+    request: &RoomChargeSubmit,
+    submit_error: Option<&PosError>,
+    status: Option<&PairStatus>,
+) -> bool {
+    submit_error.is_some_and(uncertain)
+        && !status.is_some_and(|status| room_status_matches(status, request))
+}
+
+pub fn room_submit_can_send(busy: bool, unknown: bool, waiting: bool, done: bool, ready: bool) -> bool {
+    ready && !busy && !unknown && !waiting && !done
+}
+
+pub fn room_submit_can_check(busy: bool, done: bool, pair_id: &str, command_id: &str) -> bool {
+    !busy && !done && room_submit_text_ok(pair_id) && room_submit_text_ok(command_id)
+}
+
+pub fn room_receipt_outcome(outcome: PairReceiptOutcome) -> &'static str {
+    match outcome {
+        PairReceiptOutcome::Confirmed => "confirmed",
+        PairReceiptOutcome::Denied => "denied",
+        PairReceiptOutcome::Partial => "partial",
+        PairReceiptOutcome::Conflicted => "conflicted",
+    }
+}
+
+pub fn room_reply_line(reply: &RoomChargeSubmitReply) -> String {
+    let mut line = format!("Status {} · payload {}", reply.status.as_str(), reply.payload_hash);
+    if let Some(receipt) = &reply.receipt {
+        line.push_str(&format!(
+            " · receipt {} · recorded {}",
+            room_receipt_outcome(receipt.outcome),
+            receipt.recorded_at
+        ));
+        if let Some(reason) = &receipt.reason {
+            line.push_str(&format!(" · {reason}"));
+        }
+    }
+    line
+}
+
+pub fn room_status_line(status: &PairStatus) -> String {
+    let mut line = format!("Status {} · payload {}", status.status.as_str(), status.payload_hash);
+    if let Some(receipt) = &status.receipt {
+        line.push_str(&format!(
+            " · receipt {} · recorded {}",
+            room_receipt_outcome(receipt.outcome),
+            receipt.recorded_at
+        ));
+        if let Some(reason) = &receipt.reason {
+            line.push_str(&format!(" · {reason}"));
+        }
+    }
+    line
+}
+
+pub fn room_submit_done_text(status: PairCommandStatus) -> Option<&'static str> {
+    match status {
+        PairCommandStatus::Confirmed => Some("Room charge confirmed by the property system."),
+        PairCommandStatus::Denied => Some("The property system denied this room charge."),
+        PairCommandStatus::Partial => {
+            Some("Only part of this room charge was recorded. Ask a supervisor before posting anything else.")
+        }
+        PairCommandStatus::Conflicted => {
+            Some("This room charge conflicts with the property record. Ask a supervisor before posting anything else.")
+        }
+        PairCommandStatus::NotYetSent | PairCommandStatus::AwaitingOutcome => None,
+    }
+}
+
+pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let mut command_text = use_signal(String::new);
+    let mut pair_text = use_signal(String::new);
+    let mut amount_text = use_signal(String::new);
+    let mut property_text = use_signal(String::new);
+    let mut stay_text = use_signal(String::new);
+    let mut account_text = use_signal(String::new);
+    let mut sent = use_signal(|| None::<RoomChargeSubmit>);
+    let mut send_act = use_signal(|| None::<RoomChargeSubmit>);
+    let mut check_act = use_signal(|| None::<(String, String)>);
+    let first = port.clone();
+    let submitted = use_resource(move || {
+        let p = first.clone();
+        async move {
+            match send_act.read().clone() {
+                Some(request) => p.submit_room_charge(&request).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let second = port.clone();
+    let checked = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match check_act.read().clone() {
+                Some((pair_id, command_id)) => p.pair_status(&pair_id, &command_id).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let sent_now = sent.read().clone();
+    let got_sent = submitted.read();
+    let (reply_ready, send_error) = match view((*got_sent).as_ref()) {
+        View::Ready(reply) => (reply.clone(), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let got_check = checked.read();
+    let (status_ready, check_error) = match view((*got_check).as_ref()) {
+        View::Ready(status) => (status.clone(), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let reply = reply_ready;
+    let status = status_ready;
+    let (check_pair, check_command) = match &sent_now {
+        Some(request) => (request.pair_id.clone(), request.command_id.clone()),
+        None => (pair_text.read().clone(), command_text.read().clone()),
+    };
+    let followed_status = match (&sent_now, &status) {
+        (Some(request), Some(found)) if room_status_matches(found, request) => status.clone(),
+        (None, Some(found)) if found.pair_id == check_pair && found.command_id == check_command => {
+            status.clone()
+        }
+        _ => None,
+    };
+    let unknown_now = sent_now.as_ref().is_some_and(|request| {
+        room_charge_unknown(request, send_error.as_ref(), status.as_ref())
+    });
+    let waiting_now = reply.as_ref().is_some_and(|found| found.status == PairCommandStatus::AwaitingOutcome)
+        || followed_status
+            .as_ref()
+            .is_some_and(|found| found.status == PairCommandStatus::AwaitingOutcome);
+    let done_now = reply.as_ref().is_some_and(|found| found.terminal())
+        || followed_status.as_ref().is_some_and(|found| found.terminal());
+    let halted_now = done_now || waiting_now;
+    let read_only = sent_now.is_some();
+    let send_busy = send_act.read().is_some() && (*got_sent).is_none();
+    let check_busy = check_act.read().is_some() && (*got_check).is_none();
+    let busy = send_busy || check_busy;
+    let inputs_off = busy || unknown_now || read_only;
+    let form_request = room_submit_request(
+        &command_text.read().clone(),
+        &pair_text.read().clone(),
+        &amount_text.read().clone(),
+        &property_text.read().clone(),
+        &stay_text.read().clone(),
+        &account_text.read().clone(),
+    );
+    let can_send_now =
+        room_submit_can_send(busy, unknown_now, waiting_now, done_now, form_request.is_some());
+    let can_check_now = room_submit_can_check(busy, done_now, &check_pair, &check_command);
+    let retry_check = Callback::new(move |_: ()| {
+        let mut r = checked;
+        r.restart();
+    });
+    let send_charge = Callback::new(move |_: ()| {
+        if busy || unknown_now || waiting_now || done_now {
+            return;
+        }
+        let already_sent = (*sent.read()).clone();
+        match already_sent {
+            Some(_) => {
+                if (*submitted.read()).is_some() {
+                    let mut r = submitted;
+                    r.restart();
+                }
+            }
+            None => {
+                let request = room_submit_request(
+                    &command_text.read().clone(),
+                    &pair_text.read().clone(),
+                    &amount_text.read().clone(),
+                    &property_text.read().clone(),
+                    &stay_text.read().clone(),
+                    &account_text.read().clone(),
+                );
+                if let Some(request) = request {
+                    sent.set(Some(request.clone()));
+                    send_act.set(Some(request));
+                }
+            }
+        }
+    });
+    let check_status = Callback::new(move |_: ()| {
+        if busy || done_now {
+            return;
+        }
+        let (pair_id, command_id) = match sent.read().clone() {
+            Some(request) => (request.pair_id, request.command_id),
+            None => (pair_text.read().clone(), command_text.read().clone()),
+        };
+        if !room_submit_text_ok(&pair_id) || !room_submit_text_ok(&command_id) {
+            return;
+        }
+        if check_act.read().clone() == Some((pair_id.clone(), command_id.clone())) {
+            let mut r = checked;
+            r.restart();
+        } else {
+            check_act.set(Some((pair_id, command_id)));
+        }
+    });
+    let start_new = Callback::new(move |_: ()| {
+        if busy {
+            return;
+        }
+        send_act.set(None);
+        check_act.set(None);
+        sent.set(None);
+        command_text.set(String::new());
+        pair_text.set(String::new());
+        amount_text.set(String::new());
+        property_text.set(String::new());
+        stay_text.set(String::new());
+        account_text.set(String::new());
+    });
+    rsx! {
+        div { class: "pos-root",
+            style { "{CSS}" }
+            {head("Charge a room", &holding_slug)}
+            p { class: "pos-muted", "Post this charge to the paired property system once. If the result is unknown, check the pair status before sending again." }
+            section { class: "pos-card", aria_label: "Room charge",
+                h3 { class: "pos-h3", "Room charge" }
+                div { class: "pos-field",
+                    span { "Command identifier" }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        aria_label: "Command identifier",
+                        value: "{command_text.read().clone()}",
+                        disabled: inputs_off,
+                        oninput: move |evt| command_text.set(evt.value()),
+                    }
+                }
+                div { class: "pos-field",
+                    span { "Pair identifier" }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        aria_label: "Pair identifier",
+                        value: "{pair_text.read().clone()}",
+                        disabled: inputs_off,
+                        oninput: move |evt| pair_text.set(evt.value()),
+                    }
+                }
+                div { class: "pos-field",
+                    span { "Amount" }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        aria_label: "Amount",
+                        value: "{amount_text.read().clone()}",
+                        disabled: inputs_off,
+                        oninput: move |evt| amount_text.set(evt.value()),
+                    }
+                }
+                div { class: "pos-field",
+                    span { "Property identifier" }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        aria_label: "Property identifier",
+                        value: "{property_text.read().clone()}",
+                        disabled: inputs_off,
+                        oninput: move |evt| property_text.set(evt.value()),
+                    }
+                }
+                div { class: "pos-field",
+                    span { "Stay identifier" }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        aria_label: "Stay identifier",
+                        value: "{stay_text.read().clone()}",
+                        disabled: inputs_off,
+                        oninput: move |evt| stay_text.set(evt.value()),
+                    }
+                }
+                div { class: "pos-field",
+                    span { "Account identifier" }
+                    input {
+                        class: "pos-input",
+                        type: "text",
+                        aria_label: "Account identifier",
+                        value: "{account_text.read().clone()}",
+                        disabled: inputs_off,
+                        oninput: move |evt| account_text.set(evt.value()),
+                    }
+                }
+                if sent_now.is_none() && form_request.is_none() {
+                    p { class: "pos-muted", "Enter every identifier and an amount above zero." }
+                }
+                if read_only && !unknown_now && !halted_now {
+                    p { class: "pos-muted", "Details are locked for this attempt." }
+                }
+                button {
+                    class: "pos-btn",
+                    type: "button",
+                    disabled: !can_send_now,
+                    onclick: move |_| send_charge.call(()),
+                    "Submit room charge"
+                }
+                button {
+                    class: "pos-btn pos-btn-ghost",
+                    type: "button",
+                    disabled: !can_check_now,
+                    onclick: move |_| check_status.call(()),
+                    "Check pair status"
+                }
+                if read_only && !busy {
+                    button {
+                        class: "pos-btn pos-btn-ghost",
+                        type: "button",
+                        onclick: move |_| start_new.call(()),
+                        "New room charge"
+                    }
+                }
+                if let Some(error) = &send_error {
+                    p { class: "pos-error", role: "alert", "{error_line(error)}" }
+                    if uncertain(error) {
+                        p { class: "pos-muted", "Outcome unknown. Keep these identifiers and check the pair status before sending again." }
+                        if let Some(request) = &sent_now {
+                            p { class: "pos-line", "Pair {request.pair_id} · Command {request.command_id} · {money(request.amount_minor, \"\")} · Property {request.property_id} · Stay {request.stay_id} · Account {request.account_id}" }
+                        }
+                    }
+                }
+                if let Some(found) = &reply {
+                    p { class: "pos-done", role: "status", "{room_reply_line(found)}" }
+                    if let Some(text) = room_submit_done_text(found.status) {
+                        p { class: "pos-done", role: "status", "{text}" }
+                    }
+                }
+                if waiting_now {
+                    p { class: "pos-muted", "Not confirmed yet. Check the pair status to follow this charge." }
+                }
+                if let Some(found) = &followed_status {
+                    p { class: "pos-done", role: "status", "{room_status_line(found)}" }
+                    if let Some(text) = room_submit_done_text(found.status) {
+                        p { class: "pos-done", role: "status", "{text}" }
+                    }
+                    if found.status == PairCommandStatus::NotYetSent && sent_now.is_some() {
+                        p { class: "pos-muted", "The property system has not received this charge. Submit the same details once more, or start a new room charge." }
+                    }
+                }
+                if let Some(error) = &check_error {
+                    {fail_block(error, retry_check)}
+                }
+            }
+        }
+    }
+}
+
 pub fn provider_reason_ok(reason: &str) -> bool {
     trimmed_len_ok(reason, 3, 1000)
 }
@@ -11599,6 +11987,71 @@ mod tests {
         let _ = crate::port::PendingTransfer { id: "pay-1".to_owned(), reference: "REF-1".to_owned(), amount_minor: 7000, sale_id: "sale-1".to_owned(), version: 2 };
         assert!(pending_verify_ready(&pending, "bank-1"));
         assert!(!pending_verify_ready(&pending, "bank-9"));
+    }
+
+    #[test]
+    fn room_charge_submit_helpers_gate_send_check_and_recovery() {
+        assert!(room_submit_text_ok("pair-1"));
+        assert!(!room_submit_text_ok(""));
+        assert!(!room_submit_text_ok("pair 1"));
+        assert!(!room_submit_text_ok(&"x".repeat(201)));
+        let request =
+            room_submit_request("cmd-1", "pair-1", "12.50", "prop-1", "stay-1", "acct-1").expect("request");
+        assert_eq!(request.amount_minor, 1250);
+        assert_eq!(request.command_id, "cmd-1");
+        assert!(room_submit_request("cmd-1", "pair-1", "0", "prop-1", "stay-1", "acct-1").is_none());
+        assert!(room_submit_request("cmd-1", "pair-1", "-5", "prop-1", "stay-1", "acct-1").is_none());
+        assert!(room_submit_request("cmd 1", "pair-1", "12.50", "prop-1", "stay-1", "acct-1").is_none());
+        assert!(room_submit_request("cmd-1", "pair-1", "12.50", "prop-1", "stay-1", "").is_none());
+        let make_status = |command_id: &str, pair_id: &str, state: PairCommandStatus| PairStatus {
+            command_id: command_id.to_owned(),
+            pair_id: pair_id.to_owned(),
+            company_id: "co-1".to_owned(),
+            branch_id: None,
+            holding_id: "hold-1".to_owned(),
+            user_id: "user-1".to_owned(),
+            status: state,
+            payload_hash: "hash-1".to_owned(),
+            checked_at: 7,
+            receipt: None,
+        };
+        let confirmed = make_status("cmd-1", "pair-1", PairCommandStatus::Confirmed);
+        let unknown = PosError::Unavailable("Room-charge outcome unknown".to_owned());
+        assert!(room_status_matches(&confirmed, &request));
+        assert!(room_charge_unknown(&request, Some(&unknown), None));
+        assert!(!room_charge_unknown(&request, Some(&unknown), Some(&confirmed)));
+        let other = make_status("cmd-9", "pair-1", PairCommandStatus::Confirmed);
+        assert!(room_charge_unknown(&request, Some(&unknown), Some(&other)));
+        assert!(!room_charge_unknown(
+            &request,
+            Some(&PosError::Invalid("bad".to_owned())),
+            None
+        ));
+        assert!(room_submit_can_send(false, false, false, false, true));
+        assert!(!room_submit_can_send(false, true, false, false, true));
+        assert!(!room_submit_can_send(false, false, true, false, true));
+        assert!(!room_submit_can_send(false, false, false, true, true));
+        assert!(!room_submit_can_send(true, false, false, false, true));
+        assert!(!room_submit_can_send(false, false, false, false, false));
+        assert!(room_submit_can_check(false, false, "pair-1", "cmd-1"));
+        assert!(!room_submit_can_check(false, false, "pair-1", ""));
+        assert!(!room_submit_can_check(false, true, "pair-1", "cmd-1"));
+        assert!(!room_submit_can_check(true, false, "pair-1", "cmd-1"));
+        let reply = RoomChargeSubmitReply {
+            command_id: "cmd-1".to_owned(),
+            status: PairCommandStatus::AwaitingOutcome,
+            payload_hash: "hash-1".to_owned(),
+            receipt: None,
+        };
+        assert!(room_reply_line(&reply).contains("awaiting_outcome"));
+        assert!(room_status_line(&confirmed).contains("confirmed"));
+        assert!(room_status_line(&confirmed).contains("hash-1"));
+        assert_eq!(
+            room_submit_done_text(PairCommandStatus::Confirmed),
+            Some("Room charge confirmed by the property system.")
+        );
+        assert_eq!(room_submit_done_text(PairCommandStatus::AwaitingOutcome), None);
+        assert_eq!(room_submit_done_text(PairCommandStatus::NotYetSent), None);
     }
 
     #[test]

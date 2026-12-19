@@ -4949,6 +4949,11 @@ fn PosRoomChargeReviewsView(port: PosPort, slug: String) -> Element {
 }
 
 #[component]
+fn PosRoomChargeSubmitView(port: PosPort, slug: String) -> Element {
+    erpx_pos_product_ui::RoomChargeSubmitPanel(port.0, slug)
+}
+
+#[component]
 fn PosProviderPaymentsView(port: PosPort, slug: String) -> Element {
     erpx_pos_product_ui::ProviderPayments(port.0, slug)
 }
@@ -5311,6 +5316,7 @@ fn PosPanel(port: PosPort, slug: String, record: Option<PosRecord>) -> Element {
                     }
                 },
                 PosScreen::RoomCharges => rsx! {
+                    PosRoomChargeSubmitView { port: port.clone(), slug: slug.clone() }
                     PosRoomChargeReviewsView { port: port.clone(), slug: slug.clone() }
                 },
                 PosScreen::ProviderPayments => rsx! {

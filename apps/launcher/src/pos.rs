@@ -4,7 +4,8 @@ use dioxus::prelude::*;
 use erpx_pos_product_ui::{
     CashTicket, DayCloseList, DayReportRecord, HistoryList, HttpPosPort, InitialStockList,
     InitialStockRecord, KitchenList, PendingTransfers, PosHome, PosPackageNotice, PosPort,
-    PosReadiness, PosStartup, ProviderPayments, ReceiptRecord, RoomChargeReviews, SaleList,
+    PosReadiness, PosStartup, ProviderPayments, ReceiptRecord, RoomChargeReviews,
+    RoomChargeSubmitPanel, SaleList,
     SaleRecord, SettingsList, ShiftList, ShiftRecord,
 };
 
@@ -371,8 +372,21 @@ fn InitialStockRecordView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
-fn RoomChargesView(port: Port, slug: String) -> Element {
+fn RoomChargeReviewsView(port: Port, slug: String) -> Element {
     RoomChargeReviews(port.0, slug)
+}
+
+#[component]
+fn RoomChargeSubmitView(port: Port, slug: String) -> Element {
+    RoomChargeSubmitPanel(port.0, slug)
+}
+
+#[component]
+fn RoomChargesView(port: Port, slug: String) -> Element {
+    rsx! {
+        RoomChargeSubmitView { port: port.clone(), slug: slug.clone() }
+        RoomChargeReviewsView { port: port.clone(), slug: slug.clone() }
+    }
 }
 
 #[component]
