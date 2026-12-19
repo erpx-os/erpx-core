@@ -16,7 +16,8 @@ use erpx_pos_product_ui::screens::{
     day_close_for, day_conf_landed, day_date_ok, day_done_text, day_load_ready, day_prep_landed,
     catalog_landed, catalog_ready, day_recent_closes, day_state_label, due_minor, error_line,
     guests_from_text, history_rows, register_landed, seats_from_text, settings_done_text,
-    settings_landed, settings_setup_ready, RegAct,
+    settings_landed, settings_setup_ready, settings_view_texts, setup_form_shown,
+    setup_save_ready, RegAct,
     settings_item_pick, settings_mode_ok, settings_register_ready, settings_register_pick,
     table_ready,
     history_sale_id,
@@ -3483,7 +3484,7 @@ fn sample_edit() -> CatalogEdit {
     }
 }
 
-fn make_settings_page(can_configure: bool) -> SettingsPage {
+fn make_settings_page(can_configure: bool, can_accounting: bool) -> SettingsPage {
     SettingsPage {
         company_id: "co1".to_owned(),
         currency: "THB".to_owned(),
@@ -3518,6 +3519,7 @@ fn make_settings_page(can_configure: bool) -> SettingsPage {
             product_version: 3,
         }],
         can_configure,
+        can_accounting,
     }
 }
 
@@ -3531,6 +3533,7 @@ fn http_get_settings_request_and_parse() {
     assert_eq!(page.timezone, "Asia/Bangkok");
     assert_eq!(page.settings_version, 4);
     assert!(page.can_configure);
+    assert!(!page.can_accounting);
     assert_eq!(page.registers.len(), 1);
     assert_eq!(page.registers[0].id, "r1");
     assert_eq!(page.registers[0].name, "Counter 1");
@@ -3571,6 +3574,27 @@ fn http_get_settings_request_and_parse() {
         &SETTINGS_OK.replace(r#""permissions":["pos.read","pos.configure"]"#, r#""permissions":[]"#),
     ));
     assert!(!run(plain.get_settings()).expect("plain perms").can_configure);
+    let accounting = http(Rec::new(
+        200,
+        &SETTINGS_OK.replace(
+            r#""permissions":["pos.read","pos.configure"]"#,
+            r#""permissions":["pos.read","pos.accounting.prepare"]"#,
+        ),
+    ));
+    let accounting_page = run(accounting.get_settings()).expect("accounting perms");
+    assert!(accounting_page.can_accounting);
+    assert!(!accounting_page.can_configure);
+    let mapped_accounting = http(Rec::new(
+        200,
+        &SETTINGS_OK.replace(
+            r#""permissions":["pos.read","pos.configure"]"#,
+            r#""permissions":{"pos.accounting.prepare":true}"#,
+        ),
+    ));
+    assert!(run(mapped_accounting.get_settings())
+        .expect("mapped accounting perms")
+        .can_accounting);
+    assert!(!run(plain.get_settings()).expect("plain perms").can_accounting);
 }
 
 #[test]
@@ -4102,8 +4126,8 @@ fn mock_default_settings_port_fails_closed() {
 
 #[test]
 fn settings_helpers_gate_and_land() {
-    let page = make_settings_page(true);
-    let mut locked = make_settings_page(false);
+    let page = make_settings_page(true, true);
+    let mut locked = make_settings_page(false, false);
     locked.registers[0].version = 3;
     locked.items[0].catalog_version = 3;
     assert_eq!(
@@ -4203,6 +4227,114 @@ fn settings_helpers_gate_and_land() {
     assert_eq!(settings_done_text("register"), "Sales point saved.");
     assert_eq!(settings_done_text("catalog"), "Menu item saved.");
     assert_eq!(settings_done_text("table"), "Table added.");
+}
+
+#[test]
+fn setup_form_affordance_by_duty() {
+    let invalid = PosError::Invalid("POS_SETUP_REQUIRED".to_owned());
+    let preparer_ops = make_ops_page(false, true);
+    let configure_only_ops = make_ops_page(true, false);
+    let both_ops = make_ops_page(true, true);
+    let preparer_page = make_settings_page(false, true);
+    let configure_page = make_settings_page(true, false);
+    assert!(setup_form_shown(false, Some(&invalid)));
+    assert!(setup_save_ready(None, None));
+    assert!(setup_form_shown(false, Some(&PosError::Forbidden)));
+    assert!(setup_save_ready(None, Some(&preparer_ops)));
+    assert!(setup_save_ready(None, Some(&both_ops)));
+    assert!(!setup_save_ready(None, Some(&configure_only_ops)));
+    assert!(!setup_save_ready(Some(&configure_page), None));
+    assert!(setup_save_ready(Some(&preparer_page), None));
+    assert!(!setup_save_ready(Some(&preparer_page), Some(&configure_only_ops)));
+    assert!(!setup_form_shown(true, Some(&invalid)));
+    assert!(!setup_form_shown(true, Some(&PosError::Forbidden)));
+    assert!(!setup_form_shown(false, None));
+    assert!(!setup_form_shown(false, Some(&PosError::Unauthorized)));
+    assert!(!setup_form_shown(false, Some(&PosError::NotFound)));
+    assert!(!setup_form_shown(
+        false,
+        Some(&PosError::Conflict("x".to_owned()))
+    ));
+    assert!(!setup_form_shown(
+        false,
+        Some(&PosError::Unavailable("x".to_owned()))
+    ));
+    assert_eq!(
+        settings_view_texts(&make_settings_page(true, true)),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        settings_view_texts(&configure_page),
+        vec!["Your role cannot change POS settings or the service policy."]
+    );
+    assert_eq!(
+        settings_view_texts(&preparer_page),
+        vec!["Your role cannot change sales points, menu items, operations settings or menu schedules."]
+    );
+    assert_eq!(
+        settings_view_texts(&make_settings_page(false, false)),
+        vec![
+            "Your role cannot change sales points, menu items, operations settings or menu schedules.",
+            "Your role cannot change POS settings or the service policy.",
+        ]
+    );
+    let edit = sample_edit();
+    assert!(settings_register_ready(
+        &configure_page,
+        "w1",
+        "Counter One",
+        "retail"
+    ));
+    assert!(!settings_register_ready(
+        &preparer_page,
+        "w1",
+        "Counter One",
+        "retail"
+    ));
+    assert!(catalog_ready(
+        &configure_page,
+        &edit.kind,
+        &edit.station,
+        &edit.category,
+        &edit.barcode,
+        &edit.recipe_json,
+        &edit.modifiers_json
+    ));
+    assert!(!catalog_ready(
+        &preparer_page,
+        &edit.kind,
+        &edit.station,
+        &edit.category,
+        &edit.barcode,
+        &edit.recipe_json,
+        &edit.modifiers_json
+    ));
+    assert!(table_ready(&configure_page, "r1", "Table 5", "4"));
+    assert!(!table_ready(&preparer_page, "r1", "Table 5", "4"));
+    assert!(ops_ready(&configure_only_ops, "750"));
+    assert!(!ops_ready(&preparer_ops, "750"));
+    assert!(schedules_ready(&configure_only_ops, SCHEDULES_OK));
+    assert!(!schedules_ready(&preparer_ops, SCHEDULES_OK));
+    assert!(policy_ready(
+        &preparer_ops,
+        true,
+        "1800",
+        "6",
+        "700",
+        "2.00",
+        "acc-gratuity",
+        "Menu note."
+    ));
+    assert!(!policy_ready(
+        &configure_only_ops,
+        true,
+        "1800",
+        "6",
+        "700",
+        "2.00",
+        "acc-gratuity",
+        "Menu note."
+    ));
 }
 
 const POLICY_OK: &str = r#"{"version":1,"enabled":true,"rateBps":1800,"minimumGuests":6,"base":"net_items_excluding_tax","rounding":"half_up","dineInOnly":true,"taxBps":700,"taxInclusive":false,"revenueAccountId":"acc-gratuity","substitutionsEnabled":true,"substitutionPriceMinor":200,"demoDefault":false,"provenance":"Published menu gratuity note."}"#;
@@ -4507,6 +4639,7 @@ fn settings_setup_ready_and_landed_bind_the_producer_form() {
         registers: Vec::new(),
         items: Vec::new(),
         can_configure: true,
+        can_accounting: true,
     };
     assert!(settings_landed(&page, &save));
     let mut stale = page;

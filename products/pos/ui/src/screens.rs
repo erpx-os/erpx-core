@@ -1561,6 +1561,30 @@ pub fn settings_landed(page: &SettingsPage, held: &SetupAct) -> bool {
         && page.timezone == held.timezone.trim()
 }
 
+pub fn setup_form_shown(ready: bool, error: Option<&PosError>) -> bool {
+    !ready
+        && matches!(
+            error,
+            Some(PosError::Invalid(_)) | Some(PosError::Forbidden)
+        )
+}
+
+pub fn setup_save_ready(page: Option<&SettingsPage>, ops: Option<&OpsPage>) -> bool {
+    !matches!(page, Some(page) if !page.can_accounting)
+        && !matches!(ops, Some(ops) if !ops.can_accounting)
+}
+
+pub fn settings_view_texts(page: &SettingsPage) -> Vec<&'static str> {
+    let mut texts = Vec::new();
+    if !page.can_configure {
+        texts.push("Your role cannot change sales points, menu items, operations settings or menu schedules.");
+    }
+    if !page.can_accounting {
+        texts.push("Your role cannot change POS settings or the service policy.");
+    }
+    texts
+}
+
 pub fn settings_done_text(kind: &str) -> &'static str {
     match kind {
         "settings" => "POS settings saved.",
@@ -6964,8 +6988,8 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         &setup_discount_value,
         &setup_accounts_value,
     );
-    let setup_form_now =
-        page_ready.is_none() && matches!(page_error, Some(PosError::Invalid(_)));
+    let setup_form_now = setup_form_shown(page_ready.is_some(), page_error.as_ref());
+    let setup_blocked_now = !setup_save_ready(page_ready.as_ref(), ops_ready_page.as_ref());
     let ops_version_now = ops_ready_page.as_ref().map(|page| page.version).unwrap_or(0);
     let can_configure = page_ready.as_ref().map(|page| page.can_configure).unwrap_or(false);
     let registers_empty = page_ready.as_ref().map(|page| page.registers.is_empty()).unwrap_or(false);
@@ -7295,7 +7319,7 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                     button {
                         class: "pos-btn",
                         type: "button",
-                        disabled: !setup_ready_now || busy || setup_uncertain_now,
+                        disabled: !setup_ready_now || busy || setup_uncertain_now || setup_blocked_now,
                         onclick: move |_| {
                             recovered.set(None);
                             let bps = setup_discount.read().trim().parse::<i64>().unwrap_or(0);
@@ -7309,6 +7333,9 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                             }));
                         },
                         "Save POS settings"
+                    }
+                    if setup_blocked_now {
+                        p { class: "pos-muted", "Your role cannot change POS settings." }
                     }
                     if let Some(error) = &setup_error {
                         {fail_block(error, retry_setup)}
@@ -7327,8 +7354,8 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                 }
                 if let Some(page) = &page_ready {
                     p { class: "pos-muted", "{page.currency} · {page.timezone} · settings version {page.settings_version}" }
-                    if !page.can_configure {
-                        p { class: "pos-muted", "Your role can view these settings but cannot change them." }
+                    for (index, text) in settings_view_texts(page).into_iter().enumerate() {
+                        p { class: "pos-muted", key: "settings-view-{index}", "{text}" }
                     }
                     button {
                         class: "pos-btn pos-btn-ghost",

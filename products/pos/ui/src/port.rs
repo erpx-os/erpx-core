@@ -241,6 +241,7 @@ pub struct SettingsPage {
     pub registers: Vec<SettingsRegister>,
     pub items: Vec<CatalogItem>,
     pub can_configure: bool,
+    pub can_accounting: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2903,6 +2904,7 @@ fn settings_page_of(body: &str, company: Option<&str>) -> Result<SettingsPage, P
         registers,
         items,
         can_configure: perm_any_of(&context, "pos.configure"),
+        can_accounting: perm_any_of(&context, "pos.accounting.prepare"),
     })
 }
 
