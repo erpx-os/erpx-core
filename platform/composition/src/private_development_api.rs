@@ -3869,8 +3869,16 @@ impl LocalApiConfiguration {
                 BTreeSet::from([CompanyId::new("local-co")
                     .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
             )]),
-            pos_companies: BTreeMap::new(),
-            crm_companies: BTreeMap::new(),
+            pos_companies: BTreeMap::from([(
+                holding_id.clone(),
+                BTreeSet::from([CompanyId::new("local-co")
+                    .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
+            )]),
+            crm_companies: BTreeMap::from([(
+                holding_id.clone(),
+                BTreeSet::from([CompanyId::new("local-co")
+                    .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
+            )]),
             operations_companies: BTreeMap::from([(
                 holding_id.clone(),
                 BTreeSet::from([CompanyId::new("local-co")
@@ -3880,7 +3888,11 @@ impl LocalApiConfiguration {
             assets_companies: BTreeMap::new(),
             platform_administration_companies: BTreeMap::new(),
             platform_billing_forecast_holdings: None,
-            maintenance_companies: BTreeMap::new(),
+            maintenance_companies: BTreeMap::from([(
+                holding_id.clone(),
+                BTreeSet::from([CompanyId::new("local-co")
+                    .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
+            )]),
             finance_field_service_invoice_reads: BTreeSet::new(),
             finance_field_service_invoice_posts: BTreeSet::new(),
             finance_field_service_receipt_writes: BTreeSet::new(),
@@ -3894,18 +3906,25 @@ impl LocalApiConfiguration {
             support_session_writes: Vec::new(),
             support_sla_writes: Vec::new(),
             support_evidence_writes: Vec::new(),
-            field_service_reads: BTreeMap::new(),
+            field_service_reads: BTreeMap::from([(
+                holding_id.clone(),
+                BTreeSet::from([CompanyId::new("local-co")
+                    .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
+            )]),
             inventory_availability_reads: BTreeMap::new(),
-            field_service_workspace_reads: BTreeSet::new(),
+            field_service_workspace_reads: BTreeSet::from([holding_id.clone()]),
             field_service_parts_posting_setups: BTreeSet::new(),
             field_service_parts_prerequisites: BTreeSet::new(),
             field_service_stock_setups: BTreeSet::new(),
             field_service_initial_counts: BTreeMap::new(),
-            field_service_source_record_reads: BTreeMap::new(),
+            field_service_source_record_reads: BTreeMap::from([(
+                holding_id.clone(),
+                crate::field_service_source_record::SourceRecordMode::Enforced,
+            )]),
             field_attachment_links: BTreeMap::new(),
             field_attachment_binds: BTreeMap::new(),
-            field_service_work_reads: BTreeSet::new(),
-            field_service_detail_reads: BTreeSet::new(),
+            field_service_work_reads: BTreeSet::from([holding_id.clone()]),
+            field_service_detail_reads: BTreeSet::from([holding_id.clone()]),
             field_service_reservations: BTreeSet::new(),
             field_service_issues: BTreeSet::new(),
             field_service_requests: BTreeSet::new(),
@@ -12586,14 +12605,17 @@ async fn assemble_checked(
                     Arc::new(crate::identity_access::IdentityAccessBackend::new(
                         config.policy.clone(),
                         Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(crate::identity_access::IdentityAccessService::new(
-                            authorizer.clone(),
-                            crate::identity_access::IdentityAccessConfiguration::new(
-                                holding.registration.holding_id.clone(),
-                                company.clone(),
-                            ),
-                            Arc::new(SharedClock(clock.clone())),
-                        )),
+                        Arc::new(
+                            crate::identity_access::IdentityAccessService::new(
+                                authorizer.clone(),
+                                crate::identity_access::IdentityAccessConfiguration::new(
+                                    holding.registration.holding_id.clone(),
+                                    company.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                            )
+                            .with_control_pool(pools[0].clone()),
+                        ),
                     ));
                 iam_roles_targets.push(
                     erpx_identity_access_server::public::iam_roles_http::IamRolesReviewsHttpTarget {
@@ -19148,34 +19170,45 @@ if !finance_payment_export_stub_targets.is_empty() {
                 .next()
                 .cloned()
                 .ok_or(PAIR_PEER_CONFIGURATION_INVALID)?;
+            let pms_owner = crate::pair_pms_owner::PmsPairCommandOwner::new(
+                pair_owner_pool,
+                CompanyId::new("company-1").map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
+                erpx_pms_server::public::guest_account::PmsGuestAccountActor {
+                    board: erpx_pms_server::public::room_board::PmsBoardActor {
+                        user_id: "user".into(),
+                        company_id: "company-1".into(),
+                        branch_id: Some("north".into()),
+                        department_id: None,
+                        permissions: vec!["pms.read".into(), "pms.cashier".into()],
+                        modules: vec!["pms".into()],
+                        expires_at: 9_007_199_254_740_991,
+                    },
+                    assignment_id: "assignment-1".into(),
+                    role: "cashier".into(),
+                    revision: 1,
+                    assignment_version: 1,
+                },
+                crate::pair_pms_owner::PmsPairChargeTarget {
+                    property_id: "property-1".into(),
+                    account_id: "account-1".into(),
+                    stay_id: "stay-1".into(),
+                    description: "POS room charge".into(),
+                },
+            );
+            let pair_owner: Arc<dyn crate::pair_command_transport::PairCommandOwner> = Arc::new(
+                crate::pair_command_transport::ScopedPairCommandOwner::try_new(
+                    BTreeMap::from([(
+                        "charge_to_room".to_owned(),
+                        Arc::new(pms_owner)
+                            as Arc<dyn crate::pair_command_transport::PairCommandOwner>,
+                    )]),
+                )
+                .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
+            );
             let pair_backend = Arc::new(
                 crate::pair_command_transport::PairCommandBackend::try_new(
                     agent_pools.clone(),
-                    Arc::new(crate::pair_pms_owner::PmsPairCommandOwner::new(
-                        pair_owner_pool,
-                        CompanyId::new("company-1").map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
-                        erpx_pms_server::public::guest_account::PmsGuestAccountActor {
-                            board: erpx_pms_server::public::room_board::PmsBoardActor {
-                                user_id: "user".into(),
-                                company_id: "company-1".into(),
-                                branch_id: Some("north".into()),
-                                department_id: None,
-                                permissions: vec!["pms.read".into(), "pms.cashier".into()],
-                                modules: vec!["pms".into()],
-                                expires_at: 9_007_199_254_740_991,
-                            },
-                            assignment_id: "assignment-1".into(),
-                            role: "cashier".into(),
-                            revision: 1,
-                            assignment_version: 1,
-                        },
-                        crate::pair_pms_owner::PmsPairChargeTarget {
-                            property_id: "property-1".into(),
-                            account_id: "account-1".into(),
-                            stay_id: "stay-1".into(),
-                            description: "POS room charge".into(),
-                        },
-                    )),
+                    pair_owner,
                     config
                         .installation
                         .as_ref()
