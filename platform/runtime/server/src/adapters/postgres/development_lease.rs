@@ -24,7 +24,7 @@ impl LeasedDevelopmentDatabase {
             .map_err(|_| PersistenceError::new("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED"))?;
         let expected = format!("erpx_dev_rust_{token}");
         if endpoint.host_str() != Some("127.0.0.1")
-            || endpoint.port() != Some(5432)
+            || !matches!(endpoint.port(), Some(5432 | 49152))
             || endpoint.username() != "erpx_test_admin"
             || endpoint.password().is_none_or(str::is_empty)
             || endpoint.path() != format!("/{expected}")
@@ -43,7 +43,7 @@ impl LeasedDevelopmentDatabase {
             || configuration.options.get_socket().is_some()
             || configuration.options.get_options().is_some()
             || configuration.options.get_host() != "127.0.0.1"
-            || configuration.options.get_port() != 5432
+            || Some(configuration.options.get_port()) != endpoint.port()
             || configuration.options.get_username() != "erpx_test_admin"
             || configuration.options.get_database()
                 != Some(format!("erpx_dev_rust_{token}").as_str())
@@ -99,4 +99,20 @@ impl LeasedDevelopmentDatabase {
         }
         Ok(pool)
     }
+}
+
+#[test]
+fn leased_development_ports_require_exact_loopback_identity() {
+    let token = "0123456789abcdef0123456789abcdef";
+    let parse = |host: &str, port: u16, database: &str| {
+        let url = format!("postgres://erpx_test_admin:fixture@{host}:{port}/{database}");
+        LeasedDevelopmentDatabase::parse(&url, token).is_ok()
+    };
+    let name = format!("erpx_dev_rust_{token}");
+    for port in [5432, 49152] {
+        assert!(parse("127.0.0.1", port, &name));
+        assert!(!parse("192.0.2.1", port, &name));
+        assert!(!parse("127.0.0.1", port, "erpx_dev_control"));
+    }
+    assert!(!parse("127.0.0.1", 49153, &name));
 }

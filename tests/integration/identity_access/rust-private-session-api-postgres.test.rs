@@ -858,6 +858,8 @@ async fn signed_holding_company_selection_persists_only_authorized_company() {
         assert_eq!(status, StatusCode::OK, "{data}");
         assert_eq!(data["data"]["valid"], true);
         assert_eq!(data["data"]["assignmentId"], id);
+        drop(router);
+        runtime.close().await;
     })
     .await;
 }
