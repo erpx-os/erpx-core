@@ -299,6 +299,11 @@ impl IamRoleActor {
         self.grantable_permissions
             .iter()
             .any(|value| value == permission)
+            || (concrete_menu_visible_id(permission).is_some()
+                && self
+                    .grantable_permissions
+                    .iter()
+                    .any(|value| value == MENU_VISIBLE_WILDCARD))
     }
 
     fn require_context(&self, now: i64) -> Result<(), BusinessError> {
@@ -443,6 +448,19 @@ pub struct ValidatedRoleSave {
     pub reason: String,
 }
 
+pub const MENU_VISIBLE_WILDCARD: &str = "agent.menu.visible:*";
+const MENU_VISIBLE_PREFIX: &str = "agent.menu.visible:";
+const MENU_VISIBLE_MAX_ID_CHARS: usize = 180;
+
+pub fn concrete_menu_visible_id(permission: &str) -> Option<&str> {
+    let id = permission.strip_prefix(MENU_VISIBLE_PREFIX)?;
+    (!id.is_empty()
+        && id != "*"
+        && id.chars().count() <= MENU_VISIBLE_MAX_ID_CHARS
+        && !id.chars().any(|c| c.is_control() || c.is_whitespace()))
+    .then_some(id)
+}
+
 /// The catalogue is mandatory and current. A live permission outside the
 /// actor's namespace, a preview permission, or one the actor cannot delegate is
 /// never accepted, regardless of the proposed role name.
@@ -451,6 +469,20 @@ pub fn permission_in_namespace(
     permission: &str,
     platform: bool,
 ) -> bool {
+    if concrete_menu_visible_id(permission).is_some()
+        && catalog
+            .definition(MENU_VISIBLE_WILDCARD)
+            .is_some_and(|definition| {
+                definition.availability == PermissionAvailability::Live
+                    && matches!(
+                        (&definition.namespace, platform),
+                        (PermissionNamespace::Platform, true)
+                            | (PermissionNamespace::Customer, false)
+                    )
+            })
+    {
+        return true;
+    }
     catalog.definition(permission).is_some_and(|definition| {
         definition.availability == PermissionAvailability::Live
             && matches!(

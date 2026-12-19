@@ -7,12 +7,14 @@ use erpx_agent_server::public::supplementary_menu::{
 use erpx_agent_server::public::supplementary_menu_http::{
     MenuPermissionImpactHttpInput, MenuPublishContext, MenuPublishedListPage, MenuReadContext,
     MenuSubmissionContext, SupplementaryMenuHttpBackend, SupplementaryMenuHttpFuture,
-    SupplementaryMenuHttpTarget, SupplementaryMenuPendingReviewHttpRequest,
+    SupplementaryMenuAssessmentsHttpRequest, SupplementaryMenuHttpTarget,
+    SupplementaryMenuPendingReviewHttpRequest,
     SupplementaryMenuPermissionImpactHttpRequest, SupplementaryMenuPublishHttpRequest,
     SupplementaryMenuPublishedHttpRequest, SupplementaryMenuPublishedListHttpRequest,
     SupplementaryMenuReviewDecisionHttpRequest, SupplementaryMenuSubmissionEditHttpRequest,
     SupplementaryMenuSubmissionHttpRequest, SupplementaryMenuSubmissionReadHttpRequest,
-    edit_menu_submission_http, export_menu_submissions_http, list_published_http,
+    edit_menu_submission_http, export_menu_submissions_http, list_assessments_http,
+    list_published_http,
     pending_review_http, permission_impact_http, publish_http, publish_initial_http,
     published_http, read_menu_submissions_http, review_decision_http, submit_menu_http,
     supplementary_menu_http_router,
@@ -646,6 +648,33 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                             }
                             None => Ok(None),
                         }
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn assessments<'a>(
+        &'a self,
+        request: SupplementaryMenuAssessmentsHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, Vec<MenuPublishGate>> {
+        Box::pin(async move {
+            let pool = self
+                .holdings
+                .get(request.holding_slug)
+                .ok_or_else(unavailable)?
+                .clone();
+            let context = self.context(request.headers, request.holding_slug)?;
+            let menu_id = request.menu_id.to_owned();
+            let limit = request.limit;
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let context = context.clone();
+                    let menu_id = menu_id.clone();
+                    Box::pin(async move {
+                        let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                        list_assessments_http(&mut ports, &context, &menu_id, limit).await
                     })
                 })
                 .await

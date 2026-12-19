@@ -64,6 +64,7 @@ pub enum MenuPublishGateReason {
     #[serde(rename = "missing-publish-permission", alias = "missing-permission")]
     MissingPermission,
     MissingActor,
+    MoneyWriteDenied,
     ApprovedToPublish,
 }
 
@@ -77,6 +78,7 @@ impl MenuPublishGateReason {
             Self::AwaitingDecision => "awaiting-decision",
             Self::MissingPermission => "missing-publish-permission",
             Self::MissingActor => "missing-actor",
+            Self::MoneyWriteDenied => "money-write-denied",
             Self::ApprovedToPublish => "approved-to-publish",
         }
     }
@@ -259,7 +261,7 @@ pub trait SupplementaryMenuPorts {
         &mut self,
         _gate: &MenuPublishGate,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        std::future::ready(Ok(()))
+        std::future::ready(Err(list_published_unavailable().into()))
     }
 
     fn stored_assessments(
@@ -764,7 +766,7 @@ pub struct MenuPublishInput {
     pub version_in_use: i64,
 }
 
-fn adjust_narrowing(
+pub(crate) fn adjust_narrowing(
     published: &MenuDefinition,
     draft: &MenuDefinition,
     assessment: &MenuImpactAssessment,

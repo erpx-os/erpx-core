@@ -1,14 +1,15 @@
 use crate::application::supplementary_menu::{
     MenuPublishGate, MenuPublishGateReason, MenuPublishInput, MenuPublishOutcome,
     MenuPublishedSummary, MenuSubmissionEditInput, MenuSubmissionInput, MenuSubmissionReadInput,
-    SupplementaryMenuPorts, VisibleMenuSubmission, decode_menu_cursor,
+    SupplementaryMenuPorts, VisibleMenuSubmission, adjust_narrowing, decode_menu_cursor,
     edit_menu_submission, export_menu_submissions, gate_menu_publish, parse_menu_definition,
     preview_permission_impact, publish_initial_menu_definition, publish_menu_definition,
     read_menu_submissions, submit_menu_submission, validate_menu_definition,
     validate_menu_submission,
 };
 use crate::domain::menu_impact::{
-    MenuHumanDecision, MenuImpactReason, PermissionImpact, classify_menu_impact,
+    MenuHumanDecision, MenuImpact, MenuImpactAssessment, MenuImpactLevel, MenuImpactReason,
+    PermissionImpact, classify_menu_impact,
 };
 use crate::domain::supplementary_menu::{
     MenuDefinition, MenuDefinitionState, MenuFieldKind, ValidatedMenuSubmission,
@@ -126,6 +127,14 @@ pub struct SupplementaryMenuPublishedHttpRequest<'a> {
     pub menu_id: &'a str,
 }
 
+pub struct SupplementaryMenuAssessmentsHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub menu_id: &'a str,
+    pub limit: usize,
+}
+
 pub struct SupplementaryMenuPublishedListHttpRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
@@ -191,6 +200,14 @@ pub trait SupplementaryMenuHttpBackend: Send + Sync {
         &'a self,
         request: SupplementaryMenuPendingReviewHttpRequest<'a>,
     ) -> SupplementaryMenuHttpFuture<'a, Option<(MenuDefinition, MenuPublishGate)>>;
+
+    fn assessments<'a>(
+        &'a self,
+        request: SupplementaryMenuAssessmentsHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, Vec<MenuPublishGate>> {
+        let _ = request;
+        Box::pin(async move { Err(unavailable()) })
+    }
 
     fn published<'a>(
         &'a self,
@@ -644,12 +661,29 @@ pub async fn publish_initial_http<P: SupplementaryMenuPorts>(
         return Err(company_mismatch().into());
     }
     if !context.money_write && publish_is_money_affecting(None, &draft) {
-        return Err(money_write_denied().into());
+        let gate = MenuPublishGate {
+            assessment: MenuImpactAssessment {
+                menu_id: draft.id.clone(),
+                company_id: draft.company_id.clone(),
+                published_version: 0,
+                draft_version: draft.version,
+                impact: MenuImpact {
+                    level: MenuImpactLevel::Unknown,
+                    reasons: vec![MenuImpactReason::InitialPublicationNoBaseline],
+                },
+                content_hash: draft.content_hash(),
+            },
+            decision: input.decision,
+            actor_id: context.actor_id.clone(),
+            has_publish_permission: context.has_publish_permission,
+            version_in_use: 0,
+            outcome: MenuPublishOutcome::Denied,
+            reason: MenuPublishGateReason::MoneyWriteDenied,
+        };
+        ports.record_denied_gate(&gate).await?;
+        return Ok(gate);
     }
     let gate = publish_initial_menu_definition(ports, &publish_input(context, input)).await?;
-    if gate.outcome == MenuPublishOutcome::Denied {
-        return Err(initial_denied_error(gate.reason).into());
-    }
     Ok(gate)
 }
 
@@ -666,7 +700,33 @@ pub async fn publish_http<P: SupplementaryMenuPorts>(
     if !context.money_write {
         let published = ports.published(&draft.id, &draft.company_id).await?;
         if publish_is_money_affecting(published.as_ref(), &draft) {
-            return Err(money_write_denied().into());
+            let assessment = match &published {
+                Some(published) => {
+                    adjust_narrowing(published, &draft, &classify_menu_impact(published, &draft))
+                }
+                None => MenuImpactAssessment {
+                    menu_id: draft.id.clone(),
+                    company_id: draft.company_id.clone(),
+                    published_version: 0,
+                    draft_version: draft.version,
+                    impact: MenuImpact {
+                        level: MenuImpactLevel::Unknown,
+                        reasons: vec![MenuImpactReason::InitialPublicationNoBaseline],
+                    },
+                    content_hash: draft.content_hash(),
+                },
+            };
+            let gate = MenuPublishGate {
+                assessment,
+                decision: input.decision,
+                actor_id: context.actor_id.clone(),
+                has_publish_permission: context.has_publish_permission,
+                version_in_use: input.version_in_use,
+                outcome: MenuPublishOutcome::Denied,
+                reason: MenuPublishGateReason::MoneyWriteDenied,
+            };
+            ports.record_denied_gate(&gate).await?;
+            return Ok(gate);
         }
     }
     publish_menu_definition(ports, &publish_input(context, input)).await
@@ -829,10 +889,30 @@ pub async fn review_decision_http<P: SupplementaryMenuPorts>(
         .ok_or_else(|| no_published_version().into())?;
     validate_menu_definition(&published, &context.approved_extension_fields)?;
     if classify_menu_impact(&published, &stored) != stored_gate.assessment {
-        return Err(stored_assessment_mismatch().into());
+        let gate = MenuPublishGate {
+            assessment: stored_gate.assessment.clone(),
+            decision: input.decision,
+            actor_id: context.actor_id.clone(),
+            has_publish_permission: context.has_publish_permission,
+            version_in_use: input.version_in_use,
+            outcome: MenuPublishOutcome::Denied,
+            reason: MenuPublishGateReason::IdentityMismatch,
+        };
+        ports.record_denied_gate(&gate).await?;
+        return Ok(gate);
     }
     if !context.money_write && publish_is_money_affecting(Some(&published), &stored) {
-        return Err(money_write_denied().into());
+        let gate = MenuPublishGate {
+            assessment: stored_gate.assessment.clone(),
+            decision: input.decision,
+            actor_id: context.actor_id.clone(),
+            has_publish_permission: context.has_publish_permission,
+            version_in_use: input.version_in_use,
+            outcome: MenuPublishOutcome::Denied,
+            reason: MenuPublishGateReason::MoneyWriteDenied,
+        };
+        ports.record_denied_gate(&gate).await?;
+        return Ok(gate);
     }
     let record = if stored_gate.decision == MenuHumanDecision::PublishDenied {
         stored_gate.assessment.clone().decide(
@@ -1146,6 +1226,10 @@ pub fn supplementary_menu_http_router(
             get(pending_review),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/assessments",
+            get(assessments),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/permission-impact",
             post(permission_impact_preview),
         )
@@ -1214,6 +1298,13 @@ async fn publish_initial(
                 input,
             })
             .await?;
+        if gate.outcome == MenuPublishOutcome::Denied {
+            return Err(if gate.reason == MenuPublishGateReason::MoneyWriteDenied {
+                money_write_denied()
+            } else {
+                initial_denied_error(gate.reason)
+            });
+        }
         Ok(serde_json::json!({"data": serde_json::to_value(gate).map_err(|_| invalid())?}))
     }
     .await;
@@ -1245,6 +1336,11 @@ async fn publish(
                 input,
             })
             .await?;
+        if gate.outcome == MenuPublishOutcome::Denied
+            && gate.reason == MenuPublishGateReason::MoneyWriteDenied
+        {
+            return Err(money_write_denied());
+        }
         Ok(serde_json::json!({"data": serde_json::to_value(gate).map_err(|_| invalid())?}))
     }
     .await;
@@ -1279,6 +1375,66 @@ async fn pending_review(
             "definition": serde_json::to_value(found.0).map_err(|_| invalid())?,
             "gate": serde_json::to_value(found.1).map_err(|_| invalid())?
         }}))
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(data),
+        Err(error) => error_response(error),
+    }
+}
+
+fn parse_assessments_limit(query: Option<&str>) -> Result<usize, BusinessError> {
+    let Some(raw) = query else {
+        return Ok(100);
+    };
+    if raw.is_empty() || raw.chars().count() > 64 {
+        return Err(invalid());
+    }
+    let mut limit = None;
+    for pair in raw.split('&') {
+        if pair.is_empty() {
+            return Err(invalid());
+        }
+        let (name, value) = pair.split_once('=').ok_or_else(invalid)?;
+        if name != "limit" || value.is_empty() || limit.is_some() {
+            return Err(invalid());
+        }
+        if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        limit = Some(value.parse::<usize>().map_err(|_| invalid())?);
+    }
+    let limit = limit.ok_or_else(invalid)?;
+    if !(1..=100).contains(&limit) {
+        return Err(invalid());
+    }
+    Ok(limit)
+}
+
+async fn assessments(
+    State(state): State<Arc<SupplementaryMenuHttpState>>,
+    Path((slug, menu_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let query = request.uri().query().map(str::to_owned);
+    let result = async {
+        let target = target(&state, &headers, &slug)?;
+        if !valid_menu_id(&menu_id) {
+            return Err(invalid());
+        }
+        let limit = parse_assessments_limit(query.as_deref())?;
+        let items = target
+            .backend
+            .assessments(SupplementaryMenuAssessmentsHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                menu_id: &menu_id,
+                limit,
+            })
+            .await?;
+        Ok(serde_json::json!({"data": {"items": serde_json::to_value(items).map_err(|_| invalid())?}}))
     }
     .await;
     match result {
@@ -1473,6 +1629,16 @@ async fn review_decision(
                 input,
             })
             .await?;
+        if gate.outcome == MenuPublishOutcome::Denied
+            && gate.reason == MenuPublishGateReason::MoneyWriteDenied
+        {
+            return Err(money_write_denied());
+        }
+        if gate.outcome == MenuPublishOutcome::Denied
+            && gate.reason == MenuPublishGateReason::IdentityMismatch
+        {
+            return Err(stored_assessment_mismatch());
+        }
         Ok(serde_json::json!({"data": serde_json::to_value(gate).map_err(|_| invalid())?}))
     }
     .await;
@@ -1940,6 +2106,17 @@ mod tests {
             })
         }
 
+        fn assessments<'a>(
+            &'a self,
+            request: SupplementaryMenuAssessmentsHttpRequest<'a>,
+        ) -> SupplementaryMenuHttpFuture<'a, Vec<MenuPublishGate>> {
+            Box::pin(async move {
+                let context = self.context.lock().await.clone();
+                let mut store = self.store.lock().await;
+                list_assessments_http(&mut *store, &context, request.menu_id, request.limit).await
+            })
+        }
+
         fn published<'a>(
             &'a self,
             request: SupplementaryMenuPublishedHttpRequest<'a>,
@@ -2251,6 +2428,97 @@ mod tests {
         });
         assert!(parse_publish_input(&missing_version, false).is_err());
         assert!(parse_publish_input(&missing_version, true).is_ok());
+    }
+
+    #[tokio::test]
+    async fn publish_initial_money_denial_maps_to_403_after_commit() {
+        let store = Arc::new(tokio::sync::Mutex::new(Fake::default()));
+        let ctx = Arc::new(tokio::sync::Mutex::new(publish_context(false)));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let backend: Arc<dyn SupplementaryMenuHttpBackend> = Arc::new(Backend {
+            store: store.clone(),
+            context: ctx.clone(),
+            keys: keys.clone(),
+        });
+        let router = supplementary_menu_http_router(vec![SupplementaryMenuHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend,
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let path = "/api/v1/holdings/acme/agent/supplementary-menus/publish-initial";
+        let body = publish_body(money_draft(1, "Shift record"), "publish-approved", 0);
+        let (status, body) = http(addr, post(path, "money-key-1", &body)).await;
+        assert_eq!(status, 403);
+        assert_eq!(body["error"]["code"], "MENU_PUBLISH_MONEY_WRITE_DENIED");
+        let denied_gates = store.lock().await.denied_gates.clone();
+        assert_eq!(denied_gates.len(), 1);
+        assert_eq!(
+            denied_gates[0].reason,
+            MenuPublishGateReason::MoneyWriteDenied
+        );
+        assert!(reread_published(&store).await.is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn assessments_route_requires_publish_permission_and_bounds_limit() {
+        let store = Arc::new(tokio::sync::Mutex::new(Fake::default()));
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let backend: Arc<dyn SupplementaryMenuHttpBackend> = Arc::new(Backend {
+            store: store.clone(),
+            context: ctx.clone(),
+            keys: keys.clone(),
+        });
+        let router = supplementary_menu_http_router(vec![SupplementaryMenuHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend,
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let initial_path = "/api/v1/holdings/acme/agent/supplementary-menus/publish-initial";
+        let denied = publish_body(
+            draft(1, "Shift record", true, "ext_shift_records"),
+            "publish-denied",
+            0,
+        );
+        let (status, body) = http(addr, post(initial_path, "audit-key-1", &denied)).await;
+        assert_eq!(status, 403);
+        assert_eq!(body["error"]["code"], "MENU_PUBLISH_INITIAL_DENIED");
+        let get_assessments = |query: &str| {
+            format!(
+                "GET /api/v1/holdings/acme/agent/supplementary-menus/menu-shift-record/assessments{query} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nConnection: close\r\n\r\n"
+            )
+        };
+        let (status, body) = http(addr, get_assessments("")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(body["data"]["items"][0]["reason"], "publish-denied");
+        let (status, body) = http(addr, get_assessments("?limit=0")).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "SUPPLEMENTARY_MENU_REQUEST_INVALID");
+        let (status, body) = http(addr, get_assessments("?limit=1&limit=2")).await;
+        assert_eq!(status, 422);
+        ctx.lock().await.has_publish_permission = false;
+        let (status, body) = http(addr, get_assessments("")).await;
+        assert_eq!(status, 403);
+        assert_eq!(body["error"]["code"], "MENU_AUDIT_NOT_PERMITTED");
+        server.abort();
     }
 
     #[tokio::test]
@@ -3615,15 +3883,20 @@ mod tests {
     async fn publish_money_write_gates_initial_and_money_affecting_drafts() {
         let mut fake = Fake::default();
         let denied = publish_context(false);
-        let err = publish_initial_http(
+        let gate = publish_initial_http(
             &mut fake,
             &denied,
             &publish_input_for(money_draft(1, "Shift record"), 0),
         )
         .await
-        .unwrap_err();
-        assert_eq!(err.code, "MENU_PUBLISH_MONEY_WRITE_DENIED");
-        assert_eq!(err.kind, FailureKind::Forbidden);
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::MoneyWriteDenied);
+        assert_eq!(fake.denied_gates.len(), 1);
+        assert_eq!(
+            fake.denied_gates[0].reason,
+            MenuPublishGateReason::MoneyWriteDenied
+        );
         assert!(fake.published.is_none());
         let allowed = publish_context(true);
         let gate = publish_initial_http(
@@ -3634,14 +3907,16 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
-        let err = publish_http(
+        let gate = publish_http(
             &mut fake,
             &denied,
             &publish_input_for(money_draft(2, "Shift record"), 1),
         )
         .await
-        .unwrap_err();
-        assert_eq!(err.code, "MENU_PUBLISH_MONEY_WRITE_DENIED");
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::MoneyWriteDenied);
+        assert_eq!(fake.denied_gates.len(), 2);
         assert_eq!(fake.published.as_ref().unwrap().version, 1);
         assert!(fake.pending.is_none());
         let gate = publish_http(
@@ -3666,10 +3941,12 @@ mod tests {
         assert_eq!(saved.title, "Shift notes");
         let mut flipped = money_draft(4, "Shift notes");
         flipped["fields"][1]["kind"] = serde_json::json!("text");
-        let err = publish_http(&mut fake, &denied, &publish_input_for(flipped, 3))
+        let gate = publish_http(&mut fake, &denied, &publish_input_for(flipped, 3))
             .await
-            .unwrap_err();
-        assert_eq!(err.code, "MENU_PUBLISH_MONEY_WRITE_DENIED");
+            .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::MoneyWriteDenied);
+        assert_eq!(fake.denied_gates.len(), 3);
         assert_eq!(fake.published.as_ref().unwrap().version, 3);
     }
 
@@ -3700,13 +3977,17 @@ mod tests {
             decision: MenuHumanDecision::PublishApproved,
             version_in_use: 1,
         };
-        let err = review_decision_http(&mut fake, &denied, "menu-shift-record", &decision)
+        let gate = review_decision_http(&mut fake, &denied, "menu-shift-record", &decision)
             .await
-            .unwrap_err();
-        assert_eq!(err.code, "MENU_PUBLISH_MONEY_WRITE_DENIED");
-        assert_eq!(err.kind, FailureKind::Forbidden);
+            .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::MoneyWriteDenied);
         assert_eq!(fake.published.as_ref().unwrap().version, 1);
         assert!(fake.pending.is_some());
+        assert!(fake.denied_gates.iter().any(|gate| {
+            gate.reason == MenuPublishGateReason::MoneyWriteDenied
+                && gate.actor_id.as_deref() == Some("editor-1")
+        }));
         let gate = review_decision_http(&mut fake, &allowed, "menu-shift-record", &decision)
             .await
             .unwrap();
@@ -3766,10 +4047,11 @@ mod tests {
             decision: MenuHumanDecision::PublishDenied,
             version_in_use: 0,
         };
-        let err = publish_initial_http(&mut fake, &allowed, &denied_input)
+        let gate = publish_initial_http(&mut fake, &allowed, &denied_input)
             .await
-            .unwrap_err();
-        assert_eq!(err.code, "MENU_PUBLISH_INITIAL_DENIED");
+            .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
         let rows = list_assessments_http(&mut fake, &allowed, "menu-shift-record", 100)
             .await
             .unwrap();

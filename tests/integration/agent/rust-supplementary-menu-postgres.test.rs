@@ -4,6 +4,10 @@ use erpx_agent_server::public::supplementary_menu::{
     SupplementaryMenuError, SupplementaryMenuPorts, publish_initial_menu_definition,
     publish_menu_definition,
 };
+use erpx_agent_server::public::supplementary_menu_http::{
+    MenuPublishContext, MenuPublishHttpInput, MenuReviewDecisionHttpInput, publish_http,
+    publish_initial_http, review_decision_http,
+};
 use erpx_platform_runtime_server::public::postgres::{
     DatabaseConfig, DatabasePool, MigrationTrack, PgUnitOfWork, PoolLimits,
     TransactionOptions, connect_pool, load_migrations, migrate_database,
@@ -22,7 +26,7 @@ const MENU: &str = "menu-shift-record";
 const COMPANY: &str = "company";
 
 fn approved_fields() -> BTreeSet<String> {
-    ["shift.note".to_owned(), "shift.extra".to_owned()]
+    ["shift.note".to_owned(), "shift.extra".to_owned(), "shift.amount".to_owned()]
         .into_iter()
         .collect()
 }
@@ -152,6 +156,123 @@ async fn assessment_count(pool: &DatabasePool, menu_id: &str) -> i64 {
     .fetch_one(pool.raw())
     .await
     .unwrap()
+}
+
+fn publish_context(money_write: bool) -> MenuPublishContext {
+    MenuPublishContext {
+        actor_id: Some("editor-1".to_owned()),
+        company_id: COMPANY.to_owned(),
+        has_publish_permission: true,
+        money_write,
+        visible_menu_ids: [MENU.to_owned()].into_iter().collect(),
+        approved_extension_fields: approved_fields(),
+    }
+}
+
+fn money_draft(title: &str, version: i64) -> Value {
+    json!({
+        "id": MENU,
+        "companyId": COMPANY,
+        "title": title,
+        "version": version,
+        "state": "draft",
+        "storage": {"collection": "ext_shift_records"},
+        "fields": [
+            {"name": "note", "label": "Note", "kind": "text", "required": true,
+             "extensionField": "shift.note"},
+            {"name": "amount", "label": "Amount", "kind": "money", "required": false,
+             "extensionField": "shift.amount"}
+        ]
+    })
+}
+
+fn http_input(
+    draft: Value,
+    decision: MenuHumanDecision,
+    version_in_use: i64,
+) -> MenuPublishHttpInput {
+    MenuPublishHttpInput {
+        draft,
+        decision,
+        version_in_use,
+    }
+}
+
+async fn initial_via_http(
+    pool: &DatabasePool,
+    context: MenuPublishContext,
+    value: MenuPublishHttpInput,
+) -> Result<MenuPublishGate, SupplementaryMenuError> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<MenuPublishGate, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let context = context.clone();
+                let value = value.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(connection);
+                    publish_initial_http(&mut ports, &context, &value).await
+                })
+            },
+        )
+        .await
+}
+
+async fn publish_via_http(
+    pool: &DatabasePool,
+    context: MenuPublishContext,
+    value: MenuPublishHttpInput,
+) -> Result<MenuPublishGate, SupplementaryMenuError> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<MenuPublishGate, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let context = context.clone();
+                let value = value.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(connection);
+                    publish_http(&mut ports, &context, &value).await
+                })
+            },
+        )
+        .await
+}
+
+async fn review_via_http(
+    pool: &DatabasePool,
+    context: MenuPublishContext,
+    value: MenuReviewDecisionHttpInput,
+) -> Result<MenuPublishGate, SupplementaryMenuError> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<MenuPublishGate, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let context = context.clone();
+                let value = value.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(connection);
+                    review_decision_http(&mut ports, &context, MENU, &value).await
+                })
+            },
+        )
+        .await
+}
+
+async fn stored_via_ports(pool: &DatabasePool, menu_id: &str, limit: usize) -> Vec<MenuPublishGate> {
+    let menu_id = menu_id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run::<Vec<MenuPublishGate>, BusinessError, _>(
+            TransactionOptions::default(),
+            |connection| {
+                let menu_id = menu_id.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(connection);
+                    ports.stored_assessments(COMPANY, &menu_id, limit).await
+                })
+            },
+        )
+        .await
+        .unwrap()
 }
 
 fn with_database<F, Fut>(test: F)
@@ -477,6 +598,165 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
                 .iter()
                 .any(|gate| gate.reason == MenuPublishGateReason::PublishDenied
                     && gate.assessment.draft_version == 3));
+        })
+    });
+}
+
+#[test]
+fn initial_and_money_denials_commit_assessment_rows_through_adapter() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+
+            let gate = initial_via_http(
+                &pool,
+                publish_context(true),
+                http_input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::PublishDenied,
+                    0,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::PublishDenied);
+            assert_eq!(assessment_count(&pool, MENU).await, 1);
+            assert!(reread_published(&pool).await.is_none());
+
+            let gate = initial_via_http(
+                &pool,
+                publish_context(true),
+                http_input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::PublishApproved,
+                    0,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+            assert_eq!(assessment_count(&pool, MENU).await, 2);
+
+            let gate = publish_via_http(
+                &pool,
+                publish_context(false),
+                http_input(
+                    money_draft("Shift record", 2),
+                    MenuHumanDecision::PublishApproved,
+                    1,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::MoneyWriteDenied);
+            assert_eq!(assessment_count(&pool, MENU).await, 3);
+            let saved = reread_published(&pool).await.unwrap();
+            assert_eq!(saved.version, 1);
+            assert_eq!(saved.title, "Shift record");
+            assert!(reread_pending(&pool).await.is_none());
+
+            let gate = publish_via_http(
+                &pool,
+                publish_context(true),
+                http_input(
+                    money_draft("Shift record", 2),
+                    MenuHumanDecision::Pending,
+                    1,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+            assert_eq!(assessment_count(&pool, MENU).await, 4);
+            assert!(reread_pending(&pool).await.is_some());
+
+            let gate = review_via_http(
+                &pool,
+                publish_context(false),
+                MenuReviewDecisionHttpInput {
+                    decision: MenuHumanDecision::PublishApproved,
+                    version_in_use: 1,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::MoneyWriteDenied);
+            assert_eq!(assessment_count(&pool, MENU).await, 5);
+            assert_eq!(reread_published(&pool).await.unwrap().version, 1);
+            assert!(reread_pending(&pool).await.is_some());
+
+            let stored = stored_via_ports(&pool, MENU, 100).await;
+            assert_eq!(stored.len(), 5);
+            assert_eq!(stored[0].reason, MenuPublishGateReason::MoneyWriteDenied);
+            assert_eq!(stored[0].assessment.draft_version, 2);
+            assert_eq!(stored[0].assessment.published_version, 1);
+            let limited = stored_via_ports(&pool, MENU, 2).await;
+            assert_eq!(limited.len(), 2);
+            assert_eq!(limited[0].reason, MenuPublishGateReason::MoneyWriteDenied);
+            assert_eq!(limited[1].outcome, MenuPublishOutcome::RequiresReview);
+            assert!(stored_via_ports(&pool, "menu-other", 100).await.is_empty());
+
+            let update = sqlx::query(
+                "UPDATE supplementary_menu_assessments SET actor_id='other' WHERE company_id=$1 AND menu_id=$2",
+            )
+            .bind(COMPANY)
+            .bind(MENU)
+            .execute(pool.raw())
+            .await
+            .unwrap_err();
+            assert_eq!(
+                update.as_database_error().and_then(|e| e.code()).as_deref(),
+                Some("23514"),
+                "{update}"
+            );
+            let delete = sqlx::query(
+                "DELETE FROM supplementary_menu_assessments WHERE company_id=$1 AND menu_id=$2",
+            )
+            .bind(COMPANY)
+            .bind(MENU)
+            .execute(pool.raw())
+            .await
+            .unwrap_err();
+            assert_eq!(
+                delete.as_database_error().and_then(|e| e.code()).as_deref(),
+                Some("23514"),
+                "{delete}"
+            );
+            assert_eq!(assessment_count(&pool, MENU).await, 5);
+        })
+    });
+}
+
+#[test]
+fn denied_append_failure_aborts_initial_publish_without_partial_rows() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            sqlx::raw_sql(AssertSqlSafe(
+                "CREATE OR REPLACE FUNCTION deny_fault_assessment() RETURNS trigger LANGUAGE plpgsql AS $fn$ BEGIN IF NEW.actor_id = 'fault-actor' THEN RAISE EXCEPTION 'fault injected' USING ERRCODE = '23514'; END IF; RETURN NEW; END; $fn$; CREATE TRIGGER deny_fault_assessment_trg BEFORE INSERT ON supplementary_menu_assessments FOR EACH ROW EXECUTE FUNCTION deny_fault_assessment();",
+            ))
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let mut context = publish_context(true);
+            context.actor_id = Some("fault-actor".to_owned());
+            let result = initial_via_http(
+                &pool,
+                context,
+                http_input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::PublishDenied,
+                    0,
+                ),
+            )
+            .await;
+            assert!(result.is_err(), "{result:?}");
+            assert_eq!(assessment_count(&pool, MENU).await, 0);
+            assert!(reread_published(&pool).await.is_none());
+            assert!(reread_pending(&pool).await.is_none());
         })
     });
 }
