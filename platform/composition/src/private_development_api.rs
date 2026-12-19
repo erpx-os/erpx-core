@@ -3901,11 +3901,26 @@ impl LocalApiConfiguration {
             finance_journal_creates: BTreeSet::new(),
             finance_journal_edits: BTreeSet::new(),
             finance_journal_reversals: BTreeSet::new(),
-            support_ticket_writes: Vec::new(),
-            support_incident_writes: Vec::new(),
-            support_session_writes: Vec::new(),
-            support_sla_writes: Vec::new(),
-            support_evidence_writes: Vec::new(),
+            support_ticket_writes: vec![(
+                holding_id.clone(),
+                CompanyId::new("local-co").map_err(|_| "PRIVATE_API_HOLDING_INVALID")?,
+            )],
+            support_incident_writes: vec![(
+                holding_id.clone(),
+                CompanyId::new("local-co").map_err(|_| "PRIVATE_API_HOLDING_INVALID")?,
+            )],
+            support_session_writes: vec![(
+                holding_id.clone(),
+                CompanyId::new("local-co").map_err(|_| "PRIVATE_API_HOLDING_INVALID")?,
+            )],
+            support_sla_writes: vec![(
+                holding_id.clone(),
+                CompanyId::new("local-co").map_err(|_| "PRIVATE_API_HOLDING_INVALID")?,
+            )],
+            support_evidence_writes: vec![(
+                holding_id.clone(),
+                CompanyId::new("local-co").map_err(|_| "PRIVATE_API_HOLDING_INVALID")?,
+            )],
             field_service_reads: BTreeMap::from([(
                 holding_id.clone(),
                 BTreeSet::from([CompanyId::new("local-co")
@@ -31355,17 +31370,24 @@ mod local_configuration_tests {
     }
 
     #[test]
-    fn local_configuration_keeps_support_write_gates_closed() {
+    fn local_configuration_authorizes_support_write_mount_basis() {
         let parsed =
             LocalApiConfiguration::parse(&document().to_string()).expect("valid local document");
         let converted = parsed
             .into_development_configuration()
             .expect("local conversion");
-        assert!(converted.support_ticket_writes.is_empty());
-        assert!(converted.support_incident_writes.is_empty());
-        assert!(converted.support_session_writes.is_empty());
-        assert!(converted.support_sla_writes.is_empty());
-        assert!(converted.support_evidence_writes.is_empty());
+        let holding = &converted.holdings[0].registration.holding_id;
+        for writes in [
+            &converted.support_ticket_writes,
+            &converted.support_incident_writes,
+            &converted.support_session_writes,
+            &converted.support_sla_writes,
+            &converted.support_evidence_writes,
+        ] {
+            assert_eq!(writes.len(), 1);
+            assert_eq!(&writes[0].0, holding);
+            assert_eq!(writes[0].1.as_str(), "local-co");
+        }
     }
 
     #[test]
