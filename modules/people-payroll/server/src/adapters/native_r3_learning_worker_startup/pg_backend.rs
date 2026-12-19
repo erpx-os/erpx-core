@@ -85,7 +85,7 @@ use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode,
 };
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+    DatabasePool, PersistenceError, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
 use erpx_workflow_server::public::commands::{
@@ -107,6 +107,8 @@ pub const SQL_WORKER_STARTUP_EVIDENCE: &str = "SELECT jsonb_build_object('receip
 /// `LIMIT 1` branch/department projection is the wrong shape here).
 /// `LIMIT 2` bounds the fetch; two rows already prove ambiguity.
 pub const SQL_ACTIVE_STAFF_PERSON: &str = "SELECT p.id FROM hr_people p JOIN hr_engagements e ON e.person_id=p.id AND e.company_id=p.company_id WHERE p.company_id=$1 AND p.user_id=$2 AND p.status='active' AND p.merged_into_id IS NULL AND p.user_id IS NOT NULL AND e.status='active' AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')) ORDER BY p.legal_name,e.start_date DESC,e.id LIMIT 2";
+
+pub const SQL_WORKER_STARTUP_PURCHASE_LOCKS: &str = "LOCK TABLE company_package_grants,company_package_history_rights IN SHARE MODE NOWAIT";
 
 /// Renumber registry `?` placeholders to sqlx `$n`, in order (the
 /// leave `preview::numbered` precedent, owner-local copy).
@@ -1985,6 +1987,14 @@ impl WsBackend for PgWsPoolBackend {
             let actor = actor.clone();
             Box::pin(async move {
                 PgWsBackend.owner_source_locks_on(connection, false).await?;
+                sqlx::query(SQL_WORKER_STARTUP_PURCHASE_LOCKS)
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(|error| {
+                        PgTransactionError::Persistence(PersistenceError::pre_snapshot_lock_conflict(
+                            error,
+                        ))
+                    })?;
                 Ok(PgWsBackend
                     .access_on(
                         connection,
@@ -2928,6 +2938,14 @@ mod tests {
         )
         .unwrap();
         assert!(disabled.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn purchase_locks_fence_both_grant_tables() {
+        assert_eq!(
+            SQL_WORKER_STARTUP_PURCHASE_LOCKS,
+            "LOCK TABLE company_package_grants,company_package_history_rights IN SHARE MODE NOWAIT"
+        );
     }
 
     #[test]
