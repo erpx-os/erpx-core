@@ -1289,7 +1289,13 @@ async fn launch_get<C: Clock + Send + Sync + 'static>(
                 launch_error(StatusCode::INTERNAL_SERVER_ERROR, "WORK_ROLE_UNAVAILABLE", "The work role selection is unavailable.")
             }
         }
-        Err(error) => launch_fail(error, html, company.as_str(), &next, origin.as_deref()),
+        Err(error) => {
+            let error = match error {
+                PgTransactionError::Business(e) if e.code == "WORKSPACE_UNAVAILABLE" => BusinessError::new(FailureKind::Forbidden, "PRODUCT_ROLE_REQUIRED", "None of your current roles can open this product page in this workspace.").into(),
+                other => other,
+            };
+            launch_fail(error, html, company.as_str(), &next, origin.as_deref())
+        }
     }
 }
 struct LaunchForm {
