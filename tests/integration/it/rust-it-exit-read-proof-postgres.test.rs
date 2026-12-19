@@ -157,7 +157,7 @@ async fn seed_holding(pool: &DatabasePool) {
          ('person-actor','actor','company','Ada Synthetic','Ada','ada@example.test','TH','active',1,'user',0,0,NULL),\
          ('person-target','target','company','Target Person','Target','target@example.test','TH','active',1,'user',0,0,NULL),\
          ('person-two',NULL,'company','Second Person','Second',NULL,'TH','active',1,'user',0,0,NULL),\
-         ('foreign-person',NULL,'foreign','Foreign Person','Foreign',NULL,'US','active',1,'user',0,0,NULL);\
+         ('foreign-person','foreign','foreign','Foreign Person','Foreign',NULL,'US','active',1,'user',0,0,NULL);\
          INSERT INTO hr_engagements(id,person_id,company_id,branch_id,worker_type,employment_type,status,start_date,job_title,currency,pay_group_id,created_by,created_at,updated_at) VALUES \
          ('engagement-actor','person-actor','company','branch','employee','salaried','active','2026-01-01','Engineer','THB','group','user',0,0),\
          ('engagement-target','person-target','company','branch','employee','salaried','active','2026-01-01','Engineer','THB','group','user',0,0),\

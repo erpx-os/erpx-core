@@ -94,7 +94,8 @@ where
             .execute(&mut admin)
             .await
             .unwrap();
-            let config = DatabaseConfig::from_options(admin_options.clone().database(&name)).unwrap();
+            let config =
+                DatabaseConfig::from_options(admin_options.clone().database(&name)).unwrap();
             let pool = connect_pool(
                 &config,
                 PoolLimits {
@@ -180,7 +181,16 @@ async fn seed_asset_world(pool: &DatabasePool) {
     .execute(pool.raw())
     .await
     .unwrap();
-    insert_asset(pool, "asset-a", "company", "branch", Some("department"), 0, None).await;
+    insert_asset(
+        pool,
+        "asset-a",
+        "company",
+        "branch",
+        Some("department"),
+        0,
+        None,
+    )
+    .await;
     insert_asset(pool, "asset-b", "company", "branch-b", None, 0, None).await;
     insert_asset(
         pool,
@@ -364,13 +374,11 @@ fn assets_list_read_allowed_denied_missing_and_reread() {
             let nodes: std::collections::BTreeSet<&str> =
                 first.nodes.iter().map(|n| n.id.as_str()).collect();
             assert!(nodes.contains("branch"));
-            assert!(nodes.contains("branch-b"));
+            assert!(!nodes.contains("branch-b"));
+            assert!(!nodes.contains("department-b"));
             assert!(nodes.contains("department"));
-            let candidates: Vec<&str> = first
-                .finance_assets
-                .iter()
-                .map(|f| f.id.as_str())
-                .collect();
+            let candidates: Vec<&str> =
+                first.finance_assets.iter().map(|f| f.id.as_str()).collect();
             assert_eq!(candidates, ["finance-2"]);
             assert!(first.can_create && first.can_link_finance);
             assert_eq!(first.actor_id, "user-1");
@@ -379,27 +387,20 @@ fn assets_list_read_allowed_denied_missing_and_reread() {
                 serde_json::to_value(&second).unwrap(),
                 serde_json::to_value(&first).unwrap()
             );
-            let branch = assets_list(
-                &pool,
-                full_asset_actor("company", Some("branch-b"), None),
-            )
-            .await
-            .unwrap();
+            let branch = assets_list(&pool, full_asset_actor("company", Some("branch-b"), None))
+                .await
+                .unwrap();
             let branch_ids: Vec<&str> = branch.items.iter().map(|a| a.id.as_str()).collect();
             assert_eq!(branch_ids, ["asset-b"]);
-            let dept = assets_list(
-                &pool,
-                full_asset_actor("company", None, Some("department")),
-            )
-            .await
-            .unwrap();
+            let dept = assets_list(&pool, full_asset_actor("company", None, Some("department")))
+                .await
+                .unwrap();
             let dept_ids: Vec<&str> = dept.items.iter().map(|a| a.id.as_str()).collect();
             assert_eq!(dept_ids, ["asset-a"]);
             let foreign = assets_list(&pool, full_asset_actor("company-b", None, None))
                 .await
                 .unwrap();
-            let foreign_ids: Vec<&str> =
-                foreign.items.iter().map(|a| a.id.as_str()).collect();
+            let foreign_ids: Vec<&str> = foreign.items.iter().map(|a| a.id.as_str()).collect();
             assert_eq!(foreign_ids, ["asset-foreign"]);
             let ghost = assets_list(&pool, full_asset_actor("ghostco", None, None))
                 .await
@@ -434,10 +435,12 @@ fn assets_list_read_allowed_denied_missing_and_reread() {
                 "MODULE_FORBIDDEN",
                 FailureKind::Forbidden,
             );
-            sqlx::query("UPDATE operational_assets SET name='Asset asset-a Renamed' WHERE id='asset-a'")
-                .execute(pool.raw())
-                .await
-                .unwrap();
+            sqlx::query(
+                "UPDATE operational_assets SET name='Asset asset-a Renamed' WHERE id='asset-a'",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
             let reread = assets_list(&pool, actor).await.unwrap();
             let reread_ids: Vec<&str> = reread.items.iter().map(|a| a.id.as_str()).collect();
             assert_eq!(reread_ids, ["asset-a", "asset-b", "asset-fin"]);
@@ -454,7 +457,9 @@ fn assets_detail_read_allowed_denied_missing_and_reread() {
             migrate_hold(&pool).await;
             seed_asset_world(&pool).await;
             let actor = full_asset_actor("company", None, None);
-            let detail = assets_detail(&pool, actor.clone(), "asset-a").await.unwrap();
+            let detail = assets_detail(&pool, actor.clone(), "asset-a")
+                .await
+                .unwrap();
             assert_eq!(detail.asset.id, "asset-a");
             assert_eq!(detail.asset.name, "Asset asset-a");
             assert!(detail.finance.is_none());
@@ -466,7 +471,9 @@ fn assets_detail_read_allowed_denied_missing_and_reread() {
             assert_eq!(detail.maintenance[0].id, "work-a");
             assert_eq!(detail.maintenance[0].title, "Synthetic work");
             assert_eq!(detail.maintenance[0].status, "scheduled");
-            let fin_detail = assets_detail(&pool, actor.clone(), "asset-fin").await.unwrap();
+            let fin_detail = assets_detail(&pool, actor.clone(), "asset-fin")
+                .await
+                .unwrap();
             let finance = fin_detail.finance.as_ref().unwrap();
             assert_eq!(finance.id, "finance-1");
             assert_eq!(finance.asset_number, "FA-1");
@@ -481,7 +488,9 @@ fn assets_detail_read_allowed_denied_missing_and_reread() {
                 &["records.read", "records.write"],
                 &["assets"],
             );
-            let blind = assets_detail(&pool, no_finance_actor, "asset-fin").await.unwrap();
+            let blind = assets_detail(&pool, no_finance_actor, "asset-fin")
+                .await
+                .unwrap();
             assert_eq!(blind.asset.id, "asset-fin");
             assert!(blind.finance.is_none());
             denied(
@@ -524,7 +533,9 @@ fn assets_detail_read_allowed_denied_missing_and_reread() {
                 "ASSETS_ACCESS_CHANGED",
                 FailureKind::Forbidden,
             );
-            let second = assets_detail(&pool, actor.clone(), "asset-a").await.unwrap();
+            let second = assets_detail(&pool, actor.clone(), "asset-a")
+                .await
+                .unwrap();
             assert_eq!(
                 serde_json::to_value(&second).unwrap(),
                 serde_json::to_value(&detail).unwrap()
@@ -542,10 +553,12 @@ fn assets_detail_read_allowed_denied_missing_and_reread() {
                     .as_deref(),
                 Some("23514")
             );
-            sqlx::query("UPDATE operational_assets SET name='Asset asset-a Renamed' WHERE id='asset-a'")
-                .execute(pool.raw())
-                .await
-                .unwrap();
+            sqlx::query(
+                "UPDATE operational_assets SET name='Asset asset-a Renamed' WHERE id='asset-a'",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
             let reread = assets_detail(&pool, actor, "asset-a").await.unwrap();
             assert_eq!(reread.asset.name, "Asset asset-a Renamed");
             assert_eq!(reread.asset.version, 1);
@@ -574,7 +587,7 @@ fn work_request() -> WorkAuthorizationRequest {
 }
 
 async fn seed_work_world(pool: &DatabasePool) {
-    sqlx::raw_sql("INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,created_by,created_at,updated_at)VALUES('worker','user','company','Synthetic Worker','TH','fixture',0,0);INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at)VALUES('engagement','worker','company','employee','salaried','active','2026-01-01','Synthetic Job','THB','fixture',0,0);INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy)VALUES('company','user','local:user','worker','active','local');INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_native_authority',2,'[\"records.read\",\"records.write\",\"records.review\",\"module.maintenance.read\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0);UPDATE iam_roles SET published_revision=2 WHERE id='custom_native_authority';UPDATE assignments SET modules_json='[\"maintenance\"]'WHERE id='grant';INSERT INTO operational_assets(id,company_id,branch_id,code,name,category,currency,created_by,created_at,updated_at)VALUES('work-asset','company','branch','SYN-WORK','Synthetic Work Asset','synthetic','THB','fixture',0,0);INSERT INTO operational_assets(id,company_id,branch_id,code,name,category,currency,created_by,created_at,updated_at)VALUES('work-asset-foreign','company-b','branch-b','SYN-FOREIGN','Foreign Work Asset','synthetic','THB','fixture',0,0);INSERT INTO maintenance_work_orders(id,company_id,branch_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at)VALUES('work-a','company','branch','work-asset','Synthetic work','normal','in_progress','user','user',0,0);INSERT INTO maintenance_work_orders(id,company_id,branch_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at)VALUES('work-foreign','company-b','branch-b','work-asset-foreign','Foreign work','normal','in_progress','user','user',0,0);INSERT INTO maintenance_work_events(id,work_order_id,version,action,actor_id,reason,status,owner_id,scheduled_at,downtime_started_at,downtime_ended_at,created_at)VALUES('work-event-a','work-a',1,'create','user','Synthetic work opened','in_progress','user',NULL,NULL,NULL,0)").execute(pool.raw()).await.unwrap();
+    sqlx::raw_sql("INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,created_by,created_at,updated_at)VALUES('worker','user','company','Synthetic Worker','TH','fixture',0,0);INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at)VALUES('engagement','worker','company','employee','salaried','active','2026-01-01','Synthetic Job','THB','fixture',0,0);INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy)VALUES('company','user','local:user','worker','active','local');INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_native_authority',2,'[\"records.read\",\"records.write\",\"records.review\",\"module.maintenance.read\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0);UPDATE iam_roles SET published_revision=2 WHERE id='custom_native_authority';UPDATE assignments SET modules_json='[\"maintenance\"]'WHERE id='grant';INSERT INTO operational_assets(id,company_id,branch_id,code,name,category,currency,created_by,created_at,updated_at)VALUES('work-asset','company','branch','SYN-WORK','Synthetic Work Asset','synthetic','THB','fixture',0,0);INSERT INTO operational_assets(id,company_id,branch_id,code,name,category,currency,created_by,created_at,updated_at)VALUES('work-asset-free','company','branch','SYN-FREE','Synthetic Free Asset','synthetic','THB','fixture',0,0);INSERT INTO operational_assets(id,company_id,branch_id,code,name,category,currency,created_by,created_at,updated_at)VALUES('work-asset-foreign','company-b','branch-b','SYN-FOREIGN','Foreign Work Asset','synthetic','THB','fixture',0,0);INSERT INTO maintenance_work_orders(id,company_id,branch_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at)VALUES('work-a','company','branch','work-asset','Synthetic work','normal','in_progress','user','user',0,0);INSERT INTO maintenance_work_orders(id,company_id,branch_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at)VALUES('work-foreign','company-b','branch-b','work-asset-foreign','Foreign work','normal','in_progress','user','user',0,0);INSERT INTO maintenance_work_events(id,work_order_id,version,action,actor_id,reason,status,owner_id,scheduled_at,downtime_started_at,downtime_ended_at,created_at)VALUES('work-event-a','work-a',1,'create','user','Synthetic work opened','in_progress','user',NULL,NULL,NULL,0)").execute(pool.raw()).await.unwrap();
 }
 
 fn maint_actor(permissions: &[&str], modules: &[&str], expires_at: i64) -> MaintenanceReadActor {
@@ -625,7 +638,7 @@ fn work_list_read_allowed_denied_missing_and_reread() {
                             assert!(first.can_create);
                             let asset_ids: Vec<&str> =
                                 first.assets.iter().map(|a| a.id.as_str()).collect();
-                            assert_eq!(asset_ids, ["work-asset"]);
+                            assert_eq!(asset_ids, ["work-asset-free"]);
                             let people: Vec<&str> =
                                 first.people.iter().map(|p| p.id.as_str()).collect();
                             assert_eq!(people, ["user"]);

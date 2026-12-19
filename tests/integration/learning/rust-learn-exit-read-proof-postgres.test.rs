@@ -407,7 +407,10 @@ fn workspace_read_allowed_denied_missing_and_reread() {
             assert_eq!(reread["courses"][0]["id"], "course-plain");
             assert_eq!(reread["courses"][0]["title"], "General induction renamed");
             assert_eq!(reread["courses"][0]["version"], 2);
-            assert_eq!(reread["assignments"], first["assignments"]);
+            let mut expected_assignments = first["assignments"].clone();
+            expected_assignments[1]["course_title"] =
+                Value::String("General induction renamed".to_owned());
+            assert_eq!(reread["assignments"], expected_assignments);
             assert_eq!(reread["people"], first["people"]);
         })
     });

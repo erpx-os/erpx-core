@@ -217,7 +217,7 @@ fn projects_list_read_allowed_denied_missing_and_reread() {
             migrate(&pool).await;
             seed(&pool).await;
             let repository = PgProjectRead::new(pool.clone());
-            let owned = read_visible_projects("company", "owner", &repository)
+            let owned = read_visible_projects("company", "owner", false, &repository)
                 .await
                 .unwrap();
             assert_eq!(project_ids(&owned), vec!["project-owned", "project-member"]);
@@ -229,39 +229,39 @@ fn projects_list_read_allowed_denied_missing_and_reread() {
             assert_eq!(owned[0].updated_at, 300);
             assert_eq!(owned[0].branch_id.as_deref(), Some("branch"));
             assert_eq!(owned[1].title, "Member project");
-            let reread = read_visible_projects("company", "owner", &repository)
+            let reread = read_visible_projects("company", "owner", false, &repository)
                 .await
                 .unwrap();
             assert_eq!(reread, owned);
-            let member = read_visible_projects("company", "member-user", &repository)
+            let member = read_visible_projects("company", "member-user", false, &repository)
                 .await
                 .unwrap();
             assert_eq!(project_ids(&member), vec!["project-member"]);
-            let other = read_visible_projects("company", "other", &repository)
+            let other = read_visible_projects("company", "other", false, &repository)
                 .await
                 .unwrap();
             assert_eq!(project_ids(&other), vec!["project-hidden"]);
-            let foreign = read_visible_projects("foreign", "owner", &repository)
+            let foreign = read_visible_projects("foreign", "owner", false, &repository)
                 .await
                 .unwrap();
             assert_eq!(project_ids(&foreign), vec!["project-foreign"]);
             assert_eq!(foreign[0].company_id, "foreign");
-            let ghost = read_visible_projects("ghost", "owner", &repository)
+            let ghost = read_visible_projects("ghost", "owner", false, &repository)
                 .await
                 .unwrap();
             assert!(ghost.is_empty());
-            let stranger = read_visible_projects("company", "stranger-user", &repository)
+            let stranger = read_visible_projects("company", "stranger-user", false, &repository)
                 .await
                 .unwrap();
             assert!(stranger.is_empty());
-            match read_visible_projects("", "owner", &repository).await {
+            match read_visible_projects("", "owner", false, &repository).await {
                 Err(error) => {
                     assert_eq!(error.code, "PROJECT_READ_SCOPE_INVALID");
                     assert_eq!(error.kind, FailureKind::InvalidInput);
                 }
                 Ok(_) => panic!("blank company must fail invalid"),
             }
-            match read_visible_projects("company", "", &repository).await {
+            match read_visible_projects("company", "", false, &repository).await {
                 Err(error) => assert_eq!(error.code, "PROJECT_READ_SCOPE_INVALID"),
                 Ok(_) => panic!("blank user must fail invalid"),
             }
@@ -271,13 +271,13 @@ fn projects_list_read_allowed_denied_missing_and_reread() {
             .execute(pool.raw())
             .await
             .unwrap();
-            let after = read_visible_projects("company", "other", &repository)
+            let after = read_visible_projects("company", "other", false, &repository)
                 .await
                 .unwrap();
             assert_eq!(project_ids(&after), vec!["project-hidden"]);
             assert_eq!(after[0].title, "Hidden project renamed");
             assert_eq!(after[0].updated_at, 400);
-            let owned_after = read_visible_projects("company", "owner", &repository)
+            let owned_after = read_visible_projects("company", "owner", false, &repository)
                 .await
                 .unwrap();
             assert_eq!(
@@ -388,28 +388,46 @@ fn milestones_read_allowed_denied_missing_and_reread() {
             let rows = read_project_milestones(&scope, &repository, NOW)
                 .await
                 .unwrap();
-            let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+            assert!(rows.is_owner);
+            assert!(!rows.can_write);
+            let ids: Vec<&str> = rows.milestones.iter().map(|row| row.id.as_str()).collect();
             assert_eq!(
                 ids,
                 vec!["m-done", "m-child", "m-root", "m-second", "m-next"]
             );
-            let child = rows.iter().find(|row| row.id == "m-child").unwrap();
+            let child = rows
+                .milestones
+                .iter()
+                .find(|row| row.id == "m-child")
+                .unwrap();
             assert_eq!(child.title, "Delivery");
             assert_eq!(child.state, "planned");
             assert_eq!(child.due_at, 1000);
             assert_eq!(child.owner_name.as_deref(), Some("Project Owner"));
             assert!(child.is_overdue);
             assert_eq!(child.parent_milestone_id.as_deref(), Some("m-root"));
-            let second = rows.iter().find(|row| row.id == "m-second").unwrap();
+            let second = rows
+                .milestones
+                .iter()
+                .find(|row| row.id == "m-second")
+                .unwrap();
             assert_eq!(second.depends_on_ids, vec!["m-child"]);
             assert_eq!(second.depends_on_titles, vec!["Delivery"]);
             assert_eq!(second.blocked_by_titles, vec!["Delivery"]);
             assert_eq!(second.blocked_by_count, 1);
-            let done = rows.iter().find(|row| row.id == "m-done").unwrap();
+            let done = rows
+                .milestones
+                .iter()
+                .find(|row| row.id == "m-done")
+                .unwrap();
             assert_eq!(done.state, "completed");
             assert!(!done.is_overdue);
             assert_eq!(done.completed_at, Some(600));
-            let next = rows.iter().find(|row| row.id == "m-next").unwrap();
+            let next = rows
+                .milestones
+                .iter()
+                .find(|row| row.id == "m-next")
+                .unwrap();
             assert_eq!(next.depends_on_ids, vec!["m-done"]);
             assert!(next.blocked_by_titles.is_empty());
             assert_eq!(next.blocked_by_count, 0);
@@ -417,23 +435,27 @@ fn milestones_read_allowed_denied_missing_and_reread() {
                 .await
                 .unwrap();
             assert_eq!(
-                serde_json::to_string(&reread).unwrap(),
-                serde_json::to_string(&rows).unwrap()
+                serde_json::to_string(&reread.milestones).unwrap(),
+                serde_json::to_string(&rows.milestones).unwrap()
             );
+            assert_eq!(reread.is_owner, rows.is_owner);
+            assert_eq!(reread.can_write, rows.can_write);
             let member_scope =
                 ProjectReadScope::new("company", "member-user", "project-member").unwrap();
             let member_rows = read_project_milestones(&member_scope, &repository, NOW)
                 .await
                 .unwrap();
-            assert_eq!(member_rows.len(), 1);
-            assert_eq!(member_rows[0].id, "m-member");
+            assert_eq!(member_rows.milestones.len(), 1);
+            assert_eq!(member_rows.milestones[0].id, "m-member");
+            assert!(!member_rows.is_owner);
             let foreign_scope =
                 ProjectReadScope::new("foreign", "owner", "project-foreign").unwrap();
             let foreign_rows = read_project_milestones(&foreign_scope, &repository, NOW)
                 .await
                 .unwrap();
-            assert_eq!(foreign_rows.len(), 1);
-            assert_eq!(foreign_rows[0].id, "m-foreign");
+            assert_eq!(foreign_rows.milestones.len(), 1);
+            assert_eq!(foreign_rows.milestones[0].id, "m-foreign");
+            assert!(foreign_rows.is_owner);
             let missing_scope =
                 ProjectReadScope::new("company", "owner", "project-missing").unwrap();
             match read_project_milestones(&missing_scope, &repository, NOW).await {
@@ -474,10 +496,18 @@ fn milestones_read_allowed_denied_missing_and_reread() {
             let after = read_project_milestones(&scope, &repository, NOW)
                 .await
                 .unwrap();
-            let renamed = after.iter().find(|row| row.id == "m-child").unwrap();
+            let renamed = after
+                .milestones
+                .iter()
+                .find(|row| row.id == "m-child")
+                .unwrap();
             assert_eq!(renamed.title, "Delivery renamed");
             assert_eq!(renamed.due_at, 1000);
-            let second_after = after.iter().find(|row| row.id == "m-second").unwrap();
+            let second_after = after
+                .milestones
+                .iter()
+                .find(|row| row.id == "m-second")
+                .unwrap();
             assert_eq!(second_after.depends_on_titles, vec!["Delivery renamed"]);
         })
     });
