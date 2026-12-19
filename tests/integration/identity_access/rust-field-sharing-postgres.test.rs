@@ -164,7 +164,7 @@ async fn run_batch(
                 Box::pin(async move {
                     let catalog = catalog();
                     let mut repository = PgFieldSharing::new(connection);
-                    apply_pair_app_grant_batch(&mut repository, &catalog, &batch).await
+                    apply_pair_app_grant_batch(&mut repository, &catalog, &batch, 300).await
                 })
             },
         )
@@ -184,7 +184,7 @@ async fn run_admit(
                 let package_id = package_id.clone();
                 Box::pin(async move {
                     let mut repository = PgFieldSharing::new(connection);
-                    admit_pair_app_traffic(&mut repository, "pair-1", &package_id, direction)
+                    admit_pair_app_traffic(&mut repository, "pair-1", &package_id, direction, 300)
                         .await
                 })
             },

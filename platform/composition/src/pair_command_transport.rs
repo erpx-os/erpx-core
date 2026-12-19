@@ -508,6 +508,77 @@ impl PairCommandOwner for DeniedPairCommandOwner {
     }
 }
 
+pub struct ScopedPairCommandOwner {
+    owners: BTreeMap<String, Arc<dyn PairCommandOwner>>,
+    seen: Arc<tokio::sync::Mutex<BTreeMap<String, (String, ReceiptOutcome, Option<String>)>>>,
+}
+
+impl ScopedPairCommandOwner {
+    pub fn try_new(
+        owners: BTreeMap<String, Arc<dyn PairCommandOwner>>,
+    ) -> Result<Self, BusinessError> {
+        for kind in owners.keys() {
+            if !proof_text(kind) {
+                return Err(transport_invalid());
+            }
+        }
+        Ok(Self {
+            owners,
+            seen: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
+        })
+    }
+
+    pub fn with_owner(
+        mut self,
+        kind: impl Into<String>,
+        owner: Arc<dyn PairCommandOwner>,
+    ) -> Result<Self, BusinessError> {
+        let kind = kind.into();
+        if !proof_text(&kind) {
+            return Err(transport_invalid());
+        }
+        self.owners.insert(kind, owner);
+        Ok(self)
+    }
+}
+
+impl PairCommandOwner for ScopedPairCommandOwner {
+    fn execute<'a>(&'a self, envelope: &'a CommandEnvelope) -> PairOwnerFuture<'a> {
+        Box::pin(async move {
+            if envelope.validate().is_err() {
+                return (
+                    ReceiptOutcome::Denied,
+                    Some(transport_invalid().code.to_owned()),
+                );
+            }
+            let Some(owner) = self.owners.get(&envelope.kind) else {
+                return (
+                    ReceiptOutcome::Denied,
+                    Some("PAIR_DESTINATION_OWNER_NOT_CONFIGURED".to_owned()),
+                );
+            };
+            let owner = owner.clone();
+            let mut seen = self.seen.lock().await;
+            if let Some((hash, outcome, reason)) = seen.get(&envelope.command_id) {
+                return if *hash == envelope.payload_hash {
+                    (*outcome, reason.clone())
+                } else {
+                    (
+                        ReceiptOutcome::Conflicted,
+                        Some("PAIR_COMMAND_CONFLICTED".to_owned()),
+                    )
+                };
+            }
+            let outcome = owner.execute(envelope).await;
+            seen.insert(
+                envelope.command_id.clone(),
+                (envelope.payload_hash.clone(), outcome.0, outcome.1.clone()),
+            );
+            outcome
+        })
+    }
+}
+
 fn authenticate_sender(
     pair: &erpx_identity_access_server::public::field_sharing::InstallationPair,
     sender: &PairSenderIdentity,
@@ -571,7 +642,7 @@ where
         .into());
     }
     let grants = repo.load_app_grants(pair.id.as_str()).await?;
-    admits(pair, &grants, &envelope.package_id, PairDirection::Transact)?;
+    admits(pair, &grants, &envelope.package_id, PairDirection::Transact, now)?;
     let registry = repo
         .load_publication_registry(pair.id.as_str())
         .await?
@@ -3535,6 +3606,104 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(fake.receipts.len(), 1);
         assert_eq!(fake.intents.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn scoped_pair_owner_confirms_queued_command_end_to_end() {
+        let mut fake = repo();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counting: Arc<dyn PairCommandOwner> = Arc::new(CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        });
+        let owner = ScopedPairCommandOwner::try_new(BTreeMap::from([(
+            "charge_to_room".to_owned(),
+            counting,
+        )]))
+        .unwrap();
+        let local = local();
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.intents.len(), 1);
+        assert_eq!(fake.intents[0].sent_at, Some(300));
+        assert_eq!(fake.receipts.len(), 1);
+        let replayed = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local),
+            "pair-1",
+            &envelope(),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed, receipt);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let direct = owner.execute(&envelope()).await;
+        assert_eq!(direct.0, ReceiptOutcome::Confirmed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mut conflicted = envelope();
+        conflicted.fields[0].value = 1600;
+        conflicted.payload_hash = command_payload_hash(
+            &conflicted.pair_id,
+            &conflicted.package_id,
+            &conflicted.kind,
+            &conflicted.purpose,
+            &conflicted.fields,
+        )
+        .unwrap();
+        let direct = owner.execute(&conflicted).await;
+        assert_eq!(direct.0, ReceiptOutcome::Conflicted);
+        assert_eq!(direct.1.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn scoped_pair_owner_denies_unregistered_kind_before_delegate() {
+        let mut fake = repo();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counting: Arc<dyn PairCommandOwner> = Arc::new(CountingOwner {
+            calls: calls.clone(),
+            outcome: ReceiptOutcome::Confirmed,
+        });
+        let owner =
+            ScopedPairCommandOwner::try_new(BTreeMap::from([("other_kind".to_owned(), counting)]))
+                .unwrap();
+        let receipt = execute_pair_command_destination(
+            &mut fake,
+            &owner,
+            &sender(),
+            Some(&local()),
+            "pair-1",
+            &envelope(),
+            300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+        assert_eq!(
+            receipt.reason.as_deref(),
+            Some("PAIR_DESTINATION_OWNER_NOT_CONFIGURED")
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.receipts.len(), 1);
+        let invalid: Arc<dyn PairCommandOwner> = Arc::new(DeniedPairCommandOwner);
+        let error = ScopedPairCommandOwner::try_new(BTreeMap::from([("".to_owned(), invalid)]))
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "PAIR_COMMAND_INVALID");
     }
 
     #[tokio::test]

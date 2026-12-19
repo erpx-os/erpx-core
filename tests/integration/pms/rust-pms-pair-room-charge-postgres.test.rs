@@ -209,7 +209,7 @@ async fn seed_grant(pool: &DatabasePool) {
                 Box::pin(async move {
                     let catalog = catalog();
                     let mut repository = PgFieldSharing::new(connection);
-                    apply_pair_app_grant_batch(&mut repository, &catalog, &batch).await
+                    apply_pair_app_grant_batch(&mut repository, &catalog, &batch, 300).await
                 })
             },
         )

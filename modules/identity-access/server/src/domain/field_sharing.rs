@@ -2087,8 +2087,10 @@ pub fn admits(
     grants: &[PairAppGrant],
     package_id: &str,
     direction: PairDirection,
+    now: i64,
 ) -> Result<(), BusinessError> {
     pair.require_active()?;
+    require_pair_unexpired(pair, now)?;
     if pair.initiator_company_id != pair.company_id || pair.peer_company_id != pair.company_id {
         return Err(cross_company_forbidden());
     }
@@ -2116,12 +2118,14 @@ pub fn apply_app_grant_batch(
     current: &[PairAppGrant],
     batch: &AppGrantBatch,
     catalog: &PermissionCatalog,
+    now: i64,
 ) -> Result<AppGrantBatchOutcome, BusinessError> {
     validate_app_grant_batch(batch)?;
     if batch.pair_id != pair.id {
         return Err(app_grant_invalid());
     }
     pair.require_active()?;
+    require_pair_unexpired(pair, now)?;
     if pair.initiator_company_id != pair.company_id || pair.peer_company_id != pair.company_id {
         return Err(cross_company_forbidden());
     }
@@ -3626,7 +3630,7 @@ mod tests {
     fn pairing_without_app_grant_admits_no_traffic() {
         let pair = active();
         assert_eq!(
-            code(&admits(&pair, &[], "crm", PairDirection::Send).unwrap_err()),
+            code(&admits(&pair, &[], "crm", PairDirection::Send, 300).unwrap_err()),
             "PAIR_APP_GRANT_NOT_FOUND"
         );
         let grants = vec![app_grant(
@@ -3636,10 +3640,10 @@ mod tests {
             PairAppGrantState::Active,
         )];
         assert_eq!(
-            code(&admits(&pair, &grants, "crm", PairDirection::Send).unwrap_err()),
+            code(&admits(&pair, &grants, "crm", PairDirection::Send, 300).unwrap_err()),
             "PAIR_APP_GRANT_NOT_FOUND"
         );
-        admits(&pair, &grants, "pos", PairDirection::Transact).unwrap();
+        admits(&pair, &grants, "pos", PairDirection::Transact, 300).unwrap();
     }
 
     #[test]
@@ -3651,10 +3655,10 @@ mod tests {
             1,
             PairAppGrantState::Active,
         )];
-        admits(&pair, &grants, "crm", PairDirection::Send).unwrap();
+        admits(&pair, &grants, "crm", PairDirection::Send, 300).unwrap();
         for direction in [PairDirection::ReceiveReport, PairDirection::Transact] {
             assert_eq!(
-                code(&admits(&pair, &grants, "crm", direction).unwrap_err()),
+                code(&admits(&pair, &grants, "crm", direction, 300).unwrap_err()),
                 "PAIR_APP_DIRECTION_DENIED"
             );
         }
@@ -3669,13 +3673,13 @@ mod tests {
             1,
             PairAppGrantState::Active,
         )];
-        admits(&pair, &grants, "crm", PairDirection::ReceiveReport).unwrap();
+        admits(&pair, &grants, "crm", PairDirection::ReceiveReport, 300).unwrap();
         assert_eq!(
-            code(&admits(&pair, &grants, "crm", PairDirection::Transact).unwrap_err()),
+            code(&admits(&pair, &grants, "crm", PairDirection::Transact, 300).unwrap_err()),
             "PAIR_APP_DIRECTION_DENIED"
         );
         assert_eq!(
-            code(&admits(&pair, &grants, "crm", PairDirection::Send).unwrap_err()),
+            code(&admits(&pair, &grants, "crm", PairDirection::Send, 300).unwrap_err()),
             "PAIR_APP_DIRECTION_DENIED"
         );
     }
@@ -3690,13 +3694,13 @@ mod tests {
             PairAppGrantState::Revoked,
         )];
         assert_eq!(
-            code(&admits(&pair, &grants, "crm", PairDirection::Send).unwrap_err()),
+            code(&admits(&pair, &grants, "crm", PairDirection::Send, 300).unwrap_err()),
             "PAIR_APP_GRANT_REVOKED"
         );
         let mut foreign = app_grant("crm", &[PairDirection::Send], 1, PairAppGrantState::Active);
         foreign.pair_id = RecordId::new("pair-2").unwrap();
         assert_eq!(
-            code(&admits(&pair, &[foreign], "crm", PairDirection::Send).unwrap_err()),
+            code(&admits(&pair, &[foreign], "crm", PairDirection::Send, 300).unwrap_err()),
             "PAIR_APP_GRANT_NOT_FOUND"
         );
         let duplicate = vec![
@@ -3704,7 +3708,7 @@ mod tests {
             app_grant("crm", &[PairDirection::Send], 1, PairAppGrantState::Active),
         ];
         assert_eq!(
-            code(&admits(&pair, &duplicate, "crm", PairDirection::Send).unwrap_err()),
+            code(&admits(&pair, &duplicate, "crm", PairDirection::Send, 300).unwrap_err()),
             "PAIR_APP_GRANT_AMBIGUOUS"
         );
     }
@@ -3718,25 +3722,25 @@ mod tests {
             PairAppGrantState::Active,
         )];
         assert_eq!(
-            code(&admits(&proposed(), &grants, "crm", PairDirection::Send).unwrap_err()),
+            code(&admits(&proposed(), &grants, "crm", PairDirection::Send, 300).unwrap_err()),
             "INSTALLATION_PAIR_NOT_ACTIVE"
         );
         let mut pair = active();
         pair.suspend(2).unwrap();
         assert_eq!(
-            code(&admits(&pair, &grants, "crm", PairDirection::Send).unwrap_err()),
+            code(&admits(&pair, &grants, "crm", PairDirection::Send, 300).unwrap_err()),
             "INSTALLATION_PAIR_SUSPENDED"
         );
         let mut pair = active();
         pair.detach(2, 500).unwrap();
         assert_eq!(
-            code(&admits(&pair, &grants, "crm", PairDirection::Send).unwrap_err()),
+            code(&admits(&pair, &grants, "crm", PairDirection::Send, 300).unwrap_err()),
             "INSTALLATION_PAIR_DETACHED"
         );
         let mut pair = active();
         pair.peer_company_id = CompanyId::new("company-2").unwrap();
         assert_eq!(
-            code(&admits(&pair, &grants, "crm", PairDirection::Send).unwrap_err()),
+            code(&admits(&pair, &grants, "crm", PairDirection::Send, 300).unwrap_err()),
             "CROSS_COMPANY_PAIRING_FORBIDDEN"
         );
     }
@@ -3752,7 +3756,7 @@ mod tests {
             )],
             empty_revision(&pair),
         );
-        let outcome = apply_app_grant_batch(&pair, &[], &input, &catalog()).unwrap();
+        let outcome = apply_app_grant_batch(&pair, &[], &input, &catalog(), 300).unwrap();
         assert_eq!(outcome.grants.len(), 1);
         let grant = &outcome.grants[0];
         assert_eq!(grant.package_id, "crm");
@@ -3769,10 +3773,17 @@ mod tests {
             pair_app_grant_revision(&pair.id, &outcome.grants).unwrap(),
             outcome.revision
         );
-        admits(&pair, &outcome.grants, "crm", PairDirection::Send).unwrap();
-        admits(&pair, &outcome.grants, "crm", PairDirection::ReceiveReport).unwrap();
+        admits(&pair, &outcome.grants, "crm", PairDirection::Send, 300).unwrap();
+        admits(
+            &pair,
+            &outcome.grants,
+            "crm",
+            PairDirection::ReceiveReport,
+            300,
+        )
+        .unwrap();
         assert_eq!(
-            code(&admits(&pair, &outcome.grants, "crm", PairDirection::Transact).unwrap_err()),
+            code(&admits(&pair, &outcome.grants, "crm", PairDirection::Transact, 300).unwrap_err()),
             "PAIR_APP_DIRECTION_DENIED"
         );
     }
@@ -3785,7 +3796,7 @@ mod tests {
             "d".repeat(64),
         );
         assert_eq!(
-            code(&apply_app_grant_batch(&pair, &[], &input, &catalog()).unwrap_err()),
+            code(&apply_app_grant_batch(&pair, &[], &input, &catalog(), 300).unwrap_err()),
             "PAIR_APP_GRANT_REVISION_STALE"
         );
     }
@@ -3798,19 +3809,19 @@ mod tests {
             empty_revision(&active()),
         );
         assert_eq!(
-            code(&apply_app_grant_batch(&proposed(), &[], &input, &catalog).unwrap_err()),
+            code(&apply_app_grant_batch(&proposed(), &[], &input, &catalog, 300).unwrap_err()),
             "INSTALLATION_PAIR_NOT_ACTIVE"
         );
         let mut pair = active();
         pair.suspend(2).unwrap();
         assert_eq!(
-            code(&apply_app_grant_batch(&pair, &[], &input, &catalog).unwrap_err()),
+            code(&apply_app_grant_batch(&pair, &[], &input, &catalog, 300).unwrap_err()),
             "INSTALLATION_PAIR_SUSPENDED"
         );
         let mut pair = active();
         pair.revoke(2, 500).unwrap();
         assert_eq!(
-            code(&apply_app_grant_batch(&pair, &[], &input, &catalog).unwrap_err()),
+            code(&apply_app_grant_batch(&pair, &[], &input, &catalog, 300).unwrap_err()),
             "INSTALLATION_PAIR_REVOKED"
         );
     }
@@ -3843,7 +3854,7 @@ mod tests {
             }],
             stamped,
         );
-        let outcome = apply_app_grant_batch(&pair, &current, &input, &catalog()).unwrap();
+        let outcome = apply_app_grant_batch(&pair, &current, &input, &catalog(), 300).unwrap();
         assert_eq!(outcome.grants.len(), 2);
         let revoked = &outcome.grants[0];
         assert_eq!(revoked.package_id, "crm");
@@ -3852,9 +3863,9 @@ mod tests {
         assert_eq!(revoked.directions, [PairDirection::Send]);
         assert_eq!(revoked.grant_revision, outcome.revision);
         assert_eq!(outcome.grants[1], sibling);
-        admits(&pair, &outcome.grants, "pos", PairDirection::Transact).unwrap();
+        admits(&pair, &outcome.grants, "pos", PairDirection::Transact, 300).unwrap();
         assert_eq!(
-            code(&admits(&pair, &outcome.grants, "crm", PairDirection::Send).unwrap_err()),
+            code(&admits(&pair, &outcome.grants, "crm", PairDirection::Send, 300).unwrap_err()),
             "PAIR_APP_GRANT_REVOKED"
         );
     }
@@ -3921,7 +3932,9 @@ mod tests {
             "d".repeat(64),
         );
         assert_eq!(
-            code(&apply_app_grant_batch(&pair, &current, &stale_batch, &catalog()).unwrap_err()),
+            code(
+                &apply_app_grant_batch(&pair, &current, &stale_batch, &catalog(), 300).unwrap_err()
+            ),
             "PAIR_APP_GRANT_REVISION_STALE"
         );
 
@@ -3932,12 +3945,13 @@ mod tests {
             }],
             stamped,
         );
-        let outcome = apply_app_grant_batch(&pair, &current, &revoke_batch, &catalog()).unwrap();
+        let outcome =
+            apply_app_grant_batch(&pair, &current, &revoke_batch, &catalog(), 300).unwrap();
         assert_eq!(outcome.grants[0].state, PairAppGrantState::Revoked);
         assert_eq!(outcome.grants[1], sibling);
-        admits(&pair, &outcome.grants, "pos", PairDirection::Transact).unwrap();
+        admits(&pair, &outcome.grants, "pos", PairDirection::Transact, 300).unwrap();
         assert_eq!(
-            code(&admits(&pair, &outcome.grants, "crm", PairDirection::Send).unwrap_err()),
+            code(&admits(&pair, &outcome.grants, "crm", PairDirection::Send, 300).unwrap_err()),
             "PAIR_APP_GRANT_REVOKED"
         );
 
@@ -3975,14 +3989,14 @@ mod tests {
             revision_now.clone(),
         );
         assert_eq!(
-            code(&apply_app_grant_batch(&pair, &current, &stale, &catalog).unwrap_err()),
+            code(&apply_app_grant_batch(&pair, &current, &stale, &catalog, 300).unwrap_err()),
             "PAIR_APP_GRANT_VERSION_STALE"
         );
         let updated = batch(
             vec![upsert("crm", &[PairDirection::Transact], 1)],
             revision_now.clone(),
         );
-        let outcome = apply_app_grant_batch(&pair, &current, &updated, &catalog).unwrap();
+        let outcome = apply_app_grant_batch(&pair, &current, &updated, &catalog, 300).unwrap();
         assert_eq!(outcome.grants[0].version, 2);
         assert_eq!(outcome.grants[0].directions, [PairDirection::Transact]);
         let missing = batch(
@@ -3993,7 +4007,7 @@ mod tests {
             revision_now.clone(),
         );
         assert_eq!(
-            code(&apply_app_grant_batch(&pair, &current, &missing, &catalog).unwrap_err()),
+            code(&apply_app_grant_batch(&pair, &current, &missing, &catalog, 300).unwrap_err()),
             "PAIR_APP_GRANT_NOT_FOUND"
         );
         let revoked_current = vec![app_grant(
@@ -4011,7 +4025,9 @@ mod tests {
             revoked_revision,
         );
         assert_eq!(
-            code(&apply_app_grant_batch(&pair, &revoked_current, &again, &catalog).unwrap_err()),
+            code(
+                &apply_app_grant_batch(&pair, &revoked_current, &again, &catalog, 300).unwrap_err()
+            ),
             "PAIR_APP_GRANT_REVOKED"
         );
     }
@@ -4031,7 +4047,7 @@ mod tests {
                 empty_revision(&pair),
             );
             assert_eq!(
-                code(&apply_app_grant_batch(&pair, &[], &input, &catalog).unwrap_err()),
+                code(&apply_app_grant_batch(&pair, &[], &input, &catalog, 300).unwrap_err()),
                 "PAIR_APP_PERMISSION_UNKNOWN"
             );
         }
@@ -4051,9 +4067,9 @@ mod tests {
             }],
             empty_revision(&pair),
         );
-        let outcome = apply_app_grant_batch(&pair, &[], &input, &catalog()).unwrap();
+        let outcome = apply_app_grant_batch(&pair, &[], &input, &catalog(), 300).unwrap();
         assert!(outcome.grants[0].permission_ids.is_empty());
-        admits(&pair, &outcome.grants, "crm", PairDirection::Send).unwrap();
+        admits(&pair, &outcome.grants, "crm", PairDirection::Send, 300).unwrap();
     }
 
     #[test]
@@ -4062,7 +4078,7 @@ mod tests {
         let catalog = catalog();
         let empty = batch(vec![upsert("crm", &[], 0)], empty_revision(&pair));
         assert_eq!(
-            code(&apply_app_grant_batch(&pair, &[], &empty, &catalog).unwrap_err()),
+            code(&apply_app_grant_batch(&pair, &[], &empty, &catalog, 300).unwrap_err()),
             "PAIR_APP_GRANT_INVALID"
         );
         let duplicate = batch(
@@ -4073,7 +4089,7 @@ mod tests {
             empty_revision(&pair),
         );
         assert_eq!(
-            code(&apply_app_grant_batch(&pair, &[], &duplicate, &catalog).unwrap_err()),
+            code(&apply_app_grant_batch(&pair, &[], &duplicate, &catalog, 300).unwrap_err()),
             "PAIR_APP_GRANT_INVALID"
         );
         let mut bad_key = batch(
@@ -4082,7 +4098,7 @@ mod tests {
         );
         bad_key.idempotency_key = "short".to_owned();
         assert_eq!(
-            code(&apply_app_grant_batch(&pair, &[], &bad_key, &catalog).unwrap_err()),
+            code(&apply_app_grant_batch(&pair, &[], &bad_key, &catalog, 300).unwrap_err()),
             "PAIR_APP_GRANT_INVALID"
         );
         let mut bad_revision = batch(
@@ -4091,7 +4107,7 @@ mod tests {
         );
         bad_revision.expected_revision = "not-hex".to_owned();
         assert_eq!(
-            code(&apply_app_grant_batch(&pair, &[], &bad_revision, &catalog).unwrap_err()),
+            code(&apply_app_grant_batch(&pair, &[], &bad_revision, &catalog, 300).unwrap_err()),
             "PAIR_APP_GRANT_INVALID"
         );
         let mut wrong_pair = batch(
@@ -4100,7 +4116,7 @@ mod tests {
         );
         wrong_pair.pair_id = RecordId::new("pair-2").unwrap();
         assert_eq!(
-            code(&apply_app_grant_batch(&pair, &[], &wrong_pair, &catalog).unwrap_err()),
+            code(&apply_app_grant_batch(&pair, &[], &wrong_pair, &catalog, 300).unwrap_err()),
             "PAIR_APP_GRANT_INVALID"
         );
         let mut row = app_grant("crm", &[], 1, PairAppGrantState::Active);
@@ -4148,6 +4164,7 @@ mod tests {
                 .unwrap(),
             ),
             &catalog(),
+            300,
         )
         .unwrap();
         assert_eq!(outcome.grants.len(), 2);
@@ -4691,6 +4708,28 @@ mod tests {
             );
             assert_eq!(
                 code(&admit_field_export(&pair, &row, &rule, &revision(), now).unwrap_err()),
+                "INSTALLATION_PAIR_EXPIRED"
+            );
+        }
+        let grants = vec![app_grant(
+            "crm",
+            &[PairDirection::Send],
+            1,
+            PairAppGrantState::Active,
+        )];
+        admits(&pair, &grants, "crm", PairDirection::Send, 999).unwrap();
+        let input = batch(
+            vec![upsert("crm", &[PairDirection::Send], 0)],
+            empty_revision(&pair),
+        );
+        apply_app_grant_batch(&pair, &[], &input, &catalog(), 999).unwrap();
+        for now in [1_000, 1_001] {
+            assert_eq!(
+                code(&admits(&pair, &grants, "crm", PairDirection::Send, now).unwrap_err()),
+                "INSTALLATION_PAIR_EXPIRED"
+            );
+            assert_eq!(
+                code(&apply_app_grant_batch(&pair, &[], &input, &catalog(), now).unwrap_err()),
                 "INSTALLATION_PAIR_EXPIRED"
             );
         }

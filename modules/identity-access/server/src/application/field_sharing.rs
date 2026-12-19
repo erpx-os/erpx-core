@@ -711,6 +711,7 @@ pub async fn apply_pair_app_grant_batch<R: PairAppGrantRepository>(
     repository: &mut R,
     catalog: &PermissionCatalog,
     batch: &AppGrantBatch,
+    now: i64,
 ) -> Result<AppGrantBatchOutcome, R::Error> {
     let digest = app_grant_batch_digest(batch)?;
     let pair = repository
@@ -727,7 +728,7 @@ pub async fn apply_pair_app_grant_batch<R: PairAppGrantRepository>(
         return Ok(receipt.outcome);
     }
     let current = repository.load_app_grants(pair.id.as_str()).await?;
-    let outcome = apply_app_grant_batch(&pair, &current, batch, catalog)?;
+    let outcome = apply_app_grant_batch(&pair, &current, batch, catalog, now)?;
     repository
         .save_app_grants(pair.id.as_str(), &outcome.grants)
         .await?;
@@ -755,6 +756,7 @@ pub async fn admit_pair_app_traffic<R: PairAppGrantRepository>(
     pair_id: &str,
     package_id: &str,
     direction: PairDirection,
+    now: i64,
 ) -> Result<(), R::Error> {
     let pair = repository
         .load_pair(pair_id)
@@ -765,7 +767,7 @@ pub async fn admit_pair_app_traffic<R: PairAppGrantRepository>(
         .await?;
     validate_revocation_tombstones(&tombstones)?;
     let grants = repository.load_app_grants(pair_id).await?;
-    admits(&pair, &grants, package_id, direction)?;
+    admits(&pair, &grants, package_id, direction, now)?;
     let grant = grants
         .iter()
         .find(|grant| grant.pair_id == pair.id && grant.package_id == package_id)
@@ -926,7 +928,7 @@ where
         .await?
         .ok_or_else(pair_not_found)?;
     let grants = repository.load_app_grants(pair.id.as_str()).await?;
-    admits(&pair, &grants, &input.package_id, PairDirection::Transact)?;
+    admits(&pair, &grants, &input.package_id, PairDirection::Transact, now)?;
     let registry = repository
         .load_publication_registry(pair.id.as_str())
         .await?
@@ -1230,7 +1232,7 @@ fn revalidate_queued_intent(
     if intent.grant_revision != pair.grant_revision {
         return Err(field_policy_stale());
     }
-    admits(pair, grants, &intent.package_id, PairDirection::Transact)?;
+    admits(pair, grants, &intent.package_id, PairDirection::Transact, now)?;
     let input_fields: Vec<(FieldSharingKey, i64)> = intent
         .fields
         .iter()
@@ -2192,31 +2194,61 @@ mod tests {
             ..FakeGrants::default()
         };
         let input = grant_batch(empty, PairDirection::Send);
-        let outcome = apply_pair_app_grant_batch(&mut repo, &catalog(), &input)
+        let outcome = apply_pair_app_grant_batch(&mut repo, &catalog(), &input, 300)
             .await
             .unwrap();
         assert_eq!(outcome.grants.len(), 1);
         assert_eq!(outcome.grants[0].version, 1);
         assert_eq!(repo.grant_saves, 1);
         assert_eq!(repo.receipt_saves, 1);
-        let replayed = apply_pair_app_grant_batch(&mut repo, &catalog(), &input)
+        let replayed = apply_pair_app_grant_batch(&mut repo, &catalog(), &input, 300)
             .await
             .unwrap();
         assert_eq!(replayed, outcome);
         assert_eq!(repo.grant_saves, 1);
         assert_eq!(repo.receipt_saves, 1);
         assert_eq!(repo.grants[0].version, 1);
-        admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send)
+        admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send, 300)
             .await
             .unwrap();
-        let error = admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Transact)
-            .await
-            .unwrap_err();
+        let error =
+            admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Transact, 300)
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "PAIR_APP_DIRECTION_DENIED");
-        let error = admit_pair_app_traffic(&mut repo, "pair-1", "pos", PairDirection::Send)
+        let error = admit_pair_app_traffic(&mut repo, "pair-1", "pos", PairDirection::Send, 300)
             .await
             .unwrap_err();
         assert_eq!(error.code, "PAIR_APP_GRANT_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn expired_pair_denies_app_traffic_and_grant_batch() {
+        let pair = active_pair();
+        let empty = pair_app_grant_revision(&pair.id, &[]).unwrap();
+        let mut repo = FakeGrants {
+            pair: Some(pair),
+            grants: admitted_grants(1),
+            ..FakeGrants::default()
+        };
+        admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send, 999)
+            .await
+            .unwrap();
+        let error = admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send, 1_000)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_EXPIRED");
+        let error = apply_pair_app_grant_batch(
+            &mut repo,
+            &catalog(),
+            &grant_batch(empty, PairDirection::Send),
+            1_000,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_PAIR_EXPIRED");
+        assert_eq!(repo.grant_saves, 0);
+        assert_eq!(repo.receipt_saves, 0);
     }
 
     fn admitted_grants(version: i64) -> Vec<PairAppGrant> {
@@ -2255,7 +2287,7 @@ mod tests {
             tombstones: vec![app_scope_tombstone("crm", 1)],
             ..FakeGrants::default()
         };
-        let error = admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send)
+        let error = admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send, 300)
             .await
             .unwrap_err();
         assert_eq!(error.code, "FIELD_SHARING_REVOKED");
@@ -2280,7 +2312,7 @@ mod tests {
             tombstones: vec![tombstone],
             ..FakeGrants::default()
         };
-        let error = admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send)
+        let error = admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send, 300)
             .await
             .unwrap_err();
         assert_eq!(error.code, "FIELD_SHARING_REVOKED");
@@ -2294,7 +2326,7 @@ mod tests {
             tombstones: vec![app_scope_tombstone("crm", 1)],
             ..FakeGrants::default()
         };
-        admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send)
+        admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send, 300)
             .await
             .unwrap();
     }
@@ -2320,7 +2352,7 @@ mod tests {
             tombstones: vec![tombstone],
             ..FakeGrants::default()
         };
-        admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send)
+        admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send, 300)
             .await
             .unwrap();
     }
@@ -2333,7 +2365,7 @@ mod tests {
             fail_tombstones: true,
             ..FakeGrants::default()
         };
-        let error = admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send)
+        let error = admit_pair_app_traffic(&mut repo, "pair-1", "crm", PairDirection::Send, 300)
             .await
             .unwrap_err();
         assert_eq!(error.code, "FIELD_REVOCATION_UNSUPPORTED");
@@ -2351,6 +2383,7 @@ mod tests {
             &mut repo,
             &catalog(),
             &grant_batch(empty.clone(), PairDirection::Send),
+            300,
         )
         .await
         .unwrap();
@@ -2358,6 +2391,7 @@ mod tests {
             &mut repo,
             &catalog(),
             &grant_batch(empty, PairDirection::Transact),
+            300,
         )
         .await
         .unwrap_err();
@@ -2377,6 +2411,7 @@ mod tests {
             &mut repo,
             &catalog(),
             &grant_batch("d".repeat(64), PairDirection::Send),
+            300,
         )
         .await
         .unwrap_err();
@@ -2392,6 +2427,7 @@ mod tests {
             &mut repo,
             &catalog(),
             &grant_batch("d".repeat(64), PairDirection::Send),
+            300,
         )
         .await
         .unwrap_err();
@@ -4045,6 +4081,7 @@ mod tests {
             &mut repo,
             &catalog(),
             &grant_batch(empty, PairDirection::Send),
+            300,
         )
         .await
         .unwrap_err();
