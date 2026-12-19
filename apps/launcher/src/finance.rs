@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_finance_product_ui::{
-    BankReconciliation, FinanceApp, FinanceHome, FinancePort, HttpFinancePort, InvoiceList,
-    InvoiceRecord, JournalCreate, JournalList, JournalRecord, PaymentList, PaymentRecord,
-    RefundList, RefundRecord,
+    BankReconciliation, FinanceApp, FinanceHome, FinancePort, InvoiceList, InvoiceRecord,
+    JournalCreate, JournalList, JournalRecord, PaymentList, PaymentRecord, RefundList,
+    RefundRecord,
 };
 
 #[derive(Clone)]
@@ -353,16 +353,14 @@ fn focus_id(_id: &str) {}
 #[component]
 pub fn FinanceStandalone() -> Element {
     let stand = crate::select::stand("FINANCE");
-    let mut http = HttpFinancePort::new(
-        stand.base,
-        stand.slug.clone(),
-        stand.headers,
-        erpx_ui::live_transport(),
-    );
-    if let Some(context) = crate::select::context("FINANCE") {
-        http = http.with_context(context);
-    }
-    let port: Arc<dyn FinancePort> = Arc::new(http);
+    let port = use_signal(|| {
+        erpx_ui::standalone_finance_port(
+            stand.base.clone(),
+            stand.slug.clone(),
+            stand.headers.clone(),
+            crate::select::context("FINANCE"),
+        )
+    });
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
     let linked_screen = match &entry {
@@ -403,7 +401,7 @@ pub fn FinanceStandalone() -> Element {
     let open_journal = journal_id.read().clone();
     let open_payment = payment_id.read().clone();
     let open_refund = refund_id.read().clone();
-    let view = Port(port.clone());
+    let view = Port(port.read().clone());
     if entry == Entry::Unavailable {
         return rsx! {
             div { class: "fin-root",
@@ -717,6 +715,20 @@ mod screen_tests {
             current = rove(current, SCREEN_TAB_IDS.len(), &up).unwrap();
             assert_eq!(current, expected);
         }
+    }
+
+    #[test]
+    fn standalone_mount_bootstraps_its_port_before_rendering_tiles() {
+        let source = include_str!("finance.rs");
+        let start = source.find("pub fn FinanceStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let boot = mount.find("standalone_finance_port").expect("bootstrap");
+        let tiles = mount.find("HomeView").expect("tiles");
+        assert!(boot < tiles);
+        assert!(!mount.contains("HttpFinancePort::new"));
+        assert!(!mount.contains("with_context"));
     }
 
     #[test]

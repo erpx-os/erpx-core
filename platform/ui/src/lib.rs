@@ -18,6 +18,6 @@ pub use front_access::{
 };
 pub use foundation::{
     CompanySelector, FoundationScreen, Live, company_selector, live_transport,
-    provide_company_selector,
+    provide_company_selector, standalone_finance_port,
 };
 pub use tokens::TOKENS_CSS;

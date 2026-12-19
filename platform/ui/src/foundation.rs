@@ -2956,7 +2956,6 @@ fn bootstrapped_finance_port<I: erpx_client::Transport, F: erpx_client::Transpor
     finance.with_shared_context(Arc::new(std::sync::Mutex::new(held)))
 }
 
-#[allow(dead_code)]
 pub fn standalone_finance_port(
     base: String,
     slug: String,
