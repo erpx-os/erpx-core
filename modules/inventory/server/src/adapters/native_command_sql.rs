@@ -106,10 +106,6 @@ const STATEMENTS: &[NativeStatement] = &[
     }, // commerce-stock-owner-effects.ts
 ];
 
-/// Ledger-only command: business writes already executed as their own native
-/// kinds; the commit backend writes the caller receipt under this kind.
-pub const COMMAND_RECEIPT_KIND: &str = "inventory_command_receipt";
-
 pub fn statement(kind: &str) -> Option<&'static NativeStatement> {
     STATEMENTS.iter().find(|s| s.kind == kind)
 }
@@ -4154,16 +4150,26 @@ const WRITES: &[NativeStatement] = &[
     WRITE_ATTACHMENT_VERSION_LANDED_COSTS,
 ];
 
-/// Stock-effect write kinds (commerce-stock-owner-effects.ts) that callers
-/// may plan onto their own unit so stock writes commit or roll back with
-/// the caller's transaction instead of executing in a separate HTTP unit.
-const STOCK_WRITE_KINDS: &[&str] = &[
+/// Statement write kinds (commerce-facts.ts and
+/// commerce-stock-owner-effects.ts) that callers may plan onto their own
+/// unit so owner writes commit or roll back with the caller's transaction
+/// instead of executing in a separate HTTP unit.
+const PLAN_WRITE_KINDS: &[&str] = &[
+    "inventory_stmt_1",
+    "inventory_stmt_2",
+    "inventory_stmt_3",
+    "inventory_stmt_4",
+    "inventory_stmt_5",
+    "inventory_stmt_6",
+    "inventory_stmt_7",
+    "inventory_stmt_8",
     "inventory_stmt_9",
     "inventory_stmt_10",
     "inventory_stmt_11",
     "inventory_stmt_12",
     "inventory_stmt_13",
     "inventory_stmt_14",
+    "inventory_stmt_15",
 ];
 
 /// Resolve an allow-listed owner write kind. Write kinds are never reads.
@@ -4172,16 +4178,11 @@ pub fn write_statement(kind: &str) -> Option<&'static NativeStatement> {
         .iter()
         .find(|statement| statement.kind == kind)
         .or_else(|| {
-            STOCK_WRITE_KINDS
+            PLAN_WRITE_KINDS
                 .contains(&kind)
                 .then(|| STATEMENTS.iter().find(|statement| statement.kind == kind))
                 .flatten()
         })
-}
-
-/// Whether a kind is an allow-listed owner write (never a read).
-pub fn is_write(kind: &str) -> bool {
-    write_statement(kind).is_some()
 }
 
 #[cfg(test)]
@@ -5892,10 +5893,11 @@ mod tests {
             ("inventory_stmt_12", 4usize),
             ("inventory_stmt_13", 4usize),
             ("inventory_stmt_14", 3usize),
+            ("inventory_stmt_15", 4usize),
         ] {
             let write = write_statement(kind).expect("stock write kind");
             assert_eq!(write.bind_count, binds, "{kind}");
-            assert!(is_write(kind), "{kind}");
+            assert!(write_statement(kind).is_some(), "{kind}");
         }
         assert!(write_statement("inventory_stmt_16").is_none());
     }
@@ -5940,7 +5942,7 @@ mod tests {
                 hash,
                 "{kind}"
             );
-            assert!(is_write(kind), "{kind}");
+            assert!(write_statement(kind).is_some(), "{kind}");
             assert!(read_statement(kind).is_none(), "{kind}");
         }
         assert!(write_statement(RD_ATTACHMENT_OPERATIONAL_TRANSFER).is_none());

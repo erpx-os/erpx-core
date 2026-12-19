@@ -4,6 +4,7 @@ pub mod learning_native_sources;
 pub mod native_plan_sql;
 pub mod learning_work;
 pub mod learning_http;
+pub mod learning_plan_execute;
 pub mod benefit_learning;
 pub mod native_lane_31;
 pub mod record_scope;

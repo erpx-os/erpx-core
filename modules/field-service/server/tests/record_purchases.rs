@@ -9,9 +9,10 @@
 use erpx_field_service_server::public::record_purchases::{
     FIELD_RECORD_NATIVE_UNIT_CODE, FIELD_SERVICE_SOURCE_SCOPE_BIND_COUNT,
     FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT, FRAG_FIELD_SERVICE_SOURCE_RECORDS, FieldMetricHistory,
-    FieldRecordPurchasesFuture, FieldRecordPurchasesPlan, FieldRecordPurchasesRead,
-    FieldRecordScopeSurface, FieldReportAccessPort, METRIC_HISTORY_KEYS, PROBE_SOURCE_READ_SCOPE,
-    PROBE_WORKSPACE_RECORD, RD_FIELD_WORKSPACE_RECORD_PROBE, plan_field_record_purchases,
+    FieldRecordPurchasesExecution, FieldRecordPurchasesFuture, FieldRecordPurchasesPlan,
+    FieldRecordPurchasesRead, FieldRecordScopeSurface, FieldReportAccessPort, METRIC_HISTORY_KEYS,
+    PROBE_SOURCE_READ_SCOPE, PROBE_WORKSPACE_RECORD, RD_FIELD_WORKSPACE_RECORD_PROBE,
+    execute_field_record_purchases, plan_field_record_purchases,
     require_service_workspace_record_read, service_metric_history_access,
     service_source_read_scope,
 };
@@ -200,4 +201,79 @@ fn plan_handler_resolves_registered_kinds_and_rejects_bad_binds() {
         FIELD_RECORD_NATIVE_UNIT_CODE,
         "probe",
     );
+}
+
+#[tokio::test]
+async fn execute_runs_the_probe_by_id_with_the_full_payload() {
+    let mut fake = Fake::new(true, true);
+    assert_eq!(
+        execute_field_record_purchases(
+            &mut fake,
+            RD_FIELD_WORKSPACE_RECORD_PROBE,
+            &["order-1".to_owned()]
+        )
+        .await
+        .unwrap(),
+        FieldRecordPurchasesExecution::WorkspaceRecordProbe {
+            sql: RECORD_PROBE,
+            id: "order-1".to_owned(),
+            matched: true,
+        }
+    );
+    assert_eq!(
+        *fake.probe_calls.lock().unwrap(),
+        vec!["order-1".to_owned()]
+    );
+
+    let mut fake = Fake::new(false, true);
+    assert_eq!(
+        execute_field_record_purchases(
+            &mut fake,
+            RD_FIELD_WORKSPACE_RECORD_PROBE,
+            &["generic-1".to_owned()]
+        )
+        .await
+        .unwrap(),
+        FieldRecordPurchasesExecution::WorkspaceRecordProbe {
+            sql: RECORD_PROBE,
+            id: "generic-1".to_owned(),
+            matched: false,
+        }
+    );
+}
+
+#[tokio::test]
+async fn execute_fragment_and_bad_binds_never_probe() {
+    let mut fake = Fake::new(true, true);
+    match execute_field_record_purchases(&mut fake, FRAG_FIELD_SERVICE_SOURCE_RECORDS, &[])
+        .await
+        .unwrap()
+    {
+        FieldRecordPurchasesExecution::Fragment(scope) => {
+            assert_eq!(
+                scope.where_clause,
+                format!(
+                    "(workspace_records.module_id<>'field_service' AND NOT EXISTS({SCOPE_PROBE}))"
+                )
+            );
+            assert!(scope.args.is_empty());
+        }
+        other => panic!("fragment kind must execute, got {other:?}"),
+    }
+    for (kind, binds) in [
+        (FRAG_FIELD_SERVICE_SOURCE_RECORDS, vec!["x".to_owned()]),
+        (RD_FIELD_WORKSPACE_RECORD_PROBE, vec![]),
+        (RD_FIELD_WORKSPACE_RECORD_PROBE, vec![String::new()]),
+        ("records_rd_unknown", vec!["x".to_owned()]),
+    ] {
+        let error = execute_field_record_purchases(&mut fake, kind, &binds)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::InvalidInput, "{kind}");
+        assert_eq!(
+            error.code, "FIELD_RECORD_PURCHASES_PLAN_INVALID",
+            "{kind}"
+        );
+    }
+    assert!(fake.probe_calls.lock().unwrap().is_empty());
 }

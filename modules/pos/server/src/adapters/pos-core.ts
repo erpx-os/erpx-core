@@ -168,7 +168,7 @@ function unit(db: SqlDatabase): PosUnit<SqlStatement> {
             fact2: number;
             id: string | number | boolean | null;
         }) => nativePosRun(db, '', 'core_writepossales3_157', [facts.invoice, facts.party, facts.fact2, facts.id]),
-        readAssignments1: facts => posCoreIdentityAccessFacts(db).readAssignments1(facts),
+        readAssignments1: async facts => (await posCoreIdentityAccessFacts(db).readAssignments1(facts)) as PosRow | null,
         writeContext1: (facts: {
             companyId: string;
         }) => nativePosRun(db, facts.companyId, 'core_writecontext1_559', [facts.companyId]),

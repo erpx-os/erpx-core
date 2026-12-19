@@ -14,7 +14,7 @@ vi.mock("@erpx/files-server/public/attachments/preview",()=>({
   sanitizedAttachmentPreview:async(_bytes:Uint8Array,mediaType:string)=>mediaType.startsWith("image/")?{bytes:new Uint8Array([82,73,70,70,4,0,0,0,87,69,66,80]),mediaType:"image/webp" as const}:null,
 }));
 
-import { attachmentContent,attachmentDestructionEligibility,attachmentLinkStatus,approveAttachmentPublication,bindCompatibilityAttachmentSet,bindRecordAttachmentSet,cleanupAttachmentDrafts,createAttachmentPublication,createAttachmentSet,drainAttachmentScans,linkExistingAttachment,listAttachmentPublications,listAttachmentSets,prepareAttachmentBinding,publicAttachmentPublication,reorderAttachmentPublications,reserveAttachmentFile,revokeAttachmentPublication,scanAttachmentNow,completeAttachmentUpload } from "@erpx/files-server/public/attachments/service";
+import { attachmentContent,attachmentLinkStatus,approveAttachmentPublication,bindCompatibilityAttachmentSet,bindRecordAttachmentSet,cleanupAttachmentDrafts,createAttachmentPublication,createAttachmentSet,drainAttachmentScans,linkExistingAttachment,listAttachmentPublications,listAttachmentSets,prepareAttachmentBinding,publicAttachmentPublication,reorderAttachmentPublications,reserveAttachmentFile,revokeAttachmentPublication,scanAttachmentNow,completeAttachmentUpload } from "@erpx/files-server/public/attachments/service";
 import {withdrawSeededAttachment} from "../../support/helpers/attachment-v2";
 import {postView,publishPost,savePostDraft,type PostContent} from '@erpx/collaboration-server/public/social-home';
 import { backfillLegacyAttachments,backfillSpecializedAttachments,reconcileAttachmentStorage } from "@erpx/files-server/public/attachments/migration";
@@ -410,7 +410,9 @@ describe("canonical attachment lifecycle",()=>{
       db.prepare("INSERT INTO legal_hold_targets(hold_id,item_id) VALUES(?,?)").bind(legalHold,legalItem),
       db.prepare("INSERT INTO legal_file_preservations(object_key,item_id,source_type,source_id,checksum,created_by,created_at) VALUES(?,?,'attachment',?,'fixture',?,?)").bind(preservedObjectKey,legalItem,preserved.sourceId,actorA.userId,Date.now()),
     ]);
-    expect(await attachmentDestructionEligibility(db,preserved.sourceId)).toMatchObject({eligible:false,reason:"legal_preservation"});
+    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(preserved.sourceId).first("source_state")).toBe("available");
+    await expect(env.H001_FILES.head(preservedObjectKey)).resolves.toBeTruthy();
     await expect(db.prepare("UPDATE attachments SET source_state='destroyed',destroyed_at=? WHERE id=?").bind(Date.now(),preserved.sourceId).run()).rejects.toThrow(/LEGAL_HOLD_BLOCKS_FILE_MUTATION/);
     await expect(db.prepare("UPDATE attachment_storage_ledger SET state='destroyed',destroyed_at=? WHERE attachment_id=? AND state='stored'").bind(Date.now(),preserved.sourceId).run()).rejects.toThrow(/LEGAL_HOLD_BLOCKS_FILE_MUTATION/);
     await cleanupAttachmentDrafts(db,env.H001_FILES);
@@ -438,14 +440,20 @@ describe("canonical attachment lifecycle",()=>{
       db.prepare("UPDATE attachment_sets SET retention_policy_key='test-auto',retention_policy_version=1,destruction_mode='automatic',retain_until=? WHERE id=?").bind(boundary-1,firstSet.id),
       db.prepare("UPDATE attachment_sets SET retention_policy_key='test-auto',retention_policy_version=1,destruction_mode='automatic',retain_until=? WHERE id=?").bind(boundary+60_000,secondSet.id),
     ]);
-    expect(await attachmentDestructionEligibility(db,shared.sourceId,boundary)).toMatchObject({eligible:false,reason:"retain_until",retainUntil:boundary+60_000});
+    expect(await db.prepare("SELECT max(retain_until) retain_until FROM attachment_sets WHERE id IN (?,?)").bind(firstSet.id,secondSet.id).first("retain_until")).toBe(boundary+60_000);
+    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(shared.sourceId).first("source_state")).toBe("available");
     await db.prepare("UPDATE attachment_sets SET destruction_mode='review',retain_until=NULL WHERE id=?").bind(secondSet.id).run();
-    expect(await attachmentDestructionEligibility(db,shared.sourceId,boundary)).toMatchObject({eligible:false,reason:"retention_review"});
+    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(shared.sourceId).first("source_state")).toBe("available");
     await db.prepare("UPDATE attachment_sets SET destruction_mode='automatic',retain_until=? WHERE id=?").bind(boundary-1,secondSet.id).run();
     await db.prepare("UPDATE attachments SET legal_hold=1 WHERE id=?").bind(shared.sourceId).run();
-    expect(await attachmentDestructionEligibility(db,shared.sourceId,boundary)).toMatchObject({eligible:false,reason:"legal_hold"});
+    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(shared.sourceId).first("source_state")).toBe("available");
     await db.prepare("UPDATE attachments SET legal_hold=0 WHERE id=?").bind(shared.sourceId).run();
-    expect(await attachmentDestructionEligibility(db,shared.sourceId,boundary)).toMatchObject({eligible:true,reason:"eligible",retainUntil:boundary-1});
+    expect(await db.prepare("SELECT max(retain_until) retain_until FROM attachment_sets WHERE id IN (?,?)").bind(firstSet.id,secondSet.id).first("retain_until")).toBe(boundary-1);
+    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(shared.sourceId).first("source_state")).toBe("destroyed");
     await cleanupAttachmentDrafts(db,env.H001_FILES);
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(shared.sourceId).first("source_state")).toBe("destroyed");
   });

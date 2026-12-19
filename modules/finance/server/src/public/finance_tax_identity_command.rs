@@ -1,6 +1,6 @@
 //! Native Finance statutory tax-identity commands.
 pub use crate::adapters::finance_tax_identity_command::{
-    PreparedTaxIdentity, PreparedTaxIdentityDecision, TaxIdentityCommandActor,
+    DecideTaxIdentity, PreparedTaxIdentity, PreparedTaxIdentityDecision, TaxIdentityCommandActor,
     TaxIdentityCommandFacts, TaxIdentityDecisionInput, TaxIdentityDecisionResult, TaxIdentityInput,
     TaxIdentityPrepareResult, TaxSignatureMetadata, TaxSignaturePort, decide_tax_identity,
     lock_finance_tax_identity_command_sources, prepare_tax_identity,

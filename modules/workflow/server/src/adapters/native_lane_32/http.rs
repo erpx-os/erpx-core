@@ -5,7 +5,7 @@
 //! shared BusinessError response shape.
 
 use super::application::{FailedMetricsRead, ReadFailedMetrics};
-use super::domain::{LaneTarget, invalid, unavailable};
+use super::domain::{LaneTarget, invalid, unauthenticated, unavailable, valid_actor};
 use super::postgres::PgFailedMetricsRead;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -39,7 +39,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -56,11 +56,30 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
     })
+}
+
+fn required_header(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
+    let value = unique_header(headers, name)?.ok_or_else(unauthenticated)?;
+    Ok(value.to_owned())
+}
+
+fn actor_company(headers: &HeaderMap) -> Result<String, BusinessError> {
+    let company_id = required_header(
+        headers,
+        HeaderName::from_static("x-erpx-context-company"),
+    )?;
+    let user_id = required_header(headers, HeaderName::from_static("x-erpx-context-user"))?;
+    let assignment_id = required_header(
+        headers,
+        HeaderName::from_static("x-erpx-context-assignment"),
+    )?;
+    valid_actor(&company_id, &user_id, &assignment_id)?;
+    Ok(company_id)
 }
 
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -188,8 +207,9 @@ async fn read(
             .lanes
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        if let Some(origin) = unique_header(&headers, header::ORIGIN)? {
-            if origin != lane.target.origin {
+        match unique_header(&headers, header::ORIGIN)? {
+            Some(origin) if origin == lane.target.origin => {}
+            _ => {
                 return Err(BusinessError::new(
                     FailureKind::Forbidden,
                     "ORIGIN_FORBIDDEN",
@@ -197,8 +217,9 @@ async fn read(
                 ));
             }
         }
-        let metrics = lane.handler.execute().await?;
-        Ok::<_, BusinessError>(serde_json::to_value(metrics).map_err(|_| unavailable())?)
+        let company_id = actor_company(&headers)?;
+        let metrics = lane.handler.execute(&company_id).await?;
+        serde_json::to_value(metrics).map_err(|_| unavailable())
     }
     .await;
     match result {
@@ -215,7 +236,7 @@ mod tests {
     struct TaggedRead(i64);
 
     impl FailedMetricsRead for TaggedRead {
-        fn failed<'a>(&'a self) -> FailedMetricsReadFuture<'a, i64> {
+        fn failed<'a>(&'a self, _company_id: &'a str) -> FailedMetricsReadFuture<'a, i64> {
             let count = self.0;
             Box::pin(async move { Ok(count) })
         }
@@ -298,7 +319,82 @@ mod tests {
             lane_a.handler.reader(),
             lane_b.handler.reader()
         ));
-        assert_eq!(lane_a.handler.execute().await.unwrap().count, 3);
-        assert_eq!(lane_b.handler.execute().await.unwrap().count, 9);
+        assert_eq!(lane_a.handler.execute("company-1").await.unwrap().count, 3);
+        assert_eq!(lane_b.handler.execute("company-1").await.unwrap().count, 9);
+        assert!(lane_a.handler.execute("").await.is_err());
+    }
+
+    #[test]
+    fn actor_company_requires_the_full_context_trio() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            actor_company(&headers).unwrap_err().code,
+            "WORKFLOW_FAILED_METRICS_READ_UNAUTHENTICATED"
+        );
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-1"),
+        );
+        assert!(actor_company(&headers).is_err());
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-user"),
+            HeaderValue::from_static("user-1"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-assignment"),
+            HeaderValue::from_static("assignment-1"),
+        );
+        assert_eq!(actor_company(&headers).unwrap(), "company-1");
+    }
+
+    #[tokio::test]
+    async fn read_requires_origin_and_actor_context() {
+        use erpx_platform_runtime_server::public::http_support::body::Body;
+        let reader: Arc<dyn FailedMetricsRead> = Arc::new(TaggedRead(4));
+        let targets = vec![(
+            LaneTarget {
+                host: "acme.example.com".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.com".into(),
+            },
+            reader,
+        )];
+        let state = build_state(targets).unwrap();
+        let make = |origin: Option<&str>, actor: bool| {
+            let mut builder = Request::builder()
+                .method("GET")
+                .header("host", "acme.example.com");
+            if let Some(origin) = origin {
+                builder = builder.header("origin", origin);
+            }
+            if actor {
+                builder = builder
+                    .header("x-erpx-context-company", "company-1")
+                    .header("x-erpx-context-user", "user-1")
+                    .header("x-erpx-context-assignment", "assignment-1");
+            }
+            builder.body(Body::empty()).unwrap()
+        };
+        let missing_origin = read(
+            State(state.clone()),
+            Path("acme".into()),
+            make(None, true),
+        )
+        .await;
+        assert_eq!(missing_origin.status(), StatusCode::FORBIDDEN);
+        let missing_actor = read(
+            State(state.clone()),
+            Path("acme".into()),
+            make(Some("https://acme.example.com"), false),
+        )
+        .await;
+        assert_eq!(missing_actor.status(), StatusCode::UNAUTHORIZED);
+        let allowed = read(
+            State(state),
+            Path("acme".into()),
+            make(Some("https://acme.example.com"), true),
+        )
+        .await;
+        assert_eq!(allowed.status(), StatusCode::OK);
     }
 }

@@ -176,7 +176,7 @@ fn check_origin(target: &CalendarPostTarget, headers: &HeaderMap) -> Result<(), 
         None => Ok(()),
         // The retained guard tests truthiness (`if (origin && …)`), so
         // an empty Origin value passes exactly like an absent one.
-        Some(value) if value.is_empty() => Ok(()),
+        Some("") => Ok(()),
         Some(value) if value == target.origin => Ok(()),
         Some(_) => Err(origin_forbidden()),
     }

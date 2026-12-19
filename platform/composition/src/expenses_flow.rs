@@ -44,7 +44,7 @@
 
 use erpx_people_payroll_server::public::expense_approval::ExpenseFlowPort;
 use erpx_people_payroll_server::public::expense_flow_facts::{
-    ExpenseFlowFactsActor, ExpenseFlowRouteFact, PgExpenseFlowFacts,
+    ExpenseFlowFactsActor, ExpenseFlowRouteFact, ExpenseFlowRouteRequest, PgExpenseFlowFacts,
 };
 use erpx_people_payroll_server::public::expense_route::{
     ExpensePurchaseAuthorityActor, ExpensePurchasedAccess, require_expense_purchased_history,
@@ -58,7 +58,8 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
 use erpx_workflow_server::public::flow_resolution::{
     EnrichedFlowItemResolver, ExpenseFlowFactsPort, ExpenseFlowGuard, ExpenseRouteFact,
-    ExpenseRouteStepFact, FlowResolutionActor, PgExpenseFlowResolver, PurchasedAccess,
+    ExpenseRouteInput, ExpenseRouteStepFact, FlowResolutionActor, PgExpenseFlowResolver,
+    PurchasedAccess,
 };
 use erpx_workflow_server::public::flow_work::EnrichedFlowFact;
 use erpx_workflow_server::public::routing_attention::FlowKind;
@@ -247,11 +248,7 @@ impl ExpenseFlowFactsPort for PgExpenseFlowFactsAdapter {
         &'a self,
         connection: &'a mut PgConnection,
         actor: &'a FlowResolutionActor,
-        company: &'a str,
-        owner_user_id: &'a str,
-        excluded: &'a [&'a str],
-        payment: bool,
-        now: TimestampMillis,
+        input: &'a ExpenseRouteInput<'a>,
     ) -> PgWorkFuture<'a, ExpenseRouteFact, BusinessError> {
         Box::pin(async move {
             let actor = facts_actor(actor);
@@ -259,12 +256,14 @@ impl ExpenseFlowFactsPort for PgExpenseFlowFactsAdapter {
                 .facts
                 .expense_route(
                     connection,
-                    &actor,
-                    company,
-                    owner_user_id,
-                    excluded,
-                    payment,
-                    now,
+                    ExpenseFlowRouteRequest {
+                        actor: &actor,
+                        company: input.company,
+                        owner_user_id: input.owner_user_id,
+                        excluded: input.excluded,
+                        payment: input.payment,
+                        now: input.now,
+                    },
                 )
                 .await
             {
@@ -396,6 +395,7 @@ impl WorkflowExpenseFlowAdapter {
         }
     }
 
+    #[cfg(feature = "private-field-api")]
     pub(crate) fn with_pool(pool: DatabasePool) -> Self {
         Self {
             pool: Some(pool),
@@ -403,6 +403,7 @@ impl WorkflowExpenseFlowAdapter {
         }
     }
 
+    #[cfg(feature = "private-field-api")]
     pub(crate) fn with_authority(mut self, authority: ExpenseFlowAuthority) -> Self {
         self.authority = authority;
         self

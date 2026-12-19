@@ -1,4 +1,6 @@
 pub mod agent_bootstrap_assertions;
+pub mod branch_offline_postgres;
+pub mod branch_offline_simulation;
 pub mod command_guards;
 pub mod job_projector;
 pub mod native_command;

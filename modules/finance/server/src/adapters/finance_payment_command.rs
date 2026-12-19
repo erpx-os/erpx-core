@@ -318,22 +318,31 @@ where
         .ok_or_else(unavailable)
 }
 
-/// Write the single workflow receipt for a multi-step commit through
-/// the ledger-only `finance_command_receipt` kind.
-async fn commit_receipt<T>(
-    c: &mut PgConnection,
-    actor: &PaymentCommandActor,
-    key: &CommandKey,
+struct ReceiptCommit<'a, T> {
+    actor: &'a PaymentCommandActor,
+    key: &'a CommandKey,
     now: i64,
-    operation: &str,
-    record_id: &str,
+    operation: &'a str,
+    record_id: &'a str,
     version: i64,
-    request_hash: &str,
-    result: &T,
-) -> Result<T, Error>
+    request_hash: &'a str,
+    result: &'a T,
+}
+
+async fn commit_receipt<T>(c: &mut PgConnection, p: &ReceiptCommit<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        actor,
+        key,
+        now,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        result,
+    } = *p;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -464,7 +473,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -484,7 +493,7 @@ fn valid_money(value: &str) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=6).contains(&fraction.len()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            (1..=6).contains(&fraction.chars().count()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -505,7 +514,7 @@ fn decimal_to_minor(value: &str, scale: usize) -> Result<i64, Error> {
     {
         return Err(invalid("INVALID_MONEY", "Money must be a decimal string."));
     }
-    if fraction.len() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
+    if fraction.chars().count() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
         return Err(invalid(
             "MONEY_SCALE",
             if scale == 6 {
@@ -851,14 +860,16 @@ pub async fn create_payment(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        operation,
-        command.as_str(),
-        1,
-        &request_hash,
-        &result,
+        &ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation,
+            record_id: command.as_str(),
+            version: 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }

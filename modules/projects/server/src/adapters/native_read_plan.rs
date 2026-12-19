@@ -61,7 +61,7 @@ fn artifact_version() -> &'static str {
 }
 
 fn is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.chars().count() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn extract_literal<'a>(s: &'a str, marker: &str) -> Option<&'a str> {
@@ -702,7 +702,7 @@ fn validate_roster_identity(identity: &str) -> bool {
 
 
 fn validate_eng_scheduled(scheduled: &str, company_expr: &str, artifact: &str) -> bool {
-    if scheduled.is_empty() || scheduled.len() > 32768 || scheduled.contains('?') {
+    if scheduled.is_empty() || scheduled.chars().count() > 32768 || scheduled.contains('?') {
         return false;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";

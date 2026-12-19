@@ -1,6 +1,8 @@
-# Current Next.js contracts
+# Owner contracts
 
-[Production plan](../../production-plan.md) owns scope and priorities. Contracts describe current Next.js/Node.js/PostgreSQL behavior and explicitly scoped native migration work and limitations; they do not certify production readiness.
+> **Folder name:** `next` is a historical folder name, not the current stack recommendation. This folder contains three kinds of material: (1) current Next.js/Node.js/PostgreSQL owner contracts retained while legacy routes remain during migration, (2) explicitly scoped native Rust migration contracts (`rust-*.md`), and (3) generated OpenAPI and registry artifacts. The current product direction is a Rust backend with a Dioxus frontend per [GOAL.md](../../../GOAL.md), [ADR-052](../../adr/ADR-052-rust-backend-and-domain-aligned-frontend.md), and [ADR-059](../../adr/ADR-059-dioxus-foundation.md).
+
+[Production plan](../../production-plan.md) owns scope and priorities. Contracts describe the current Next.js behavior and scoped native migration work above, including limitations; they do not certify production readiness.
 
 - [All 33 modules: workflow/ownership/control catalogue](catalogue.md)
 - [Holding addresses and explicit workspace selection](holding-addresses.md)

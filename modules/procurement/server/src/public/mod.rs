@@ -30,3 +30,4 @@ pub mod native_r3_supplier_bill_workspace;
 pub mod native_r3_rfq;
 pub mod procurement_work;
 pub mod owner_projection_head;
+pub mod supplier_payment_read;

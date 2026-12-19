@@ -54,7 +54,7 @@ pub fn invitation_token_hash_matches(token: &str, expected_hex: &str) -> bool {
 /// Verify the HMAC signature and return the immutable claims. A malformed,
 /// oversized or tampered token yields `None`; callers fail closed.
 pub fn verify_invitation_token(secret: &str, token: &str) -> Option<InvitationClaims> {
-    if token.is_empty() || token.len() > 2048 {
+    if token.is_empty() || token.chars().count() > 2048 {
         return None;
     }
     let (encoded, provided) = token.split_once('.')?;
@@ -92,7 +92,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn hex_decode(value: &str) -> Option<Vec<u8>> {
-    if value.len() != 64
+    if value.chars().count() != 64
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())

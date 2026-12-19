@@ -220,7 +220,7 @@ pub(crate) fn authority_json(actor: &SalesInvoiceCommandActor) -> String {
 }
 
 fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 64 {
+    if value.is_empty() || value.chars().count() > 64 {
         return Err(invalid(
             "INVALID_INVOICE_LINE",
             "Use a positive quantity and unit price.",
@@ -230,7 +230,7 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "INVALID_INVOICE_LINE",
@@ -268,7 +268,7 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
 }
 
 fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 80 {
+    if value.is_empty() || value.chars().count() > 80 {
         return Err(invalid(
             "MANUAL_RATE_REQUIRED",
             "A confirmed manual currency rate is required.",
@@ -278,7 +278,7 @@ fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "MANUAL_RATE_REQUIRED",
@@ -320,7 +320,7 @@ fn minor_decimal(value: i64) -> String {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes()[4] == b'-'
         && value.as_bytes()[7] == b'-'
         && value
@@ -345,11 +345,11 @@ fn trimmed_cp_len(value: &str) -> usize {
 
 fn validate(input: &SalesInvoiceCreateInput) -> Result<(), Error> {
     if input.party_id.is_empty()
-        || input.party_id.len() > 200
+        || input.party_id.chars().count() > 200
         || !valid_date(&input.invoice_date)
         || !valid_date(&input.due_date)
         || input.due_date < input.invoice_date
-        || input.currency.len() != 3
+        || input.currency.chars().count() != 3
         || !input.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         || !input.completion_confirmed
         || !(3..=2000).contains(&trimmed_cp_len(&input.completion_note))

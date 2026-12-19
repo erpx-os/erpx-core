@@ -53,7 +53,11 @@ pub fn parse_owner_write(raw: &Value) -> Result<OwnerWrite, BusinessError> {
         return Err(invalid());
     }
     let record_id = match raw.get("recordId") {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => value.clone(),
+        Some(Value::String(value))
+            if !value.is_empty() && value.chars().count() <= 200 =>
+        {
+            value.clone()
+        }
         _ => return Err(invalid()),
     };
     Ok(OwnerWrite {
@@ -85,7 +89,7 @@ pub fn parse_caller_receipt(raw: &Value) -> Result<CallerReceipt, BusinessError>
         values
             .get(index)
             .and_then(Value::as_str)
-            .filter(|value| !value.is_empty() && value.len() <= max)
+            .filter(|value| !value.is_empty() && value.chars().count() <= max)
             .map(str::to_owned)
             .ok_or_else(invalid)
     };
@@ -101,7 +105,7 @@ pub fn parse_caller_receipt(raw: &Value) -> Result<CallerReceipt, BusinessError>
         return Err(invalid());
     }
     let request_hash = text(2, 64)?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid());
     }
     let result: Value = serde_json::from_str(&text(3, 64 * 1024)?).map_err(|_| invalid())?;
@@ -115,7 +119,11 @@ pub fn parse_caller_receipt(raw: &Value) -> Result<CallerReceipt, BusinessError>
 
 pub fn company(raw: &Value) -> Result<String, BusinessError> {
     match raw.get("companyId") {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => Ok(value.clone()),
+        Some(Value::String(value))
+            if !value.is_empty() && value.chars().count() <= 200 =>
+        {
+            Ok(value.clone())
+        }
         _ => Err(invalid()),
     }
 }
@@ -169,5 +177,19 @@ mod tests {
         let short = json!({"kind":"order.transition","companyId":"c","recordId":"o","values":["planned"]});
         assert!(parse_owner_write(&short).is_err());
         assert!(company(&raw).is_ok());
+    }
+
+    #[test]
+    fn identifier_bounds_count_unicode_scalars() {
+        let thai_record = "ก".repeat(200);
+        let raw = json!({"kind":"order.transition","companyId":"c","recordId":thai_record,"values":["planned",1,"o"]});
+        assert!(parse_owner_write(&raw).is_ok());
+        let over_record = "ก".repeat(201);
+        let raw = json!({"kind":"order.transition","companyId":"c","recordId":over_record,"values":["planned",1,"o"]});
+        assert!(parse_owner_write(&raw).is_err());
+        let thai_company = json!({"companyId": "😀".repeat(200)});
+        assert!(company(&thai_company).is_ok());
+        let over_company = json!({"companyId": "😀".repeat(201)});
+        assert!(company(&over_company).is_err());
     }
 }

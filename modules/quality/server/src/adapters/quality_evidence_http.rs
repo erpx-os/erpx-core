@@ -5,7 +5,8 @@
 //! backed owner reader owns the SQL, projection and response row.
 
 use crate::application::quality_evidence::{
-    QualityEvidenceReader, read_inspection_evidence,
+    FailClosedQualityEvidenceActorPort, QualityEvidenceActorPort, QualityEvidenceReader,
+    read_inspection_evidence,
 };
 use crate::domain::quality_evidence::{decode_cursor, invalid};
 use erpx_platform_runtime_server::public::http_support::{
@@ -46,6 +47,15 @@ struct SearchBody {
 
 struct LaneState {
     targets: BTreeMap<(String, String), Arc<dyn QualityEvidenceReader>>,
+    actor: Arc<dyn QualityEvidenceActorPort>,
+}
+
+fn actor_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "QUALITY_EVIDENCE_ACTOR_FORBIDDEN",
+        "Use an authorized Quality assignment.",
+    )
 }
 
 fn missing() -> BusinessError {
@@ -69,7 +79,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -77,7 +87,7 @@ fn valid_slug(slug: &str) -> bool {
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
         })
@@ -131,6 +141,13 @@ impl LaneState {
     fn with_readers(
         entries: Vec<(QualityEvidenceTarget, Arc<dyn QualityEvidenceReader>)>,
     ) -> Result<Self, BusinessError> {
+        Self::with_readers_and_actor(entries, Arc::new(FailClosedQualityEvidenceActorPort))
+    }
+
+    fn with_readers_and_actor(
+        entries: Vec<(QualityEvidenceTarget, Arc<dyn QualityEvidenceReader>)>,
+        actor: Arc<dyn QualityEvidenceActorPort>,
+    ) -> Result<Self, BusinessError> {
         let mut configured = BTreeMap::new();
         for (target, reader) in entries {
             if target.host.is_empty()
@@ -147,6 +164,7 @@ impl LaneState {
         }
         Ok(Self {
             targets: configured,
+            actor,
         })
     }
 
@@ -181,13 +199,31 @@ impl LaneState {
             .targets
             .get(&(host.to_owned(), slug.to_owned()))
             .ok_or_else(missing)?;
-        let company = unique_header(headers, CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(invalid)?;
+        let actor = self.actor.actor(headers, host, slug).await?;
+        if actor.department_id.is_some() || !actor.has("quality.read") {
+            return Err(actor_forbidden());
+        }
+        let company = actor.company_id.as_str().to_owned();
+        if let Some(value) = unique_header(headers, CONTEXT_COMPANY)? {
+            if !valid_id(value) || value != company {
+                return Err(invalid());
+            }
+        }
         let branch = match unique_header(headers, WORKSPACE_BRANCH)? {
-            Some(value) if valid_id(value) => Some(value.to_owned()),
+            Some(value)
+                if valid_id(value)
+                    && actor
+                        .branch_id
+                        .as_ref()
+                        .is_some_and(|branch| branch.as_str() == value) =>
+            {
+                Some(value.to_owned())
+            }
             Some(_) => return Err(invalid()),
-            None => None,
+            None => actor
+                .branch_id
+                .as_ref()
+                .map(|branch| branch.as_str().to_owned()),
         };
         if body.len() > MAX_BODY_BYTES {
             return Err(invalid());
@@ -282,6 +318,52 @@ pub fn router_with_readers(
         .with_state(Arc::new(LaneState::with_readers(entries)?)))
 }
 
+pub fn router_with_actor(
+    reader: Arc<dyn QualityEvidenceReader>,
+    targets: Vec<QualityEvidenceTarget>,
+    actor: Arc<dyn QualityEvidenceActorPort>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(
+        targets
+            .into_iter()
+            .map(|target| (target, reader.clone()))
+            .collect(),
+        actor,
+    )
+}
+
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(QualityEvidenceTarget, DatabasePool)>,
+    actor: Arc<dyn QualityEvidenceActorPort>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(
+        targets
+            .into_iter()
+            .map(|(target, pool)| {
+                (
+                    target,
+                    Arc::new(
+                        crate::adapters::quality_evidence::PgQualityEvidenceReader::new(pool),
+                    ) as Arc<dyn QualityEvidenceReader>,
+                )
+            })
+            .collect(),
+        actor,
+    )
+}
+
+pub fn router_with_readers_and_actor(
+    entries: Vec<(QualityEvidenceTarget, Arc<dyn QualityEvidenceReader>)>,
+    actor: Arc<dyn QualityEvidenceActorPort>,
+) -> Result<Router, BusinessError> {
+    Ok(Router::new()
+        .route(
+            "/api/v1/holdings/{holding_slug}/quality/evidence/inspections",
+            post(search),
+        )
+        .with_state(Arc::new(LaneState::with_readers_and_actor(entries, actor)?)))
+}
+
 async fn search(
     State(state): State<Arc<LaneState>>,
     Path(slug): Path<String>,
@@ -298,8 +380,12 @@ async fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::quality_evidence::QualityEvidenceFuture;
+    use crate::application::quality::QualityActor;
+    use crate::application::quality_evidence::{
+        QualityEvidenceActorFuture, QualityEvidenceActorPort, QualityEvidenceFuture,
+    };
     use crate::domain::quality_evidence::InspectionEvidenceRow;
+    use erpx_platform_shared_server::public::{CompanyId, RecordId, UserId};
     use std::{future::Future, task::{Context, Poll, Waker}};
 
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -336,6 +422,36 @@ mod tests {
         }
     }
 
+    struct FakeActor {
+        read: bool,
+        branch: Option<String>,
+    }
+
+    impl QualityEvidenceActorPort for FakeActor {
+        fn actor<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+            _: &'a str,
+            _: &'a str,
+        ) -> QualityEvidenceActorFuture<'a> {
+            let read = self.read;
+            let branch = self.branch.clone();
+            Box::pin(async move {
+                Ok(QualityActor {
+                    user_id: UserId::new("user-1").unwrap(),
+                    company_id: CompanyId::new("co").unwrap(),
+                    branch_id: branch.map(|value| RecordId::new(value).unwrap()),
+                    department_id: None,
+                    permissions: if read {
+                        vec!["quality.read".into()]
+                    } else {
+                        Vec::new()
+                    },
+                })
+            })
+        }
+    }
+
     fn state(fails: bool) -> LaneState {
         LaneState::new(
             Arc::new(Fake(fails)),
@@ -343,6 +459,27 @@ mod tests {
                 host: "acme.example.com".into(),
                 holding_slug: "acme".into(),
             }],
+        )
+        .unwrap()
+    }
+
+    fn actor_state(fails: bool) -> LaneState {
+        actor_state_branch(fails, None)
+    }
+
+    fn actor_state_branch(fails: bool, branch: Option<String>) -> LaneState {
+        LaneState::with_readers_and_actor(
+            vec![(
+                QualityEvidenceTarget {
+                    host: "acme.example.com".into(),
+                    holding_slug: "acme".into(),
+                },
+                Arc::new(Fake(fails)),
+            )],
+            Arc::new(FakeActor {
+                read: true,
+                branch,
+            }),
         )
         .unwrap()
     }
@@ -386,7 +523,7 @@ mod tests {
 
     #[test]
     fn valid_request_returns_the_exact_seven_field_row() {
-        let state = state(false);
+        let state = actor_state(false);
         let response = block_on(state.search(&headers(), "acme", &body()));
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
@@ -401,16 +538,32 @@ mod tests {
 
     #[test]
     fn missing_scope_unknown_target_and_bad_metric_fail_closed() {
-        let state = state(false);
+        let lane = actor_state(false);
         let mut no_company = headers();
         no_company.remove(CONTEXT_COMPANY);
         assert_eq!(
-            block_on(state.search(&no_company, "acme", &body())).status(),
+            block_on(lane.search(&no_company, "acme", &body())).status(),
+            StatusCode::OK
+        );
+        let mut wrong_company = headers();
+        wrong_company.insert(CONTEXT_COMPANY, "other-co".parse().unwrap());
+        assert_eq!(
+            block_on(lane.search(&wrong_company, "acme", &body())).status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let mut stray_branch = headers();
+        stray_branch.insert(WORKSPACE_BRANCH, "br-1".parse().unwrap());
+        assert_eq!(
+            block_on(lane.search(&stray_branch, "acme", &body())).status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(
-            block_on(state.search(&headers(), "other", &body())).status(),
+            block_on(lane.search(&headers(), "other", &body())).status(),
             StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            block_on(state(false).search(&headers(), "acme", &body())).status(),
+            StatusCode::SERVICE_UNAVAILABLE
         );
         let mut bad = serde_json::to_vec(&serde_json::json!({
             "metric":"quality-holds",
@@ -419,19 +572,19 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            block_on(state.search(&headers(), "acme", &bad)).status(),
+            block_on(lane.search(&headers(), "acme", &bad)).status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
         bad.push(b'}');
         assert_eq!(
-            block_on(state.search(&headers(), "acme", &bad)).status(),
+            block_on(lane.search(&headers(), "acme", &bad)).status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }
 
     #[test]
     fn encoded_cursor_is_decoded_by_the_owner() {
-        let state = state(false);
+        let state = actor_state(false);
         let payload = serde_json::to_vec(&serde_json::json!({
             "metric":"inspection-pass-rate",
             "filters":{"from":"2026-01-01","to":"2026-01-31","currency":"THB"},
@@ -464,7 +617,14 @@ mod tests {
                 Arc::new(Fake(true)),
             ),
         ];
-        let state = LaneState::with_readers(entries).unwrap();
+        let state = LaneState::with_readers_and_actor(
+            entries,
+            Arc::new(FakeActor {
+                read: true,
+                branch: None,
+            }),
+        )
+        .unwrap();
         assert!(!Arc::ptr_eq(
             state.reader_for("north.example.com", "north").unwrap(),
             state.reader_for("acme.example.com", "acme").unwrap()
@@ -522,7 +682,7 @@ mod tests {
 
     #[test]
     fn exact_success_and_error_bodies_fail_closed() {
-        let ok = state(false);
+        let ok = actor_state(false);
         let response = block_on(ok.search(&headers(), "acme", &body()));
         assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
         assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
@@ -537,7 +697,10 @@ mod tests {
         let mut good_branch = headers();
         good_branch.insert(WORKSPACE_BRANCH, "br-1".parse().unwrap());
         assert_eq!(
-            text_of(block_on(ok.search(&good_branch, "acme", &body()))),
+            text_of(block_on(
+                actor_state_branch(false, Some("br-1".into()))
+                    .search(&good_branch, "acme", &body())
+            )),
             (StatusCode::OK, SUCCESS_BODY.to_owned())
         );
         assert_eq!(
@@ -545,15 +708,21 @@ mod tests {
             (StatusCode::NOT_FOUND, MISSING_BODY.to_owned())
         );
         assert_eq!(
-            text_of(block_on(state(true).search(&headers(), "acme", &body()))),
+            text_of(block_on(actor_state(true).search(&headers(), "acme", &body()))),
             (StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE_BODY.to_owned())
         );
-        let bad_row = LaneState::new(
-            Arc::new(BadRow),
-            vec![QualityEvidenceTarget {
-                host: "acme.example.com".into(),
-                holding_slug: "acme".into(),
-            }],
+        let bad_row = LaneState::with_readers_and_actor(
+            vec![(
+                QualityEvidenceTarget {
+                    host: "acme.example.com".into(),
+                    holding_slug: "acme".into(),
+                },
+                Arc::new(BadRow),
+            )],
+            Arc::new(FakeActor {
+                read: true,
+                branch: None,
+            }),
         )
         .unwrap();
         assert_eq!(
@@ -570,12 +739,16 @@ mod tests {
     #[tokio::test]
     async fn router_serves_exact_path_and_rejects_oversized_body_as_invalid() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let router = router_with_reader(
+        let router = router_with_actor(
             Arc::new(Fake(false)),
             vec![QualityEvidenceTarget {
                 host: "acme.example.com".into(),
                 holding_slug: "acme".into(),
             }],
+            Arc::new(FakeActor {
+                read: true,
+                branch: None,
+            }),
         )
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

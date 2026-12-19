@@ -153,7 +153,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -175,7 +175,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -277,8 +277,8 @@ fn parse_prior(body: &serde_json::Value) -> Result<EngineeringVerificationPriorR
         run: field("run")?,
     };
     if prior.company_id.is_empty()
-        || prior.company_id.len() > 200
-        || prior.run.len() != 12
+        || prior.company_id.chars().count() > 200
+        || prior.run.chars().count() != 12
         || !prior
             .run
             .bytes()
@@ -334,7 +334,7 @@ async fn prior(
 }
 
 fn hexadecimal(value: &str, length: usize) -> bool {
-    value.len() == length
+    value.chars().count() == length
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -355,7 +355,7 @@ fn parse_active(body: &serde_json::Value) -> Result<EngineeringVerificationActiv
         file_manifest_sha256: field("fileManifestSha256")?,
     };
     if active.company_id.is_empty()
-        || active.company_id.len() > 200
+        || active.company_id.chars().count() > 200
         || !hexadecimal(&active.run, 12)
         || !hexadecimal(&active.source_fingerprint, 64)
         || !hexadecimal(&active.file_manifest_sha256, 64)
@@ -373,7 +373,7 @@ fn parse_reply_guard(
         .get("companyId")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(malformed)?;
-    if company_id.is_empty() || company_id.len() > 200 {
+    if company_id.is_empty() || company_id.chars().count() > 200 {
         return Err(malformed());
     }
     Ok(EngineeringVerificationReplyGuardRequest {
@@ -757,5 +757,18 @@ mod tests {
         assert_eq!(reply.status(), StatusCode::OK);
         assert_eq!(*active_calls.lock().unwrap(), 1);
         assert_eq!(*reply_calls.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn company_bounds_count_unicode_scalars() {
+        let prior = |company_id: String| {
+            serde_json::json!({"companyId": company_id, "run": "abcdef123456"})
+        };
+        assert!(parse_prior(&prior("ก".repeat(200))).is_ok());
+        assert!(parse_prior(&prior("ก".repeat(201))).is_err());
+        assert!(parse_prior(&prior("😀".repeat(200))).is_ok());
+        let guard = |company_id: String| serde_json::json!({"companyId": company_id});
+        assert!(parse_reply_guard(&guard("ก".repeat(200))).is_ok());
+        assert!(parse_reply_guard(&guard("ก".repeat(201))).is_err());
     }
 }

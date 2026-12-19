@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
+type GoodsRow = (String, String, String, String, String, String, i64, i64, i64);
 
 const AUTHORITY: &str = "SELECT EXISTS(SELECT 1 FROM assignments a \
  WHERE a.id=$1 AND a.user_id=$2 AND a.company_id=$3 AND a.revoked_at IS NULL \
@@ -58,8 +59,8 @@ type OrderRow = (
     String,
     String,
     i64,
-    String,
-    String,
+    Option<String>,
+    Option<String>,
     Option<String>,
     String,
     String,
@@ -145,9 +146,10 @@ impl CommerceReceiptRepository for PgCommerceReceipt {
             .fetch_optional(&mut *c)
             .await?;
             row.map(|row| {
+                let result_json: Option<String> = row.try_get("result_json")?;
                 Ok::<_, Error>(OrderCommandReceipt {
                     request_hash: row.try_get("request_hash")?,
-                    result_json: row.try_get("result_json")?,
+                    result_json: result_json.ok_or_else(source_invalid)?,
                     operation: row.try_get("operation")?,
                     actor_id: row.try_get("actor_id")?,
                     record_id: row.try_get("record_id")?,
@@ -208,6 +210,8 @@ impl CommerceReceiptRepository for PgCommerceReceipt {
             else {
                 return Ok(None);
             };
+            let warehouse_id = warehouse_id.ok_or_else(source_invalid)?;
+            let branch_id = branch_id.ok_or_else(source_invalid)?;
             let base_currency: Option<String> = sqlx::query_scalar(BASE_CURRENCY)
                 .bind(actor.company_id.as_str())
                 .fetch_optional(&mut *c)
@@ -353,7 +357,7 @@ impl CommerceReceiptRepository for PgCommerceReceipt {
     ) -> PgWorkFuture<'a, Option<GoodsEffectReadback>, BusinessError> {
         Box::pin(async move {
             Self::ready(c).await?;
-            let row: Option<(String, String, String, String, String, String, i64, i64, i64)> =
+            let row: Option<GoodsRow> =
                 sqlx::query_as(
                     "SELECT v.journal_id,v.chart_id,v.document_currency,v.journal_currency,\
                      v.stock_currency,v.valuation_date,v.fx_rate_micros,\

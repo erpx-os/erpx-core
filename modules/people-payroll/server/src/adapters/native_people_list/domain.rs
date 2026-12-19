@@ -56,6 +56,30 @@ pub fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 
+pub fn unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "UNAUTHENTICATED",
+        "Sign in to continue.",
+    )
+}
+
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PERMISSION_REQUIRED",
+        "Your selected role does not grant this permission.",
+    )
+}
+
+pub fn conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_CONTEXT_CHANGED",
+        "Your work role changed. Reload and review before submitting.",
+    )
+}
+
 /// Identities arrive only as isolated context headers or bounded query values;
 /// every value is a bind parameter and this check rejects anything that could
 /// be mistaken for SQL or another Holding's scope.

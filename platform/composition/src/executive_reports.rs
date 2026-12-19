@@ -25,7 +25,7 @@ use crate::executive_report_commands::{
     query_metric_read, report_access_on_conn, require_author_current, validate_share_candidate,
 };
 use erpx_collaboration_server::public::executive_report_http::{
-    ExecutiveActor, ExecutiveReportBackend, ExecutiveReportFuture, ExecutiveReportHttpTarget,
+    ExecutiveActor, ExecutiveReportFuture, ExecutiveReportHttpTarget,
     ExecutiveReportPorts, Filters, IamRoleInfo, IamSnapshot, PgExecutiveReportBackend, metric_key,
     missing, pg_executive_report_backend, previous_period,
 };
@@ -191,7 +191,7 @@ fn resolve_target<'a, C>(
     } else {
         let mut candidates = targets
             .iter()
-            .filter(|((h, s, _), _)| h == &host && s == holding_slug);
+            .filter(|((h, s, _), _)| h == host && s == holding_slug);
         let (_, target) = candidates.next().ok_or_else(missing_target)?;
         if candidates.next().is_some() {
             return Err(BusinessError::new(
@@ -925,7 +925,7 @@ async fn execute_preview<C: Clock + Send + Sync + 'static>(
                         std::collections::HashMap::new();
                     for widget in &candidate.widgets {
                         let key = metric_key(&widget.metric, widget.breakdown.as_deref());
-                        if !metrics.contains_key(&key) {
+                        if let std::collections::hash_map::Entry::Vacant(e) = metrics.entry(key) {
                             let breakdown = widget.breakdown.as_deref().unwrap_or("default");
                             let value = match query_metric_read(
                                 connection,
@@ -945,7 +945,7 @@ async fn execute_preview<C: Clock + Send + Sync + 'static>(
                                     now,
                                 ),
                             };
-                            metrics.insert(key, value);
+                            e.insert(value);
                         }
                         if widget.compare_period.is_some() {
                             let value = if !metric_supports_comparison(&widget.metric) {
@@ -982,7 +982,7 @@ async fn execute_preview<C: Clock + Send + Sync + 'static>(
                                     }
                                     Err(error) => metric_unavailable_value(
                                         &widget.metric,
-                                        &error.message,
+                                        error.message,
                                         "unavailable",
                                         &input.filters.currency,
                                         now,
@@ -1827,6 +1827,7 @@ impl ExecutiveEventsBackend for ExecutiveEventsBackendImpl {
 #[cfg(test)]
 mod read_tests {
     use super::*;
+    use erpx_collaboration_server::public::executive_report_http::ExecutiveReportBackend;
     use erpx_platform_runtime_server::public::http_support::routing::get;
     use std::net::SocketAddr;
 

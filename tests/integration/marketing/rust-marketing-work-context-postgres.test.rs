@@ -1,5 +1,6 @@
 //! Real native Account session/IAM work-role response through TS transport and
 //! mapper only. This does not exercise Next requireWorkContext or mount routes.
+#[allow(dead_code)]
 #[path = "../../support/finance/review-composition.rs"]
 mod review;
 use axum::{

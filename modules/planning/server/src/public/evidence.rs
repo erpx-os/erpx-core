@@ -3,6 +3,9 @@ pub use crate::adapters::evidence_http::{
     EvidenceHttpBackend, EvidenceHttpFuture, EvidenceHttpRequest, EvidenceHttpResponse,
     EvidenceHttpState, EvidenceHttpTarget, planning_evidence_router, valid_rows,
 };
+pub use crate::adapters::evidence_backend::{
+    DenyEvidenceSession, EvidenceSession, EvidenceTx, PgEvidenceHttpBackend, PgEvidenceTx,
+};
 pub use crate::adapters::evidence_postgres::{PgEvidenceRead, build_search_sql};
 pub use crate::application::evidence::{EvidenceFuture, EvidenceRepository, search_evidence};
 pub use crate::domain::evidence::{

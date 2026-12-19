@@ -73,3 +73,7 @@ path = "tests/package_obligations_postgres.test.rs"
 [[test]]
 name = "planning_read_source_parity_postgres"
 path = "../../../tests/integration/planning/rust-planning-read-source-parity-postgres.test.rs"
+
+[[test]]
+name = "planning_plan_execute_postgres"
+path = "tests/plan_execute_postgres.test.rs"

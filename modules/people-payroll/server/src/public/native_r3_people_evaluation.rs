@@ -4,8 +4,8 @@
 
 pub use crate::adapters::native_r3_people_evaluation::*;
 pub use crate::application::native_r3_people_evaluation::{
-    Effect, EvaluationCommandPort, EvaluationExternalPorts, EvaluationRepository,
-    EvaluationService, Fut,
+    ApproveWorkflowRequest, CommitRequest, Effect, EvaluationCommandPort,
+    EvaluationExternalPorts, EvaluationRepository, EvaluationService, Fut,
 };
 pub use crate::domain::native_r3_people_evaluation::{
     EvaluationActor, EvaluationCommandKind, EvaluationGetKind, EvaluationTarget,

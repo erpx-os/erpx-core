@@ -473,6 +473,16 @@ async fn require_purpose_access(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub struct TransitionCtx<'a> {
+    pub key: &'a str,
+    pub now: TimestampMillis,
+    pub facts: &'a (dyn InventoryPurchaseAccessPort + 'a),
+    pub authority: &'a (dyn MarkedCountAuthorityPort + 'a),
+    pub sources: &'a (dyn InitialPhysicalSourcePort + 'a),
+    pub transitions: &'a (dyn InitialCommandTransitionPort + 'a),
+}
+
 /// Run one retained record transition on the caller's connection:
 /// unit gates, the fresh-`post` posting-source guard, the
 /// composition-bound commit, then the finance-image and
@@ -483,13 +493,16 @@ pub async fn transition_initial_physical_pg(
     count_id: &str,
     action: CountAction,
     input: &CountActionInput,
-    key: &str,
-    now: TimestampMillis,
-    facts: &dyn InventoryPurchaseAccessPort,
-    authority: &dyn MarkedCountAuthorityPort,
-    sources: &dyn InitialPhysicalSourcePort,
-    transitions: &dyn InitialCommandTransitionPort,
+    ctx: TransitionCtx<'_>,
 ) -> TxResult<Value> {
+    let TransitionCtx {
+        key,
+        now,
+        facts,
+        authority,
+        sources,
+        transitions,
+    } = ctx;
     require_actor_flags(actor, Some(action_permission(action)))
         .map_err(PgTransactionError::Business)?;
     let before_proof = require_marked_proof(connection, actor, count_id, now, authority).await?;
@@ -533,6 +546,15 @@ pub async fn transition_initial_physical_pg(
     Ok(receipt)
 }
 
+#[derive(Clone, Copy)]
+pub struct AssignCtx<'a> {
+    pub key: &'a str,
+    pub now: TimestampMillis,
+    pub facts: &'a (dyn InventoryPurchaseAccessPort + 'a),
+    pub authority: &'a (dyn MarkedCountAuthorityPort + 'a),
+    pub flows: &'a (dyn InitialCommandFlowPort + 'a),
+}
+
 /// Run one retained Flow assignment on the caller's connection:
 /// unit gates with the `flowNewWork` purpose derivation, the
 /// composition-bound Workflow assign, then the source-proof
@@ -542,12 +564,15 @@ pub async fn assign_initial_physical_flow_pg(
     actor: &InitialPhysicalActor,
     count_id: &str,
     input: &FlowAssignInput,
-    key: &str,
-    now: TimestampMillis,
-    facts: &dyn InventoryPurchaseAccessPort,
-    authority: &dyn MarkedCountAuthorityPort,
-    flows: &dyn InitialCommandFlowPort,
+    ctx: AssignCtx<'_>,
 ) -> TxResult<Value> {
+    let AssignCtx {
+        key,
+        now,
+        facts,
+        authority,
+        flows,
+    } = ctx;
     require_actor_flags(actor, None).map_err(PgTransactionError::Business)?;
     let before_proof = require_marked_proof(connection, actor, count_id, now, authority).await?;
     let scoped = scoped_count(connection, actor, count_id).await?;

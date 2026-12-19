@@ -28,6 +28,21 @@
     {
       "document": "docs/ux-ui/ui-migration-2026-10-02.md",
       "commit": "d2c02d6eb8557b49b0da0a2d844cde86385a831c"
+    },
+    {
+      "document": "docs/testing/cross-department-business-scenarios.md",
+      "commit": "deb77bb6bbf3171b7fe027d3e0f2aade063aae92",
+      "paths": [
+        "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/commerce/[...path]/route.ts",
+        "modules/pos/ui/src/routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route.ts"
+      ]
+    },
+    {
+      "document": "docs/testing/legal-th-operations-v1-uat.md",
+      "commit": "43d5b1775120750cb8f5b173146d2e023773d3de",
+      "paths": [
+        "tests/unit/legal/legal-release-route.test.ts"
+      ]
     }
   ]
 }

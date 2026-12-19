@@ -105,7 +105,7 @@ fn valid_origin(s: &str) -> bool {
 }
 fn valid_slug(s: &str) -> bool {
     !s.is_empty()
-        && s.len() <= 128
+        && s.chars().count() <= 128
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
@@ -133,7 +133,7 @@ fn target<'a>(
 fn decode(raw: Value) -> Result<NativeCommand, BusinessError> {
     let c: NativeCommand = serde_json::from_value(raw).map_err(|_| invalid())?;
     if c.kind.is_empty()
-        || c.kind.len() > 120
+        || c.kind.chars().count() > 120
         || c.values.len() > 64
         || !crate::adapters::native_command_sql::supported(&c.kind)
     {

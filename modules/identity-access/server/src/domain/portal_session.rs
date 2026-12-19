@@ -46,7 +46,7 @@ pub fn session_required() -> BusinessError {
 /// parameterized session lookup.
 pub fn valid_session_token(token: &str) -> bool {
     !token.is_empty()
-        && token.len() <= MAX_PORTAL_SESSION_TOKEN
+        && token.chars().count() <= MAX_PORTAL_SESSION_TOKEN
         && token
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~'))
@@ -54,7 +54,7 @@ pub fn valid_session_token(token: &str) -> bool {
 
 pub fn valid_audience(audience: &str) -> bool {
     !audience.is_empty()
-        && audience.len() <= MAX_PORTAL_AUDIENCE
+        && audience.chars().count() <= MAX_PORTAL_AUDIENCE
         && audience
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'-' | b'_' | b'.'))

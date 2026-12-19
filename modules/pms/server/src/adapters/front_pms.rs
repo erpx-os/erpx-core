@@ -222,8 +222,10 @@ fn board_selection(
     section: PmsBoardSection,
 ) -> Result<PmsBoardSelection, BusinessError> {
     let pairs = pairs_map(query, board_malformed)?;
-    let mut parsed = PmsBoardSelection::default();
-    parsed.section = section;
+    let mut parsed = PmsBoardSelection {
+        section,
+        ..Default::default()
+    };
     for (name, value) in &pairs {
         match name.as_str() {
             "view" | "section" | "selectedId" | "record" | "detailId" => {}
@@ -261,11 +263,10 @@ fn board_selection(
             _ => return Err(board_malformed()),
         }
     }
-    if parsed.property_id.is_none() {
-        if let Some(value) = property {
+    if parsed.property_id.is_none()
+        && let Some(value) = property {
             parsed.property_id = Some(bounded_id(value, "PMS_BOARD_REQUEST_INVALID")?);
         }
-    }
     if let Some(selected) = pairs
         .get("selectedId")
         .or_else(|| pairs.get("record"))
@@ -313,11 +314,10 @@ fn front_desk_selection(
             _ => return Err(front_desk_malformed()),
         }
     }
-    if parsed.property_id.is_none() {
-        if let Some(value) = property {
+    if parsed.property_id.is_none()
+        && let Some(value) = property {
             parsed.property_id = Some(bounded_id(value, "PMS_FRONT_DESK_REQUEST_INVALID")?);
         }
-    }
     if let Some(status) = pairs.get("status").or_else(|| pairs.get("queue")) {
         parsed.status = status.clone();
     }
@@ -651,8 +651,8 @@ pub fn front_mode_workspace(mut data: serde_json::Value, user_id: &str) -> serde
                 if kind == "shift" && !own("userId") {
                     continue;
                 }
-                if kind == "entry" {
-                    if let Some(record_data) = row
+                if kind == "entry"
+                    && let Some(record_data) = row
                         .get_mut("data")
                         .and_then(serde_json::Value::as_object_mut)
                     {
@@ -665,7 +665,6 @@ pub fn front_mode_workspace(mut data: serde_json::Value, user_id: &str) -> serde
                         };
                         record_data.insert("sourceKey".to_owned(), serde_json::json!(masked));
                     }
-                }
                 if let Some(id) = row.get("id").and_then(serde_json::Value::as_str) {
                     visible.push(id.to_owned());
                 }
@@ -768,7 +767,7 @@ pub async fn front_hotel_record(
     let property = property
         .filter(|value| !value.is_empty())
         .ok_or_else(workspace_invalid)?;
-    let mut selection = PmsWorkspaceSelection {
+    let selection = PmsWorkspaceSelection {
         property_id: Some(property.to_owned()),
         day_controls: false,
         view: PmsWorkspaceView::Detail {
@@ -1378,7 +1377,7 @@ mod tests {
     }
 
     #[test]
-    fn command_gate_partitions_front_ops_27_native_11_closed() {
+    fn command_gate_partitions_front_ops_28_native_10_closed() {
         assert_eq!(FRONT_PMS_OPERATIONS.len(), 38);
         let native = [
             "reservation.create",
@@ -1394,6 +1393,7 @@ mod tests {
             "stay.preview_checkout",
             "stay.check_out",
             "charge.add",
+            "guest_account.close",
             "shift.open",
             "cash.move",
             "shift.close",
@@ -1409,7 +1409,7 @@ mod tests {
             "night.start",
             "night.resume",
         ];
-        assert_eq!(native.len(), 27);
+        assert_eq!(native.len(), 28);
         for operation in native {
             front_command_gate(operation).unwrap_or_else(|error| panic!("{operation}: {error:?}"));
         }
@@ -1424,9 +1424,8 @@ mod tests {
             "refund.request",
             "refund.pay",
             "charge.correction.request",
-            "guest_account.close",
         ];
-        assert_eq!(closed.len(), 11);
+        assert_eq!(closed.len(), 10);
         for operation in closed {
             let error = front_command_gate(operation).expect_err("closed");
             assert_eq!(error.code, "FRONT_PMS_COMMAND_UNAVAILABLE", "{operation}");

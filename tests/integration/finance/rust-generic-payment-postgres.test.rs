@@ -658,7 +658,7 @@ async fn generic_payment_detects_invoice_drift_after_prepare_and_after_write() {
         let retained=prepare_generic_payment(&mut tx,&maker,"pay-drift-after",&payment("payment","bill-open","supplier"),clock.as_ref()).await.unwrap().persist(&mut tx).await.unwrap();
         retained.require_current(&mut tx).await.unwrap();
         sqlx::query("UPDATE finance_invoices SET updated_at=updated_at+1 WHERE id='bill-open' AND company_id='company'").execute(&mut *tx).await.unwrap();
-        let error=retained.require_current(&mut tx).await.err().expect("changed invoice must invalidate retained effect");
+        let error=retained.require_current(&mut tx).await.expect_err("changed invoice must invalidate retained effect");
         assert!(matches!(error,erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(ref e) if e.code=="PAYMENT_SOURCE_CHANGED"));
         tx.rollback().await.unwrap();
         let persisted:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM finance_payments WHERE id IN ('pay-drift-before','pay-drift-after')),(SELECT count(*) FROM money_transaction_snapshots WHERE source_id IN ('pay-drift-before','pay-drift-after')),(SELECT updated_at FROM finance_invoices WHERE id='bill-open')").fetch_one(pool.raw()).await.unwrap();

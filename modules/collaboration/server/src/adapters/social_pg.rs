@@ -791,6 +791,7 @@ impl SocialUnit for PgSocialUnit<'_> {
             actor.user_id.as_str(),
             &record_id,
             &request,
+            actor.company_id.as_str(),
         )
         .await?;
         self.change = Some(change.clone());
@@ -1058,6 +1059,7 @@ impl SocialUnit for PgSocialUnit<'_> {
                     )
                 })?),
                 actor: actor.user_id.as_str(),
+                company: actor.company_id.as_str(),
                 assignment: self.scope.assignment_id.as_str(),
                 record_id: &receipt.id,
                 record_version: receipt.version,
@@ -1125,19 +1127,19 @@ impl SocialUnit for PgSocialUnit<'_> {
             self.scope.user_id.as_str(),
             &record_id,
             request,
+            self.scope.company_id.as_str(),
         )
         .await?
         .ok_or_else(|| {
             source_changed("SOCIAL_SOURCE_CHANGED", "The Social receipt disappeared.")
         })?;
-        if let Some(expected) = &self.receipt {
-            if decode_receipt(&value)? != *expected {
+        if let Some(expected) = &self.receipt
+            && decode_receipt(&value)? != *expected {
                 return Err(source_changed(
                     "SOCIAL_SOURCE_CHANGED",
                     "The Social receipt changed.",
                 ));
             }
-        }
         Ok(())
     }
 }

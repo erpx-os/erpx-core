@@ -1575,7 +1575,7 @@ async fn unscoped_global_ancestry_matches_real_ts_for_foreign_related_and_null()
 async fn canonical_attachment_content_orders_candidates_and_audits_the_actual_reader() {
     use erpx_files_server::public::attachment_content::{
         AttachmentContentAuthority, AttachmentContentPorts, ContentFacts, ContentVariant,
-        PgContentPorts, read_canonical_attachment_content,
+        PgContentPorts, ReadCanonical, read_canonical_attachment_content,
     };
     use erpx_files_server::public::canonical_original::OriginalByteStore;
     use sha2::{Digest, Sha256};
@@ -1747,11 +1747,13 @@ async fn canonical_attachment_content_orders_candidates_and_audits_the_actual_re
             &mut *tx,
             &ports,
             &Store,
-            "company",
-            "current-reader",
-            "canonical-source",
-            ContentVariant::Original,
-            500,
+            ReadCanonical {
+                company_id: "company",
+                user_id: "current-reader",
+                attachment_id: "canonical-source",
+                variant: ContentVariant::Original,
+                now: 500,
+            },
         )
         .await
         .unwrap();

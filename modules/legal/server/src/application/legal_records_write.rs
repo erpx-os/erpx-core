@@ -517,8 +517,8 @@ pub async fn execute_update_command<P: LegalRecordsWritePorts>(
             .into());
         }
     }
-    let branch = record.branch_id.as_ref().map(|v| v.as_str());
-    let department = record.department_id.as_ref().map(|v| v.as_str());
+    let branch = record.branch_id.as_deref();
+    let department = record.department_id.as_deref();
     let owner_id = item_text(&item, "ownerId").to_owned();
     if !ports.eligible(actor, &owner_id, branch, department).await? {
         return Err(invalid(PERSON_INVALID).into());

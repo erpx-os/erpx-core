@@ -14,7 +14,8 @@ use erpx_files_server::public::project_attachment::{
 };
 use erpx_files_server::public::project_attachment_intake::{
     ProjectAttachmentFileRequest, ProjectAttachmentIntakeAvailability, ProjectAttachmentSetRequest,
-    complete_project_attachment_upload, create_project_attachment_set,
+    CompleteProject, ReserveProject, complete_project_attachment_upload,
+    create_project_attachment_set,
     project_attachment_upload_status, reserve_project_attachment_file,
 };
 use erpx_platform_runtime_server::public::postgres::{
@@ -131,13 +132,15 @@ async fn create_and_reserve(
     let reservation = reserve_project_attachment_file(
         connection,
         &actor("owner"),
-        HOLDING,
-        &set.id,
         &file_request(PDF.len() as i64),
-        key,
-        availability(),
-        None,
-        NOW,
+        ReserveProject {
+            holding_id: HOLDING,
+            set_id: &set.id,
+            key,
+            availability: availability(),
+            storage_limit: None,
+            now: NOW,
+        },
     )
     .await
     .unwrap();
@@ -163,11 +166,13 @@ async fn stages_a_project_file_and_gates_availability_on_the_scan_receipt() {
             &mut tx,
             &writer,
             &actor("owner"),
-            &upload_id,
-            "application/pdf",
-            PDF.to_vec(),
-            availability(),
-            NOW,
+            CompleteProject {
+                upload_id: &upload_id,
+                content_type: "application/pdf",
+                bytes: PDF.to_vec(),
+                availability: availability(),
+                now: NOW,
+            },
         )
         .await
         .unwrap();
@@ -338,13 +343,15 @@ async fn rejects_foreign_authority_oversize_and_cross_key_reuse() {
         let oversize = reserve_project_attachment_file(
             &mut tx,
             &actor("owner"),
-            HOLDING,
-            &set.id,
             &file_request(10 * 1024 * 1024 + 1),
-            "project-intake-key-0002",
-            availability(),
-            None,
-            NOW,
+            ReserveProject {
+                holding_id: HOLDING,
+                set_id: &set.id,
+                key: "project-intake-key-0002",
+                availability: availability(),
+                storage_limit: None,
+                now: NOW,
+            },
         )
         .await;
         assert_eq!(business(oversize.unwrap_err()).code, "ATTACHMENT_SIZE");
@@ -456,26 +463,30 @@ async fn replays_set_reservation_and_completion_without_duplicate_effects() {
         let reserved = reserve_project_attachment_file(
             &mut tx,
             &actor("owner"),
-            HOLDING,
-            &first.id,
             &request,
-            "project-intake-replay-0003",
-            availability(),
-            None,
-            NOW,
+            ReserveProject {
+                holding_id: HOLDING,
+                set_id: &first.id,
+                key: "project-intake-replay-0003",
+                availability: availability(),
+                storage_limit: None,
+                now: NOW,
+            },
         )
         .await
         .unwrap();
         let reserved_again = reserve_project_attachment_file(
             &mut tx,
             &actor("owner"),
-            HOLDING,
-            &first.id,
             &request,
-            "project-intake-replay-0003",
-            availability(),
-            None,
-            NOW,
+            ReserveProject {
+                holding_id: HOLDING,
+                set_id: &first.id,
+                key: "project-intake-replay-0003",
+                availability: availability(),
+                storage_limit: None,
+                now: NOW,
+            },
         )
         .await
         .unwrap();
@@ -490,16 +501,18 @@ async fn replays_set_reservation_and_completion_without_duplicate_effects() {
         let reserve_conflict = reserve_project_attachment_file(
             &mut tx,
             &actor("owner"),
-            HOLDING,
-            &first.id,
             &ProjectAttachmentFileRequest {
                 filename: "other.pdf".into(),
                 ..request.clone()
             },
-            "project-intake-replay-0003",
-            availability(),
-            None,
-            NOW,
+            ReserveProject {
+                holding_id: HOLDING,
+                set_id: &first.id,
+                key: "project-intake-replay-0003",
+                availability: availability(),
+                storage_limit: None,
+                now: NOW,
+            },
         )
         .await;
         assert_eq!(
@@ -511,11 +524,13 @@ async fn replays_set_reservation_and_completion_without_duplicate_effects() {
             &mut tx,
             &writer,
             &actor("owner"),
-            &reserved.upload_intent_id,
-            "application/pdf",
-            PDF.to_vec(),
-            availability(),
-            NOW,
+            CompleteProject {
+                upload_id: &reserved.upload_intent_id,
+                content_type: "application/pdf",
+                bytes: PDF.to_vec(),
+                availability: availability(),
+                now: NOW,
+            },
         )
         .await
         .unwrap();
@@ -523,11 +538,13 @@ async fn replays_set_reservation_and_completion_without_duplicate_effects() {
             &mut tx,
             &writer,
             &actor("owner"),
-            &reserved.upload_intent_id,
-            "application/pdf",
-            PDF.to_vec(),
-            availability(),
-            NOW,
+            CompleteProject {
+                upload_id: &reserved.upload_intent_id,
+                content_type: "application/pdf",
+                bytes: PDF.to_vec(),
+                availability: availability(),
+                now: NOW,
+            },
         )
         .await
         .unwrap();
@@ -539,13 +556,16 @@ async fn replays_set_reservation_and_completion_without_duplicate_effects() {
                     &mut tx,
                     &writer,
                     &actor("owner"),
-                    &reserved.upload_intent_id,
-                    "application/pdf",
-                    PDF.iter()
-                        .map(|byte| if *byte == b'4' { b'5' } else { *byte })
-                        .collect(),
-                    availability(),
-                    NOW,
+                    CompleteProject {
+                        upload_id: &reserved.upload_intent_id,
+                        content_type: "application/pdf",
+                        bytes: PDF
+                            .iter()
+                            .map(|byte| if *byte == b'4' { b'5' } else { *byte })
+                            .collect(),
+                        availability: availability(),
+                        now: NOW,
+                    },
                 )
                 .await
                 .unwrap_err()

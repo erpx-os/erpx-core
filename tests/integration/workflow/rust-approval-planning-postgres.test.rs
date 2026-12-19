@@ -21,7 +21,8 @@ use erpx_workflow_server::public::approval_open_guards::{
     execute_approval_open_statements, plan_open_approval_notifications, stage_open_approval_guards,
 };
 use erpx_workflow_server::public::approval_planning::{
-    DecisionOverride, OpenOwnerApproval, StaffApprovalStep, StaffApprovalView, StaffDecision,
+    CloseOwnerApprovals, DecisionOverride, ExpenseApprovalBatchViews, OpenOwnerApproval,
+    PrepareOwnerDecision, StaffApprovalStep, StaffApprovalView, StaffDecision, ViewOwnerApproval,
     close_owner_approvals, current_approval, expense_approval_batch_views, open_owner_approval,
     owner_approval_view, prepare_owner_decision, prepare_owner_decision_override,
     prepare_owner_decision_with_evidence,
@@ -138,13 +139,13 @@ async fn view(
             Box::pin(async move {
                 Ok(owner_approval_view(
                     c,
-                    "company",
-                    &user,
-                    "assignment",
-                    &role,
-                    &record,
-                    100,
-                    &kind,
+                    ViewOwnerApproval {
+                        company_id: "company",
+                        user_id: &user,
+                        role: &role,
+                        record_id: &record,
+                        kind: &kind,
+                    },
                 )
                 .await?)
             })
@@ -178,17 +179,18 @@ async fn decide(
             Box::pin(async move {
                 Ok(prepare_owner_decision(
                     c,
-                    "company",
-                    &user,
-                    "assignment",
-                    "admin",
-                    &key,
-                    &record,
-                    approve,
-                    &note,
-                    version,
-                    200,
-                    &kind,
+                    PrepareOwnerDecision {
+                        company_id: "company",
+                        user_id: &user,
+                        role: "admin",
+                        key: &key,
+                        record_id: &record,
+                        approve,
+                        note: &note,
+                        expected_version: version,
+                        now: 200,
+                        kind: &kind,
+                    },
                 )
                 .await?)
             })
@@ -217,14 +219,16 @@ async fn close(
             Box::pin(async move {
                 Ok(close_owner_approvals(
                     c,
-                    "company",
-                    &key,
-                    &record,
-                    "requester",
-                    &reason,
-                    version,
-                    300,
-                    &kind,
+                    CloseOwnerApprovals {
+                        company_id: "company",
+                        key: &key,
+                        record_id: &record,
+                        user_id: "requester",
+                        reason: &reason,
+                        expected_version: version,
+                        now: 300,
+                        kind: &kind,
+                    },
                 )
                 .await?)
             })
@@ -1150,17 +1154,18 @@ async fn decide_override(
             Box::pin(async move {
                 Ok(prepare_owner_decision_override(
                     c,
-                    "company",
-                    &user,
-                    "assignment",
-                    "admin",
-                    &key,
-                    &record,
-                    true,
-                    &note,
-                    version,
-                    200,
-                    "expense",
+                    PrepareOwnerDecision {
+                        company_id: "company",
+                        user_id: &user,
+                        role: "admin",
+                        key: &key,
+                        record_id: &record,
+                        approve: true,
+                        note: &note,
+                        expected_version: version,
+                        now: 200,
+                        kind: "expense",
+                    },
                     DecisionOverride {
                         can_override,
                         evidence_json: OVERRIDE_EVIDENCE,
@@ -1376,17 +1381,18 @@ async fn decide_with_evidence(
             Box::pin(async move {
                 Ok(prepare_owner_decision_with_evidence(
                     c,
-                    "company",
-                    &user,
-                    "assignment",
-                    "admin",
-                    &key,
-                    &record,
-                    true,
-                    "",
-                    version,
-                    200,
-                    "expense",
+                    PrepareOwnerDecision {
+                        company_id: "company",
+                        user_id: &user,
+                        role: "admin",
+                        key: &key,
+                        record_id: &record,
+                        approve: true,
+                        note: "",
+                        expected_version: version,
+                        now: 200,
+                        kind: "expense",
+                    },
                     &evidence,
                 )
                 .await?)
@@ -1572,17 +1578,18 @@ async fn run_decision_executor(
                 if decide {
                     Ok(prepare_owner_decision(
                         c,
-                        "company",
-                        "alice",
-                        "assignment",
-                        "admin",
-                        "decision:executor:0001",
-                        "expense-executor",
-                        true,
-                        "",
-                        1,
-                        200,
-                        "expense",
+                        PrepareOwnerDecision {
+                            company_id: "company",
+                            user_id: "alice",
+                            role: "admin",
+                            key: "decision:executor:0001",
+                            record_id: "expense-executor",
+                            approve: true,
+                            note: "",
+                            expected_version: 1,
+                            now: 200,
+                            kind: "expense",
+                        },
                     )
                     .await?)
                 } else {
@@ -1909,12 +1916,12 @@ async fn current_approval_reads_latest_instance_and_expense_batch_views_dedupe_a
                     ];
                     Ok(expense_approval_batch_views(
                         c,
-                        "company",
-                        "alice",
-                        "assignment",
-                        "admin",
-                        &ids,
-                        100,
+                        ExpenseApprovalBatchViews {
+                            company_id: "company",
+                            user_id: "alice",
+                            role: "admin",
+                            record_ids: &ids,
+                        },
                     )
                     .await?)
                 })
@@ -1935,12 +1942,12 @@ async fn current_approval_reads_latest_instance_and_expense_batch_views_dedupe_a
                 Box::pin(async move {
                     Ok(expense_approval_batch_views(
                         c,
-                        "company",
-                        "alice",
-                        "assignment",
-                        "admin",
-                        &too_many,
-                        100,
+                        ExpenseApprovalBatchViews {
+                            company_id: "company",
+                            user_id: "alice",
+                            role: "admin",
+                            record_ids: &too_many,
+                        },
                     )
                     .await?)
                 })

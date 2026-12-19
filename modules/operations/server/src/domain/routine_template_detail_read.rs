@@ -39,7 +39,7 @@ fn invalid() -> BusinessError {
 /// placeholders, and never longer than the owner identity limit.
 pub fn validate_template_id(value: &str) -> Result<(), BusinessError> {
     if value.is_empty()
-        || value.len() > MAX_ID_BYTES
+        || value.chars().count() > MAX_ID_BYTES
         || RecordId::new(value).is_err()
         || !value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')

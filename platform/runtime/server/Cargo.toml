@@ -124,3 +124,7 @@ path = "../../../tests/integration/shared.runtime/rust-control-plane-read-port-p
 [[test]]
 name = "executive_evidence_read_http"
 path = "../../../tests/unit/shared.executive/rust-executive-evidence-read-http.test.rs"
+
+[[test]]
+name = "p08_upgrade_rehearsal"
+path = "../../../tests/integration/shared.runtime/rust-p08-upgrade-rehearsal.test.rs"

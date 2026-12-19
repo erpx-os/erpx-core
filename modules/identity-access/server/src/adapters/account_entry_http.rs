@@ -79,10 +79,10 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -99,7 +99,7 @@ fn unique_header<'a>(
 
 fn valid_command_key(key: &str) -> bool {
     // `serviceCommandBody`: /^[a-zA-Z0-9:_.-]{8,180}$/
-    (8..=KEY_BODY_LIMIT).contains(&key.len())
+    (8..=KEY_BODY_LIMIT).contains(&key.chars().count())
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
@@ -125,7 +125,7 @@ fn registered_origin_ok(origin: &str, host: &str) -> bool {
     rest.strip_prefix(host).is_some_and(|port| {
         port.strip_prefix(':').is_some_and(|digits| {
             !digits.is_empty()
-                && digits.len() <= 5
+                && digits.chars().count() <= 5
                 && digits.bytes().all(|b| b.is_ascii_digit())
                 && digits.parse::<u16>().is_ok_and(|value| value > 0)
         })
@@ -242,8 +242,8 @@ fn required_string(
             "String must contain at least 1 character(s)",
         ));
     }
-    if let Some(maximum) = maximum {
-        if length > maximum {
+    if let Some(maximum) = maximum
+        && length > maximum {
             return Err(validation_failed(match maximum {
                 50 => "String must contain at most 50 character(s)",
                 128 => "String must contain at most 128 character(s)",
@@ -252,7 +252,6 @@ fn required_string(
                 _ => "String must contain at most 2000 character(s)",
             }));
         }
-    }
     Ok(text.clone())
 }
 

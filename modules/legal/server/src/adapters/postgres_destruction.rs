@@ -18,6 +18,15 @@ use crate::application::runtime_preservation_authority::RuntimePreservationValid
 
 type Error = PgTransactionError<BusinessError>;
 
+pub struct RetirementRecord<'a> {
+    pub company: &'a str,
+    pub source: &'a str,
+    pub action: &'a str,
+    pub event_id: &'a str,
+    pub details: &'a str,
+    pub now: i64,
+}
+
 /// The composition owner supplies real, transaction-bound authority and Files
 /// operations. Stored actor/manifest JSON alone is never an authority witness.
 /// `prepare` acquires the Control and participating owner locks before reads;
@@ -99,12 +108,7 @@ pub trait PgLegalDestructionBridge: Send {
     fn record_retirement(
         &mut self,
         c: &mut PgConnection,
-        company: &str,
-        source: &str,
-        action: &str,
-        event_id: &str,
-        details: &str,
-        now: i64,
+        req: RetirementRecord<'_>,
     ) -> impl Future<Output = Result<(), Error>> + Send;
     /// Seal a destroyed manifest by driving the application seal
     /// (`seal_legal_destruction_sources`, port of TS
@@ -385,7 +389,17 @@ impl<B: PgLegalDestructionBridge + ?Sized> LegalDestructionSealFacts for SealFac
         now: i64,
     ) -> Result<(), Error> {
         self.bridge
-            .record_retirement(self.c, company, source, action, event_id, details, now)
+            .record_retirement(
+                self.c,
+                RetirementRecord {
+                    company,
+                    source,
+                    action,
+                    event_id,
+                    details,
+                    now,
+                },
+            )
             .await
     }
 }
@@ -427,7 +441,10 @@ pub async fn snapshot_legal_destruction_manifest<B: PgLegalDestructionManifestBr
 pub const LEGAL_RD_DESTRUCTION_MANIFEST: &str = "legal_rd_destruction_manifest";
 
 fn manifest_binds_valid(company: &str, item: &str) -> bool {
-    !company.is_empty() && company.len() <= 200 && !item.is_empty() && item.len() <= 200
+    !company.is_empty()
+        && company.chars().count() <= 200
+        && !item.is_empty()
+        && item.chars().count() <= 200
 }
 
 fn legal_destruction_manifest_value(

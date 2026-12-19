@@ -144,35 +144,6 @@ fn holding_scope(current: &AuthorizedWorkContext) -> bool {
         )
 }
 
-async fn inspect_allowed(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    mode: PackageEnforcementMode,
-    capability: &str,
-    purpose: CapabilityPurpose,
-    now: TimestampMillis,
-) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
-        return Ok((false, None));
-    }
-    let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: vec![capability.to_owned()],
-                    purpose,
-                    mode,
-                },
-                now,
-            )
-            .await?;
-    let witness = inspection.require_allowed()?.clone();
-    let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
-    Ok((purchased, Some(witness)))
-}
-
 async fn revalidate_allowed(
     c: &mut PgConnection,
     holding: &HoldingId,
@@ -188,19 +159,6 @@ async fn revalidate_allowed(
     Ok(())
 }
 
-async fn revalidate_witnesses(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    witnesses: &[(CompanyId, PurchaseWitness)],
-    catalogue: &CommercialCatalogue,
-    now: TimestampMillis,
-) -> Result<(), Error> {
-    for (company, witness) in witnesses {
-        revalidate_allowed(c, holding, company, catalogue, witness, now).await?;
-    }
-    Ok(())
-}
-
 /// Shared-configuration / alternative-capability selection,
 /// generalized from `finance_dimension_command.rs`: in Enforced
 /// mode the selected capability is the first candidate GRANTED at
@@ -208,36 +166,44 @@ async fn revalidate_witnesses(
 /// candidate; its denial at `purpose` then surfaces. Disabled
 /// returns no purchase; other modes report purchased with no
 /// witness (dimension precedent for Shadow).
-async fn inspect_candidates(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
+struct InspectCandidates<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
     mode: PackageEnforcementMode,
-    candidates: &[String],
+    candidates: &'a [String],
     purpose: CapabilityPurpose,
     now: TimestampMillis,
+}
+
+async fn inspect_candidates(
+    c: &mut PgConnection,
+    args: &InspectCandidates<'_>,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
+    if args.mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
-    if mode != PackageEnforcementMode::Enforced {
+    if args.mode != PackageEnforcementMode::Enforced {
         return Ok((true, None));
     }
     let mut selected: Option<String> = None;
-    for check_purpose in [purpose, CapabilityPurpose::History] {
-        for capability in candidates {
-            let inspection =
-                PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-                    .inspect(
-                        &PurchaseRequest {
-                            capabilities: vec![capability.clone()],
-                            purpose: check_purpose,
-                            mode: PackageEnforcementMode::Enforced,
-                        },
-                        now,
-                    )
-                    .await?;
+    for check_purpose in [args.purpose, CapabilityPurpose::History] {
+        for capability in args.candidates {
+            let inspection = PgCompanyPurchaseReader::new(
+                args.holding.clone(),
+                args.company.clone(),
+                &mut *c,
+                args.catalogue,
+            )
+            .inspect(
+                &PurchaseRequest {
+                    capabilities: vec![capability.clone()],
+                    purpose: check_purpose,
+                    mode: PackageEnforcementMode::Enforced,
+                },
+                args.now,
+            )
+            .await?;
             if inspection
                 .access
                 .iter()
@@ -251,18 +217,22 @@ async fn inspect_candidates(
             break;
         }
     }
-    let capability = selected.unwrap_or_else(|| candidates[0].clone());
-    let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: vec![capability],
-                    purpose,
-                    mode: PackageEnforcementMode::Enforced,
-                },
-                now,
-            )
-            .await?;
+    let capability = selected.unwrap_or_else(|| args.candidates[0].clone());
+    let inspection = PgCompanyPurchaseReader::new(
+        args.holding.clone(),
+        args.company.clone(),
+        &mut *c,
+        args.catalogue,
+    )
+    .inspect(
+        &PurchaseRequest {
+            capabilities: vec![capability],
+            purpose: args.purpose,
+            mode: PackageEnforcementMode::Enforced,
+        },
+        args.now,
+    )
+    .await?;
     let witness = inspection.require_allowed()?.clone();
     let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
     Ok((purchased, Some(witness)))
@@ -280,13 +250,15 @@ async fn inspect_reference(
     let candidates = finance_reference_capabilities(catalogue);
     inspect_candidates(
         c,
-        holding,
-        company,
-        catalogue,
-        mode,
-        &candidates,
-        purpose,
-        now,
+        &InspectCandidates {
+            holding,
+            company,
+            catalogue,
+            mode,
+            candidates: &candidates,
+            purpose,
+            now,
+        },
     )
     .await
 }
@@ -387,7 +359,7 @@ impl erpx_finance_server::public::finance_starter_command_http::FinanceStarterCo
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_reference(
                                 c,
@@ -400,10 +372,10 @@ impl erpx_finance_server::public::finance_starter_command_http::FinanceStarterCo
                             )
                             .await?;
                             lock_finance_starter_command_sources(c).await?;
-                            let actor = starter_actor(&current);
+                            let actor = starter_actor(current);
                             let facts = StarterCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
-                                company_scoped: holding_scope(&current),
+                                company_scoped: holding_scope(current),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };

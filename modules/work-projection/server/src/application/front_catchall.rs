@@ -248,6 +248,50 @@ fn error(kind: FailureKind, code: &'static str, message: &'static str) -> Busine
     BusinessError::new(kind, code, message)
 }
 
+fn zod_message(message: &str) -> &'static str {
+    const MESSAGES: &[&str] = &[
+        "Invalid input: expected object, received undefined",
+        "Invalid input: expected object, received null",
+        "Invalid input: expected object, received boolean",
+        "Invalid input: expected object, received number",
+        "Invalid input: expected object, received string",
+        "Invalid input: expected object, received array",
+        "Invalid input: expected object, received object",
+        "Invalid input: expected array, received undefined",
+        "Invalid input: expected array, received null",
+        "Invalid input: expected array, received boolean",
+        "Invalid input: expected array, received number",
+        "Invalid input: expected array, received string",
+        "Invalid input: expected array, received array",
+        "Invalid input: expected array, received object",
+        "Invalid input: expected string, received undefined",
+        "Invalid input: expected string, received null",
+        "Invalid input: expected string, received boolean",
+        "Invalid input: expected string, received number",
+        "Invalid input: expected string, received string",
+        "Invalid input: expected string, received array",
+        "Invalid input: expected string, received object",
+        "Invalid input: expected number, received undefined",
+        "Invalid input: expected number, received null",
+        "Invalid input: expected number, received boolean",
+        "Invalid input: expected number, received number",
+        "Invalid input: expected number, received string",
+        "Invalid input: expected number, received array",
+        "Invalid input: expected number, received object",
+        "Invalid input: expected int, received number",
+        "Too small: expected string to have >=1 characters",
+        "Too big: expected string to have <=256 characters",
+        "Too big: expected string to have <=128 characters",
+        "Too big: expected array to have <=6 items",
+        "Too small: expected number to be >=0",
+    ];
+    MESSAGES
+        .iter()
+        .find(|candidate| **candidate == message)
+        .copied()
+        .unwrap_or("Request validation failed.")
+}
+
 fn unavailable(code: &'static str, message: &'static str) -> BusinessError {
     error(FailureKind::Unavailable, code, message)
 }
@@ -783,11 +827,10 @@ async fn front_actor<B: FrontCatchAllBackend + ?Sized>(
     app: FrontAppKind,
 ) -> Result<FrontActorFacts, BusinessError> {
     let brand = brand_or_404(backend, request).await?;
-    if let Some(requested) = request.headers.front_company.as_deref() {
-        if !requested.is_empty() && requested != request.company_slug {
+    if let Some(requested) = request.headers.front_company.as_deref()
+        && !requested.is_empty() && requested != request.company_slug {
             return Err(front_not_found());
         }
-    }
     // PMS attachment content may carry the location in `frontLocation`
     // (the route regex `/attachment-links/[^/]+/content$` on the pathname).
     let content_location = if app == FrontAppKind::Pms
@@ -853,11 +896,10 @@ fn front_location(request: &FrontCatchAllRequest, content_location: Option<&str>
             return trimmed.to_owned();
         }
     }
-    if let Some(content) = content_location {
-        if !content.is_empty() {
+    if let Some(content) = content_location
+        && !content.is_empty() {
             return content.to_owned();
         }
-    }
     "holding".to_owned()
 }
 
@@ -911,11 +953,11 @@ fn parse_quick_access_body(
         ));
     }
     let value: Value = serde_json::from_slice(&request.body).map_err(|_| invalid_json())?;
-    let (pinned_ids, expected_version) = parse_quick_access_change(&value).map_err(|_| {
+    let (pinned_ids, expected_version) = parse_quick_access_change(&value).map_err(|message| {
         error(
             FailureKind::InvalidInput,
             "VALIDATION_FAILED",
-            "Request validation failed.",
+            zod_message(&message),
         )
     })?;
     let request_key = command_key(request)?;
@@ -1324,18 +1366,20 @@ async fn pms_home_post<B: FrontCatchAllBackend + ?Sized>(
             "The native Collaboration service is unavailable.",
         ));
     }
-    let handover_version =
-        if social.len() == 3 && social[0] == "handover" && social[2] == "acknowledgement" {
-            parse_handover_version(request.headers.handover_version.as_deref()).map_err(|()| {
-                error(
-                    FailureKind::InvalidInput,
-                    "HANDOVER_VERSION_INVALID",
-                    "Provide the handover version shown on this page.",
-                )
-            })?
-        } else {
-            None
-        };
+    let handover_version = if social.len() == 3
+        && social[0] == "handover"
+        && social[2] == "acknowledgement"
+    {
+        parse_handover_version(request.headers.handover_version.as_deref()).ok_or_else(|| {
+            error(
+                FailureKind::InvalidInput,
+                "HANDOVER_VERSION_INVALID",
+                "Provide the handover version shown on this page.",
+            )
+        })?
+    } else {
+        None
+    };
     let body = json_or_internal(&request.body)?;
     let key = command_key(request)?;
     let data = backend
@@ -1352,11 +1396,11 @@ async fn roles_post<B: FrontCatchAllBackend + ?Sized>(
 ) -> Result<FrontCatchAllResponse, BusinessError> {
     let brand = brand_or_404(backend, request).await?;
     let value = json_or_internal(&request.body)?;
-    let (location, assignment_id, revision) = parse_roles_input(&value).map_err(|_| {
+    let (location, assignment_id, revision) = parse_roles_input(&value).map_err(|message| {
         error(
             FailureKind::InvalidInput,
             "VALIDATION_FAILED",
-            "Request validation failed.",
+            zod_message(&message),
         )
     })?;
     let state = backend

@@ -297,7 +297,6 @@ struct AcquisitionRow {
 }
 
 struct CalcRunRow {
-    id: String,
     input_json: String,
     result_json: String,
     explanation_json: String,
@@ -306,7 +305,6 @@ struct CalcRunRow {
 struct AcquisitionSource {
     ownership: OwnershipRow,
     parent: Option<AcquisitionRow>,
-    calculation: AcquisitionCalculation,
     calculation_json: String,
     result: AcquisitionCalculationResult,
     result_json: String,
@@ -404,7 +402,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -557,20 +555,33 @@ async fn replay_decide(
     Ok(Some(receipt.result_json))
 }
 
+struct ReceiptCommit<'a, T> {
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    command: &'a CommandKey,
+    now: i64,
+    result: &'a T,
+}
+
 async fn commit_receipt<T>(
     c: &mut PgConnection,
     actor: &FinanceAcquisitionEditionCommandActor,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    command: &CommandKey,
-    now: i64,
-    result: &T,
+    input: ReceiptCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = input;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -718,24 +729,23 @@ pub fn validate_acquisition_input(
     if input.parent_id.is_some() != input.parent_version.is_some() {
         return Err(fail());
     }
-    if let Some(parent_id) = &input.parent_id {
-        if utf16_len(parent_id) < 1 {
+    if let Some(parent_id) = &input.parent_id
+        && utf16_len(parent_id) < 1 {
             return Err(fail());
         }
-    }
     let parent_version = match input.parent_version {
         Some(version) => Some(
             i64::try_from(version)
                 .ok()
                 .filter(|version| *version >= 1)
-                .ok_or_else(|| fail())?,
+                .ok_or_else(fail)?,
         ),
         None => None,
     };
     let ownership_version = i64::try_from(input.ownership_version)
         .ok()
         .filter(|version| *version >= 1)
-        .ok_or_else(|| fail())?;
+        .ok_or_else(fail)?;
     if utf16_len(&input.ownership_id) < 1 || !valid_date(&input.acquisition_date) {
         return Err(fail());
     }
@@ -757,8 +767,8 @@ pub fn validate_acquisition_input(
     if !matches!(input.nci_measurement.as_str(), "fair_value" | "proportionate") {
         return Err(fail());
     }
-    let cgu_reference = trimmed_in_range(&input.cgu_reference, 1, 200).ok_or_else(|| fail())?;
-    let reason = trimmed_in_range(&input.reason, 3, 2000).ok_or_else(|| fail())?;
+    let cgu_reference = trimmed_in_range(&input.cgu_reference, 1, 200).ok_or_else(fail)?;
+    let reason = trimmed_in_range(&input.reason, 3, 2000).ok_or_else(fail)?;
     Ok(PreparedAcquisitionEdition {
         parent_id: input.parent_id.clone(),
         parent_version,
@@ -787,7 +797,7 @@ fn valid_money(value: &str) -> bool {
     match parts.next() {
         None => true,
         Some(fraction) => {
-            (1..=2).contains(&fraction.len())
+            (1..=2).contains(&fraction.chars().count())
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
                 && !fraction.contains('.')
         }
@@ -880,11 +890,11 @@ pub fn validate_decision_input(
             "Review the acquisition edition decision.",
         )
     };
-    let reason = trimmed_in_range(&input.reason, 3, 2000).ok_or_else(|| fail())?;
+    let reason = trimmed_in_range(&input.reason, 3, 2000).ok_or_else(fail)?;
     let expected_version = i64::try_from(input.expected_version)
         .ok()
         .filter(|version| *version >= 1)
-        .ok_or_else(|| fail())?;
+        .ok_or_else(fail)?;
     Ok(PreparedAcquisitionDecision {
         expected_version,
         reason,
@@ -1191,7 +1201,6 @@ async fn get_calc_run_prepared(
         .await?;
     row.map(|row| {
         Ok(CalcRunRow {
-            id: row.try_get("id")?,
             input_json: row.try_get("input_json")?,
             result_json: row.try_get("result_json")?,
             explanation_json: row.try_get("explanation_json")?,
@@ -1342,7 +1351,6 @@ async fn acquisition_source(
     Ok(AcquisitionSource {
         ownership,
         parent,
-        calculation,
         calculation_json,
         result,
         result_json,
@@ -1462,7 +1470,20 @@ pub async fn prepare_acquisition_edition(
         result: source.result.clone(),
     };
     let request_hash = fingerprint(actor, operation, &id, &input_json);
-    commit_receipt(c, actor, operation, &id, 1, &request_hash, command, now, &result).await
+    commit_receipt(
+        c,
+        actor,
+        ReceiptCommit {
+            operation,
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await
 }
 
 fn stored_acquisition_input(source_json: &str) -> Result<PreparedAcquisitionEdition, Error> {
@@ -1491,16 +1512,29 @@ fn stored_result(source_json: &str) -> Result<AcquisitionCalculationResult, Erro
     serde_json::from_value(result.clone()).map_err(|_| unavailable())
 }
 
+pub struct DecideAcquisitionEdition<'a> {
+    pub actor: &'a FinanceAcquisitionEditionCommandActor,
+    pub facts: &'a FinanceAcquisitionEditionCommandFacts,
+    pub command: &'a CommandKey,
+    pub acquisition_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a AcquisitionEditionDecisionInput,
+    pub now: i64,
+}
+
 pub async fn decide_acquisition_edition(
     c: &mut PgConnection,
-    actor: &FinanceAcquisitionEditionCommandActor,
-    facts: &FinanceAcquisitionEditionCommandFacts,
-    command: &CommandKey,
-    acquisition_id: &str,
-    action: &str,
-    input: &AcquisitionEditionDecisionInput,
-    now: i64,
+    params: DecideAcquisitionEdition<'_>,
 ) -> Result<DecidedAcquisitionEditionResult, Error> {
+    let DecideAcquisitionEdition {
+        actor,
+        facts,
+        command,
+        acquisition_id,
+        action,
+        input,
+        now,
+    } = params;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1542,7 +1576,6 @@ pub async fn decide_acquisition_edition(
     let stored_calculation = stored_calculation(source_json)?;
     let stored_result = stored_result(source_json)?;
     let calc_id = row.calculation_run_id.clone().ok_or_else(unavailable)?;
-    let mut parent_version: Option<i64> = None;
     if action == "approve" {
         let recomputed = acquisition_source(c, actor, &definition, acquisition_id).await?;
         if Some(recomputed.hash.as_str()) != row.source_hash.as_deref() {
@@ -1551,7 +1584,7 @@ pub async fn decide_acquisition_edition(
                 "Ownership or calculation evidence changed. Reject and prepare again.",
             ));
         }
-        parent_version = recomputed.parent.as_ref().map(|parent| parent.version);
+        let parent_version = recomputed.parent.as_ref().map(|parent| parent.version);
         let calc = get_calc_run_prepared(c, actor, &calc_id).await?;
         let changed = match &calc {
             Some(calc) => {
@@ -1664,13 +1697,15 @@ pub async fn decide_acquisition_edition(
     commit_receipt(
         c,
         actor,
-        operation,
-        acquisition_id,
-        decision.expected_version + 1,
-        &hash,
-        command,
-        now,
-        &result,
+        ReceiptCommit {
+            operation,
+            record_id: acquisition_id,
+            version: decision.expected_version + 1,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await
 }

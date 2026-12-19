@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { runtimeSourceFingerprint } from '../../../scripts/local/source-fingerprint';
 import { describe, expect, it, vi } from 'vitest';
-import { createWorkspaceGraph, loadWorkspaceGraph, loadRevisionWorkspaceGraph, changedWorkspaceFiles, selectWorkspaceSuites, selectCandidateSuites, appRuntimeFingerprint, workspaceFingerprint } from '../../../scripts/testing/workspace-graph';
+import { createWorkspaceGraph, loadWorkspaceGraph, loadRevisionWorkspaceGraph, changedWorkspaceFiles, selectWorkspaceSuites, selectCandidateSuites, appRuntimeFingerprint, workspaceFingerprint, brokenBaseFallback } from '../../../scripts/testing/workspace-graph';
 import type { Suite } from '../../../scripts/testing/catalogue';
 import { workspaceStyleSheet } from '../../../scripts/assets/workspace-styles';
 import { Scanner } from '@tailwindcss/oxide';
@@ -240,6 +240,77 @@ describe('workspace impact boundaries',()=>{
  });
 });
 
+it('returns the all-apps all-suites superset only with a recorded allowlisted fallback for a null base',()=>{
+ const head=createWorkspaceGraph(sources());
+ const fallback={base:'ancestor',errorCode:'WORKSPACE_EXPORT_UNRESOLVED',file:'apps/finance/src/app/page.tsx',specifier:'@erpx/platform-contracts/missing'};
+ const all=[...suites,{...suite('provider-one','finance','tests/unit/shared.testing/finance.test.ts'),lane:'provider' as const},{...suite('uat-one','finance','tests/unit/shared.testing/finance.test.ts'),lane:'uat' as const},{...suite('e2e-one','people','tests/unit/shared.testing/people.test.ts'),lane:'e2e' as const}];
+ const selected=selectCandidateSuites(head,null,all,['platform/contracts/src/money.ts','platform/contracts/src/old.ts','audits/.gitkeep','src/unmapped.ts'],[],fallback);
+ expect(selected.apps).toEqual([...head.apps.keys()]);
+ expect(selected.suites.map(item=>item.id)).toEqual(['finance','people','e2e-one']);
+ expect(selected.scope).toBe('development');expect(selected.acceptance).toBe(false);expect(selected.fallback).toEqual(fallback);
+ expect(selected.removed).toEqual(expect.arrayContaining(['platform/contracts/src/old.ts','audits/.gitkeep','src/unmapped.ts']));
+ expect(selected.removed).not.toContain('platform/contracts/src/money.ts');
+ expect(()=>selectCandidateSuites(head,null,all,[])).toThrow('WORKSPACE_BASE_GRAPH_REQUIRED');
+ expect(()=>selectCandidateSuites(head,null,all,[],[],{...fallback,errorCode:'WORKSPACE_APP_IMPORT_FORBIDDEN'})).toThrow('WORKSPACE_BASE_GRAPH_REQUIRED');
+ expect(()=>selectCandidateSuites(head,null,all,[],[],{...fallback,file:''})).toThrow('WORKSPACE_BASE_GRAPH_REQUIRED');
+ expect(()=>selectCandidateSuites(head,null,all,[],[],{...fallback,specifier:''})).toThrow('WORKSPACE_BASE_GRAPH_REQUIRED');
+});
+it('allows the fallback only for allowlisted errors from a distinct strict-ancestor base and keeps head graphs strict',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'erpx-broken-base-'));
+ const git=(...args:string[])=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).trim();
+ const thrown=(files:Map<string,string>)=>{try{createWorkspaceGraph(files);}catch(error){return error;}throw new Error('EXPECTED_GRAPH_FAILURE');};
+ try{
+  git('init','--quiet');await writeFile(join(root,'a.txt'),'a');git('add','--','a.txt');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','ancestor');
+  const ancestor=git('rev-parse','HEAD');
+  await writeFile(join(root,'b.txt'),'b');git('add','--','b.txt');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','head');
+  const headSha=git('rev-parse','HEAD');
+  const tree=execFileSync('git',['mktree'],{cwd:root,input:'',encoding:'utf8'}).trim();
+  const unrelated=execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit-tree',tree],{cwd:root,input:'unrelated\n',encoding:'utf8'}).trim();
+  const variants:Map<string,string>[]=[sources(),sources(),sources(),sources()];
+  variants[0].set('apps/finance/src/app/page.tsx','import "@erpx/platform-contracts/missing";');
+  variants[1].set('platform/contracts/package.json',JSON.stringify({name:'@erpx/platform-contracts',exports:{'./finance':'./src/finance.ts','./people':'./src/people.ts'}}));
+  variants[1].set('apps/finance/src/app/page.tsx','import "@erpx/platform-contracts/money";');
+  variants[2].set('apps/finance/src/app/page.tsx','import "./missing";');
+  variants[3].set('apps/finance/src/app/page.tsx','import "./globals.css";');variants[3].set('apps/finance/src/app/globals.css','@source "../../../../packages/feature-example/src/removed.tsx";');
+  const codes=['WORKSPACE_EXPORT_UNRESOLVED','WORKSPACE_EXPORT_UNDECLARED','WORKSPACE_IMPORT_UNRESOLVED','WORKSPACE_STYLE_SOURCE_UNRESOLVED'];
+  variants.forEach((files,index)=>{
+   expect(()=>createWorkspaceGraph(files)).toThrow(codes[index]);
+   expect(brokenBaseFallback(thrown(files),ancestor,headSha,root)).toMatchObject({base:ancestor,errorCode:codes[index]});
+  });
+  const unresolved=thrown(variants[0]);
+  expect(brokenBaseFallback(unresolved,headSha,headSha,root)).toBeNull();
+  expect(brokenBaseFallback(unresolved,unrelated,headSha,root)).toBeNull();
+  expect(brokenBaseFallback(unresolved,headSha,ancestor,root)).toBeNull();
+  expect(brokenBaseFallback(unresolved,'missing-revision',headSha,root)).toBeNull();
+  expect(brokenBaseFallback(unresolved,ancestor,'missing-revision',root)).toBeNull();
+  expect(brokenBaseFallback(new Error('WORKSPACE_EXPORT_UNRESOLVED'),ancestor,headSha,root)).toBeNull();
+  expect(brokenBaseFallback(new Error('WORKSPACE_EXPORT_UNRESOLVED:only-file.ts'),ancestor,headSha,root)).toBeNull();
+  expect(brokenBaseFallback(new Error('UNRELATED_FAILURE:file.ts:specifier'),ancestor,headSha,root)).toBeNull();
+  const forbidden=sources();forbidden.set('apps/finance/src/app/page.tsx','import "../../../people/src/app/page";');
+  expect(()=>createWorkspaceGraph(forbidden)).toThrow('WORKSPACE_APP_IMPORT_FORBIDDEN');
+  expect(brokenBaseFallback(thrown(forbidden),ancestor,headSha,root)).toBeNull();
+  const duplicate=sources();duplicate.set('apps/finance/package.json','{"name":"@erpx/app-finance"}');duplicate.set('apps/duplicate/package.json','{"name":"@erpx/app-finance"}');
+  expect(()=>createWorkspaceGraph(duplicate)).toThrow('WORKSPACE_APP_IDENTITY_DUPLICATE');
+  expect(brokenBaseFallback(thrown(duplicate),ancestor,headSha,root)).toBeNull();
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+it('loads dated docs evidence through the resource path with no edges and selects no suites for an evidence-only change',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'erpx-docs-evidence-'));
+ const file='docs/testing/evidence/2026-10-11-example-domain-proof.ts';
+ try{
+  await mkdir(dirname(join(root,file)),{recursive:true});
+  await writeFile(join(root,file),'import "../../../src/lib/pms-model"; import "../../../src/lib/pms-engine"; export const proof=1;');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).trim();
+  git('init','--quiet');git('add','--',file);git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','evidence');
+  for(const graph of [loadRevisionWorkspaceGraph('HEAD',root),loadWorkspaceGraph(root)]){
+   expect(graph.files.get(file)).toMatch(/^resource-sha256:[a-f0-9]{64}$/);
+   expect(graph.imports.get(file)?.size).toBe(0);
+  }
+  const graph=loadRevisionWorkspaceGraph('HEAD',root);
+  const selected=selectCandidateSuites(graph,graph,suites,[file]);
+  expect(selected.suites).toEqual([]);expect(selected.apps).toEqual([]);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
 it('rejects application internals across application and shared-package boundaries',()=>{
   const files=sources();files.set('apps/finance/src/app/page.tsx','import "../../../people/src/app/page";');
   expect(()=>createWorkspaceGraph(files)).toThrow('WORKSPACE_APP_IMPORT_FORBIDDEN');

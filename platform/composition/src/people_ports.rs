@@ -111,13 +111,7 @@ impl erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::Notif
 {
     fn plan_retirement<'a>(
         &'a self,
-        _actor: &'a erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::LifecycleActor,
-        _key: &'a str,
-        _company_id: &'a str,
-        _owner: &'a str,
-        _task_id: &'a str,
-        _message: &'a str,
-        _now_ms: i64,
+        _request: &'a erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::RetirementNotifyRequest<'a>,
     ) -> Pin<
         Box<
             dyn Future<

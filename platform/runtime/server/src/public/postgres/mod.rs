@@ -18,8 +18,8 @@ pub use crate::adapters::postgres::unit_of_work::{
 };
 
 pub use crate::adapters::postgres::jobs::{
-    LeaseCompletion, claim, complete, complete_lease, fail, renew, requeue_dead_letter,
-    requeue_dead_letter_with_audit,
+    DeadLetterRequeue, LeaseCompletion, claim, complete, complete_lease, fail, renew,
+    requeue_dead_letter, requeue_dead_letter_with_audit,
 };
 pub use crate::adapters::postgres::outbox_supervisor::{
     OutboxAttestation, OutboxHandlerRegistry, OutboxHolding, OutboxHoldingOutcome,

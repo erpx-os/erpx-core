@@ -1,7 +1,7 @@
 //! Unmounted detail HTTP; one retained read returns owner data + render context.
 use crate::{
     finance_journal_detail::{
-        FinanceChartAccountsResponse, FinanceJournalDetailService,
+        DecideSupplierBatchArgs, FinanceChartAccountsResponse, FinanceJournalDetailService,
         FinanceSalesDefaultsResultResponse, FinanceSalesDefaultsWorkspaceResponse,
         FinanceSetupWorkspaceResponse,
     },
@@ -243,7 +243,7 @@ pub fn finance_journal_read_router<C: Clock + Send + Sync + 'static>(
         )
         .route(
             "/api/v1/holdings/{holding_slug}/finance/invoices/{id}",
-            post(edit_sales_invoice::<C>),
+            get(invoice_detail::<C>).post(edit_sales_invoice::<C>),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/finance/invoices/{id}/void",
@@ -517,6 +517,47 @@ async fn finance_invoices_page<C: Clock + Send + Sync + 'static>(
         target
             .service
             .finance_invoices_page(host, proof, input, query)
+            .await
+    }
+    .await;
+    read_json_response(result)
+}
+
+async fn invoice_detail<C: Clock + Send + Sync + 'static>(
+    State(state): State<Arc<ReadState<C>>>,
+    Path((slug, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let result = async {
+        let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
+        let target =
+            crate::http_scope::selected_company_target(&state.targets, host, &slug, &headers)?;
+        let inbound = parse_inbound_account_request(&state.policy, &headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(missing().into());
+        }
+        if unique_request_header(&headers, "origin")?
+            .is_some_and(|value| value != inbound.expected_origin())
+        {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the application origin.",
+            )
+            .into());
+        }
+        let scope = state.scopes.slugs(&headers);
+        let (branch, department) = scope.as_ref().cloned().unwrap_or_default();
+        let captured = CapturedHoldingMutation::capture(&headers, branch, department);
+        let company = target.service.company_id().clone();
+        let proof = inbound.into_proof();
+        let input = move || {
+            scope?;
+            captured.resolve_read(company)
+        };
+        target
+            .service
+            .finance_invoice_detail(host, proof, input, id)
             .await
     }
     .await;
@@ -2060,7 +2101,17 @@ async fn decide_supplier_batch<C: Clock + Send + Sync + 'static>(
         let (proof, command, run) = supplier_batch_parts(ingress);
         target
             .service
-            .decide_supplier_batch(&host, proof, run, command, id, decision, input)
+            .decide_supplier_batch(
+                &host,
+                proof,
+                run,
+                DecideSupplierBatchArgs {
+                    command,
+                    id,
+                    decision,
+                    body: input,
+                },
+            )
             .await
     }
     .await;

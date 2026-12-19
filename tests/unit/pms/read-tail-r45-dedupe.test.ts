@@ -108,10 +108,12 @@ describe('pms read-tail r45 relation-arm, point-head and join-anchor dedupe', ()
   });
 
   it('generates all twenty byte-identical heads with zero binds on the arms', () => {
+    const generated = new Map(Object.entries(GENERATED));
     for (const k of KEYS) {
-      if (!(k in GENERATED)) continue; // retired join heads live in the native registry
-      expect(GENERATED[k], k).toBe(HEAD[k]);
-      expect((GENERATED[k].match(/\?/g) ?? []).length, k).toBe(0);
+      const value = generated.get(k);
+      if (value === undefined) continue;
+      expect(value, k).toBe(HEAD[k]);
+      expect((value.match(/\?/g) ?? []).length, k).toBe(0);
     }
   });
 

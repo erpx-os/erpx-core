@@ -107,10 +107,6 @@ pub fn change_not_found() -> BusinessError {
     )
 }
 
-fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
-}
-
 fn integer(value: &Value) -> Option<i64> {
     match value {
         Value::Number(number) => number.as_i64().or_else(|| {
@@ -310,7 +306,7 @@ impl NodeChangeInput {
         let preview_snapshot = match object.get("previewSnapshot") {
             None | Some(Value::Null) => None,
             Some(Value::String(value))
-                if value.len() == 64
+                if value.chars().count() == 64
                     && value
                         .bytes()
                         .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) =>
@@ -435,7 +431,7 @@ impl NodeDecisionInput {
                 .iter()
                 .map(|value| {
                     let text = string(value, "Choose only organization-change proof.")?.trim();
-                    if text.is_empty() || js_len(text) > 200 {
+                    if text.is_empty() || text.chars().count() > 200 {
                         return Err(invalid(
                             "VALIDATION_FAILED",
                             "Choose only organization-change proof.",
@@ -504,7 +500,7 @@ impl ChangeFilters {
         let change_id = query
             .get("changeId")
             .map(|value| value.trim())
-            .filter(|value| !value.is_empty() && js_len(value) <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .map(str::to_owned);
         let state = match query.get("changeState").map(String::as_str) {
             Some("all") => ChangeStateFilter::All,
@@ -1029,13 +1025,15 @@ pub fn channel_visible(
 /// Model of the retained relocation evidence digest. The adapter serialises
 /// the same ordered object; this helper keeps the expected input shape near
 /// the rules.
+pub type RelocationHead = (i64, Option<String>, Option<String>, Option<i64>);
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RelocationSnapshot {
     pub engagements: Vec<(String, i64, String)>,
     pub positions: Vec<(String, i64)>,
     pub assignments: Vec<(String, i64)>,
     pub rules: Vec<(String, i64)>,
-    pub head: Option<(i64, Option<String>, Option<String>, Option<i64>)>,
+    pub head: Option<RelocationHead>,
     pub legacy_head: Option<(i64, String)>,
     pub flow: Option<(String, i64, Option<String>)>,
 }
@@ -1170,7 +1168,7 @@ fn optional_trimmed(
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => {
             let text = text.trim();
-            if text.is_empty() || js_len(text) > maximum {
+            if text.is_empty() || text.chars().count() > maximum {
                 return Err(invalid("VALIDATION_FAILED", message));
             }
             Ok(Some(text.to_owned()))
@@ -1187,7 +1185,7 @@ fn trimmed(
 ) -> Result<String, BusinessError> {
     let value = value.ok_or_else(|| invalid("VALIDATION_FAILED", message))?;
     let value = string(value, message)?.trim();
-    let length = js_len(value);
+    let length = value.chars().count();
     if length < minimum || length > maximum {
         return Err(invalid("VALIDATION_FAILED", message));
     }
@@ -1195,10 +1193,61 @@ fn trimmed(
 }
 
 fn valid_slug(value: &str) -> bool {
-    if value.len() > 80 || value.starts_with('-') || value.ends_with('-') || value.contains("--") {
+    if value.chars().count() > 80 || value.starts_with('-') || value.ends_with('-') || value.contains("--") {
         return false;
     }
     value
         .bytes()
         .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn node_change(display_name: String, reason: String) -> Value {
+        json!({
+            "action": "create",
+            "kind": "branch",
+            "slug": "north-branch",
+            "displayName": display_name,
+            "expectedVersion": 0,
+            "reason": reason,
+        })
+    }
+
+    #[test]
+    fn name_and_reason_bounds_count_unicode_scalars() {
+        assert!(
+            NodeChangeInput::parse(&node_change("😀".repeat(120), "Opening reason".into())).is_ok()
+        );
+        assert!(
+            NodeChangeInput::parse(&node_change("😀".repeat(121), "Opening reason".into()))
+                .is_err()
+        );
+        assert!(
+            NodeChangeInput::parse(&node_change("North branch".into(), "😀".repeat(1_000))).is_ok()
+        );
+        assert!(
+            NodeChangeInput::parse(&node_change("North branch".into(), "😀".repeat(1_001)))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn optional_and_filter_bounds_count_unicode_scalars() {
+        let at_limit = Value::String("😀".repeat(80));
+        assert!(optional_trimmed(Some(&at_limit), 80, "message").is_ok());
+        let over_limit = Value::String("😀".repeat(81));
+        assert!(optional_trimmed(Some(&over_limit), 80, "message").is_err());
+        let mut query = std::collections::BTreeMap::new();
+        query.insert("changeId".into(), "😀".repeat(200));
+        assert_eq!(
+            ChangeFilters::parse(&query).change_id.as_deref(),
+            Some("😀".repeat(200).as_str())
+        );
+        query.insert("changeId".into(), "😀".repeat(201));
+        assert!(ChangeFilters::parse(&query).change_id.is_none());
+    }
 }

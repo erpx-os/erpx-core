@@ -1,5 +1,5 @@
 import { createServer, type RequestListener } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,7 +10,7 @@ import { nativeServiceInvoicePost } from '../../../modules/finance/ui/src/adapte
 
 const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
-const route = () => read('platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts');
+const routePath = 'platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts';
 
 const invoiceId = 'field-invoice-key';
 const key = 'post-key';
@@ -40,15 +40,13 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('finance catch-all invoices post cutover', () => {
   it('fails closed with no TypeScript fallback; the TS invoices-post arm is deleted', () => {
-    const branch = route().split('\n').find((line) => line.includes('nativeServiceInvoicePost(request, holdingSlug, parts[1])'));
-    expect(branch).toBeDefined();
-    expect(branch).toContain('const response = await nativeServiceInvoicePost(request, holdingSlug, parts[1]);');
-    expect(route()).toContain('The native Finance service-invoice post service is unavailable.');
-    // Fourth row (2b(1)): the TS postInvoice arm for invoices/{id}/post is
-    // gone. Sixth row (payables writes) removed the last postInvoice use
-    // (the shadowed payables post arm) and its route import.
-    expect(route()).not.toContain('postInvoice(actor');
-    expect(route()).not.toContain('invoicePostingSchema');
+    expect(existsSync(resolve(root, routePath))).toBe(false);
+    const http = read('platform/composition/src/finance_service_invoice_post_http.rs');
+    expect(http).toContain('no legacy fallback');
+    expect(http).toContain('"/api/v1/holdings/{holding_slug}/finance/invoices/{id}/post"');
+    expect(http).toContain('"/api/v1/holdings/{holding_slug}/finance/invoices/{id}/post-runtime"');
+    expect(http).toContain('execute_service_invoice_post(&target.authorizer');
+    expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_service_invoice_post_router(');
   });
 
   it('pins the mounted Rust post and runtime routes, gated router and the absent gateway template', () => {
@@ -58,8 +56,6 @@ describe('finance catch-all invoices post cutover', () => {
     expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_service_invoice_post_router(');
     expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_field_service_invoice_posts');
     expect(JSON.parse(read('scripts/local/native-api-paths.json')) as { holdingPaths: { method: string; path: string }[] }).toMatchObject({ holdingPaths: expect.arrayContaining([{ method: 'POST', path: 'finance/invoices/{id}/post' }]) });
-    // Field-service only: the runtime verdict is the invoice source type,
-    // and a legacy verdict closes 503 in the client before any TS writer.
     expect(read('modules/finance/server/src/adapters/service_invoice_posting.rs')).toContain('pub async fn service_invoice_post_runtime(');
     expect(read('modules/finance/server/src/adapters/service_invoice_posting.rs')).toContain('s == "field_service"');
     expect(read('modules/finance/ui/src/adapters/server/native-journal-post.ts')).toContain("observed.runtime==='legacy'");
@@ -69,14 +65,14 @@ describe('finance catch-all invoices post cutover', () => {
     vi.stubEnv(env, config(43117));
     const bad = await nativeServiceInvoicePost(request('a/b'), 'acme', 'a/b');
     expect(bad).toBeInstanceOf(Response);
-    expect(bad.status).toBe(404);
-    expect(await bad.json()).toMatchObject({ error: { code: 'NOT_FOUND' } });
+    expect(bad?.status).toBe(404);
+    expect(await bad?.json()).toMatchObject({ error: { code: 'NOT_FOUND' } });
 
     vi.unstubAllEnvs();
     const closed = await nativeServiceInvoicePost(request(), 'acme', invoiceId);
     expect(closed).toBeInstanceOf(Response);
-    expect(closed.status).toBe(503);
-    expect(await closed.json()).toMatchObject({ error: { code: 'NATIVE_FINANCE_UNAVAILABLE' } });
+    expect(closed?.status).toBe(503);
+    expect(await closed?.json()).toMatchObject({ error: { code: 'NATIVE_FINANCE_UNAVAILABLE' } });
   });
 
   it('fails closed on a legacy runtime verdict without posting', async () => {
@@ -89,8 +85,8 @@ describe('finance catch-all invoices post cutover', () => {
     try {
       vi.stubEnv(env, config(live.port));
       const reply = await nativeServiceInvoicePost(request(), 'acme', invoiceId);
-      expect(reply.status).toBe(503);
-      expect(await reply.json()).toMatchObject({ error: { code: 'NATIVE_FINANCE_UNAVAILABLE' } });
+      expect(reply?.status).toBe(503);
+      expect(await reply?.json()).toMatchObject({ error: { code: 'NATIVE_FINANCE_UNAVAILABLE' } });
       expect(seen).toEqual([`GET /api/v1/holdings/acme/finance/invoices/${invoiceId}/post-runtime`]);
     } finally {
       await close(live.server);
@@ -120,8 +116,8 @@ describe('finance catch-all invoices post cutover', () => {
     try {
       vi.stubEnv(env, config(port));
       const reply = await nativeServiceInvoicePost(request(), 'acme', invoiceId);
-      expect(reply.status).toBe(200);
-      expect(await reply.json()).toEqual({ data: { id: invoiceId, journalId: `journal-${key}`, status: 'posted' } });
+      expect(reply?.status).toBe(200);
+      expect(await reply?.json()).toEqual({ data: { id: invoiceId, journalId: `journal-${key}`, status: 'posted' } });
       expect(seen).toEqual([
         `GET /api/v1/holdings/acme/finance/invoices/${invoiceId}/post-runtime`,
         `POST /api/v1/holdings/acme/finance/invoices/${invoiceId}/post`,

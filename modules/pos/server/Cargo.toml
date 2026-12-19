@@ -19,6 +19,7 @@ ring.workspace=true
 rustls.workspace=true
 webpki-roots.workspace=true
 [dev-dependencies]
+uuid.workspace=true
 tokio.workspace=true
 tower.workspace=true
 [[test]]
@@ -150,4 +151,12 @@ path = "../../../tests/unit/pos/rust-pos-stripe-oauth-http.test.rs"
 
 [[test]]
 name = "pos_images_pg"
-path = "../../../tests/unit/pos/rust-pos-images-pg.test.rs"
+path = "../../../tests/integration/pos/rust-pos-images-pg.test.rs"
+
+[[test]]
+name = "pos_record_reads"
+path = "tests/record_reads.rs"
+
+[[test]]
+name = "pos_owner_write_execute_http"
+path = "tests/owner_write_execute_http.rs"

@@ -34,7 +34,8 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_inventory_server::public::counts::{
-    CountRecord, CountSaveInput, CountSavePlan, CountSeedKind, CountSeedPlan, CountSeedSource,
+    CountRecord, CountSaveInput, CountSavePlan, CountSeedIds, CountSeedKind, CountSeedPlan,
+    CountSeedSource,
     CountTransitionEffects, CountTransitionPlan, apply_count_save, apply_count_transition,
     insert_count_seed_source, lock_count_sources, plan_count_save, plan_count_seed,
     plan_count_transition, plan_count_transition_effects, read_count_save_source,
@@ -657,31 +658,6 @@ impl HoldingWorkSourcePreparation for CountSources {
     }
 }
 
-/// Acquire return-source and receipt write fences before the selected work
-/// context takes its first protected snapshot. These fences carry no grant.
-#[derive(Clone)]
-struct CountTransitionSources;
-impl HoldingWorkSourcePreparation for CountTransitionSources {
-    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
-        Box::pin(async move {
-            lock_commercial_authority_sources(c).await?;
-            erpx_commerce_server::public::quality_return_origin::lock_quality_return_commerce(c)
-                .await?;
-            erpx_inventory_server::public::quality_fulfillment_allocation::lock_quality_fulfillment_allocations(c).await?;
-            lock_count_sources(c).await?;
-            erpx_inventory_server::public::counts::lock_count_transition_guard_sources(c).await?;
-            erpx_quality_server::public::quality_commands::lock_quality_count_disposition_sources(
-                c,
-            )
-            .await?;
-            erpx_workflow_server::public::quality_return_receipts::lock_quality_scrap_request_receipts(c).await?;
-            sqlx::query("LOCK TABLE finance_journals,finance_journal_lines,finance_periods,finance_accounts,finance_charts IN SHARE ROW EXCLUSIVE MODE").execute(&mut *c).await?;
-            lock_business_evidence_sources(c).await?;
-            Ok(())
-        })
-    }
-}
-
 #[derive(Clone)]
 struct CountSourcesWithService(
     Option<crate::service_initial_physical_stock_sources::ServiceInitialPhysicalStockEnvironment>,
@@ -813,7 +789,7 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                     &self.catalogue,
                 );
                 let supply = reader.revalidate(&saved.supply, now).await?;
-                if saved.substitute.is_some() {
+                if let Some((substitute, _)) = &saved.substitute {
                     if supply
                         .access
                         .first()
@@ -822,7 +798,7 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                         return Err(changed().into());
                     }
                     reader
-                        .revalidate(&saved.substitute.as_ref().expect("checked").0, now)
+                        .revalidate(substitute, now)
                         .await?
                         .require_allowed()?;
                 } else {
@@ -996,12 +972,14 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 Some(plan_count_seed(
                     kind,
                     &seed.proof,
-                    &plan.record_id,
-                    &plan.company_id,
-                    &plan.warehouse_id,
-                    &plan.branch_id,
-                    &line.product_id,
-                    &self.request.key,
+                    CountSeedIds {
+                        count_id: &plan.record_id,
+                        company_id: &plan.company_id,
+                        warehouse_id: &plan.warehouse_id,
+                        branch_id: &plan.branch_id,
+                        product_id: &line.product_id,
+                        count_command_id: &self.request.key,
+                    },
                 )?)
             }
             (Some(_), None) => {
@@ -1139,7 +1117,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for TransitionEffects<'_, C> {
             )
             .into());
         }
-        let status = count_status(&record.status).ok_or_else(changed)?;
+        let _status = count_status(&record.status).ok_or_else(changed)?;
         let authority = CountAuthority {
             same_as_creator: self.current.same_person_user_raw(&record.created_by),
             same_as_preparer: self.current.same_person_user_raw(&record.prepared_by),
@@ -1431,16 +1409,30 @@ fn initial_wire_input(
     }
 }
 
+pub(crate) struct InitialTransitionArgs<'a, C> {
+    pub connection: &'a mut PgConnection,
+    pub current: &'a AuthorizedWorkContext,
+    pub company: CompanyId,
+    pub clock: &'a C,
+    pub key: &'a str,
+    pub id: &'a str,
+    pub action: CountAction,
+    pub input: &'a erpx_inventory_server::public::native_initial_physical_commands::CountActionInput,
+}
+
 pub(crate) async fn initial_count_transition_replayed<C: Clock + Sync>(
-    connection: &mut PgConnection,
-    current: &AuthorizedWorkContext,
-    company: CompanyId,
-    clock: &C,
-    key: &str,
-    id: &str,
-    action: CountAction,
-    input: &erpx_inventory_server::public::native_initial_physical_commands::CountActionInput,
+    args: InitialTransitionArgs<'_, C>,
 ) -> Result<bool, Error> {
+    let InitialTransitionArgs {
+        connection,
+        current,
+        company,
+        clock,
+        key,
+        id,
+        action,
+        input,
+    } = args;
     let request = initial_transition_request(key, id, action, input)?;
     let wire_input = initial_wire_input(input);
     let mut authority = Authority {
@@ -1474,15 +1466,18 @@ pub(crate) async fn initial_count_transition_replayed<C: Clock + Sync>(
 }
 
 pub(crate) async fn execute_initial_count_transition_on_connection<C: Clock + Sync>(
-    connection: &mut PgConnection,
-    current: &AuthorizedWorkContext,
-    company: CompanyId,
-    clock: &C,
-    key: &str,
-    id: &str,
-    action: CountAction,
-    input: &erpx_inventory_server::public::native_initial_physical_commands::CountActionInput,
+    args: InitialTransitionArgs<'_, C>,
 ) -> Result<CommandJson, Error> {
+    let InitialTransitionArgs {
+        connection,
+        current,
+        company,
+        clock,
+        key,
+        id,
+        action,
+        input,
+    } = args;
     let request = initial_transition_request(key, id, action, input)?;
     let wire_input = initial_wire_input(input);
     let mut authority = Authority {

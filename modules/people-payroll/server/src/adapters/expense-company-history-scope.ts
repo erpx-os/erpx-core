@@ -1,7 +1,7 @@
 import 'server-only';
 import type{SqlDatabase}from '@erpx/platform-runtime-server/public/runtime/types';
 import {readPurchasedAccess} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {peoplePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 /** Purchase-mode gate for expense history. The enforced predicate SQL is
  * owned by the Rust native read kinds (`*_enforced`/`*_scoped`); callers
  * used to splice the returned fragment but now only compare it with

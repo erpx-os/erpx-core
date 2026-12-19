@@ -52,6 +52,17 @@ pub struct SupplierPromiseCommitPlan {
     pub now: TimestampMillis,
 }
 
+pub struct SupplierPromiseInsertReceipt<'a> {
+    pub key: &'a str,
+    pub operation: &'a str,
+    pub actor: &'a SupplierPromiseCommandActor,
+    pub request_fingerprint: &'a str,
+    pub record_id: &'a str,
+    pub result_json: &'a str,
+    pub authority_json: &'a str,
+    pub now: TimestampMillis,
+}
+
 /// Owner persistence and the single retained Commerce order-version effect.
 ///
 /// `advance_order_version` is the same CAS statement the Commerce public
@@ -88,14 +99,7 @@ pub trait SupplierPromiseCommandRepository: Send {
 
     fn insert_receipt<'a>(
         &'a mut self,
-        key: &'a str,
-        operation: &'a str,
-        actor: &'a SupplierPromiseCommandActor,
-        request_fingerprint: &'a str,
-        record_id: &'a str,
-        result_json: &'a str,
-        authority_json: &'a str,
-        now: TimestampMillis,
+        receipt: &'a SupplierPromiseInsertReceipt<'a>,
     ) -> SupplierPromiseCommandFuture<'a, bool, Self::Error>;
 
     fn audit<'a>(
@@ -173,6 +177,7 @@ pub(crate) fn replay(
 /// Replay a Workflow-compatible receipt or the earlier native receipt, never
 /// accepting an unrecognized fingerprint. The caller supplies a current actor
 /// from its protected transaction and has already checked its authority.
+#[cfg(test)]
 pub(crate) fn replay_staged(
     stored: Option<StoredSupplierPromiseReceipt>,
     actor: &SupplierPromiseCommandActor,
@@ -197,6 +202,7 @@ pub(crate) fn replay_staged(
     require_replay_result(Some(receipt), key, expected_version)
 }
 
+#[cfg(test)]
 fn require_replay_result(
     receipt: Option<SupplierPromiseRecordReceipt>, key: &CommandKey, expected_version: i64,
 ) -> Result<Option<SupplierPromiseRecordReceipt>, BusinessError> {
@@ -288,16 +294,16 @@ pub async fn record_supplier_promise<R: SupplierPromiseCommandRepository>(
     let authority_json = serde_json::to_string(&SupplierPromiseAuthority::from_actor(actor))
         .map_err(|_| invalid_receipt())?;
     if !repository
-        .insert_receipt(
-            key.as_str(),
-            OPERATION,
+        .insert_receipt(&SupplierPromiseInsertReceipt {
+            key: key.as_str(),
+            operation: OPERATION,
             actor,
-            &request_fingerprint,
-            &order_id,
-            &result_json,
-            &authority_json,
+            request_fingerprint: &request_fingerprint,
+            record_id: &order_id,
+            result_json: &result_json,
+            authority_json: &authority_json,
             now,
-        )
+        })
         .await?
     {
         return Err(idempotency_conflict().into());
@@ -308,7 +314,7 @@ pub async fn record_supplier_promise<R: SupplierPromiseCommandRepository>(
         .readback(&actor.company_id, &order_id, &promise)
         .await?
         .ok_or_else(invalid_receipt)?;
-    validate_readback(&readback, &prepared, &promise, actor, now).map_err(Into::into)?;
+    validate_readback(&readback, &prepared, &promise, actor, now)?;
     Ok(receipt)
 }
 

@@ -329,14 +329,13 @@ pub fn parse_feature_query(
     search: &str,
 ) -> Result<LegalFeatureQuery, BusinessError> {
     let item_id = parse_identifier(item_id)?;
-    if let Some(category) = category {
-        if !FEATURE_SPECS.iter().any(|(name, _, _)| *name == category) {
+    if let Some(category) = category
+        && !FEATURE_SPECS.iter().any(|(name, _, _)| *name == category) {
             return Err(invalid(
                 "LEGAL_REQUEST_INVALID",
                 "Choose a current Legal feature category.",
             ));
         }
-    }
     let page = match page {
         None => 1,
         Some(raw) => {
@@ -355,7 +354,7 @@ pub fn parse_feature_query(
             page
         }
     };
-    if search.len() > FEATURE_SEARCH_MAX {
+    if search.chars().count() > FEATURE_SEARCH_MAX {
         return Err(invalid(
             "LEGAL_REQUEST_INVALID",
             "Use a search term of at most 200 characters.",
@@ -511,13 +510,13 @@ pub fn parse_people_query(
         }
     };
     let search = search.trim();
-    if search.len() > PEOPLE_SEARCH_MAX {
+    if search.chars().count() > PEOPLE_SEARCH_MAX {
         return Err(invalid(
             "LEGAL_REQUEST_INVALID",
             "Use a search term of at most 100 characters.",
         ));
     }
-    if role.is_some_and(|value| value.len() > PEOPLE_SEARCH_MAX) {
+    if role.is_some_and(|value| value.chars().count() > PEOPLE_SEARCH_MAX) {
         return Err(invalid(
             "LEGAL_REQUEST_INVALID",
             "Use a role filter of at most 100 characters.",
@@ -587,7 +586,7 @@ pub fn runtime_task_stale(heartbeat_at: i64, now: i64) -> bool {
 /// separators and comments so the capability probe keeps exactly one Company
 /// bind and cannot become a second statement.
 pub fn valid_runtime_health_feature_predicate(value: &str) -> bool {
-    if value.is_empty() || value.len() > FEATURE_PREDICATE_MAX {
+    if value.is_empty() || value.chars().count() > FEATURE_PREDICATE_MAX {
         return false;
     }
     if value.contains(';')
@@ -630,17 +629,30 @@ pub fn release_acceptance_authority(actor: &LegalAuxiliaryActor) -> Result<(), B
 /// release inputs, in the retained order and wording. The Legal scope
 /// never carries the production-only establishment or currency blockers:
 /// its currency is always compatible by definition.
-pub fn legal_release_input_blockers(
-    revoked_at: Option<i64>,
-    row_scope_version: &str,
-    row_software_version: &str,
-    row_configuration_revision: i64,
-    row_setup_version: i64,
-    software_version: &str,
-    configuration_revision: i64,
-    setup_version: i64,
-    setup_accepted: bool,
-) -> Vec<&'static str> {
+pub struct ReleaseInputs<'a> {
+    pub revoked_at: Option<i64>,
+    pub row_scope_version: &'a str,
+    pub row_software_version: &'a str,
+    pub row_configuration_revision: i64,
+    pub row_setup_version: i64,
+    pub software_version: &'a str,
+    pub configuration_revision: i64,
+    pub setup_version: i64,
+    pub setup_accepted: bool,
+}
+
+pub fn legal_release_input_blockers(req: ReleaseInputs<'_>) -> Vec<&'static str> {
+    let ReleaseInputs {
+        revoked_at,
+        row_scope_version,
+        row_software_version,
+        row_configuration_revision,
+        row_setup_version,
+        software_version,
+        configuration_revision,
+        setup_version,
+        setup_accepted,
+    } = req;
     let mut blockers = Vec::new();
     if revoked_at.is_some_and(|value| value != 0) {
         blockers.push("Release acceptance was revoked.");
@@ -730,7 +742,7 @@ fn forbidden(code: &'static str, message: &'static str) -> BusinessError {
 /// Empty identifiers never resolve to a different row; they fail closed.
 pub fn parse_identifier(value: &str) -> Result<String, BusinessError> {
     let value = value.trim();
-    if value.is_empty() || value.len() > AUXILIARY_ID_MAX {
+    if value.is_empty() || value.chars().count() > AUXILIARY_ID_MAX {
         return Err(invalid(
             "LEGAL_REQUEST_INVALID",
             "Choose a current Legal resource.",
@@ -741,7 +753,7 @@ pub fn parse_identifier(value: &str) -> Result<String, BusinessError> {
 
 pub fn parse_search(value: &str) -> Result<String, BusinessError> {
     let value = value.trim();
-    if value.len() < SEARCH_MIN || value.len() > SEARCH_MAX {
+    if value.chars().count() < SEARCH_MIN || value.chars().count() > SEARCH_MAX {
         return Err(invalid(
             "LEGAL_REQUEST_INVALID",
             "Use a search term between 2 and 200 characters.",
@@ -1000,7 +1012,7 @@ pub fn auxiliary_command_selected(action: &str) -> bool {
 
 pub fn validate_reason(value: &str) -> Result<String, BusinessError> {
     let value = value.trim();
-    if value.len() < REASON_MIN || value.len() > REASON_MAX {
+    if value.chars().count() < REASON_MIN || value.chars().count() > REASON_MAX {
         return Err(invalid(
             "LEGAL_REASON_REQUIRED",
             "Explain the decision in 3 to 4,000 characters.",
@@ -1459,45 +1471,45 @@ mod tests {
 
     #[test]
     fn legal_release_input_blockers_mirror_the_retained_order() {
-        let matching = legal_release_input_blockers(
-            None,
-            LEGAL_RELEASE_SCOPE_VERSION,
-            "release-1",
-            3,
-            2,
-            "release-1",
-            3,
-            2,
-            true,
-        );
+        let matching = legal_release_input_blockers(ReleaseInputs {
+            revoked_at: None,
+            row_scope_version: LEGAL_RELEASE_SCOPE_VERSION,
+            row_software_version: "release-1",
+            row_configuration_revision: 3,
+            row_setup_version: 2,
+            software_version: "release-1",
+            configuration_revision: 3,
+            setup_version: 2,
+            setup_accepted: true,
+        });
         assert!(matching.is_empty());
         // A zero revocation stamp was falsy in the retained truthiness check.
         assert!(
-            legal_release_input_blockers(
-                Some(0),
-                LEGAL_RELEASE_SCOPE_VERSION,
-                "release-1",
-                3,
-                2,
-                "release-1",
-                3,
-                2,
-                true,
-            )
+            legal_release_input_blockers(ReleaseInputs {
+                revoked_at: Some(0),
+                row_scope_version: LEGAL_RELEASE_SCOPE_VERSION,
+                row_software_version: "release-1",
+                row_configuration_revision: 3,
+                row_setup_version: 2,
+                software_version: "release-1",
+                configuration_revision: 3,
+                setup_version: 2,
+                setup_accepted: true,
+            })
             .is_empty()
         );
         assert_eq!(
-            legal_release_input_blockers(
-                Some(7),
-                "other-scope",
-                "release-0",
-                1,
-                1,
-                "unbuilt",
-                3,
-                2,
-                false,
-            ),
+            legal_release_input_blockers(ReleaseInputs {
+                revoked_at: Some(7),
+                row_scope_version: "other-scope",
+                row_software_version: "release-0",
+                row_configuration_revision: 1,
+                row_setup_version: 1,
+                software_version: "unbuilt",
+                configuration_revision: 3,
+                setup_version: 2,
+                setup_accepted: false,
+            }),
             vec![
                 "Release acceptance was revoked.",
                 "Use an isolated production release build for release acceptance.",
@@ -1608,5 +1620,14 @@ mod tests {
             "2026-11-10T17:00:00.123Z"
         );
         assert_eq!(iso8601_from_millis(-1), "1969-12-31T23:59:59.999Z");
+    }
+
+    #[test]
+    fn search_and_reason_bounds_count_unicode_scalars() {
+        assert!(parse_search(&"\u{00e9}".repeat(SEARCH_MAX)).is_ok());
+        assert!(parse_search(&"\u{00e9}".repeat(SEARCH_MAX + 1)).is_err());
+        assert!(parse_search("\u{00e9}").is_err());
+        assert!(validate_reason(&"\u{00e9}".repeat(REASON_MIN)).is_ok());
+        assert!(validate_reason(&"\u{00e9}".repeat(REASON_MAX + 1)).is_err());
     }
 }

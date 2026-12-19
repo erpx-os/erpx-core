@@ -160,26 +160,22 @@ fn column_value(row: &sqlx::postgres::PgRow, index: usize) -> Result<Value, Busi
                 .map_err(|_| unavailable())?
                 .map(Value::String),
         )),
-        "INT8" | "INT4" | "INT2" | "OID" => {
-            let value = row
-                .try_get::<Option<i64>, _>(index)
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    row.try_get::<Option<i32>, _>(index)
-                        .ok()
-                        .flatten()
-                        .map(i64::from)
-                });
-            match value {
-                Some(number) => Ok(json!(number)),
-                None => {
-                    row.try_get::<Option<i64>, _>(index)
-                        .map_err(|_| unavailable())?;
-                    Ok(Value::Null)
-                }
-            }
-        }
+        "INT8" => match row.try_get::<Option<i64>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(number)),
+            None => Ok(Value::Null),
+        },
+        "INT4" => match row.try_get::<Option<i32>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(i64::from(number))),
+            None => Ok(Value::Null),
+        },
+        "INT2" => match row.try_get::<Option<i16>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(i64::from(number))),
+            None => Ok(Value::Null),
+        },
+        "OID" => match row.try_get::<Option<i64>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(number)),
+            None => Ok(Value::Null),
+        },
         "FLOAT8" | "FLOAT4" => Ok(null(
             row.try_get::<Option<f64>, _>(index)
                 .map_err(|_| unavailable())?
@@ -198,7 +194,7 @@ fn column_value(row: &sqlx::postgres::PgRow, index: usize) -> Result<Value, Busi
                 row.try_get::<Option<String>, _>(index)
                     .map_err(|_| unavailable())?
                     .map(|raw| {
-                        serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| Value::String(raw))
+                        serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw))
                     }),
             ))
         }
@@ -1085,14 +1081,14 @@ async fn ai_request_on(
             vstr(row, "state").unwrap_or_default().to_owned(),
         )
     });
-    if let Some((existing_id, existing_state)) = &existing {
-        if !input.retry || !["failed", "stale", "ready"].contains(&existing_state.as_str()) {
-            return Ok(json!({
-                "id": id,
-                "proposalId": existing_id,
-                "state": existing_state,
-            }));
-        }
+    if let Some((existing_id, existing_state)) = &existing
+        && (!input.retry || !["failed", "stale", "ready"].contains(&existing_state.as_str()))
+    {
+        return Ok(json!({
+            "id": id,
+            "proposalId": existing_id,
+            "state": existing_state,
+        }));
     }
     let mut page_count: i64 = 0;
     for doc in ai_documents(&evidence, input.payment.as_deref()) {

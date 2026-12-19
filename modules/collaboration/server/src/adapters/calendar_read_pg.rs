@@ -734,23 +734,42 @@ pub struct CalendarReadCommand<'a> {
 
 type BoundQuery<'q> = Query<'q, sqlx::Postgres, <sqlx::Postgres as Database>::Arguments>;
 
-fn bind_one<'q>(query: BoundQuery<'q>, value: &'q Value) -> BoundQuery<'q> {
+fn bind_error() -> sqlx::Error {
+    sqlx::Error::Encode(Box::new(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "unbindable numeric value",
+    )))
+}
+
+fn bind_one<'q>(query: BoundQuery<'q>, value: &'q Value) -> Result<BoundQuery<'q>, sqlx::Error> {
     match value {
-        Value::Null => query.bind(Option::<String>::None),
-        Value::Bool(value) => query.bind(*value),
-        Value::Number(number) if number.is_i64() => query.bind(number.as_i64().unwrap_or(0)),
-        Value::Number(number) if number.is_u64() => query.bind(number.as_u64().unwrap_or(0) as i64),
-        Value::Number(number) => query.bind(number.as_f64().unwrap_or(0.0)),
-        Value::String(value) => query.bind(value.clone()),
-        other => query.bind(other.to_string()),
+        Value::Null => Ok(query.bind(Option::<String>::None)),
+        Value::Bool(value) => Ok(query.bind(*value)),
+        Value::Number(number) => {
+            if let Some(integer) = number.as_i64() {
+                Ok(query.bind(integer))
+            } else if number.is_u64() {
+                Err(bind_error())
+            } else {
+                match number.as_f64() {
+                    Some(float) if float.is_finite() => Ok(query.bind(float)),
+                    _ => Err(bind_error()),
+                }
+            }
+        }
+        Value::String(value) => Ok(query.bind(value.clone())),
+        other => Ok(query.bind(other.to_string())),
     }
 }
 
-fn bind_all<'q>(mut query: BoundQuery<'q>, values: &'q [Value]) -> BoundQuery<'q> {
+fn bind_all<'q>(
+    mut query: BoundQuery<'q>,
+    values: &'q [Value],
+) -> Result<BoundQuery<'q>, sqlx::Error> {
     for value in values {
-        query = bind_one(query, value);
+        query = bind_one(query, value)?;
     }
-    query
+    Ok(query)
 }
 
 fn time(row: &PgRow) -> Result<Value, sqlx::Error> {
@@ -927,7 +946,7 @@ async fn first<F>(
 where
     F: Fn(&PgRow) -> Result<Value, sqlx::Error>,
 {
-    let row = bind_all(sqlx::query(sql), values)
+    let row = bind_all(sqlx::query(sql), values)?
         .fetch_optional(&mut *connection)
         .await?;
     row.as_ref()
@@ -945,7 +964,7 @@ async fn all<F>(
 where
     F: Fn(&PgRow) -> Result<Value, sqlx::Error>,
 {
-    let rows = bind_all(sqlx::query(sql), values)
+    let rows = bind_all(sqlx::query(sql), values)?
         .fetch_all(&mut *connection)
         .await?;
     let mut values = Vec::with_capacity(rows.len());
@@ -965,7 +984,13 @@ fn dyn_cell(row: &PgRow, index: usize, type_name: &str) -> Result<Value, sqlx::E
         "BOOL" => Ok(row
             .try_get::<Option<bool>, _>(index)?
             .map_or(Value::Null, |value| json!(value))),
-        "INT2" | "INT4" | "INT8" | "OID" => Ok(row
+        "INT2" => Ok(row
+            .try_get::<Option<i16>, _>(index)?
+            .map_or(Value::Null, |value| json!(i64::from(value)))),
+        "INT4" => Ok(row
+            .try_get::<Option<i32>, _>(index)?
+            .map_or(Value::Null, |value| json!(i64::from(value)))),
+        "INT8" | "OID" => Ok(row
             .try_get::<Option<i64>, _>(index)?
             .map_or(Value::Null, |value| json!(value))),
         "FLOAT4" | "FLOAT8" | "NUMERIC" => Ok(row
@@ -1013,7 +1038,7 @@ async fn first_dyn<F>(
 where
     F: Fn(&PgRow) -> Result<Value, sqlx::Error>,
 {
-    let row = bind_all(sqlx::query(AssertSqlSafe(sql)), values)
+    let row = bind_all(sqlx::query(AssertSqlSafe(sql)), values)?
         .fetch_optional(&mut *connection)
         .await?;
     row.as_ref()
@@ -1031,7 +1056,7 @@ async fn all_dyn<F>(
 where
     F: Fn(&PgRow) -> Result<Value, sqlx::Error>,
 {
-    let rows = bind_all(sqlx::query(AssertSqlSafe(sql)), values)
+    let rows = bind_all(sqlx::query(AssertSqlSafe(sql)), values)?
         .fetch_all(&mut *connection)
         .await?;
     let mut values = Vec::with_capacity(rows.len());
@@ -1868,7 +1893,17 @@ pub async fn execute_calendar_read(
             ));
         }
     };
-    result.map_err(|_| storage())
+    result.map_err(|error| match &error {
+        sqlx::Error::Encode(source)
+            if source.to_string().contains("unbindable numeric value") =>
+        {
+            BusinessError::invalid(
+                "WORK_CALENDAR_READ_INVALID",
+                "Unsupported calendar read value.",
+            )
+        }
+        _ => storage(),
+    })
 }
 
 #[cfg(test)]

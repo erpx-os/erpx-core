@@ -4,6 +4,7 @@ pub mod job_projector;
 pub mod pms_social_event;
 
 pub mod approval_oversight;
+pub mod branch_offline;
 pub mod staff_approvals;
 
 pub(crate) mod record_identity;

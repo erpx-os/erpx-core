@@ -33,7 +33,7 @@ const config = JSON.stringify({
   holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001' }],
 });
 
-const actor = {
+const actorBase = {
   holdingId: 'h001',
   holdingSlug: 'acme',
   companyId: 'company-1',
@@ -44,7 +44,8 @@ const actor = {
   departmentId: null,
   modules: {},
   iam: { permissions: ['records.read', 'records.review'] },
-} as never;
+};
+const actor = actorBase as never;
 
 const ok = (data: unknown) =>
   new Response(JSON.stringify({ data }), {
@@ -372,7 +373,7 @@ describe('talent metric gate native execution (r10w30)', () => {
     expect(nativeRequest).not.toHaveBeenCalled();
 
     moduleAccess.mockReturnValue(true);
-    const reviewerless = { ...actor, iam: { permissions: ['records.read'] } } as never;
+    const reviewerless = { ...actorBase, iam: { permissions: ['records.read'] } } as never;
     await expect(talentMetricHistoryAccessFromNative({} as never, reviewerless)).resolves.toEqual({
       'open-requisitions': false,
       'application-stage-counts': false,
@@ -606,9 +607,8 @@ describe('talent purchase adoption pins (r10w40)', () => {
 
 // cutover.talent.transport-callers-internal (r10w129, row 9 adoption): the
 // product-entry witnesses execute on the mounted W1 owner-read route when
-// the caller presents holding identity (beginTalentProductSourceRead always
-// does); holding-unknown legacy scopes keep the caller-unit planned read on
-// their holding-scoped database. Rows 5 (W3) and 10-11 (W4) stay blocked.
+// the caller presents holding identity; holding-unknown legacy scopes keep
+// the caller-unit planned read on their holding-scoped database.
 describe('talent product-entry owner-read adoption pins (r10w129)', () => {
   it('pins owner-read adoption plus the retained planned fallback in product-entry', async () => {
     const entry = await readFile(new URL('../../../modules/talent/server/src/adapters/product-entry.ts', import.meta.url), 'utf8');
@@ -616,8 +616,9 @@ describe('talent product-entry owner-read adoption pins (r10w129)', () => {
     expect(entry).toContain('/talent/owner-read');
     expect(entry).toContain('ownerFirst(scope,"talent_rd_product_hire_entry"');
     expect(entry).toContain('ownerFirst(scope,"talent_rd_product_candidate_privacy"');
-    expect(entry).toContain('ownerFirst<{version:number}>(actor,"talent_rd_assignment_version"');
-    expect(entry).toContain('holdingSlug:actor.holdingSlug,holdingId:actor.holdingId');
+    expect(entry).not.toContain('ownerFirst<{version:number}>(actor,"talent_rd_assignment_version"');
+    expect(entry).not.toContain('holdingSlug:actor.holdingSlug,holdingId:actor.holdingId');
+    expect(entry).not.toContain('beginTalentProductSourceRead');
     expect(entry).toContain('export type TalentProductEntryScope=');
     // Holding-unknown scopes keep the exact caller-unit planned reads.
     expect(entry).toContain('executeNativeFirst(database,await nativeTalentPlan("talent_rd_product_hire_entry",[scope.companyId,id,scope.assignmentId,scope.userId,scope.role,scope.assignmentId,scope.assignmentVersion]))');

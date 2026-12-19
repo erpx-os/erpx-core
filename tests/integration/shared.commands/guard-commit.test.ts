@@ -75,11 +75,13 @@ describe("Native workflow commit with real identity guards", () => {
     expect(calls).toHaveLength(1);
     const statements = calls[0];
     expect(statements).toHaveLength(12);
+    const sqls: string[] = [];
     for (const statement of statements) {
-      expect(typeof (statement as { sql?: unknown }).sql).toBe("string");
+      const sql = (statement as { sql?: unknown }).sql;
+      expect(typeof sql).toBe("string");
       expect((statement as { database?: unknown }).database).toBe(db);
+      if (typeof sql === "string") sqls.push(sql);
     }
-    const sqls = statements.map(statement => (statement as { sql: string }).sql);
     // 4 assertion inserts from identity guards (work-context, assignment
     // version, IAM current authority, assignment) + 1 owner version guard.
     expect(sqls.filter(sql => sql.startsWith("INSERT INTO command_assertions"))).toHaveLength(5);

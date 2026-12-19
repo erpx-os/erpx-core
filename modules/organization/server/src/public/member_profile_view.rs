@@ -9,6 +9,6 @@ pub use crate::application::member_profile_view::{
     ProfileViewActor, member_profile_view,
 };
 pub use crate::domain::member_profile_view::{
-    ProfilePostFact, ProfileRow, ProfileView, ProfileWorkFact, ProfileWorkView, assert_active,
-    encode_uri_component, not_found, present, profile_invalid,
+    PresentRequest, ProfilePostFact, ProfileRow, ProfileView, ProfileWorkFact, ProfileWorkView,
+    assert_active, encode_uri_component, not_found, present, profile_invalid,
 };

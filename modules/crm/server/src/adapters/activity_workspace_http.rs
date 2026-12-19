@@ -110,14 +110,14 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -125,7 +125,7 @@ fn valid_slug(slug: &str) -> bool {
 
 fn valid_lead_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value
             .bytes()
             .any(|byte| matches!(byte, b'\x00'..=b'\x1f' | b'\x7f'))
@@ -216,7 +216,7 @@ fn workspace_query(request: &Request) -> Result<String, BusinessError> {
     let Some(raw) = request.uri().query() else {
         return Err(malformed());
     };
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut lead_id: Option<String> = None;
@@ -236,10 +236,12 @@ fn workspace_query(request: &Request) -> Result<String, BusinessError> {
 }
 
 fn work_query(request: &Request) -> Result<(), BusinessError> {
-    if let Some(raw) = request.uri().query() {
-        if raw.len() > QUERY_LIMIT || !raw.is_empty() {
-            return Err(malformed());
-        }
+    if request
+        .uri()
+        .query()
+        .is_some_and(|raw| raw.chars().count() > QUERY_LIMIT || !raw.is_empty())
+    {
+        return Err(malformed());
     }
     Ok(())
 }

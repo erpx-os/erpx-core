@@ -164,11 +164,11 @@ fn valid_receipt(value: &Value) -> bool {
             && object
                 .get("id")
                 .and_then(Value::as_str)
-                .is_some_and(|value| !value.is_empty() && value.len() <= 200)
+                .is_some_and(|value| !value.is_empty() && value.chars().count() <= 200)
             && object
                 .get("orderId")
                 .and_then(Value::as_str)
-                .is_some_and(|value| !value.is_empty() && value.len() <= 200)
+                .is_some_and(|value| !value.is_empty() && value.chars().count() <= 200)
             && object
                 .get("status")
                 .and_then(Value::as_str)
@@ -180,7 +180,7 @@ fn valid_receipt(value: &Value) -> bool {
             && object
                 .get("reconciliationId")
                 .and_then(Value::as_str)
-                .is_some_and(|value| !value.is_empty() && value.len() <= 200)
+                .is_some_and(|value| !value.is_empty() && value.chars().count() <= 200)
     })
 }
 
@@ -223,7 +223,7 @@ impl ReconcileHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -283,7 +283,7 @@ impl ReconcileHttpState {
             .filter(|value| !value.is_empty())
             .ok_or_else(command_key_required)?;
         let key = CommandKey::new(raw)?;
-        if key.as_str().len() > COMMAND_KEY_MAX {
+        if key.as_str().chars().count() > COMMAND_KEY_MAX {
             return Err(request_invalid());
         }
         Ok(key.as_str().to_owned())

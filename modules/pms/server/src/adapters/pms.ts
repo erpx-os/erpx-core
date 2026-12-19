@@ -2,7 +2,7 @@ import {decodePmsRecord,type PmsStoredRecord} from "@erpx/pms-server/domain/stor
 import { roomChargeReversalWork } from "@erpx/pos-server/public/room-charge-reversal-queue";
 import { withPmsPurchasedCommand } from "@erpx/pms-server/adapters/purchase-boundary";
 import {readPurchasedAccesses, type PurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {pmsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { hasPermission } from "@erpx/identity-access-ui/lib/permissions";
 import "server-only";
 import { preparePmsAccounting } from "@erpx/finance-server/public/hospitality-accounting";
@@ -37,10 +37,10 @@ import { pmsCommerceFacts } from "@erpx/commerce-server/public/pms-command-facts
 import { pmsPosFacts } from "@erpx/pos-server/public/pms-command-facts";
 import { pmsWorkflowFacts } from "@erpx/workflow-server/public/pms-command-facts";
 import { pmsFilesFacts } from "@erpx/files-server/public/pms-command-facts";
-import { nativePmsOwnerWrite } from "@erpx/pms-ui/public/native-pms";
 import { nativePmsLockFirst, nativePmsReadAll, nativePmsReadFirst } from "./native-pms-read";
-function unit(db: SqlDatabase, companyId = '', actor: LaneActor = {}): PmsUnit<SqlStatement> {
-        const write = (kind: string, values: unknown[]): any => nativePmsOwnerWrite(companyId, kind, values);
+import { isWrite, ownerWrite, type WriteEffect } from "./pms-owner-write-rows";
+function unit(db: SqlDatabase, companyId = '', actor: LaneActor = {}): PmsUnit<WriteEffect> {
+    const write = ownerWrite(companyId);
     const identity_access = pmsIdentityAccessFacts(db);
     const organization = pmsOrganizationFacts(db);
     const finance = pmsFinanceFacts(db, actor);
@@ -374,7 +374,7 @@ function unit(db: SqlDatabase, companyId = '', actor: LaneActor = {}): PmsUnit<S
             fact0: number;
             emailId: string;
             id: string;
-        }) => write('pms_w087', [facts.fact0, facts.emailId, facts.id]),
+        }) => write('pms_w087', [facts.fact0, facts.emailId, facts.id]).then(result => result.results[0] ?? null),
         updatePmsDocuments: (facts: {
             toGuestAccountId: string;
             id: string;
@@ -621,10 +621,10 @@ function unit(db: SqlDatabase, companyId = '', actor: LaneActor = {}): PmsUnit<S
             transactionDate: string;
         }) => snapshotMoneyCarry(db, arg0, arg1), transactional: isTransactionalSqlDatabase(db), transaction: (work,propertyLockId,command) => { if (!isTransactionalSqlDatabase(db))
             throw new Error("POSTGRES_REQUIRED"); const options=propertyLockId?{sessionLock:{namespace:'erpx:pms:property',key:propertyLockId},preferIndexedReads:true,pipelineBatches:true}:undefined;
-            return command ? withPmsPurchasedCommand(db,command,tx=>work(unit(tx, companyId, actor)),options) : db.transaction(tx => work(unit(tx, companyId, actor)),options); }, batch: steps => db.batch(steps), replay: (...args) => replayCommand(db, ...args), execute: (...args) => nativePmsExecuteCommand(db, ...args)
+            return command ? withPmsPurchasedCommand(db,command,tx=>work(unit(tx, companyId, actor)),options) : db.transaction(tx => work(unit(tx, companyId, actor)),options); }, batch: steps => { const statements: SqlStatement[] = []; for (const step of steps) { if (isWrite(step)) throw new ApiError(503, 'PMS_NATIVE_WRITE_BATCH_UNSUPPORTED', 'Native Hotel writes cannot join a database batch.'); statements.push(step); } return db.batch(statements); }, replay: (...args) => replayCommand(db, ...args), execute: (...args) => nativePmsExecuteCommand(db, ...args)
     };
 }
-const application = createPmsApplication<SqlStatement>({ forActor: async (actor) => unit((await holdingResources(actor.holdingId)).write, actor.companyId, actor), clock: { now: () => Date.now() }, uuid: randomUUID, hash: value => createHash("sha256").update(value).digest("hex"), require: requirePermission, error: (status, code, message,details) => new ApiError(status, code, message,details), isBusinessError: (error): error is ApiError => error instanceof ApiError, environment: key => process.env[key] });
+const application = createPmsApplication<WriteEffect>({ forActor: async (actor) => unit((await holdingResources(actor.holdingId)).write, actor.companyId, actor), clock: { now: () => Date.now() }, uuid: randomUUID, hash: value => createHash("sha256").update(value).digest("hex"), require: requirePermission, error: (status, code, message,details) => new ApiError(status, code, message,details), isBusinessError: (error): error is ApiError => error instanceof ApiError, environment: key => process.env[key] });
 /** Private owner bridge for other locked PMS command snapshots. */
 export function hydratePmsReceiptAllocationCredits(db:SqlDatabase,s:Snapshot){return application.hydrateReceiptAllocationCredits(unit(db, s.property.companyId),s);}
 export function loadPms(db: SqlDatabase, actor: WorkContext, id: string, lock = false, selection?: PmsReadSelection) { return application.loadPms(unit(db, actor.companyId, actor), actor, id, lock, selection); }

@@ -139,7 +139,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -305,7 +305,7 @@ async fn ticket_file_preview(
             return Err(preview_file_not_found());
         }
         if binding_id.is_empty()
-            || binding_id.len() > 200
+            || binding_id.chars().count() > 200
             || binding_id.chars().any(char::is_control)
         {
             return Err(preview_binding_not_found());

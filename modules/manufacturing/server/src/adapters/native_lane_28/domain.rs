@@ -30,7 +30,7 @@ pub const POSTING_REFERENCES_SQL: &str = r#"SELECT posting.id,posting.order_id,p
   FROM manufacturing_order_postings posting WHERE posting.company_id=$1 ORDER BY posting.id"#;
 pub const POSTING_REFERENCES_SQL_SHA256: &str = "df762c4105ba57bad6682939c76a1402170ff660b44a0f30e1c85f8bb59caafd";
 
-pub const MAX_IDENTIFIER_BYTES: usize = 200;
+pub const MAX_IDENTIFIER_SCALARS: usize = 200;
 
 /// Deterministic 64-bit FNV-1a shared with the TypeScript contract tests.
 pub fn sql_oracle(value: &str) -> u64 {
@@ -76,7 +76,7 @@ pub fn invalid() -> BusinessError {
 
 pub fn validate_identifier(value: &str) -> Result<(), BusinessError> {
     if value.is_empty()
-        || value.len() > MAX_IDENTIFIER_BYTES
+        || value.chars().count() > MAX_IDENTIFIER_SCALARS
         || !RecordId::new(value).is_ok()
         || !value
             .bytes()
@@ -121,7 +121,9 @@ mod tests {
         assert!(validate_identifier("company").is_ok());
         assert!(validate_identifier("").is_err());
         assert!(validate_identifier("bad id!").is_err());
-        assert!(validate_identifier(&"x".repeat(MAX_IDENTIFIER_BYTES + 1)).is_err());
+        assert!(validate_identifier(&"x".repeat(MAX_IDENTIFIER_SCALARS + 1)).is_err());
+        assert!(validate_identifier(&"é".repeat(MAX_IDENTIFIER_SCALARS)).is_err());
+        assert!(validate_identifier(&"é".repeat(MAX_IDENTIFIER_SCALARS + 1)).is_err());
     }
 
     #[test]

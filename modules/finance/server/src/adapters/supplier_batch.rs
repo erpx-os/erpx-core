@@ -33,7 +33,6 @@ const MAX_ITEMS: usize = 50;
 /// predicates are inlined below. They are the same closed Finance/Commerce
 /// source guards the retained TypeScript repository uses; no request value is
 /// interpolated.
-
 /// One item in a supplier batch preparation request.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -280,28 +279,26 @@ pub trait PgSupplierInstructionEvidence: Send {
 pub struct UnmountedSupplierInstructionEvidence;
 impl PgSupplierInstructionEvidence for UnmountedSupplierInstructionEvidence {
     type Prepared = ();
-    fn prepare(
+    async fn prepare(
         &mut self,
         _c: &mut PgConnection,
         request: SupplierInstructionEvidenceRequest,
-    ) -> impl Future<Output = Result<Self::Prepared, Error>> + Send {
-        async move {
-            if request.set_ids.is_empty() {
-                Ok(())
-            } else {
-                Err(invalid(
-                    "SUPPLIER_ATTACHMENT_PURPOSE",
-                    "Supplier payment evidence is unavailable in this assembly.",
-                ))
-            }
+    ) -> Result<Self::Prepared, Error> {
+        if request.set_ids.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid(
+                "SUPPLIER_ATTACHMENT_PURPOSE",
+                "Supplier payment evidence is unavailable in this assembly.",
+            ))
         }
     }
-    fn require_current(
+    async fn require_current(
         &mut self,
         _c: &mut PgConnection,
         _prepared: &Self::Prepared,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move { Ok(()) }
+    ) -> Result<(), Error> {
+        Ok(())
     }
 }
 
@@ -322,7 +319,7 @@ pub trait PgSupplierBatchNotifications: Send {
 
 pub struct NoSupplierBatchNotifications;
 impl PgSupplierBatchNotifications for NoSupplierBatchNotifications {
-    fn stage(
+    async fn stage(
         &mut self,
         _c: &mut PgConnection,
         _command_id: &str,
@@ -330,21 +327,21 @@ impl PgSupplierBatchNotifications for NoSupplierBatchNotifications {
         _message: &str,
         _actor_id: &str,
         _now: i64,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move { Ok(()) }
+    ) -> Result<(), Error> {
+        Ok(())
     }
 }
 
 fn decimal_to_minor(value: &str) -> Result<i64, Error> {
     let value = value.trim();
-    if value.is_empty() || value.len() > 32 {
+    if value.is_empty() || value.chars().count() > 32 {
         return Err(invalid("INVALID_AMOUNT", "Use a positive payment amount."));
     }
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > 2
+        || fraction.chars().count() > 2
     {
         return Err(invalid("INVALID_AMOUNT", "Use a positive payment amount."));
     }
@@ -425,7 +422,7 @@ fn validate_create(input: &SupplierBatchCreateInput) -> Result<Vec<i64>, Error> 
 fn csv_cell(value: &str) -> String {
     let escaped = value.replace('"', "\"\"");
     let escaped = match escaped.chars().next() {
-        Some(first) if matches!(first, '=' | '+' | '@' | '-' | '\t' | '\r') => {
+        Some('=' | '+' | '@' | '-' | '\t' | '\r') => {
             format!("'{escaped}")
         }
         _ => escaped,
@@ -1120,11 +1117,13 @@ pub async fn recover_supplier_export(
     let Some(command_id) = batch.export_command_id else {
         return Err(not_found("EXPORT_NOT_FOUND", "No exported file exists."));
     };
-    let result: Option<String> =
-        sqlx::query_scalar("SELECT result_json FROM command_receipts WHERE command_id=$1")
-            .bind(&command_id)
-            .fetch_optional(&mut *c)
-            .await?;
+    let result: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT result_json FROM command_receipts WHERE command_id=$1",
+    )
+    .bind(&command_id)
+    .fetch_optional(&mut *c)
+    .await?
+    .flatten();
     let result = result.ok_or_else(|| not_found("EXPORT_NOT_FOUND", "No exported file exists."))?;
     serde_json::from_str(&result).map_err(|_| unavailable())
 }
@@ -1793,11 +1792,10 @@ fn invoice_picker_sql(source_only: bool, invoice_id: Option<&str>) -> String {
 /// workspace under the retained `sourcePurchase` key. It is omitted when the
 /// caller has no purchase decision, matching the TypeScript `undefined`.
 fn with_source_purchase(mut workspace: Value, source_purchase: Option<Value>) -> Value {
-    if let Some(purchase) = source_purchase {
-        if let Value::Object(ref mut object) = workspace {
+    if let Some(purchase) = source_purchase
+        && let Value::Object(ref mut object) = workspace {
             object.insert("sourcePurchase".into(), purchase);
         }
-    }
     workspace
 }
 

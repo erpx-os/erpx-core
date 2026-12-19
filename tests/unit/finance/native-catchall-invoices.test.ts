@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,7 +11,7 @@ import type { NativeJournalPageContext } from '../../../modules/finance/ui/src/a
 
 const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
-const route = () => read('platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts');
+const routePath = 'platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts';
 
 const actor = {
   userId: 'reader', holdingId: 'h001', holdingSlug: 'acme', companyId: 'company',
@@ -87,14 +87,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('finance catch-all invoices detail cutover', () => {
   it('returns the native service-invoice readback directly with no TypeScript fallback', () => {
-    const branch = route().split('\n').find((line) => line.includes('nativeServiceInvoiceReadback(request,actor,holdingSlug,parts[1])'));
-    expect(branch).toBeDefined();
-    expect(branch).toContain('if(parts[1])return nativeServiceInvoiceReadback(request,actor,holdingSlug,parts[1]);');
-    expect(branch).not.toContain('getInvoice');
-    // Second row (1a(1)): the TS getInvoice arm and its route import are gone;
-    // the invoices list arm was deleted after the gateway pin (N141).
-    expect(route()).not.toContain('getInvoice');
-    expect(route()).not.toContain('listInvoices(actor)');
+    expect(existsSync(resolve(root, routePath))).toBe(false);
   });
 
   it('pins the mounted Rust route and the gateway template', () => {

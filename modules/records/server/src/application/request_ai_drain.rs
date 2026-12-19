@@ -125,8 +125,7 @@ async fn run_one(
     let Some(claimed) = postgres::claim(connection, proposal_id, &lease, now).await? else {
         return Ok(None);
     };
-    let outcome = run_claimed(connection, &claimed, &lease, now, provider).await?;
-    Ok(Some(outcome))
+    run_claimed(connection, &claimed, &lease, now, provider).await
 }
 
 async fn run_claimed(
@@ -135,13 +134,21 @@ async fn run_claimed(
     lease: &str,
     now: i64,
     provider: &impl RequestAiProvider,
-) -> Result<&'static str, BusinessError> {
+) -> Result<Option<&'static str>, BusinessError> {
     let actor = match domain::parse_actor(&claimed.actor_json) {
         Ok(actor) => actor,
         Err(error) => {
-            return record_failure(connection, &claimed.id, lease, "failed", error.message, now)
-                .await
-                .map(|()| "failed");
+            return record_failure(
+                connection,
+                &claimed.id,
+                lease,
+                &claimed.company_id,
+                "failed",
+                error.message,
+                now,
+            )
+            .await
+            .map(|()| Some("failed"));
         }
     };
     if actor.company_id != claimed.company_id
@@ -151,11 +158,12 @@ async fn run_claimed(
             connection,
             &claimed.id,
             lease,
+            &claimed.company_id,
             "Your access changed. Review the request before retrying.",
             now,
         )
         .await
-        .map(|()| "stale");
+        .map(|()| Some("stale"));
     }
     let Some(snapshot) = postgres::request_snapshot(
         connection,
@@ -168,11 +176,12 @@ async fn run_claimed(
             connection,
             &claimed.id,
             lease,
+            &claimed.company_id,
             "The request or provider changed. Prepare a fresh suggestion.",
             now,
         )
         .await
-        .map(|()| "stale");
+        .map(|()| Some("stale"));
     };
     let allowed = snapshot.requester_user_id == actor.user_id
         || snapshot.assignee_user_id.as_deref() == Some(actor.user_id.as_str());
@@ -181,31 +190,41 @@ async fn run_claimed(
             connection,
             &claimed.id,
             lease,
+            &claimed.company_id,
             "Only a person preparing or handling this step can request AI suggestions.",
             now,
         )
         .await
-        .map(|()| "stale");
+        .map(|()| Some("stale"));
     }
     if snapshot.version != claimed.source_version {
         return record_stale(
             connection,
             &claimed.id,
             lease,
+            &claimed.company_id,
             "The request or provider changed. Prepare a fresh suggestion.",
             now,
         )
         .await
-        .map(|()| "stale");
+        .map(|()| Some("stale"));
     }
     let output = match provider.generate(claimed, &snapshot).await {
         Ok(output) => output,
         Err(error) => {
             let state = failure_state(&error);
             let message = failed_message(&error);
-            return record_failure(connection, &claimed.id, lease, state, message, now)
-                .await
-                .map(|()| state);
+            return record_failure(
+                connection,
+                &claimed.id,
+                lease,
+                &claimed.company_id,
+                state,
+                message,
+                now,
+            )
+            .await
+            .map(|()| Some(state));
         }
     };
     if output.input_tokens < 0 || output.output_tokens < 0 {
@@ -213,29 +232,43 @@ async fn run_claimed(
             connection,
             &claimed.id,
             lease,
+            &claimed.company_id,
             "failed",
             "AI could not prepare a valid suggestion. Continue manually or retry.",
             now,
         )
         .await
-        .map(|()| "failed");
+        .map(|()| Some("failed"));
     }
     if domain::validate_result_json(&output.result_json).is_err() {
         return record_failure(
             connection,
             &claimed.id,
             lease,
+            &claimed.company_id,
             "failed",
             "AI could not prepare a valid suggestion. Continue manually or retry.",
             now,
         )
         .await
-        .map(|()| "failed");
+        .map(|()| Some("failed"));
     }
-    postgres::write_ready(connection, &claimed.id, lease, &output.result_json, now).await?;
+    if !postgres::write_ready(
+        connection,
+        &claimed.id,
+        lease,
+        &claimed.company_id,
+        &output.result_json,
+        now,
+    )
+    .await?
+    {
+        return Ok(None);
+    }
     postgres::write_usage_succeeded(
         connection,
         &claimed.id,
+        &claimed.company_id,
         output.input_tokens,
         output.output_tokens,
     )
@@ -250,29 +283,33 @@ async fn run_claimed(
         &domain::result_command(lease),
     )
     .await?;
-    Ok("ready")
+    Ok(Some("ready"))
 }
 
 async fn record_stale(
     connection: &mut PgConnection,
     proposal_id: &str,
     lease: &str,
+    company_id: &str,
     message: &'static str,
     now: i64,
 ) -> Result<(), BusinessError> {
-    record_failure(connection, proposal_id, lease, "stale", message, now).await
+    record_failure(connection, proposal_id, lease, company_id, "stale", message, now).await
 }
 
 async fn record_failure(
     connection: &mut PgConnection,
     proposal_id: &str,
     lease: &str,
+    company_id: &str,
     state: &str,
     message: &str,
     now: i64,
 ) -> Result<(), BusinessError> {
-    if postgres::write_changed(connection, proposal_id, lease, state, message, now).await? {
-        postgres::write_usage_failed(connection, proposal_id).await?;
+    if postgres::write_changed(connection, proposal_id, lease, company_id, state, message, now)
+        .await?
+    {
+        postgres::write_usage_failed(connection, proposal_id, company_id).await?;
     }
     Ok(())
 }

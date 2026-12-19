@@ -28,7 +28,7 @@ impl LdapsTransportPolicy {
         ca_pem: Option<&str>,
         tls_server_name: Option<&str>,
     ) -> Result<Self, LdapFailure> {
-        if endpoint.len() > 8192 {
+        if endpoint.chars().count() > 8192 {
             return Err(LdapFailure::Limit);
         }
         let url = url::Url::parse(endpoint).map_err(|_| LdapFailure::Malformed)?;
@@ -53,7 +53,7 @@ impl LdapsTransportPolicy {
             RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
         };
         if let Some(pem) = ca_pem {
-            if pem.len() > 65_536 {
+            if pem.chars().count() > 65_536 {
                 return Err(LdapFailure::Limit);
             }
             let mut count = 0usize;

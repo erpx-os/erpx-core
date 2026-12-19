@@ -65,8 +65,8 @@ pub(crate) enum GenericHistoryReadKind {
     Workspace,
 }
 enum Payload {
-    Detail(CurrentFieldServiceJournalDetail),
-    Workspace(CurrentFieldServiceJournalWorkspace),
+    Detail(Box<CurrentFieldServiceJournalDetail>),
+    Workspace(Box<CurrentFieldServiceJournalWorkspace>),
 }
 /// Retains one joined Field Finance History decision and the exact bounded
 /// Finance journal payload. This is read data, never a posting grant.
@@ -84,14 +84,14 @@ pub(crate) struct CurrentGenericFieldFinanceHistory {
 impl CurrentGenericFieldFinanceHistory {
     pub(crate) fn detail(&self) -> Option<&CurrentFieldServiceJournalDetail> {
         match &self.payload {
-            Payload::Detail(value) => Some(value),
+            Payload::Detail(value) => Some(&**value),
             Payload::Workspace(_) => None,
         }
     }
     pub(crate) fn workspace(&self) -> Option<&CurrentFieldServiceJournalWorkspace> {
         match &self.payload {
             Payload::Detail(_) => None,
-            Payload::Workspace(value) => Some(value),
+            Payload::Workspace(value) => Some(&**value),
         }
     }
     pub(crate) fn journal(&self) -> &FinanceLedgerRow {
@@ -227,10 +227,12 @@ pub(crate) async fn read_generic_field_finance_history<C: Clock>(
     .decision();
     let payload = match kind {
         GenericHistoryReadKind::Detail => {
-            Payload::Detail(read_field_finance_journal_detail(c, &actor, &record).await?)
+            Payload::Detail(Box::new(read_field_finance_journal_detail(c, &actor, &record).await?))
         }
         GenericHistoryReadKind::Workspace => {
-            Payload::Workspace(read_field_finance_journal_workspace(c, &actor, &record).await?)
+            Payload::Workspace(Box::new(
+                read_field_finance_journal_workspace(c, &actor, &record).await?,
+            ))
         }
     };
     let result = CurrentGenericFieldFinanceHistory {

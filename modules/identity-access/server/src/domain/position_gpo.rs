@@ -174,19 +174,19 @@ fn parse<T: DeserializeOwned>(raw: &Value) -> Result<T, BusinessError> {
 }
 
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAX_ID
+    !value.is_empty() && value.chars().count() <= MAX_ID
 }
 
 fn valid_reason(value: &str) -> Option<String> {
     let trimmed = value.trim();
-    if trimmed.len() < 3 || trimmed.len() > MAX_REASON {
+    if trimmed.chars().count() < 3 || trimmed.chars().count() > MAX_REASON {
         return None;
     }
     Some(trimmed.to_owned())
 }
 
 fn valid_token(value: &str) -> bool {
-    value.len() == 64
+    value.chars().count() == 64
         && value
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
@@ -630,7 +630,7 @@ pub fn rule_source_id(rule_id: &str, engagement_id: &str, legacy: bool) -> Strin
     } else {
         format!(
             "gpo-rule:{}",
-            serde_json::json!([rule_id, engagement_id]).to_string()
+            serde_json::json!([rule_id, engagement_id])
         )
     }
 }

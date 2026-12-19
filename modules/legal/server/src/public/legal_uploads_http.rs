@@ -14,12 +14,14 @@ pub use crate::adapters::legal_http_uploads::{
     parse_multipart,
 };
 pub use crate::adapters::postgres_legal_uploads::{
-    PgLegalUploads, execute_document_inspect, execute_document_inspect_with_purchase_controls,
+    DocumentInspect, PgLegalUploads, execute_document_inspect,
+    execute_document_inspect_with_purchase_controls,
     execute_document_upload, execute_document_upload_with_purchase_controls,
     execute_executed_copy_upload, execute_executed_copy_upload_with_purchase_controls,
     legal_uploads, legal_uploads_business_error,
 };
 pub use crate::application::legal_uploads::{
-    FailClosedLegalUploadStagingPorts, LegalUploadPorts, LegalUploadStagingPorts,
-    execute_document_upload_command, execute_executed_copy_command, execute_inspect_command,
+    DocumentUploadCommand, ExecutedCopyCommand, FailClosedLegalUploadStagingPorts,
+    LegalUploadPorts, LegalUploadStagingPorts, execute_document_upload_command,
+    execute_executed_copy_command, execute_inspect_command,
 };

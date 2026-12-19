@@ -79,8 +79,8 @@ pub fn normalize_fresh_owner_file(
         .map(trim_js)
         .filter(|s| !s.is_empty());
     if filename.is_empty()
-        || filename.encode_utf16().count() > 255
-        || caption.is_some_and(|s| s.encode_utf16().count() > 1000)
+        || filename.chars().count() > 255
+        || caption.is_some_and(|s| s.chars().count() > 1000)
     {
         return Err(error(
             "ATTACHMENT_METADATA",

@@ -42,6 +42,7 @@ const iamMemberByCompanyPersonSql = (): string =>
   'SELECT user_id FROM iam_members WHERE company_id=? AND person_id=?';
 import { platformOwnerProjectionSources as people } from '../../../modules/people-payroll/server/src/adapters/platform-owner-projection-sources';
 import { platformOwnerProjectionSources as identity } from '../../../modules/identity-access/server/src/adapters/platform-owner-projection-sources';
+import { setIdentityControlReadForTest } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 import { identitySnapshotSources } from '../../../modules/people-payroll/server/src/adapters/identity-snapshot-sources';
 import {
   identityLifecycleCases,
@@ -68,7 +69,11 @@ const readSql = (source: string, name: string) => literal(source, `const SQL_${n
 const guardSql = (source: string, name: string) => literal(source, `kind: ${name},\\s*condition:`);
 
 const source = identitySnapshotSources();
-const ia = identity;
+const identityOracle: Record<string, string> = {};
+for (const m of readFileSync(new URL('../../../modules/identity-access/server/src/adapters/control_read_plan.rs', import.meta.url), 'utf8').matchAll(/pub const SQL_SRC_([A-Z_]+): &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/g))
+  identityOracle[`pc_src_${m[1]!.toLowerCase()}`] = m[2]!.replace(/\\"/g, '"');
+setIdentityControlReadForTest(async kind => ({ sql: identityOracle[kind] ?? '', values: [] }));
+const ia = await identity();
 const expected: Array<[string, string]> = [
   ['RD_ORG_AUTHORITY_SEAT_OVERVIEW',
     `SELECT s.*,p.legal_name person_name,pos.title position_title,n.display_name department_name FROM authority_seats s LEFT JOIN (${people.hr_people}) p ON p.id=s.person_id LEFT JOIN organization_positions pos ON pos.id=s.position_id LEFT JOIN organization_nodes n ON n.id=s.scope_id AND s.kind='head' WHERE s.company_id=? ORDER BY CASE s.kind WHEN 'ceo' THEN 0 WHEN 'hr' THEN 1 ELSE 2 END,n.display_name`],
@@ -142,6 +147,7 @@ beforeEach(() => {
 afterEach(() => {
   if (original === undefined) delete process.env[envKey];
   else process.env[envKey] = original;
+  setIdentityControlReadForTest(undefined);
   nativeRequest.mockReset();
 });
 
@@ -150,13 +156,13 @@ describe('People Payroll r71 Organization and IA producer ports', () => {
     const registry = read('adapters/native_read_sql.rs');
     for (const [constant, sql] of expected) {
       const kind = `people_payroll_${constant.toLowerCase()}`;
-      expect(registry, constant).toContain(`pub const ${constant}: &str = "${kind}";`);
+      expect(registry.replace(/\s+/g, " "), constant).toContain(`pub const ${constant}: &str = "${kind}";`);
       expect(readSql(registry, constant), constant).toBe(sql);
       expect(registry).toContain(`READ_${constant.slice(3)},`);
       const placeholders = sql.includes('$1') ? (sql.match(/\$\d/g) ?? []).length : (sql.match(/\?/g) ?? []).length;
       expect(placeholders, constant).toBe(binds.get(kind)!.length);
     }
-    expect(registry).toContain('assert_eq!(READS.len(), 707);');
+    expect(registry).toContain('assert_eq!(READS.len(), 706);');
   });
 
   test('every guard kind is allow-listed with its exact condition and bind arity', () => {

@@ -561,12 +561,21 @@ struct PositionFact {
     active: bool,
 }
 
+type ExpensePersonRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i32>,
+    Option<String>,
+);
+
 async fn expense_people(
     connection: &mut PgConnection,
     company: &str,
 ) -> Result<Vec<ExpensePerson>, Error> {
-    let rows: Vec<(String, String, Option<String>, Option<String>, Option<String>, Option<i32>, Option<String>)> =
-        sqlx::query_as(
+    let rows: Vec<ExpensePersonRow> = sqlx::query_as(
             "SELECT p.user_id,p.id,e.branch_id,e.department_id,e.position_id,\
              l.level_number,e.manager_person_id FROM hr_people p \
              JOIN hr_engagements e ON e.person_id=p.id AND e.company_id=p.company_id \
@@ -599,11 +608,13 @@ async fn expense_people(
         .collect())
 }
 
+type PositionRow = (String, Option<String>, Option<String>, bool, bool);
+
 async fn expense_positions(
     connection: &mut PgConnection,
     company: &str,
 ) -> Result<Vec<PositionFact>, Error> {
-    let rows: Vec<(String, Option<String>, Option<String>, bool, bool)> = sqlx::query_as(
+    let rows: Vec<PositionRow> = sqlx::query_as(
         "SELECT id,branch_id,department_id,is_ceo=1,active=1 FROM organization_positions WHERE company_id=$1",
     )
     .bind(company)
@@ -797,11 +808,11 @@ async fn purchase_steps(
     let facts = facts(
         &staff_people(connection, company)
             .await
-            .map_err(|error| business(error))?,
+            .map_err(business)?,
     );
     let department = staff_department_route(connection, company, requester, &facts)
         .await
-        .map_err(|error| business(error))?;
+        .map_err(business)?;
     if let Some(reason) = department.blocked_reason {
         return Ok(RouteOutcome::Blocked(reason));
     }

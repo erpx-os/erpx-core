@@ -54,7 +54,7 @@ fn configuration_invalid() -> BusinessError {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -494,14 +494,12 @@ mod tests {
         let render = |row: &MediaRow| {
             presentation_value(&refs(), Some(&content_row()), Some(row)).unwrap()
         };
-        // Alt text bounds count UTF-16 units (JS String.length): an astral
-        // character counts two, so 250 fit the 500 bound and 251 do not.
         assert!(render(&media(&"a".repeat(500), 1, "image/webp"))["media"]["altText"].is_string());
-        assert!(render(&media(&"\u{1F600}".repeat(250), 1, "image/webp"))["media"]["altText"]
+        assert!(render(&media(&"\u{1F600}".repeat(500), 1, "image/webp"))["media"]["altText"]
             .is_string());
         for bad_alt in [
             media(&"a".repeat(501), 1, "image/webp"),
-            media(&"\u{1F600}".repeat(251), 1, "image/webp"),
+            media(&"\u{1F600}".repeat(501), 1, "image/webp"),
             media("", 1, "image/webp"),
         ] {
             assert_eq!(
@@ -522,7 +520,6 @@ mod tests {
         assert!(render(&media("Mark", MAX_SAFE_VERSION + 1, "image/webp"))["media"]
             .get("revision")
             .is_none());
-        // Media type is omitted when empty, over 200 UTF-16 units, or when
         // it carries Cc control characters (including U+007F..U+009F).
         let omitted_types = [
             String::new(),

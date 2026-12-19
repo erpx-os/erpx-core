@@ -111,26 +111,27 @@ pub fn marketing_route_command(input: &Value) -> Result<MarketingRouteCommand<'_
     let action = input.get("action").and_then(Value::as_str);
     let id = input.get("id").and_then(Value::as_str);
     // Native attempts, in retained-route order.
-    if entity == Some("candidate") && action == Some("record-engagement") {
-        if let Some(candidate_id) = id {
-            return Ok(MarketingRouteCommand::RecordEngagement {
-                candidate_id,
-                body: engagement_body(input),
-            });
-        }
+    if entity == Some("candidate") && action == Some("record-engagement")
+        && let Some(candidate_id) = id
+    {
+        return Ok(MarketingRouteCommand::RecordEngagement {
+            candidate_id,
+            body: engagement_body(input),
+        });
     }
     if entity == Some("campaign") && action == Some("create") {
         return Ok(MarketingRouteCommand::CampaignCreate {
             body: copy_keys(input, &["code", "name"]),
         });
     }
-    if entity == Some("asset") && ASSET_REVIEW_ACTIONS.contains(&action.unwrap_or("")) {
-        if let Some(asset_id) = id {
-            return Ok(MarketingRouteCommand::AssetReview {
-                asset_id,
-                body: copy_keys(input, &["action", "expectedVersion", "reason"]),
-            });
-        }
+    if entity == Some("asset")
+        && ASSET_REVIEW_ACTIONS.contains(&action.unwrap_or(""))
+        && let Some(asset_id) = id
+    {
+        return Ok(MarketingRouteCommand::AssetReview {
+            asset_id,
+            body: copy_keys(input, &["action", "expectedVersion", "reason"]),
+        });
     }
     if asset_create_attempt(entity, action, id) {
         return asset_create(input);

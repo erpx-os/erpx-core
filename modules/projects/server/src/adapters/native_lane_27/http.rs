@@ -26,6 +26,8 @@ mod native_read_plan;
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+const CONTEXT_ROLE: HeaderName = HeaderName::from_static("x-erpx-context-role");
 const CONTEXT_PROJECT: HeaderName = HeaderName::from_static("x-erpx-context-project");
 const CONTEXT_HANDOFF: HeaderName = HeaderName::from_static("x-erpx-context-handoff");
 
@@ -47,7 +49,7 @@ fn configuration_invalid() -> BusinessError {
 fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -159,42 +161,368 @@ fn router_from_state(state: LaneState) -> Router {
 
 const PLAN_BODY_LIMIT: usize = 64 * 1024;
 
-fn plan_target(state: &LaneState, headers: &HeaderMap, slug: &str) -> Result<(), BusinessError> {
-    let host = unique_header(headers, header::HOST)?
-        .filter(|host| !host.is_empty())
-        .ok_or_else(missing)?;
-    if !state
-        .targets
-        .contains_key(&(host.to_owned(), slug.to_owned()))
-    {
-        return Err(missing());
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PlanBranch {
+    Read,
+    Guard,
+    Lock,
+    Write,
+    Fragment,
+}
+
+fn is_fragment(kind: &str) -> bool {
+    kind.starts_with("projects_rd_fragment_")
+}
+
+fn plan_branch(kind: &str) -> Option<(PlanBranch, &'static str, usize)> {
+    if let Some(guard) = crate::adapters::native_guard_sql::guard_statement(kind) {
+        return Some((PlanBranch::Guard, guard.condition, guard.bind_count));
+    }
+    if let Some(write) = crate::adapters::native_read_sql::write_statement(kind) {
+        return Some((PlanBranch::Write, write.sql, write.bind_count));
+    }
+    if let Some(lock) = crate::adapters::native_lock_sql::lock_statement(kind) {
+        return Some((PlanBranch::Lock, lock.sql, lock.bind_count));
+    }
+    let read = crate::adapters::native_read_sql::read_statement(kind)?;
+    let branch = if is_fragment(kind) {
+        PlanBranch::Fragment
+    } else {
+        PlanBranch::Read
+    };
+    Some((branch, read.sql, read.bind_count))
+}
+
+fn unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "SIGN_IN_REQUIRED",
+        "Sign in to use Projects commands.",
+    )
+}
+
+#[derive(Clone, Debug)]
+struct ActorContext {
+    company: String,
+    user: String,
+    assignment: Option<String>,
+    role: Option<String>,
+}
+
+fn actor_context(headers: &HeaderMap) -> Result<ActorContext, BusinessError> {
+    let company = unique_header(headers, CONTEXT_COMPANY)?
+        .filter(|value| valid_id(value))
+        .ok_or_else(unauthenticated)?
+        .to_owned();
+    let user = unique_header(headers, CONTEXT_USER)?
+        .filter(|value| valid_id(value))
+        .ok_or_else(unauthenticated)?
+        .to_owned();
+    let assignment = match unique_header(headers, CONTEXT_ASSIGNMENT)? {
+        None => None,
+        Some(value) if valid_id(value) => Some(value.to_owned()),
+        Some(_) => return Err(unauthenticated()),
+    };
+    let role = match unique_header(headers, CONTEXT_ROLE)? {
+        None => None,
+        Some(value) if valid_id(value) => Some(value.to_owned()),
+        Some(_) => return Err(unauthenticated()),
+    };
+    Ok(ActorContext {
+        company,
+        user,
+        assignment,
+        role,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BindClass {
+    Company,
+    User,
+    Assignment,
+    Role,
+    Bypass,
+}
+
+fn placeholder_positions(sql: &str) -> Vec<usize> {
+    let bytes = sql.as_bytes();
+    let mut positions = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\'' | b'"' => {
+                let quote = bytes[index];
+                index += 1;
+                while index < bytes.len() {
+                    if bytes[index] == quote {
+                        if bytes.get(index + 1) == Some(&quote) {
+                            index += 2;
+                            continue;
+                        }
+                        index += 1;
+                        break;
+                    }
+                    index += 1;
+                }
+            }
+            b'?' => {
+                positions.push(index);
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    positions
+}
+
+fn trailing_identifier(text: &str) -> &str {
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, character)| character.is_ascii_alphanumeric() || *character == '_')
+        .last()
+        .map(|(at, _)| at)
+        .unwrap_or(text.len());
+    &text[start..]
+}
+
+fn alias_after(lower: &str, at: usize) -> Option<String> {
+    let mut suffix = &lower[at + 1..];
+    suffix = suffix.trim_start();
+    for cast in ["::text", "::varchar"] {
+        if let Some(rest) = suffix.strip_prefix(cast) {
+            suffix = rest.trim_start();
+            break;
+        }
+    }
+    if let Some(rest) = suffix.strip_prefix("as") {
+        if rest.starts_with(|character: char| character.is_whitespace()) {
+            suffix = rest.trim_start();
+        }
+    }
+    let identifier: String = suffix
+        .chars()
+        .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+        .collect();
+    if identifier.is_empty() {
+        None
+    } else {
+        Some(identifier)
+    }
+}
+
+fn iam_bind_classes(
+    lower: &str,
+    positions: &[usize],
+    classes: &mut [Option<BindClass>],
+) -> Result<(), BusinessError> {
+    let mut from = 0;
+    while let Some(found) = lower[from..].find("iam_same_person(") {
+        let open = from + found + "iam_same_person".len();
+        let bytes = lower.as_bytes();
+        let mut spans = Vec::new();
+        let mut start = open + 1;
+        let mut depth = 1_i32;
+        let mut index = start;
+        while index < bytes.len() && depth > 0 {
+            match bytes[index] {
+                b'\'' | b'"' => {
+                    let quote = bytes[index];
+                    index += 1;
+                    while index < bytes.len() && bytes[index] != quote {
+                        index += 1;
+                    }
+                    if index < bytes.len() {
+                        index += 1;
+                    }
+                }
+                b'(' => {
+                    depth += 1;
+                    index += 1;
+                }
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        spans.push((start, index));
+                    } else {
+                        index += 1;
+                    }
+                }
+                b',' if depth == 1 => {
+                    spans.push((start, index));
+                    start = index + 1;
+                    index += 1;
+                }
+                _ => index += 1,
+            }
+        }
+        for (argument, (arg_start, arg_end)) in spans.into_iter().enumerate() {
+            let class = match argument {
+                0 | 1 => BindClass::User,
+                2 => BindClass::Company,
+                _ => continue,
+            };
+            let text = &lower[arg_start..arg_end];
+            let trimmed = text.trim_start();
+            let bind_at = arg_start + (text.len() - trimmed.len());
+            if trimmed.starts_with('?') {
+                let Some(slot) = positions.iter().position(|at| *at == bind_at) else {
+                    continue;
+                };
+                if classes[slot].is_some_and(|existing| existing != class) {
+                    return Err(invalid());
+                }
+                classes[slot] = Some(class);
+            }
+        }
+        from = open + 1;
     }
     Ok(())
 }
 
-/// Resolve an allow-listed owner statement. Reads, guard conditions, fixed
-/// caller-unit locks and allow-listed owner writes share the plan route;
-/// fragments and unknown kinds are never resolvable. Discrimination is
-/// exclusive: a write kind resolves only from the writes registry, and the
-/// read/lock/guard resolutions are unchanged.
-fn planned_statement(kind: &str) -> Option<(&'static str, usize)> {
-    if let Some(read) = crate::adapters::native_read_sql::read_statement(kind) {
-        return Some((read.sql, read.bind_count));
+fn viewer_assignment_alias(lower: &str) -> Option<String> {
+    let from = lower.find("from assignments")?;
+    let rest = lower[from + "from assignments".len()..].trim_start();
+    let alias: String = rest
+        .chars()
+        .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+        .collect();
+    if alias == "where" {
+        if lower.contains("user_id=") && lower.contains("role=") && lower.contains("company_id=") {
+            return Some(String::new());
+        }
+        return None;
     }
-    if let Some(lock) = crate::adapters::native_lock_sql::lock_statement(kind) {
-        return Some((lock.sql, lock.bind_count));
+    if alias.is_empty()
+        || !lower.contains(&format!("{alias}.user_id"))
+        || !lower.contains(&format!("{alias}.role"))
+    {
+        return None;
     }
-    if let Some(write) = crate::adapters::native_read_sql::write_statement(kind) {
-        return Some((write.sql, write.bind_count));
-    }
-    crate::adapters::native_guard_sql::guard_statement(kind)
-        .map(|guard| (guard.condition, guard.bind_count))
+    Some(alias)
 }
 
-/// Browser-facing caller-unit plan. The kind selects the exact owner SQL; the
-/// caller prepares and executes it on its own already-open unit. No SQL is
-/// accepted from the wire, no write ledger is touched and nothing is executed
-/// here.
+fn classify_binds(sql: &str, positions: &[usize]) -> Result<Vec<Option<BindClass>>, BusinessError> {
+    let lower = sql.to_ascii_lowercase();
+    let mut classes = vec![None; positions.len()];
+    iam_bind_classes(&lower, positions, &mut classes)?;
+    let viewer = viewer_assignment_alias(&lower);
+    for (slot, at) in positions.iter().enumerate() {
+        let suffix = &lower[at + 1..];
+        let mut candidate = if suffix.starts_with("::boolean") || suffix.starts_with("::bool") {
+            Some(BindClass::Bypass)
+        } else {
+            match alias_after(&lower, *at).as_deref() {
+                Some("company_id") => Some(BindClass::Company),
+                Some("user_id" | "actor_id") => Some(BindClass::User),
+                Some("assignment_id") => Some(BindClass::Assignment),
+                Some("role") => Some(BindClass::Role),
+                _ => None,
+            }
+        };
+        if candidate.is_none() {
+            let mut prefix = lower[..*at].trim_end();
+            if let Some(stripped) = prefix.strip_suffix('=') {
+                prefix = stripped.trim_end();
+            }
+            let identifier = trailing_identifier(prefix);
+            candidate = if prefix.ends_with("'companyid'") {
+                Some(BindClass::Company)
+            } else if identifier.ends_with("company_id") {
+                Some(BindClass::Company)
+            } else if identifier == "user_id" || identifier == "actor_id" || identifier.ends_with("_user_id") {
+                Some(BindClass::User)
+            } else if identifier == "assignment_id" {
+                Some(BindClass::Assignment)
+            } else if identifier == "role" {
+                Some(BindClass::Role)
+            } else if identifier == "id"
+                && viewer.as_ref().is_some_and(|alias| {
+                    if alias.is_empty() {
+                        prefix.ends_with("where id")
+                    } else {
+                        prefix.ends_with(&format!("{alias}.id"))
+                    }
+                })
+            {
+                Some(BindClass::Assignment)
+            } else {
+                None
+            };
+        }
+        if let Some(class) = candidate {
+            if classes[slot].is_some_and(|existing| existing != class) {
+                return Err(invalid());
+            }
+            classes[slot] = Some(class);
+        }
+    }
+    Ok(classes)
+}
+
+fn resolve_identity_binds(
+    sql: &str,
+    values: &[serde_json::Value],
+    actor: &ActorContext,
+) -> Result<Vec<serde_json::Value>, BusinessError> {
+    let positions = placeholder_positions(sql);
+    if positions.len() != values.len() {
+        return Err(invalid());
+    }
+    let classes = classify_binds(sql, &positions)?;
+    values
+        .iter()
+        .zip(classes.iter())
+        .map(|(value, class)| match class {
+            Some(BindClass::Company) => Ok(serde_json::Value::String(actor.company.clone())),
+            Some(BindClass::User) => Ok(serde_json::Value::String(actor.user.clone())),
+            Some(BindClass::Assignment) => actor
+                .assignment
+                .clone()
+                .map(serde_json::Value::String)
+                .ok_or_else(unauthenticated),
+            Some(BindClass::Role) => actor
+                .role
+                .clone()
+                .map(serde_json::Value::String)
+                .ok_or_else(unauthenticated),
+            Some(BindClass::Bypass) => Ok(serde_json::Value::Bool(false)),
+            None => Ok(value.clone()),
+        })
+        .collect()
+}
+
+fn plan_ref(kind: &str, values: &[serde_json::Value]) -> String {
+    let canonical = format!(
+        "{kind}\n{}",
+        serde_json::to_string(values).unwrap_or_default()
+    );
+    let mut first = 0xcbf2_9ce4_8422_2325_u64;
+    let mut second = 0x8422_2325_cbf2_9ce4_u64;
+    for byte in canonical.bytes() {
+        first ^= u64::from(byte);
+        first = first.wrapping_mul(0x0000_0100_0000_01b3);
+        second = second.wrapping_mul(0x0000_0100_0000_01b3);
+        second ^= u64::from(byte);
+    }
+    format!("{first:016x}{second:016x}")
+}
+
+fn branch_name(branch: PlanBranch) -> &'static str {
+    match branch {
+        PlanBranch::Read => "read",
+        PlanBranch::Guard => "guard",
+        PlanBranch::Lock => "lock",
+        PlanBranch::Write => "write",
+        PlanBranch::Fragment => "fragment",
+    }
+}
+
+fn planned_statement(kind: &str) -> Option<(&'static str, usize)> {
+    plan_branch(kind).map(|(_, sql, binds)| (sql, binds))
+}
+
 async fn plan_read(
     State(state): State<Arc<LaneState>>,
     Path(slug): Path<String>,
@@ -202,7 +530,8 @@ async fn plan_read(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        plan_target(&state, &headers, &slug)?;
+        let _reader = target_reader(&state, &request, &slug)?;
+        let actor = actor_context(&headers)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -222,7 +551,7 @@ async fn plan_read(
         let kind = object
             .get("kind")
             .and_then(|value| value.as_str())
-            .filter(|kind| !kind.is_empty() && kind.len() <= 120)
+            .filter(|kind| !kind.is_empty() && kind.chars().count() <= 120)
             .ok_or_else(invalid)?;
         let values = object
             .get("values")
@@ -234,16 +563,24 @@ async fn plan_read(
         }
         if native_read_plan::eng_template(kind).is_some() {
             let planned = native_read_plan::plan_eng_read(kind, &values).map_err(|_| invalid())?;
+            let resolved = resolve_identity_binds(&planned.sql, &planned.values, &actor)?;
             return Ok(serde_json::json!({
-                "statements": [{ "sql": planned.sql, "values": planned.values }]
+                "kind": kind,
+                "planRef": plan_ref(kind, &resolved),
+                "branch": "read",
+                "statements": [{ "sql": planned.sql, "values": resolved }]
             }));
         }
-        let (sql, bind_count) = planned_statement(kind).ok_or_else(invalid)?;
+        let (branch, sql, bind_count) = plan_branch(kind).ok_or_else(invalid)?;
         if values.len() != bind_count {
             return Err(invalid());
         }
+        let resolved = resolve_identity_binds(sql, &values, &actor)?;
         Ok(serde_json::json!({
-            "statements": [{ "sql": sql, "values": values }]
+            "kind": kind,
+            "planRef": plan_ref(kind, &resolved),
+            "branch": branch_name(branch),
+            "statements": [{ "sql": sql, "values": resolved }]
         }))
     }
     .await;
@@ -605,6 +942,37 @@ mod tests {
 
     #[test]
     fn plan_route_resolves_only_registered_reads_guards_locks_and_writes() {
+        assert_eq!(
+            plan_branch(crate::adapters::native_read_sql::RD_TASK_ALERT_IMAGE)
+                .unwrap()
+                .0,
+            PlanBranch::Read
+        );
+        assert_eq!(
+            plan_branch(crate::adapters::native_guard_sql::GUARD_ATTACHMENT_PROJECT_VERSION)
+                .unwrap()
+                .0,
+            PlanBranch::Guard
+        );
+        assert_eq!(
+            plan_branch(crate::adapters::native_lock_sql::PROJECTS_LOCK_ALERT_SOURCE)
+                .unwrap()
+                .0,
+            PlanBranch::Lock
+        );
+        assert_eq!(
+            plan_branch(crate::adapters::native_read_sql::WRITE_ATTACHMENT_VERSION_STEP)
+                .unwrap()
+                .0,
+            PlanBranch::Write
+        );
+        assert_eq!(
+            plan_branch(crate::adapters::native_read_sql::RD_FRAGMENT_TASK_OWNER_HT)
+                .unwrap()
+                .0,
+            PlanBranch::Fragment
+        );
+        assert!(plan_branch("projects_rd_unknown").is_none());
         let (sql, binds) =
             planned_statement(crate::adapters::native_read_sql::RD_TASK_ALERT_IMAGE).unwrap();
         assert!(sql.starts_with("SELECT "));
@@ -622,9 +990,9 @@ mod tests {
             planned_statement(crate::adapters::native_read_sql::WRITE_ATTACHMENT_VERSION_STEP).unwrap();
         assert_eq!(
             write,
-            "UPDATE staff_projects SET version=version+1,updated_at=? WHERE id=? AND version=?"
+            "UPDATE staff_projects SET version=version+1,updated_at=? WHERE id=? AND version=? AND company_id=?"
         );
-        assert_eq!(binds, 3);
+        assert_eq!(binds, 4);
         assert!(planned_statement("projects_rd_unknown").is_none());
         assert!(planned_statement("projects_guard_unknown").is_none());
         assert!(planned_statement("projects_lock_unknown").is_none());
@@ -755,5 +1123,300 @@ mod tests {
         let (_, list) = request_company_scope(&state, &request(false), "acme").unwrap();
         assert!(list.project.is_empty());
         assert_eq!(list.company, "company-1");
+    }
+
+    fn plan_state(
+        reader: Arc<dyn ProjectActualsRead>,
+    ) -> Arc<LaneState> {
+        Arc::new(
+            state_from_readers(vec![(
+                LaneTarget {
+                    host: "acme.jesadakorn.com".into(),
+                    holding_slug: "acme".into(),
+                    holding_id: HoldingId::new("holding-acme").unwrap(),
+                },
+                reader,
+            )])
+            .unwrap(),
+        )
+    }
+
+    fn post_plan(host: &str, body: &str) -> Request {
+        Request::builder()
+            .method("POST")
+            .header(header::HOST, host)
+            .header(CONTEXT_COMPANY, "company-1")
+            .header(CONTEXT_USER, "user-1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    fn empty_plan_state() -> Arc<LaneState> {
+        plan_state(Arc::new(Empty))
+    }
+
+    async fn planned_with(
+        state: Arc<LaneState>,
+        slug: &str,
+        request: Request,
+    ) -> (u16, serde_json::Value) {
+        let response = plan_read(State(state), Path(slug.to_owned()), request).await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn plan_returns_metadata_without_execution_and_resolves_company() {
+        let body = r#"{"kind":"projects_rd_task_alert_image","values":["task-1","company-2"]}"#;
+        let (status, payload) = planned_with(empty_plan_state(), "acme", post_plan("acme.jesadakorn.com", body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["kind"], "projects_rd_task_alert_image");
+        assert_eq!(payload["data"]["branch"], "read");
+        assert_eq!(
+            payload["data"]["planRef"],
+            plan_ref("projects_rd_task_alert_image", &[serde_json::json!("task-1"), serde_json::json!("company-1")])
+        );
+        assert!(payload["data"]["statements"][0]["sql"].as_str().unwrap().starts_with("SELECT "));
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["task-1", "company-1"])
+        );
+        assert!(payload["data"].get("rows").is_none());
+        assert!(payload["data"].get("affected").is_none());
+    }
+
+    #[tokio::test]
+    async fn plan_carries_unicode_values_verbatim() {
+        let body = serde_json::json!({
+            "kind": "projects_rd_task_alert_image",
+            "values": ["\u{0e01}task-\u{1f600}", "company-2"]
+        })
+        .to_string();
+        let (status, payload) = planned_with(empty_plan_state(), "acme", post_plan("acme.jesadakorn.com", &body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["\u{0e01}task-\u{1f600}", "company-1"])
+        );
+        assert!(payload["data"].get("rows").is_none());
+    }
+
+    #[tokio::test]
+    async fn guards_locks_and_writes_plan_without_execution() {
+        let state = empty_plan_state();
+        let guard_body =
+            r#"{"kind":"projects_guard_attachment_project_version","values":["project-1","company-2",3]}"#;
+        let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", guard_body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["branch"], "guard");
+        assert_eq!(payload["data"]["statements"][0]["values"], serde_json::json!(["project-1", "company-1", 3]));
+        assert!(payload["data"].get("rows").is_none());
+        let lock_body =
+            r#"{"kind":"projects_lock_project_share","values":["project-1","company-2"]}"#;
+        let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", lock_body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["branch"], "lock");
+        assert!(payload["data"]["statements"][0]["sql"].as_str().unwrap().ends_with("FOR SHARE"));
+        assert_eq!(payload["data"]["statements"][0]["values"], serde_json::json!(["project-1", "company-1"]));
+        assert!(payload["data"].get("rows").is_none());
+        let table_lock_body =
+            r#"{"kind":"projects_lock_project_members_share","values":[]}"#;
+        let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", table_lock_body)).await;
+        assert_eq!(status, 200);
+        assert!(payload["data"]["statements"][0]["sql"].as_str().unwrap().starts_with("LOCK TABLE"));
+        assert!(payload["data"].get("rows").is_none());
+        assert!(payload["data"].get("affected").is_none());
+        let write_body =
+            r#"{"kind":"projects_write_attachment_version_step","values":["now","project-1",1,"company-2"]}"#;
+        let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", write_body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["branch"], "write");
+        assert_eq!(
+            payload["data"]["statements"][0]["sql"],
+            "UPDATE staff_projects SET version=version+1,updated_at=? WHERE id=? AND version=? AND company_id=?"
+        );
+        assert_eq!(payload["data"]["statements"][0]["values"], serde_json::json!(["now", "project-1", 1, "company-1"]));
+        assert!(payload["data"].get("affected").is_none());
+        assert!(payload["data"].get("rows").is_none());
+    }
+
+    #[tokio::test]
+    async fn fragments_stay_planned_without_execution() {
+        let state = empty_plan_state();
+        for body in [
+            r#"{"kind":"projects_rd_fragment_task_owner_ht","values":[]}"#,
+            r#"{"kind":"projects_rd_fragment_handover_p","values":[]}"#,
+            r#"{"kind":"projects_rd_fragment_audience_tail","values":[]}"#,
+            r#"{"kind":"projects_rd_fragment_task_purchase_head","values":[]}"#,
+        ] {
+            let (status, payload) =
+                planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", body)).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(payload["data"]["branch"], "fragment", "{body}");
+            assert!(payload["data"]["statements"][0]["sql"].is_string(), "{body}");
+            assert!(payload["data"].get("rows").is_none(), "{body}");
+            assert!(payload["data"].get("affected").is_none(), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn authorization_gates_precede_planning() {
+        let state = empty_plan_state();
+        let body = r#"{"kind":"projects_rd_task_alert_image","values":["task-1","company-1"]}"#;
+        let (status, _) =
+            planned_with(state.clone(), "acme", post_plan("other.jesadakorn.com", body)).await;
+        assert_eq!(status, 404);
+        let (status, _) = planned_with(state.clone(), "northstar", post_plan("acme.jesadakorn.com", body)).await;
+        assert_eq!(status, 404);
+        for bad in [
+            r#"{"kind":"projects_rd_unknown","values":[]}"#,
+            r#"{"kind":"projects_rd_task_alert_image","values":["task-1"]}"#,
+            r#"{"kind":"projects_write_attachment_version_step","values":["now","project-1",1]}"#,
+            r#"{"kind":"projects_guard_attachment_project_version","values":["project-1","company-1"]}"#,
+            r#"{"kind":"projects_lock_project_share","values":["project-1"]}"#,
+            r#"{"kind":"SELECT * FROM staff_projects","values":[]}"#,
+        ] {
+            let (status, _) =
+                planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", bad)).await;
+            assert_eq!(status, 422, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_without_actor_context_is_unauthenticated() {
+        let state = empty_plan_state();
+        let body = r#"{"kind":"projects_rd_task_alert_image","values":["task-1","company-1"]}"#;
+        let mut request = post_plan("acme.jesadakorn.com", body);
+        request.headers_mut().remove(CONTEXT_USER);
+        let (status, payload) = planned_with(state.clone(), "acme", request).await;
+        assert_eq!(status, 401);
+        assert_eq!(payload["error"]["code"], "SIGN_IN_REQUIRED");
+        assert!(payload["data"].is_null());
+        let fragment_body = r#"{"kind":"projects_rd_fragment_task_owner_ht","values":[]}"#;
+        let mut fragment_request = post_plan("acme.jesadakorn.com", fragment_body);
+        fragment_request.headers_mut().remove(CONTEXT_USER);
+        let (status, payload) =
+            planned_with(state.clone(), "acme", fragment_request).await;
+        assert_eq!(status, 401);
+        assert_eq!(payload["error"]["code"], "SIGN_IN_REQUIRED");
+        let missing_host_request = Request::builder()
+            .method("POST")
+            .header(header::HOST, "other.jesadakorn.com")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let (status, _) = planned_with(state, "acme", missing_host_request).await;
+        assert_eq!(status, 404);
+    }
+
+    #[tokio::test]
+    async fn identity_and_bypass_binds_resolve_from_context() {
+        let state = empty_plan_state();
+        let purchase_body = r#"{"kind":"projects_rd_purchase_source","values":["project-1","company-2",true,"user-2","user-3"]}"#;
+        let (status, payload) =
+            planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", purchase_body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["project-1", "company-1", false, "user-1", "user-1"])
+        );
+        assert!(payload["data"].get("rows").is_none());
+        let owner_body = r#"{"kind":"projects_rd_attachment_project_owner","values":["user-2","project-1","company-2","user-3","user-4"]}"#;
+        let (status, payload) =
+            planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", owner_body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["user-1", "project-1", "company-1", "user-1", "user-1"])
+        );
+        let receipt_body = r#"{"kind":"projects_rd_command_receipt_operation","values":["command-1","user-2","company-2"]}"#;
+        let (status, payload) =
+            planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", receipt_body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["command-1", "user-1", "company-1"])
+        );
+    }
+
+    #[tokio::test]
+    async fn assignment_and_role_binds_require_actor_context() {
+        let state = empty_plan_state();
+        let body = r#"{"kind":"projects_rd_assignment_version","values":["assignment-2","user-2","company-2","role-2"]}"#;
+        let (status, payload) =
+            planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", body)).await;
+        assert_eq!(status, 401);
+        assert_eq!(payload["error"]["code"], "SIGN_IN_REQUIRED");
+        let request = Request::builder()
+            .method("POST")
+            .header(header::HOST, "acme.jesadakorn.com")
+            .header(CONTEXT_COMPANY, "company-1")
+            .header(CONTEXT_USER, "user-1")
+            .header(CONTEXT_ASSIGNMENT, "assignment-1")
+            .header(CONTEXT_ROLE, "role-1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let (status, payload) = planned_with(state, "acme", request).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["assignment-1", "user-1", "company-1", "role-1"])
+        );
+    }
+
+    #[test]
+    fn plan_ref_is_stable_and_value_bound() {
+        let first = plan_ref("projects_rd_task_image", &[serde_json::json!("task-1")]);
+        assert_eq!(first, plan_ref("projects_rd_task_image", &[serde_json::json!("task-1")]));
+        assert_ne!(first, plan_ref("projects_rd_task_image", &[serde_json::json!("task-2")]));
+        assert_ne!(first, plan_ref("projects_rd_task_alert_image", &[serde_json::json!("task-1")]));
+        assert_eq!(first.len(), 32);
+    }
+
+    #[test]
+    fn resolve_identity_binds_covers_viewer_cte_and_quoted_placeholders() {
+        let actor = ActorContext {
+            company: "company-1".into(),
+            user: "user-1".into(),
+            assignment: Some("assignment-1".into()),
+            role: Some("role-1".into()),
+        };
+        let sql = "SELECT ?::text user_id,?::text assignment_id,?::text role,?::text company_id,'?',?::boolean";
+        let resolved = resolve_identity_binds(
+            sql,
+            &[
+                serde_json::json!("user-x"),
+                serde_json::json!("assignment-x"),
+                serde_json::json!("role-x"),
+                serde_json::json!("company-x"),
+                serde_json::json!(true),
+            ],
+            &actor,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::Value::Array(resolved),
+            serde_json::json!(["user-1", "assignment-1", "role-1", "company-1", false])
+        );
+        let without_assignment = ActorContext {
+            assignment: None,
+            ..actor.clone()
+        };
+        let error = resolve_identity_binds(
+            sql,
+            &[
+                serde_json::json!("user-x"),
+                serde_json::json!("assignment-x"),
+                serde_json::json!("role-x"),
+                serde_json::json!("company-x"),
+                serde_json::json!(true),
+            ],
+            &without_assignment,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "SIGN_IN_REQUIRED");
     }
 }

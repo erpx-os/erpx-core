@@ -7,7 +7,7 @@ pub use crate::adapters::asset_register::{
 pub use crate::application::asset::{
     AcquisitionCostPort, Asset, AssetActor, AssetChangeOutcome, AssetChangeResult, AssetCurrencyCatalogue,
     AssetCommandLedger, AssetDetail, AssetEvent, AssetFuture, AssetRepository, AssetWorkspace,
-    AssetWorkspaceData, FinanceAsset, FinanceCandidate, MaintenanceReference, NoCommandLedger,
+    AssetWorkspaceData, CreateAssetInput, FinanceAsset, FinanceCandidate, MaintenanceReference, NoCommandLedger,
     NodeOption, PersonOption, asset_detail, asset_workspace, change_asset, create_asset,
     create_asset_in_unit, validate_registration_currency, asset_create_purchase_requirements, asset_action_purchase_requirements,
 };

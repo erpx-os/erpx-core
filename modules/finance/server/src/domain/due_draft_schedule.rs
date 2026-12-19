@@ -138,7 +138,7 @@ pub fn validate_decision(
         return Err(invalid_input("Choose the current schedule version."));
     }
     let trimmed = reason.trim();
-    if trimmed.len() < 3 || trimmed.len() > 2000 {
+    if trimmed.chars().count() < 3 || trimmed.chars().count() > 2000 {
         return Err(invalid_input("State the decision reason."));
     }
     Ok(DueDraftDecisionInput {
@@ -212,7 +212,7 @@ fn valid_date(value: &str) -> bool {
     }
     let digits = |from: usize, to: usize| -> Option<u32> {
         let part = value.get(from..to)?;
-        if part.len() != to - from || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        if part.chars().count() != to - from || !part.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
         part.parse::<u32>().ok()
@@ -222,7 +222,7 @@ fn valid_date(value: &str) -> bool {
     else {
         return false;
     };
-    if month < 1 || month > 12 || day < 1 {
+    if !(1..=12).contains(&month) || day < 1 {
         return false;
     }
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
@@ -254,7 +254,7 @@ pub fn validate_schedule(
         return Err(invalid_input("Choose a valid run date."));
     }
     let trimmed = reason.trim();
-    if trimmed.len() < 3 || trimmed.len() > 2000 {
+    if trimmed.chars().count() < 3 || trimmed.chars().count() > 2000 {
         return Err(invalid_input("State the draft reason."));
     }
     let payload: serde_json::Value = serde_json::from_str(payload_json)

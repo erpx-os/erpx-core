@@ -136,7 +136,7 @@ fn valid_date(value: &str) -> bool {
     else {
         return false;
     };
-    if y.len() != 4 || m.len() != 2 || d.len() != 2 {
+    if y.chars().count() != 4 || m.chars().count() != 2 || d.chars().count() != 2 {
         return false;
     }
     let (Ok(y), Ok(m), Ok(d)) = (y.parse::<i64>(), m.parse::<u32>(), d.parse::<u32>()) else {

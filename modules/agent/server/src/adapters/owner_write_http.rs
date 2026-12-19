@@ -48,6 +48,20 @@ pub trait OwnerWriteHttpBackend: Send + Sync {
     fn execute<'a>(&'a self, request: OwnerWriteHttpRequest<'a>) -> OwnerWriteFuture<'a>;
 }
 
+pub struct AgentPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub sql: &'a str,
+    pub values: &'a [Value],
+    pub control: bool,
+}
+
+pub trait AgentPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(&'a self, request: AgentPlanExecuteRequest<'a>) -> OwnerWriteFuture<'a>;
+}
+
 #[derive(Clone)]
 pub struct OwnerWriteHttpTarget {
     pub host: String,
@@ -59,6 +73,7 @@ pub struct OwnerWriteHttpTarget {
 
 struct AppState {
     targets: BTreeMap<(String, String), OwnerWriteHttpTarget>,
+    plan_executor: Option<Arc<dyn AgentPlanExecutePort>>,
 }
 
 fn invalid() -> BusinessError {
@@ -102,7 +117,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -111,7 +126,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
@@ -169,8 +184,13 @@ fn target<'a>(
     .map(|()| target)
 }
 
-pub fn owner_write_router(
+pub fn owner_write_router(targets: Vec<OwnerWriteHttpTarget>) -> Result<Router, BusinessError> {
+    owner_write_router_with_plan_executor(targets, None)
+}
+
+pub fn owner_write_router_with_plan_executor(
     targets: Vec<OwnerWriteHttpTarget>,
+    plan_executor: Option<Arc<dyn AgentPlanExecutePort>>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
@@ -204,7 +224,10 @@ pub fn owner_write_router(
             "/api/v1/holdings/{holding_slug}/agent/lock-plan",
             post(lock_plan),
         )
-        .with_state(Arc::new(AppState { targets: configured })))
+        .with_state(Arc::new(AppState {
+            targets: configured,
+            plan_executor,
+        })))
 }
 
 async fn decode(request: Request) -> Result<OwnerWriteCommandInput, BusinessError> {
@@ -217,10 +240,10 @@ async fn decode(request: Request) -> Result<OwnerWriteCommandInput, BusinessErro
     let command: OwnerWriteCommandInput =
         serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if command.kind.is_empty()
-        || command.kind.len() > 120
+        || command.kind.chars().count() > 120
         || command.values.is_empty()
         || command.values.len() > 64
-        || command.company_id.len() > 200
+        || command.company_id.chars().count() > 200
     {
         return Err(invalid());
     }
@@ -240,9 +263,9 @@ async fn decode_read(request: Request) -> Result<OwnerWriteCommandInput, Busines
     let command: OwnerWriteCommandInput =
         serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if command.kind.is_empty()
-        || command.kind.len() > 120
+        || command.kind.chars().count() > 120
         || command.values.len() > 64
-        || command.company_id.len() > 200
+        || command.company_id.chars().count() > 200
     {
         return Err(invalid());
     }
@@ -263,8 +286,6 @@ fn planned_read(kind: &str, values: &[Value]) -> Result<Value, BusinessError> {
 
 /// Browser-facing caller-unit read plan. The kind is resolved against the Agent
 /// native read registry; the exact SQL is returned for the caller to prepare
-/// and run on its own already-open unit. No SQL is accepted from the wire, no
-/// write ledger is touched and nothing is executed here.
 async fn read_plan(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
@@ -272,9 +293,27 @@ async fn read_plan(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug)?;
         let command = decode_read(request).await?;
-        let data = planned_read(&command.kind, &command.values)?;
+        let statement =
+            crate::adapters::native_read_sql::read_statement(&command.kind).ok_or_else(invalid)?;
+        let mut data = planned_read(&command.kind, &command.values)?;
+        if let Some(executor) = &state.plan_executor {
+            let rows = executor
+                .execute_plan(AgentPlanExecuteRequest {
+                    host: &target.host,
+                    holding_slug: &target.holding_slug,
+                    headers: &headers,
+                    kind: statement.kind,
+                    sql: statement.sql,
+                    values: &command.values,
+                    control: target.control,
+                })
+                .await?;
+            if let Some(map) = data.as_object_mut() {
+                map.insert("rows".into(), rows);
+            }
+        }
         Ok(serde_json::json!({ "data": data }))
     }
     .await;
@@ -305,9 +344,27 @@ async fn lock_plan(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug)?;
         let command = decode_read(request).await?;
-        let data = planned_lock(&command.kind, &command.values)?;
+        let lock =
+            crate::adapters::native_lock_sql::lock_statement(&command.kind).ok_or_else(invalid)?;
+        let mut data = planned_lock(&command.kind, &command.values)?;
+        if let Some(executor) = &state.plan_executor {
+            let rows = executor
+                .execute_plan(AgentPlanExecuteRequest {
+                    host: &target.host,
+                    holding_slug: &target.holding_slug,
+                    headers: &headers,
+                    kind: lock.kind,
+                    sql: lock.sql,
+                    values: &command.values,
+                    control: target.control,
+                })
+                .await?;
+            if let Some(map) = data.as_object_mut() {
+                map.insert("rows".into(), rows);
+            }
+        }
         Ok(serde_json::json!({ "data": data }))
     }
     .await;
@@ -368,6 +425,52 @@ mod tests {
         fn execute<'a>(&'a self, _: OwnerWriteHttpRequest<'a>) -> OwnerWriteFuture<'a> {
             Box::pin(async { Err(missing()) })
         }
+    }
+
+    struct WriteOk;
+    impl OwnerWriteHttpBackend for WriteOk {
+        fn execute<'a>(&'a self, request: OwnerWriteHttpRequest<'a>) -> OwnerWriteFuture<'a> {
+            let company = request.command.company_id.clone();
+            Box::pin(async move { Ok(serde_json::json!({"companyId": company})) })
+        }
+    }
+
+    struct PlanProbe {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl AgentPlanExecutePort for PlanProbe {
+        fn execute_plan<'a>(
+            &'a self,
+            request: AgentPlanExecuteRequest<'a>,
+        ) -> OwnerWriteFuture<'a> {
+            self.seen.lock().unwrap().push(format!(
+                "{}|{}|{}|{}|{}",
+                request.holding_slug,
+                request.kind,
+                request.sql,
+                serde_json::to_string(request.values).unwrap(),
+                request.control
+            ));
+            Box::pin(async { Ok(serde_json::json!([{"id": "conn-1"}])) })
+        }
+    }
+
+    fn plan_target(backend: Arc<dyn OwnerWriteHttpBackend>) -> OwnerWriteHttpTarget {
+        OwnerWriteHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            control: false,
+            backend,
+        }
+    }
+
+    fn plan_post(path: &str, host: &str, origin: &str, body: &str) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
     }
 
     #[test]
@@ -548,6 +651,183 @@ mod tests {
         .await;
         assert_eq!(rejected.0, 422);
         assert_eq!(rejected.1["error"]["code"], "AGENT_OWNER_WRITE_INVALID");
+        assert!(
+            !ok.1["data"]
+                .as_object()
+                .is_some_and(|map| map.contains_key("rows"))
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn plan_executes_read_and_lock_with_full_payload() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = owner_write_router_with_plan_executor(
+            vec![plan_target(Arc::new(Noop))],
+            Some(Arc::new(PlanProbe { seen: seen.clone() })),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router)
+                .await;
+        });
+        let path = "/api/v1/holdings/acme/agent/read-plan";
+        let body = r#"{"kind":"ag_rd_ai_connection","values":["conn-1","company-1"]}"#;
+        let ok = http(
+            addr,
+            plan_post(path, "acme.example.test", "https://acme.example.test", body),
+        )
+        .await;
+        assert_eq!(ok.0, 200);
+        assert_eq!(ok.1["data"]["rows"], serde_json::json!([{"id": "conn-1"}]));
+        assert_eq!(
+            ok.1["data"]["statements"][0]["sql"],
+            "SELECT * FROM ai_connections WHERE id=? AND company_id=? AND deleted_at IS NULL"
+        );
+        assert_eq!(
+            ok.1["data"]["statements"][0]["values"],
+            serde_json::json!(["conn-1", "company-1"])
+        );
+        let lock_path = "/api/v1/holdings/acme/agent/lock-plan";
+        let lock_body = r#"{"kind":"ag_lock_private_session","values":["session-1"]}"#;
+        let lock = http(
+            addr,
+            plan_post(
+                lock_path,
+                "acme.example.test",
+                "https://acme.example.test",
+                lock_body,
+            ),
+        )
+        .await;
+        assert_eq!(lock.0, 200);
+        assert_eq!(
+            lock.1["data"]["rows"],
+            serde_json::json!([{"id": "conn-1"}])
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].starts_with(
+            "acme|ag_rd_ai_connection|SELECT * FROM ai_connections WHERE id=? AND company_id=? AND deleted_at IS NULL|[\"conn-1\",\"company-1\"]|false"
+        ));
+        assert!(seen[1].starts_with(
+            "acme|ag_lock_private_session|SELECT session_id FROM ai_private_session_controls WHERE session_id=? FOR SHARE|[\"session-1\"]|false"
+        ));
+        drop(seen);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn plan_execution_never_precedes_target_kind_or_arity_checks() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = owner_write_router_with_plan_executor(
+            vec![plan_target(Arc::new(Noop))],
+            Some(Arc::new(PlanProbe { seen: seen.clone() })),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router)
+                .await;
+        });
+        let path = "/api/v1/holdings/acme/agent/read-plan";
+        let body = r#"{"kind":"ag_rd_ai_connection","values":["conn-1","company-1"]}"#;
+        let wrong_host = http(
+            addr,
+            plan_post(
+                path,
+                "other.example.test",
+                "https://acme.example.test",
+                body,
+            ),
+        )
+        .await;
+        assert_eq!(wrong_host.0, 404);
+        let wrong_origin = http(
+            addr,
+            plan_post(
+                path,
+                "acme.example.test",
+                "https://other.example.test",
+                body,
+            ),
+        )
+        .await;
+        assert_eq!(wrong_origin.0, 403);
+        let unknown = http(
+            addr,
+            plan_post(
+                path,
+                "acme.example.test",
+                "https://acme.example.test",
+                r#"{"kind":"ag_rd_unknown","values":[]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(unknown.0, 422);
+        let short = http(
+            addr,
+            plan_post(
+                path,
+                "acme.example.test",
+                "https://acme.example.test",
+                r#"{"kind":"ag_rd_ai_connection","values":["conn-1"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(short.0, 422);
+        assert!(seen.lock().unwrap().is_empty());
+        let guard = http(
+            addr,
+            plan_post(
+                path,
+                "acme.example.test",
+                "https://acme.example.test",
+                r#"{"kind":"ag_guard_private_session","values":["s","c","u","a"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(guard.0, 200);
+        assert_eq!(guard.1["data"]["kind"], "ag_guard_private_session");
+        assert_eq!(guard.1["data"]["rows"], serde_json::json!([{"id": "conn-1"}]));
+        assert_eq!(
+            guard.1["data"]["statements"][0]["sql"],
+            "EXISTS(SELECT 1 FROM ai_private_sessions s JOIN ai_private_session_controls c ON c.session_id=s.id WHERE s.id=? AND s.company_id=? AND s.user_id=? AND s.assignment_id=? AND c.status='active' AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("acme|ag_guard_private_session|EXISTS("));
+        drop(seen);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn write_company_bound_counts_unicode_scalars() {
+        let router = owner_write_router(vec![plan_target(Arc::new(WriteOk))]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router)
+                .await;
+        });
+        let company = "é".repeat(150);
+        let body = serde_json::json!({
+            "kind": "ag_workspace_turn_insert",
+            "values": [1],
+            "companyId": company,
+            "now": 1
+        })
+        .to_string();
+        let raw = format!(
+            "POST /api/v1/holdings/acme/agent/owner-write HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: scalar-bound-key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let ok = http(addr, raw).await;
+        assert_eq!(ok.0, 200, "{ok:?}");
+        assert_eq!(ok.1["data"]["result"]["companyId"], company);
         server.abort();
     }
 }

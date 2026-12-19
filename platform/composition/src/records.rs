@@ -43,9 +43,11 @@ use erpx_records_server::public::record_registry::{
     record_registry_page,
 };
 use erpx_records_server::public::record_registry_http::{
-    RecordPointActor, RecordPointGatePort, RecordsRegistryHttpBackend, RecordsRegistryHttpCommand,
+    RecordsRegistryHttpBackend, RecordsRegistryHttpCommand,
     RecordsRegistryHttpFuture, RecordsRegistryHttpRequest, RecordsRegistryHttpResponse,
 };
+#[cfg(feature = "private-field-api")]
+use erpx_records_server::public::record_registry_http::{RecordPointActor, RecordPointGatePort};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_field_service_server::public::record_purchases::{
     PgFieldRecordPurchases, is_native_module, native_unit_required, record_probe_unavailable,
@@ -62,6 +64,7 @@ use erpx_commercial_server::public::{
 };
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
+#[cfg(feature = "private-field-api")]
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -1674,7 +1677,7 @@ async fn crm_point_gate(
     let source_statement =
         crm_read::read_statement(source_kind).ok_or_else(record_probe_unavailable)?;
     let source_sql = renumber(source_statement.sql);
-    let mut source_query = sqlx::query(sqlx::AssertSqlSafe(source_sql.as_str()))
+    let source_query = sqlx::query(sqlx::AssertSqlSafe(source_sql.as_str()))
         .bind(target_id.as_str())
         .bind(actor.company_id.as_str())
         .bind(actor.branch_id.as_deref())
@@ -2488,7 +2491,7 @@ async fn count_point_gate(
         };
         if let Some(gate) = queued_step(
             require_queued_permission_authority_pre_version(
-                &mut *connection,
+                &mut connection,
                 &QueuedPermissionAuthority {
                     assignment_id: &actor.assignment_id,
                     user_id: &actor.user_id,
@@ -2508,7 +2511,7 @@ async fn count_point_gate(
         }
         if let Some(gate) = queued_step(
             require_queued_iam_authority(
-                &mut *connection,
+                &mut connection,
                 &QueuedIamAuthority {
                     company_id: &actor.company_id,
                     user_id: &actor.user_id,
@@ -2532,7 +2535,7 @@ async fn count_point_gate(
         }
         if let Some(gate) = queued_step(
             queued_assignment_version(
-                &mut *connection,
+                &mut connection,
                 &actor.assignment_id,
                 &actor.company_id,
                 &actor.user_id,
@@ -2546,7 +2549,7 @@ async fn count_point_gate(
         for module in modules {
             if let Some(gate) = queued_step(
                 erpx_pms_server::public::feature_availability::assert_production_module_enabled_pg(
-                    &mut *connection,
+                    &mut connection,
                     &actor.company_id,
                     module,
                 )
@@ -2956,7 +2959,7 @@ async fn work_point_gate(
             can_edit: false,
             can_manage_editors: false,
         };
-        match read_article_detail(&mut *connection, &handbook_actor, &company, id, false, None)
+        match read_article_detail(&mut connection, &handbook_actor, &company, id, false, None)
             .await
         {
             Ok(_) => {}
@@ -3449,7 +3452,7 @@ async fn payroll_point_gate(
             };
         if let Some(gate) = queued_step(
             erpx_people_payroll_server::public::expense_route::require_expense_purchase_authority(
-                &mut *connection,
+                &mut connection,
                 &purchase_actor,
             )
             .await
@@ -3492,7 +3495,7 @@ async fn payroll_point_gate(
             ))
         };
         let visible_row = erpx_people_payroll_server::public::expense_attachment_authority::read_expense_visible_row(
-            &mut *connection,
+            &mut connection,
             &workforce_actor,
             &claim_id,
             clock.now(),
@@ -3503,7 +3506,7 @@ async fn payroll_point_gate(
             return Ok(expense_not_found());
         };
         let current_reader = erpx_people_payroll_server::public::expense_attachment_authority::read_expense_current_reader(
-            &mut *connection,
+            &mut connection,
             &workforce_actor,
             &visible_row,
             clock.now(),
@@ -3949,13 +3952,15 @@ impl RecordContextGuard for RecordsContextGuardImpl {
 /// [`RecordsContextGuardImpl::authorize_source`]. An unknown slug fails
 /// closed. All probes stay read-only, so running the gate after the
 /// retained TypeScript chain is idempotent-safe (double-gate slice).
+#[cfg(feature = "private-field-api")]
 pub(crate) struct RecordsPointGateImpl {
-    holdings: BTreeMap<
-        String,
-        (String, Option<DatabasePool>, Option<Arc<dyn Clock + Send + Sync>>),
-    >,
+    holdings: BTreeMap<String, RecordsPointHolding>,
 }
 
+#[cfg(feature = "private-field-api")]
+type RecordsPointHolding = (String, Option<DatabasePool>, Option<Arc<dyn Clock + Send + Sync>>);
+
+#[cfg(feature = "private-field-api")]
 impl RecordsPointGateImpl {
     pub(crate) fn new(
         holdings: Vec<(String, String, DatabasePool, Arc<dyn Clock + Send + Sync>)>,
@@ -3971,6 +3976,7 @@ impl RecordsPointGateImpl {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 impl RecordPointGatePort for RecordsPointGateImpl {
     fn authorize_point<'a>(
         &'a self,
@@ -4034,6 +4040,7 @@ impl RecordsRegistryGuardImpl {
         Self { pool, clock }
     }
 
+    #[cfg(test)]
     fn probe_less() -> Self {
         Self {
             pool: None,
@@ -4491,8 +4498,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                                 &section_id,
                                 q.as_deref(),
                                 cursor.as_deref(),
-                            )
-                            .map_err(BusinessError::from)?;
+                            )?;
                             let page = record_registry_page(
                                 &mut repository,
                                 &mut guard,
@@ -4503,8 +4509,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                             .await?;
                             page.to_wire()
                         } else {
-                            let query = RegistryQuery::list(&module_id, &section_id)
-                                .map_err(BusinessError::from)?;
+                            let query = RegistryQuery::list(&module_id, &section_id)?;
                             let items = record_registry_list(
                                 &mut repository,
                                 &mut guard,
@@ -4905,10 +4910,12 @@ impl<C: Clock + Send + Sync + 'static> RecordsBackend<C> {
                 host,
                 proof,
                 move || selected.resolve(),
-                module_id,
-                record_id,
-                operation,
-                key,
+                crate::records_command::SuggestionRecordCommand {
+                    module_id,
+                    record_id,
+                    operation,
+                    key,
+                },
             )
             .await
             .map_err(business)?;
@@ -5018,7 +5025,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsRegistryHttpBackend for RecordsBac
                             SuggestionOperation::Request {
                                 field_key: input.field_key,
                             },
-                            key,
+                            Some(key),
                         )
                         .await;
                 }
@@ -5030,7 +5037,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsRegistryHttpBackend for RecordsBac
                     key,
                 } => {
                     return self.execute_suggestion(request.host, request.headers, module_id, record_id,
-                        SuggestionOperation::Decide { suggestion_id, expected_version: input.expected_version, apply: input.action == erpx_records_server::public::record_social::SuggestionDecision::Apply }, key).await;
+                        SuggestionOperation::Decide { suggestion_id, expected_version: input.expected_version, apply: input.action == erpx_records_server::public::record_social::SuggestionDecision::Apply }, Some(key)).await;
                 }
                 command => command,
             };
@@ -5048,11 +5055,13 @@ impl<C: Clock + Send + Sync + 'static> RecordsRegistryHttpBackend for RecordsBac
                         request.host,
                         proof,
                         move || selected.resolve(),
-                        self.control.clone(),
-                        module_id,
-                        record_id,
-                        input,
-                        key,
+                        crate::records_command::MentionRecordCommand {
+                            control: self.control.clone(),
+                            module_id,
+                            record_id,
+                            mention: input,
+                            key: Some(key),
+                        },
                     )
                     .await
                     .map_err(business)?;
@@ -5106,10 +5115,12 @@ impl<C: Clock + Send + Sync + 'static> RecordsRegistryHttpBackend for RecordsBac
                             request.host,
                             proof,
                             move || Ok(selection),
-                            module_id,
-                            record_id,
-                            input,
-                            erpx_platform_shared_server::public::CommandKey::new(key)?,
+                            crate::records_command::UpdateRecordCommand {
+                                module_id,
+                                record_id,
+                                update: input,
+                                key: erpx_platform_shared_server::public::CommandKey::new(key)?,
+                            },
                         )
                         .await
                         .map_err(business)?;
@@ -5130,10 +5141,12 @@ impl<C: Clock + Send + Sync + 'static> RecordsRegistryHttpBackend for RecordsBac
                             request.host,
                             proof,
                             move || Ok(selection),
-                            module_id,
-                            record_id,
-                            input,
-                            erpx_platform_shared_server::public::CommandKey::new(key)?,
+                            crate::records_command::ArchiveRecordCommand {
+                                module_id,
+                                record_id,
+                                archive: input,
+                                key: erpx_platform_shared_server::public::CommandKey::new(key)?,
+                            },
                         )
                         .await
                         .map_err(business)?;
@@ -5154,10 +5167,12 @@ impl<C: Clock + Send + Sync + 'static> RecordsRegistryHttpBackend for RecordsBac
                             request.host,
                             proof,
                             move || Ok(selection),
-                            module_id,
-                            record_id,
-                            input,
-                            erpx_platform_shared_server::public::CommandKey::new(key)?,
+                            crate::records_command::ReferenceRecordCommand {
+                                module_id,
+                                record_id,
+                                reference: input,
+                                key: erpx_platform_shared_server::public::CommandKey::new(key)?,
+                            },
                         )
                         .await
                         .map_err(business)?;
@@ -5178,10 +5193,12 @@ impl<C: Clock + Send + Sync + 'static> RecordsRegistryHttpBackend for RecordsBac
                             request.host,
                             proof,
                             move || Ok(selection),
-                            module_id,
-                            record_id,
-                            input,
-                            erpx_platform_shared_server::public::CommandKey::new(key)?,
+                            crate::records_command::TransitionRecordCommand {
+                                module_id,
+                                record_id,
+                                transition: input,
+                                key: erpx_platform_shared_server::public::CommandKey::new(key)?,
+                            },
                         )
                         .await
                         .map_err(business)?;
@@ -5199,136 +5216,6 @@ impl<C: Clock + Send + Sync + 'static> RecordsRegistryHttpBackend for RecordsBac
         })
     }
 }
-
-#[cfg(test)]
-mod guard_tests {
-    use super::*;
-    use erpx_records_server::public::record_context::RecordContextGuard;
-    use erpx_records_server::public::record_registry::RecordRegistryGuard;
-
-    fn block<F: std::future::Future>(future: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(future)
-    }
-
-    fn actor(modules: &[&str]) -> RecordContextActor {
-        RecordContextActor {
-            user_id: "user-1".into(),
-            holding_id: "company".into(),
-            company_id: "company".into(),
-            branch_id: None,
-            department_id: None,
-            assignment_id: "assignment-1".into(),
-            assignment_version: Some(1),
-            authority_revision: Some(1),
-            role: "member".into(),
-            scope_kind: "holding".into(),
-            modules: modules.iter().map(|value| (*value).into()).collect(),
-            permissions: vec!["records.read".into()],
-            expires_at: 9_007_199_254_740_991,
-            session_id: None,
-            identity_version: None,
-            role_revision: None,
-            hr_appointment_version: None,
-            emergency_until: None,
-        }
-    }
-
-    fn row(module_id: &str) -> RecordRow {
-        RecordRow {
-            module_id: module_id.into(),
-            id: "record-1".into(),
-            section_id: "main".into(),
-            title: "Record".into(),
-            description: String::new(),
-            status: "active".into(),
-            fields_json: "[]".into(),
-            company_id: "company".into(),
-            branch_id: None,
-            department_id: None,
-            version: 1,
-            created_by: "user-1".into(),
-            updated_at: 1,
-        }
-    }
-
-    #[test]
-    fn owner_module_guards_hide_foreign_references_and_rows() {
-        let member = actor(&["projects"]);
-        let mut context = RecordsContextGuardImpl::probe_less();
-        assert!(block(context.authorize_source(&member, "projects", "record-1")).is_ok());
-        assert!(block(context.authorize_source(&member, "finance", "record-1")).is_err());
-        assert_eq!(
-            block(context.target_visible(&member, "projects", "record-1")).unwrap(),
-            true
-        );
-        assert_eq!(
-            block(context.target_visible(&member, "finance", "record-1")).unwrap(),
-            false
-        );
-        let mut registry = RecordsRegistryGuardImpl::probe_less();
-        assert!(block(registry.authorize_module(&member, "projects")).is_ok());
-        assert!(block(registry.authorize_module(&member, "finance")).is_err());
-        assert_eq!(
-            block(registry.row_visible(&member, &row("projects"))).unwrap(),
-            true
-        );
-        assert_eq!(
-            block(registry.row_visible(&member, &row("finance"))).unwrap(),
-            false
-        );
-
-        // Unknown module: 404 even when the actor lists it (TS assertModule
-        // order — known-module check precedes permission/module access),
-        // and unknown targets/rows stay hidden.
-        let stranger = actor(&["nope-not-a-module"]);
-        assert_eq!(
-            block(context.authorize_source(&stranger, "nope-not-a-module", "record-1"))
-                .unwrap_err()
-                .code,
-            "NOT_FOUND"
-        );
-        assert_eq!(
-            block(context.target_visible(&stranger, "nope-not-a-module", "record-1")).unwrap(),
-            false
-        );
-        assert_eq!(
-            block(registry.authorize_module(&stranger, "nope-not-a-module"))
-                .unwrap_err()
-                .code,
-            "NOT_FOUND"
-        );
-        assert_eq!(
-            block(registry.row_visible(&stranger, &row("nope-not-a-module"))).unwrap(),
-            false
-        );
-
-        // Field-service native module (slice-1b): direct reads fail closed
-        // with the retained 503 even without a pool; registry rows for the
-        // native module are hidden instead of failing the page.
-        let field_actor = actor(&["field_service"]);
-        assert_eq!(
-            block(context.authorize_source(&field_actor, "field_service", "record-1"))
-                .unwrap_err()
-                .code,
-            "FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED"
-        );
-        assert_eq!(
-            block(context.target_visible(&field_actor, "field_service", "record-1"))
-                .unwrap_err()
-                .code,
-            "FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED"
-        );
-        assert_eq!(
-            block(registry.row_visible(&field_actor, &row("field_service"))).unwrap(),
-            false
-        );
-    }
-}
-
 impl<C: Clock + Send + Sync + 'static> crate::records_requests_http::RecordsRequestsBackend
     for RecordsBackend<C>
 {
@@ -5432,5 +5319,107 @@ impl<C: Clock + Send + Sync + 'static> crate::records_requests_http::RecordsRequ
             self.read_employee_request_variant(headers, host, request_id, input)
                 .await
         })
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+    use erpx_records_server::public::record_context::RecordContextGuard;
+    use erpx_records_server::public::record_registry::RecordRegistryGuard;
+
+    fn block<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    fn actor(modules: &[&str]) -> RecordContextActor {
+        RecordContextActor {
+            user_id: "user-1".into(),
+            holding_id: "company".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: "assignment-1".into(),
+            assignment_version: Some(1),
+            authority_revision: Some(1),
+            role: "member".into(),
+            scope_kind: "holding".into(),
+            modules: modules.iter().map(|value| (*value).into()).collect(),
+            permissions: vec!["records.read".into()],
+            expires_at: 9_007_199_254_740_991,
+            session_id: None,
+            identity_version: None,
+            role_revision: None,
+            hr_appointment_version: None,
+            emergency_until: None,
+        }
+    }
+
+    fn row(module_id: &str) -> RecordRow {
+        RecordRow {
+            module_id: module_id.into(),
+            id: "record-1".into(),
+            section_id: "main".into(),
+            title: "Record".into(),
+            description: String::new(),
+            status: "active".into(),
+            fields_json: "[]".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            version: 1,
+            created_by: "user-1".into(),
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn owner_module_guards_hide_foreign_references_and_rows() {
+        let member = actor(&["projects"]);
+        let mut context = RecordsContextGuardImpl::probe_less();
+        assert!(block(context.authorize_source(&member, "projects", "record-1")).is_ok());
+        assert!(block(context.authorize_source(&member, "finance", "record-1")).is_err());
+        assert!(block(context.target_visible(&member, "projects", "record-1")).unwrap());
+        assert!(!block(context.target_visible(&member, "finance", "record-1")).unwrap());
+        let mut registry = RecordsRegistryGuardImpl::probe_less();
+        assert!(block(registry.authorize_module(&member, "projects")).is_ok());
+        assert!(block(registry.authorize_module(&member, "finance")).is_err());
+        assert!(block(registry.row_visible(&member, &row("projects"))).unwrap());
+        assert!(!block(registry.row_visible(&member, &row("finance"))).unwrap());
+
+        let stranger = actor(&["nope-not-a-module"]);
+        assert_eq!(
+            block(context.authorize_source(&stranger, "nope-not-a-module", "record-1"))
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        assert!(!block(context.target_visible(&stranger, "nope-not-a-module", "record-1")).unwrap());
+        assert_eq!(
+            block(registry.authorize_module(&stranger, "nope-not-a-module"))
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        assert!(!block(registry.row_visible(&stranger, &row("nope-not-a-module"))).unwrap());
+
+        let field_actor = actor(&["field_service"]);
+        assert_eq!(
+            block(context.authorize_source(&field_actor, "field_service", "record-1"))
+                .unwrap_err()
+                .code,
+            "FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED"
+        );
+        assert_eq!(
+            block(context.target_visible(&field_actor, "field_service", "record-1"))
+                .unwrap_err()
+                .code,
+            "FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED"
+        );
+        assert!(!block(registry.row_visible(&field_actor, &row("field_service"))).unwrap());
     }
 }

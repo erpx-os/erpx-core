@@ -2,7 +2,7 @@ import {benefitMetricHistoryAccess} from "@erpx/benefits-server/adapters/record-
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {hasModuleAccess} from "@erpx/platform-catalogue/module-access";
 import {currentAssignmentReadScope} from "@erpx/identity-access-server/public/record-source-authority";
-import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
 import { executeNativeAll } from '@erpx/platform-runtime-server/public/native-plan';

@@ -35,7 +35,7 @@ use super::application::{
     PortalUploadStore, PortalViewFacts, StagedPortalAttachment, normalize_billing,
 };
 use super::domain::{
-    PURCHASE_PREDICATE_OPEN, PortalDocumentWire, PortalEnforcementMode, PortalPurchaseWire,
+    PortalDocumentWire, PortalEnforcementMode, PortalPurchaseWire,
     PortalRecoveryStageWire, PortalShareFactsWire, PortalShareFullWire, PortalShareWire,
     PortalSnapshotDetailWire, PortalSnapshotUnitWire, QuickAccessPreferenceWire, valid_predicate,
     valid_upload_media,
@@ -2691,7 +2691,7 @@ mod tests {
         ] {
             assert!(!SHARES_SQL.contains(write), "{write}");
         }
-        assert!(PURCHASE_PREDICATE_OPEN == "TRUE");
+        assert!(super::super::PURCHASE_PREDICATE_OPEN == "TRUE");
     }
 
     #[test]

@@ -22,7 +22,7 @@ use erpx_identity_access_server::public::{
     account_holding_bindings::ConfiguredHoldingRegistry,
     effective_authority::{
         HoldingWorkSourcePreparation, SelectedIngressFuture, SelectedTransportCallbacks,
-        SelectedWorkIngress, WorkAuthorizationRequest,
+        SelectedTypedRequest, SelectedWorkIngress, WorkAuthorizationRequest,
     },
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -985,11 +985,13 @@ async fn execute<C: Clock + Send + Sync + 'static>(
         intake
             .authorizer
             .execute_with_selected_typed_transport_ingress_deferred(
-                &host,
-                proof,
-                selection,
-                access,
-                crate::field_attachment::FieldAttachmentReadSources,
+                SelectedTypedRequest {
+                    host: &host,
+                    proof,
+                    input: selection,
+                    access,
+                    preparation: crate::field_attachment::FieldAttachmentReadSources,
+                },
                 ingress,
                 read_denied,
                 move |c, actor, input, _fence| action(c, actor, input),
@@ -1361,7 +1363,7 @@ async fn content<C: Clock + Send + Sync + 'static>(
 
 /// Exact owner bindings for the shared browser route. The configured Company
 /// maps are derived from the same validated targets as the dedicated routes.
-#[cfg(feature = "existing-business")]
+#[cfg(feature = "private-field-api")]
 pub(crate) struct WithdrawalOwnerBindings<C> {
     pub(crate) holding: erpx_platform_shared_server::public::HoldingId,
     pub(crate) legacy_generic: bool,
@@ -1378,7 +1380,7 @@ pub(crate) struct WithdrawalOwnerBindings<C> {
     pub(crate) clock: Arc<C>,
 }
 
-#[cfg(feature = "existing-business")]
+#[cfg(feature = "private-field-api")]
 impl<C: Clock + Send + Sync + 'static> crate::files::WithdrawalOwners
     for WithdrawalOwnerBindings<C>
 {

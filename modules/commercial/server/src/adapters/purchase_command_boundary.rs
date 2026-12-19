@@ -86,9 +86,9 @@ impl PurchaseCommandBoundary {
         }
         let key = key.into();
         if key.is_empty()
-            || key.len() > MAX_COMMAND_KEY
+            || key.chars().count() > MAX_COMMAND_KEY
             || scope.capability.is_empty()
-            || scope.capability.len() > MAX_CAPABILITY
+            || scope.capability.chars().count() > MAX_CAPABILITY
         {
             return Err(BusinessError::invalid(
                 "COMMERCIAL_PURCHASE_COMMAND_REQUIRED",

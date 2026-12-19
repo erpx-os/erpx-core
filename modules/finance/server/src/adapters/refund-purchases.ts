@@ -7,7 +7,7 @@ import {holdingResources} from "../../../../../platform/runtime/server/src/publi
 import {isTransactionalSqlDatabase,type SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {requireFinanceDocumentHistory,withFinanceSourceDocuments,financeSourceDocumentReadLocks,financeSourceDocumentReadLeases} from "@erpx/finance-server/adapters/document-purchases";
 import {companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
 import {serviceRefundCashOwnerShape,serviceRefundCashSourceReadLocks,readServiceRefundCashSource,serviceRefundCashSourceGuard,type ServiceRefundCashSource} from "@erpx/commerce-server/public/finance-refund-source";

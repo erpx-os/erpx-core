@@ -62,12 +62,12 @@ pub fn unavailable() -> BusinessError {
     )
 }
 
-fn utf16_len(value: &str) -> usize {
-    value.encode_utf16().count()
+fn scalar_len(value: &str) -> usize {
+    value.chars().count()
 }
 
 fn valid_ref_id(value: &str) -> bool {
-    !value.is_empty() && utf16_len(value) <= MAX_REF_ID_LEN && valid_id(value)
+    !value.is_empty() && scalar_len(value) <= MAX_REF_ID_LEN && valid_id(value)
 }
 
 fn content_value(row: &ContentRow) -> Result<Value, BusinessError> {
@@ -94,7 +94,7 @@ fn content_value(row: &ContentRow) -> Result<Value, BusinessError> {
 }
 
 fn media_value(row: &MediaRow) -> Result<Value, BusinessError> {
-    if !valid_ref_id(&row.id) || !(1..=MAX_ALT_LEN).contains(&utf16_len(&row.alt_text)) {
+    if !valid_ref_id(&row.id) || !(1..=MAX_ALT_LEN).contains(&scalar_len(&row.alt_text)) {
         return Err(unavailable());
     }
     let mut object = serde_json::Map::new();
@@ -104,7 +104,7 @@ fn media_value(row: &MediaRow) -> Result<Value, BusinessError> {
         object.insert("revision".into(), json!(row.revision));
     }
     if !row.derivative_media_type.is_empty()
-        && utf16_len(&row.derivative_media_type) <= MAX_MEDIA_TYPE_LEN
+        && scalar_len(&row.derivative_media_type) <= MAX_MEDIA_TYPE_LEN
         && !row.derivative_media_type.chars().any(|c| c.is_control())
     {
         object.insert("mediaType".into(), json!(row.derivative_media_type));
@@ -142,15 +142,14 @@ pub fn presentation_value(
 
 /// Build the inner `data` object of the public GET response. The emitted
 /// identity fields take the Forms route's own row gate (bounded id, name
-/// and preview text in UTF-16 units, JS-safe version) and `preview` must
 /// parse as a non-array object; any malformed row fails closed as
 /// unavailable, exactly as the route rejected it. The application layer
 /// applies the stricter source-row gate (company/configuration) upstream.
 pub fn form_value(form: &FormRow, presentation: Value) -> Result<Value, BusinessError> {
     if !valid_id(&form.id)
-        || !(1..=MAX_NAME_LEN).contains(&utf16_len(&form.name))
+        || !(1..=MAX_NAME_LEN).contains(&scalar_len(&form.name))
         || !(0..=MAX_SAFE_VERSION).contains(&form.version)
-        || !(1..=MAX_TEXT_LEN).contains(&utf16_len(&form.preview_json))
+        || !(1..=MAX_TEXT_LEN).contains(&scalar_len(&form.preview_json))
     {
         return Err(unavailable());
     }
@@ -248,6 +247,28 @@ mod tests {
         };
         assert_eq!(
             presentation_value(&refs(), None, Some(&bad_media))
+                .unwrap_err()
+                .code,
+            "MARKETING_PUBLIC_FORM_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let media = MediaRow {
+            id: "publication-1".into(),
+            alt_text: "😀".repeat(MAX_ALT_LEN),
+            revision: 1,
+            derivative_media_type: "image/webp".into(),
+        };
+        let value = presentation_value(&refs(), None, Some(&media)).unwrap();
+        assert_eq!(value["media"]["altText"], "😀".repeat(MAX_ALT_LEN));
+        let over = MediaRow {
+            alt_text: "😀".repeat(MAX_ALT_LEN + 1),
+            ..media
+        };
+        assert_eq!(
+            presentation_value(&refs(), None, Some(&over))
                 .unwrap_err()
                 .code,
             "MARKETING_PUBLIC_FORM_UNAVAILABLE"

@@ -7,7 +7,7 @@
 //! decision, exactly as before the cutover.
 
 use crate::adapters::native_release_acceptance_read::application::{
-    ReleaseAcceptanceRead, SharedReleaseAcceptanceRead,
+    SharedReleaseAcceptanceRead,
 };
 use crate::adapters::native_release_acceptance_read::domain::{
     parse_scope, request_invalid, unavailable, valid_company, valid_id, valid_slug,
@@ -88,7 +88,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -228,10 +228,11 @@ async fn bounded_body(request: Request) -> Result<serde_json::Value, BusinessErr
 }
 
 fn exact_fields(body: &serde_json::Value, allowed: &[&str]) -> Result<(), BusinessError> {
-    if let Some(object) = body.as_object() {
-        if object.keys().all(|key| allowed.contains(&key.as_str())) {
-            return Ok(());
-        }
+    if body
+        .as_object()
+        .is_some_and(|object| object.keys().all(|key| allowed.contains(&key.as_str())))
+    {
+        return Ok(());
     }
     Err(malformed())
 }
@@ -339,7 +340,9 @@ async fn read_release_acceptance(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_release_acceptance_read::application::ReleaseAcceptanceReadFuture;
+    use crate::adapters::native_release_acceptance_read::application::{
+        ReleaseAcceptanceRead, ReleaseAcceptanceReadFuture,
+    };
     use crate::adapters::native_release_acceptance_read::domain::{
         BranchesFact, CurrencyFact, FinanceOwnerRow, ReleaseEvidenceRow, ReleaseInputFacts,
         ReleaseReviewRow, ReleaseRow, RevisionFact, SetupFact,

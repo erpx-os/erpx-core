@@ -526,10 +526,10 @@ fn can_decide(
     if instance.phase != "completion" && instance.requester_user_id == user_id {
         return (false, Some(SELF_APPROVAL_MESSAGE.into()));
     }
-    if let Some(required_role) = &step.required_role {
-        if role != required_role {
-            return (false, Some(CURRENT_APPROVER_MISSING.into()));
-        }
+    if let Some(required_role) = &step.required_role
+        && role != required_role
+    {
+        return (false, Some(CURRENT_APPROVER_MISSING.into()));
     }
     (true, None)
 }
@@ -683,17 +683,19 @@ pub async fn open_staff_approval(
     }
     open_approval_inner(
         connection,
-        request.key,
-        request.company_id,
-        request.branch_id,
-        request.department_id,
-        request.task_id,
-        request.phase,
-        request.requester_user_id,
-        request.assignee_user_id,
-        request.steps,
-        request.now,
-        "task",
+        OpenParams {
+            key: request.key,
+            company_id: request.company_id,
+            branch_id: request.branch_id,
+            department_id: request.department_id,
+            record_id: request.task_id,
+            phase: request.phase,
+            requester_user_id: request.requester_user_id,
+            assignee_user_id: request.assignee_user_id,
+            steps: request.steps,
+            now: request.now,
+            kind: "task",
+        },
     )
     .await
 }
@@ -723,17 +725,19 @@ pub async fn open_owner_approval(
     }
     open_approval_inner(
         connection,
-        request.key,
-        request.company_id,
-        request.branch_id,
-        request.department_id,
-        request.record_id,
-        request.phase,
-        request.requester_user_id,
-        request.assignee_user_id,
-        request.steps,
-        request.now,
-        request.kind,
+        OpenParams {
+            key: request.key,
+            company_id: request.company_id,
+            branch_id: request.branch_id,
+            department_id: request.department_id,
+            record_id: request.record_id,
+            phase: request.phase,
+            requester_user_id: request.requester_user_id,
+            assignee_user_id: request.assignee_user_id,
+            steps: request.steps,
+            now: request.now,
+            kind: request.kind,
+        },
     )
     .await
 }
@@ -769,20 +773,37 @@ pub fn approval_pool_json(step: &StaffApprovalStep) -> Result<Option<String>, Bu
         })
 }
 
+struct OpenParams<'a> {
+    key: &'a str,
+    company_id: &'a str,
+    branch_id: Option<&'a str>,
+    department_id: Option<&'a str>,
+    record_id: &'a str,
+    phase: &'a str,
+    requester_user_id: &'a str,
+    assignee_user_id: Option<&'a str>,
+    steps: &'a [StaffApprovalStep],
+    now: i64,
+    kind: &'a str,
+}
+
 async fn open_approval_inner(
     connection: &mut PgConnection,
-    key: &str,
-    company_id: &str,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
-    record_id: &str,
-    phase: &str,
-    requester_user_id: &str,
-    assignee_user_id: Option<&str>,
-    steps: &[StaffApprovalStep],
-    now: i64,
-    kind: &str,
+    params: OpenParams<'_>,
 ) -> Result<String, BusinessError> {
+    let OpenParams {
+        key,
+        company_id,
+        branch_id,
+        department_id,
+        record_id,
+        phase,
+        requester_user_id,
+        assignee_user_id,
+        steps,
+        now,
+        kind,
+    } = params;
     validate_key(key)?;
     let company = CompanyId::new(company_id)?;
     let instance_id = format!("approval-{}", key);
@@ -861,10 +882,10 @@ async fn open_approval_inner(
         // A concurrent commit with the same key is still an idempotent success
         // when it produced the exact same kind/record/phase instance.
         if is_unique_violation(&error) {
-            if let Some(existing) = read_instance_identity(connection, &instance_id).await? {
-                if existing.matches(company.as_str(), record_id, phase, &instance_id, kind) {
-                    return Ok(instance_id);
-                }
+            if let Some(existing) = read_instance_identity(connection, &instance_id).await?
+                && existing.matches(company.as_str(), record_id, phase, &instance_id, kind)
+            {
+                return Ok(instance_id);
             }
             return Err(idempotency_conflict());
         }
@@ -954,24 +975,27 @@ async fn read_instance_identity(
 
 /// Read the current task approval for Staff Work. Missing approval is
 /// `not_required`, matching the retained viewer used by `isOrdinaryTask`.
+#[derive(Clone, Debug)]
+pub struct ViewStaffApproval<'a> {
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub role: &'a str,
+    pub task_id: &'a str,
+}
+
 pub async fn staff_approval_view(
     connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    task_id: &str,
-    now: i64,
+    request: ViewStaffApproval<'_>,
 ) -> Result<StaffApprovalView, BusinessError> {
     approval_view_inner(
         connection,
-        company_id,
-        user_id,
-        assignment_id,
-        role,
-        task_id,
-        now,
-        "task",
+        ViewParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            record_id: request.task_id,
+            kind: "task",
+        },
     )
     .await
 }
@@ -979,26 +1003,29 @@ pub async fn staff_approval_view(
 /// Read the current owner approval. Missing approval is `not_required`, matching
 /// the retained viewer. Live department/HR authority and expense pool
 /// eligibility stay with the owning crate/composition.
+#[derive(Clone, Debug)]
+pub struct ViewOwnerApproval<'a> {
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub role: &'a str,
+    pub record_id: &'a str,
+    pub kind: &'a str,
+}
+
 pub async fn owner_approval_view(
     connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    record_id: &str,
-    now: i64,
-    kind: &str,
+    request: ViewOwnerApproval<'_>,
 ) -> Result<StaffApprovalView, BusinessError> {
-    validate_owner_kind(kind)?;
+    validate_owner_kind(request.kind)?;
     approval_view_inner(
         connection,
-        company_id,
-        user_id,
-        assignment_id,
-        role,
-        record_id,
-        now,
-        kind,
+        ViewParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            record_id: request.record_id,
+            kind: request.kind,
+        },
     )
     .await
 }
@@ -1012,17 +1039,20 @@ pub async fn owner_approval_view(
 /// initialization stays with [`crate::adapters::legacy_approval_init`]
 /// and composition, so a blocked instance here reads as its stored
 /// blocked view without initialization.
+#[derive(Clone, Debug)]
+pub struct ExpenseApprovalBatchViews<'a> {
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub role: &'a str,
+    pub record_ids: &'a [String],
+}
+
 pub async fn expense_approval_batch_views(
     connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    record_ids: &[String],
-    now: i64,
+    request: ExpenseApprovalBatchViews<'_>,
 ) -> Result<Vec<(String, StaffApprovalView)>, BusinessError> {
     let mut ids: Vec<String> = Vec::new();
-    for id in record_ids {
+    for id in request.record_ids {
         if !ids.contains(id) {
             ids.push(id.clone());
         }
@@ -1037,13 +1067,13 @@ pub async fn expense_approval_batch_views(
     for id in ids {
         let view = owner_approval_view(
             connection,
-            company_id,
-            user_id,
-            assignment_id,
-            role,
-            &id,
-            now,
-            "expense",
+            ViewOwnerApproval {
+                company_id: request.company_id,
+                user_id: request.user_id,
+                role: request.role,
+                record_id: &id,
+                kind: "expense",
+            },
         )
         .await?;
         views.push((id, view));
@@ -1051,16 +1081,25 @@ pub async fn expense_approval_batch_views(
     Ok(views)
 }
 
+struct ViewParams<'a> {
+    company_id: &'a str,
+    user_id: &'a str,
+    role: &'a str,
+    record_id: &'a str,
+    kind: &'a str,
+}
+
 async fn approval_view_inner(
     connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    _assignment_id: &str,
-    role: &str,
-    record_id: &str,
-    _now: i64,
-    kind: &str,
+    params: ViewParams<'_>,
 ) -> Result<StaffApprovalView, BusinessError> {
+    let ViewParams {
+        company_id,
+        user_id,
+        role,
+        record_id,
+        kind,
+    } = params;
     let company = CompanyId::new(company_id)?;
     let Some(instance) =
         read_latest_instance(connection, company.as_str(), record_id, kind, false).await?
@@ -1199,33 +1238,38 @@ impl<'a> DecisionMode<'a> {
 
 /// Prepare a task approve/reject decision, recording the decision and advancing
 /// the instance on the caller's transaction.
+#[derive(Clone, Debug)]
+pub struct PrepareStaffDecision<'a> {
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub role: &'a str,
+    pub key: &'a str,
+    pub task_id: &'a str,
+    pub approve: bool,
+    pub note: &'a str,
+    pub expected_version: i64,
+    pub now: i64,
+}
+
 pub async fn prepare_staff_decision(
     connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    key: &str,
-    task_id: &str,
-    approve: bool,
-    note: &str,
-    expected_version: i64,
-    now: i64,
+    request: PrepareStaffDecision<'_>,
 ) -> Result<StaffDecision, BusinessError> {
     prepare_decision_inner(
         connection,
-        company_id,
-        user_id,
-        assignment_id,
-        role,
-        key,
-        task_id,
-        approve,
-        note,
-        expected_version,
-        now,
-        "task",
-        DecisionMode::Plain,
+        DecisionParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            key: request.key,
+            record_id: request.task_id,
+            approve: request.approve,
+            note: request.note,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: "task",
+            mode: DecisionMode::Plain,
+        },
     )
     .await
 }
@@ -1235,35 +1279,26 @@ pub async fn prepare_staff_decision(
 /// evidence persisted verbatim). Eligibility is caller-supplied
 /// (`can_override`, the retained view computation); the staged
 /// override guards remain composition's execution-half.
-#[allow(clippy::too_many_arguments)]
 pub async fn prepare_staff_decision_override(
     connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    key: &str,
-    task_id: &str,
-    approve: bool,
-    note: &str,
-    expected_version: i64,
-    now: i64,
+    request: PrepareStaffDecision<'_>,
     decision_override: DecisionOverride<'_>,
 ) -> Result<StaffDecision, BusinessError> {
     prepare_decision_inner(
         connection,
-        company_id,
-        user_id,
-        assignment_id,
-        role,
-        key,
-        task_id,
-        approve,
-        note,
-        expected_version,
-        now,
-        "task",
-        DecisionMode::Override(&decision_override),
+        DecisionParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            key: request.key,
+            record_id: request.task_id,
+            approve: request.approve,
+            note: request.note,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: "task",
+            mode: DecisionMode::Override(&decision_override),
+        },
     )
     .await
 }
@@ -1272,35 +1307,26 @@ pub async fn prepare_staff_decision_override(
 /// verbatim (TS embeds evidence on every plain decision:
 /// expense-pool rich evidence or the plain activeAuthority shape,
 /// both composition-built — see `DecisionMode`).
-#[allow(clippy::too_many_arguments)]
 pub async fn prepare_staff_decision_with_evidence(
     connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    key: &str,
-    task_id: &str,
-    approve: bool,
-    note: &str,
-    expected_version: i64,
-    now: i64,
+    request: PrepareStaffDecision<'_>,
     evidence_json: &str,
 ) -> Result<StaffDecision, BusinessError> {
     prepare_decision_inner(
         connection,
-        company_id,
-        user_id,
-        assignment_id,
-        role,
-        key,
-        task_id,
-        approve,
-        note,
-        expected_version,
-        now,
-        "task",
-        DecisionMode::PlainWithEvidence(evidence_json),
+        DecisionParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            key: request.key,
+            record_id: request.task_id,
+            approve: request.approve,
+            note: request.note,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: "task",
+            mode: DecisionMode::PlainWithEvidence(evidence_json),
+        },
     )
     .await
 }
@@ -1309,100 +1335,119 @@ pub async fn prepare_staff_decision_with_evidence(
 /// leave_cancellation or overtime. Decision authority and notification rows are
 /// checked/written by the owning crate/composition; this port owns the
 /// Workflow-owned instance/step/decision transition on the caller's transaction.
+#[derive(Clone, Debug)]
+pub struct PrepareOwnerDecision<'a> {
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub role: &'a str,
+    pub key: &'a str,
+    pub record_id: &'a str,
+    pub approve: bool,
+    pub note: &'a str,
+    pub expected_version: i64,
+    pub now: i64,
+    pub kind: &'a str,
+}
+
 pub async fn prepare_owner_decision(
     connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    key: &str,
-    record_id: &str,
-    approve: bool,
-    note: &str,
-    expected_version: i64,
-    now: i64,
-    kind: &str,
+    request: PrepareOwnerDecision<'_>,
 ) -> Result<StaffDecision, BusinessError> {
-    validate_owner_kind(kind)?;
+    validate_owner_kind(request.kind)?;
     prepare_decision_inner(
         connection,
-        company_id,
-        user_id,
-        assignment_id,
-        role,
-        key,
-        record_id,
-        approve,
-        note,
-        expected_version,
-        now,
-        kind,
-        DecisionMode::Plain,
+        DecisionParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            key: request.key,
+            record_id: request.record_id,
+            approve: request.approve,
+            note: request.note,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: request.kind,
+            mode: DecisionMode::Plain,
+        },
     )
     .await
 }
 
 /// Override variant of [`prepare_owner_decision`] (see
 /// [`prepare_staff_decision_override`] for the contract).
-#[allow(clippy::too_many_arguments)]
 pub async fn prepare_owner_decision_override(
     connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    key: &str,
-    record_id: &str,
-    approve: bool,
-    note: &str,
-    expected_version: i64,
-    now: i64,
-    kind: &str,
+    request: PrepareOwnerDecision<'_>,
     decision_override: DecisionOverride<'_>,
 ) -> Result<StaffDecision, BusinessError> {
-    validate_owner_kind(kind)?;
+    validate_owner_kind(request.kind)?;
     prepare_decision_inner(
         connection,
-        company_id,
-        user_id,
-        assignment_id,
-        role,
-        key,
-        record_id,
-        approve,
-        note,
-        expected_version,
-        now,
-        kind,
-        DecisionMode::Override(&decision_override),
+        DecisionParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            key: request.key,
+            record_id: request.record_id,
+            approve: request.approve,
+            note: request.note,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: request.kind,
+            mode: DecisionMode::Override(&decision_override),
+        },
     )
     .await
 }
 
 /// Plain variant recording caller-built `authority_json` evidence
 /// verbatim (see [`prepare_staff_decision_with_evidence`]).
-#[allow(clippy::too_many_arguments)]
 pub async fn prepare_owner_decision_with_evidence(
     connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    key: &str,
-    record_id: &str,
-    approve: bool,
-    note: &str,
-    expected_version: i64,
-    now: i64,
-    kind: &str,
+    request: PrepareOwnerDecision<'_>,
     evidence_json: &str,
 ) -> Result<StaffDecision, BusinessError> {
-    validate_owner_kind(kind)?;
+    validate_owner_kind(request.kind)?;
     prepare_decision_inner(
         connection,
+        DecisionParams {
+            company_id: request.company_id,
+            user_id: request.user_id,
+            role: request.role,
+            key: request.key,
+            record_id: request.record_id,
+            approve: request.approve,
+            note: request.note,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: request.kind,
+            mode: DecisionMode::PlainWithEvidence(evidence_json),
+        },
+    )
+    .await
+}
+
+struct DecisionParams<'a> {
+    company_id: &'a str,
+    user_id: &'a str,
+    role: &'a str,
+    key: &'a str,
+    record_id: &'a str,
+    approve: bool,
+    note: &'a str,
+    expected_version: i64,
+    now: i64,
+    kind: &'a str,
+    mode: DecisionMode<'a>,
+}
+
+async fn prepare_decision_inner(
+    connection: &mut PgConnection,
+    params: DecisionParams<'_>,
+) -> Result<StaffDecision, BusinessError> {
+    let DecisionParams {
         company_id,
         user_id,
-        assignment_id,
         role,
         key,
         record_id,
@@ -1411,26 +1456,8 @@ pub async fn prepare_owner_decision_with_evidence(
         expected_version,
         now,
         kind,
-        DecisionMode::PlainWithEvidence(evidence_json),
-    )
-    .await
-}
-
-async fn prepare_decision_inner(
-    connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    _assignment_id: &str,
-    role: &str,
-    key: &str,
-    record_id: &str,
-    approve: bool,
-    note: &str,
-    expected_version: i64,
-    now: i64,
-    kind: &str,
-    mode: DecisionMode<'_>,
-) -> Result<StaffDecision, BusinessError> {
+        mode,
+    } = params;
     validate_key(key)?;
     let company = CompanyId::new(company_id)?;
     if !approve && note.trim().is_empty() {
@@ -1495,10 +1522,10 @@ async fn prepare_decision_inner(
         if instance.phase != "completion" && instance.requester_user_id == user_id {
             return Err(self_approval());
         }
-        if let Some(required_role) = &step.required_role {
-            if role != required_role {
-                return Err(current_approver_required());
-            }
+        if let Some(required_role) = &step.required_role
+            && role != required_role
+        {
+            return Err(current_approver_required());
         }
     }
 
@@ -1652,26 +1679,33 @@ async fn prepare_decision_inner(
 /// Close every open task approval for the record. The command key is
 /// idempotent: a replayed close returns success without another supersede or
 /// decision row.
+#[derive(Clone, Debug)]
+pub struct CloseStaffApprovals<'a> {
+    pub company_id: &'a str,
+    pub key: &'a str,
+    pub task_id: &'a str,
+    pub user_id: &'a str,
+    pub reason: &'a str,
+    pub expected_version: i64,
+    pub now: i64,
+}
+
 pub async fn close_staff_approvals(
     connection: &mut PgConnection,
-    company_id: &str,
-    key: &str,
-    task_id: &str,
-    user_id: &str,
-    reason: &str,
-    expected_version: i64,
-    now: i64,
+    request: CloseStaffApprovals<'_>,
 ) -> Result<(), BusinessError> {
     close_approvals_inner(
         connection,
-        company_id,
-        key,
-        task_id,
-        user_id,
-        reason,
-        expected_version,
-        now,
-        "task",
+        CloseParams {
+            company_id: request.company_id,
+            key: request.key,
+            record_id: request.task_id,
+            user_id: request.user_id,
+            reason: request.reason,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: "task",
+        },
     )
     .await
 }
@@ -1679,20 +1713,55 @@ pub async fn close_staff_approvals(
 /// Close every open owner approval for the record. The command key is
 /// idempotent: a replayed close returns success without another supersede or
 /// decision row.
+#[derive(Clone, Debug)]
+pub struct CloseOwnerApprovals<'a> {
+    pub company_id: &'a str,
+    pub key: &'a str,
+    pub record_id: &'a str,
+    pub user_id: &'a str,
+    pub reason: &'a str,
+    pub expected_version: i64,
+    pub now: i64,
+    pub kind: &'a str,
+}
+
 pub async fn close_owner_approvals(
     connection: &mut PgConnection,
-    company_id: &str,
-    key: &str,
-    record_id: &str,
-    user_id: &str,
-    reason: &str,
-    expected_version: i64,
-    now: i64,
-    kind: &str,
+    request: CloseOwnerApprovals<'_>,
 ) -> Result<(), BusinessError> {
-    validate_owner_kind(kind)?;
+    validate_owner_kind(request.kind)?;
     close_approvals_inner(
         connection,
+        CloseParams {
+            company_id: request.company_id,
+            key: request.key,
+            record_id: request.record_id,
+            user_id: request.user_id,
+            reason: request.reason,
+            expected_version: request.expected_version,
+            now: request.now,
+            kind: request.kind,
+        },
+    )
+    .await
+}
+
+struct CloseParams<'a> {
+    company_id: &'a str,
+    key: &'a str,
+    record_id: &'a str,
+    user_id: &'a str,
+    reason: &'a str,
+    expected_version: i64,
+    now: i64,
+    kind: &'a str,
+}
+
+async fn close_approvals_inner(
+    connection: &mut PgConnection,
+    params: CloseParams<'_>,
+) -> Result<(), BusinessError> {
+    let CloseParams {
         company_id,
         key,
         record_id,
@@ -1701,21 +1770,7 @@ pub async fn close_owner_approvals(
         expected_version,
         now,
         kind,
-    )
-    .await
-}
-
-async fn close_approvals_inner(
-    connection: &mut PgConnection,
-    company_id: &str,
-    key: &str,
-    record_id: &str,
-    user_id: &str,
-    reason: &str,
-    expected_version: i64,
-    now: i64,
-    kind: &str,
-) -> Result<(), BusinessError> {
+    } = params;
     validate_key(key)?;
     let company = CompanyId::new(company_id)?;
     let prior: Option<(String, String, String, String)> = persistence(

@@ -1,26 +1,40 @@
 //! Read-only compatibility with the Files MinIO bucket and Holding namespaces.
 
+#[cfg(any(feature = "private-field-api", test))]
 use std::{sync::Arc, time::Duration};
 
+#[cfg(any(feature = "private-field-api", test))]
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+#[cfg(any(feature = "private-field-api", test))]
 use erpx_files_server::public::canonical_original::{
     LocalOriginalStore, ORIGINAL_LIMIT, OriginalByteStore,
 };
+#[cfg(any(feature = "private-field-api", test))]
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, HoldingId};
+#[cfg(any(feature = "private-field-api", test))]
 use reqwest::{
     Client, Method, Response, StatusCode,
     header::{AUTHORIZATION, CONTENT_LENGTH, ETAG, HOST, HeaderMap, HeaderValue, IF_MATCH},
 };
+#[cfg(any(feature = "private-field-api", test))]
 use ring::hmac;
+#[cfg(any(feature = "private-field-api", test))]
 use sha2::{Digest, Sha256};
+#[cfg(any(feature = "private-field-api", test))]
 use time::{OffsetDateTime, macros::format_description};
+#[cfg(any(feature = "private-field-api", test))]
 use tokio::sync::Semaphore;
+#[cfg(any(feature = "private-field-api", test))]
 use url::Url;
 
+#[cfg(any(feature = "private-field-api", test))]
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+#[cfg(any(feature = "private-field-api", test))]
 const AWS_DATE: &str = "x-amz-date";
+#[cfg(any(feature = "private-field-api", test))]
 const AWS_PAYLOAD_SHA: &str = "x-amz-content-sha256";
 
+#[cfg(any(feature = "private-field-api", test))]
 pub(crate) struct MinioOriginalConfig {
     pub(crate) endpoint: Url,
     pub(crate) bucket: String,
@@ -29,6 +43,7 @@ pub(crate) struct MinioOriginalConfig {
     pub(crate) region: String,
 }
 
+#[cfg(any(feature = "private-field-api", test))]
 pub(crate) struct MinioOriginalStore {
     client: Client,
     endpoint: Url,
@@ -42,6 +57,7 @@ pub(crate) struct MinioOriginalStore {
     readers: Semaphore,
 }
 
+#[cfg(any(feature = "private-field-api", test))]
 impl MinioOriginalStore {
     /// Creates a reader for the registered Holding and configured deployment.
     pub(crate) fn for_holding(
@@ -175,6 +191,7 @@ impl MinioOriginalStore {
     }
 }
 
+#[cfg(any(feature = "private-field-api", test))]
 impl OriginalByteStore for MinioOriginalStore {
     async fn read_verified(
         &self,
@@ -261,6 +278,7 @@ impl OriginalByteStore for MinioOriginalStore {
     }
 }
 
+#[cfg(any(feature = "private-field-api", test))]
 fn path_segment(segment: &str) -> bool {
     !segment.is_empty()
         && segment != "."
@@ -270,6 +288,7 @@ fn path_segment(segment: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
+#[cfg(any(feature = "private-field-api", test))]
 fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, BusinessError> {
     let values = headers.get_all(name);
     let mut iter = values.iter();
@@ -280,16 +299,111 @@ fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, Busi
     value.to_str().map_err(|_| storage_failure())
 }
 
+#[cfg(any(feature = "private-field-api", test))]
 fn sign(key: &[u8], value: &[u8]) -> hmac::Tag {
     hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), value)
 }
 
+#[cfg(any(feature = "private-field-api", test))]
 fn storage_failure() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
         "FILE_ORIGINAL_STORAGE",
         "The private file is temporarily unavailable.",
     )
+}
+
+#[cfg(not(feature = "private-field-api"))]
+pub(crate) type HoldingOriginalStore = erpx_files_server::public::canonical_original::LocalOriginalStore;
+
+#[cfg(feature = "private-field-api")]
+pub(crate) enum HoldingOriginalStore {
+    Local(Arc<LocalOriginalStore>),
+    Minio(Box<MinioOriginalStore>),
+}
+
+#[cfg(feature = "private-field-api")]
+pub(crate) fn minio_config_for_holding(
+    _holding_id: &HoldingId,
+) -> Result<Option<MinioOriginalConfig>, BusinessError> {
+    let configured = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let Some(endpoint) = configured("ERPX_MINIO_ENDPOINT") else {
+        if configured("ERPX_MINIO_BUCKET").is_some() {
+            return Err(storage_failure());
+        }
+        return Ok(None);
+    };
+    Ok(Some(MinioOriginalConfig {
+        endpoint: Url::parse(&endpoint).map_err(|_| storage_failure())?,
+        bucket: configured("ERPX_MINIO_BUCKET").ok_or_else(storage_failure)?,
+        access: configured("ERPX_MINIO_ACCESS_KEY").ok_or_else(storage_failure)?,
+        secret: configured("ERPX_MINIO_SECRET_KEY").ok_or_else(storage_failure)?,
+        region: configured("ERPX_MINIO_REGION").unwrap_or_else(|| "us-east-1".to_owned()),
+    }))
+}
+
+#[cfg(feature = "private-field-api")]
+impl HoldingOriginalStore {
+    pub(crate) fn from_runtime(
+        holding_id: &HoldingId,
+        environment: &str,
+        local: Option<Arc<LocalOriginalStore>>,
+        allow_minio: bool,
+    ) -> Result<Option<Arc<Self>>, BusinessError> {
+        let local = local.or_else(|| {
+            let data = std::env::var_os("ERPX_DATA_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from(".runtime/local"));
+            if !path_segment(holding_id.as_str()) {
+                return None;
+            }
+            let root = std::env::current_dir()
+                .ok()?
+                .join(data)
+                .join("files")
+                .join(holding_id.as_str());
+            LocalOriginalStore::open(&root, 8).ok().map(Arc::new)
+        });
+        let configured = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+        if !allow_minio {
+            return Ok(local.map(|store| Arc::new(Self::Local(store))));
+        }
+        let Some(endpoint) = configured("ERPX_MINIO_ENDPOINT") else {
+            if configured("ERPX_MINIO_BUCKET").is_some() {
+                return Err(storage_failure());
+            }
+            return Ok(local.map(|store| Arc::new(Self::Local(store))));
+        };
+        let store = MinioOriginalStore::for_holding(
+            MinioOriginalConfig {
+                endpoint: Url::parse(&endpoint).map_err(|_| storage_failure())?,
+                bucket: configured("ERPX_MINIO_BUCKET").ok_or_else(storage_failure)?,
+                access: configured("ERPX_MINIO_ACCESS_KEY").ok_or_else(storage_failure)?,
+                secret: configured("ERPX_MINIO_SECRET_KEY").ok_or_else(storage_failure)?,
+                region: configured("ERPX_MINIO_REGION").unwrap_or_else(|| "us-east-1".to_owned()),
+            },
+            environment,
+            holding_id,
+            local,
+        )?;
+        Ok(Some(Arc::new(Self::Minio(Box::new(store)))))
+    }
+}
+
+#[cfg(feature = "private-field-api")]
+impl OriginalByteStore for HoldingOriginalStore {
+    async fn read_verified(
+        &self,
+        key: &str,
+        size: usize,
+        checksum: &str,
+        limit: usize,
+    ) -> Result<Vec<u8>, BusinessError> {
+        match self {
+            Self::Local(store) => store.read_verified(key, size, checksum, limit).await,
+            Self::Minio(store) => store.read_verified(key, size, checksum, limit).await,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -387,98 +501,6 @@ mod tests {
             .await
             .unwrap_err();
             assert_eq!(error.code, "FILE_ORIGINAL_STORAGE");
-        }
-    }
-}
-
-/// The registered Holding's selected read provider. A configured remote reader
-/// owns its own local fallback and only consults it after S3 reports no object.
-pub(crate) enum HoldingOriginalStore {
-    Local(Arc<LocalOriginalStore>),
-    Minio(Box<MinioOriginalStore>),
-}
-
-/// MinIO original-store config from the deployment storage
-/// environment (same carrier `HoldingOriginalStore::from_runtime`
-/// reads): no endpoint configured -> `Ok(None)` (local-only), a
-/// partial config fails closed.
-pub(crate) fn minio_config_for_holding(
-    _holding_id: &HoldingId,
-) -> Result<Option<MinioOriginalConfig>, BusinessError> {
-    let configured = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let Some(endpoint) = configured("ERPX_MINIO_ENDPOINT") else {
-        if configured("ERPX_MINIO_BUCKET").is_some() {
-            return Err(storage_failure());
-        }
-        return Ok(None);
-    };
-    Ok(Some(MinioOriginalConfig {
-        endpoint: Url::parse(&endpoint).map_err(|_| storage_failure())?,
-        bucket: configured("ERPX_MINIO_BUCKET").ok_or_else(storage_failure)?,
-        access: configured("ERPX_MINIO_ACCESS_KEY").ok_or_else(storage_failure)?,
-        secret: configured("ERPX_MINIO_SECRET_KEY").ok_or_else(storage_failure)?,
-        region: configured("ERPX_MINIO_REGION").unwrap_or_else(|| "us-east-1".to_owned()),
-    }))
-}
-
-impl HoldingOriginalStore {
-    pub(crate) fn from_runtime(
-        holding_id: &HoldingId,
-        environment: &str,
-        local: Option<Arc<LocalOriginalStore>>,
-        allow_minio: bool,
-    ) -> Result<Option<Arc<Self>>, BusinessError> {
-        let local = local.or_else(|| {
-            let data = std::env::var_os("ERPX_DATA_DIR")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| std::path::PathBuf::from(".runtime/local"));
-            if !path_segment(holding_id.as_str()) {
-                return None;
-            }
-            let root = std::env::current_dir()
-                .ok()?
-                .join(data)
-                .join("files")
-                .join(holding_id.as_str());
-            LocalOriginalStore::open(&root, 8).ok().map(Arc::new)
-        });
-        let configured = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
-        if !allow_minio {
-            return Ok(local.map(|store| Arc::new(Self::Local(store))));
-        }
-        let Some(endpoint) = configured("ERPX_MINIO_ENDPOINT") else {
-            if configured("ERPX_MINIO_BUCKET").is_some() {
-                return Err(storage_failure());
-            }
-            return Ok(local.map(|store| Arc::new(Self::Local(store))));
-        };
-        let store = MinioOriginalStore::for_holding(
-            MinioOriginalConfig {
-                endpoint: Url::parse(&endpoint).map_err(|_| storage_failure())?,
-                bucket: configured("ERPX_MINIO_BUCKET").ok_or_else(storage_failure)?,
-                access: configured("ERPX_MINIO_ACCESS_KEY").ok_or_else(storage_failure)?,
-                secret: configured("ERPX_MINIO_SECRET_KEY").ok_or_else(storage_failure)?,
-                region: configured("ERPX_MINIO_REGION").unwrap_or_else(|| "us-east-1".to_owned()),
-            },
-            environment,
-            holding_id,
-            local,
-        )?;
-        Ok(Some(Arc::new(Self::Minio(Box::new(store)))))
-    }
-}
-
-impl OriginalByteStore for HoldingOriginalStore {
-    async fn read_verified(
-        &self,
-        key: &str,
-        size: usize,
-        checksum: &str,
-        limit: usize,
-    ) -> Result<Vec<u8>, BusinessError> {
-        match self {
-            Self::Local(store) => store.read_verified(key, size, checksum, limit).await,
-            Self::Minio(store) => store.read_verified(key, size, checksum, limit).await,
         }
     }
 }

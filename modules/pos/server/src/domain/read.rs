@@ -325,6 +325,7 @@ impl PosWorkspaceTab {
 pub struct PosWorkspaceQuery {
     pub tab: Option<PosWorkspaceTab>,
     pub sale_id: Option<String>,
+    pub shift_id: Option<String>,
     /// Already bounded search text; the adapter binds `%search%` exactly like
     /// the retained `historyQuery.slice(0, 100)` pattern.
     pub search: String,
@@ -343,6 +344,7 @@ impl Default for PosWorkspaceQuery {
         Self {
             tab: None,
             sale_id: None,
+            shift_id: None,
             search: String::new(),
             limit: MAX_SALES,
             cursor: None,
@@ -357,6 +359,13 @@ impl PosWorkspaceQuery {
             .sale_id
             .as_deref()
             .is_some_and(|sale| RecordId::new(sale).is_err())
+        {
+            return Err(request_invalid());
+        }
+        if self
+            .shift_id
+            .as_deref()
+            .is_some_and(|shift| RecordId::new(shift).is_err())
         {
             return Err(request_invalid());
         }
@@ -531,7 +540,7 @@ fn base64url_decode(input: &str) -> Option<Vec<u8>> {
         end -= 1;
         padding += 1;
     }
-    if padding > 2 || (padding > 0 && bytes.len() % 4 != 0) {
+    if padding > 2 || (padding > 0 && !bytes.len().is_multiple_of(4)) {
         return None;
     }
     let core = &bytes[..end];
@@ -859,7 +868,7 @@ fn signed(value: i64) -> bool {
 
 pub(crate) fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    bytes.len() == 10
+    value.chars().count() == 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && bytes
@@ -869,7 +878,7 @@ pub(crate) fn valid_date(value: &str) -> bool {
 }
 
 fn currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn valid_register(register: &PosRegisterRow, actor: &PosReadActor) -> bool {
@@ -1103,9 +1112,22 @@ pub fn assemble(
     }
 
     let mut shift_ids = BTreeSet::new();
-    for shift in &source.shifts {
-        if !valid_shift(shift, actor, &register_ids) || !shift_ids.insert(shift.id.as_str()) {
-            return Err(source_invalid());
+    if let Some(shift_id) = query.shift_id.as_deref() {
+        match source.shifts.as_slice() {
+            [] => return Err(not_found()),
+            [shift] => {
+                if shift.id != shift_id || !valid_shift(shift, actor, &register_ids) {
+                    return Err(not_found());
+                }
+                shift_ids.insert(shift.id.as_str());
+            }
+            _ => return Err(source_invalid()),
+        }
+    } else {
+        for shift in &source.shifts {
+            if !valid_shift(shift, actor, &register_ids) || !shift_ids.insert(shift.id.as_str()) {
+                return Err(source_invalid());
+            }
         }
     }
 
@@ -1671,13 +1693,12 @@ fn front_public_value(mut value: Value) -> Result<Value, BusinessError> {
                 *row = front_public_value(std::mem::take(row))?;
             }
         }
-        Value::Number(number) => {
+        Value::Number(number)
             if number
                 .as_i64()
-                .is_none_or(|n| !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&n))
-            {
-                return Err(source_invalid());
-            }
+                .is_none_or(|n| !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&n)) =>
+        {
+            return Err(source_invalid());
         }
         _ => {}
     }
@@ -2182,11 +2203,12 @@ pub fn assemble_backoffice(
         return Err(source_invalid());
     }
     if let Some(settings) = owned.settings.as_mut() {
-        if !accounting {
-            if let Some(raw)=settings["service_policy_json"].as_str() {
-                let policy=crate::domain::service_policy::PosServicePolicy::parse(raw)?;
-                settings["service_policy_json"]=Value::String(policy.public_value()?.to_string());
-            }
+        if !accounting
+            && let Some(raw) = settings["service_policy_json"].as_str()
+        {
+            let policy = crate::domain::service_policy::PosServicePolicy::parse(raw)?;
+            settings["service_policy_json"] =
+                Value::String(policy.public_value()?.to_string());
         }
         if !accounting && !reports {
             settings

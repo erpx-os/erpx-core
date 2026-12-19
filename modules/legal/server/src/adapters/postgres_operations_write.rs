@@ -15,7 +15,8 @@ use crate::{
     application::{
         operations::{LegalOperationsPorts, OperationsError, OperationsFuture},
         operations_write::{
-            LegalWriteAction, LegalWriteOperationsPorts, execute_import_commit_command,
+            CommitRevision, LegalWriteAction, LegalWriteOperationsPorts,
+            execute_import_commit_command,
             execute_request_convert_command, execute_revision_create_command,
             execute_template_apply_command,
         },
@@ -489,14 +490,17 @@ impl LegalWriteOperationsPorts for PgLegalOperationsWrite<'_> {
 
     fn commit_revision<'a>(
         &'a mut self,
-        actor: &'a LegalAuxiliaryActor,
-        key: &'a CommandKey,
-        request_hash: &'a str,
-        aggregate: &'a str,
-        version: i64,
-        result: Value,
-        now: i64,
+        req: CommitRevision<'a>,
     ) -> OperationsFuture<'a, Value> {
+        let CommitRevision {
+            actor,
+            key,
+            request_hash,
+            aggregate,
+            version,
+            result,
+            now,
+        } = req;
         Box::pin(async move {
             self.ready().await?;
             let mut ops = PgLegalOperations::new(&mut *self.connection);

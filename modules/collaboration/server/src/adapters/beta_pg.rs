@@ -69,6 +69,14 @@ fn reads_unavailable() -> BusinessError {
     )
 }
 
+fn invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "BETA_READ_INVALID",
+        "Review the beta read request.",
+    )
+}
+
 pub type BetaTaskCreatorFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
@@ -293,6 +301,15 @@ impl PgBetaBackend {
     ) -> Result<Vec<Value>, BusinessError> {
         let scope = read_scope(self.modes()?)?;
         let (sql, values) = planned(kind, values, &scope)?;
+        for value in &values {
+            if let Value::Number(number) = value
+                && ((number.is_u64() && number.as_i64().is_none())
+                    || (number.as_i64().is_none()
+                        && number.as_f64().is_none_or(|float| !float.is_finite())))
+            {
+                return Err(invalid());
+            }
+        }
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
         for value in &values {
             query = match value {
@@ -656,10 +673,7 @@ fn linked_snapshot_error(post: &Value) -> Option<BusinessError> {
         .get("linked_module")
         .is_some_and(|value| !value.is_null())
     {
-        match assemble_snapshot(post.clone(), Vec::new(), &[], String::new()) {
-            Err(error) => Some(error),
-            Ok(_) => None,
-        }
+        assemble_snapshot(post.clone(), Vec::new(), &[], String::new()).err()
     } else {
         None
     }
@@ -859,8 +873,8 @@ impl BetaBackend for PgBetaBackend {
                 Ok(created) => Ok(created),
                 Err(error) => {
                     // TS recoverPostTask: a racing create may already exist.
-                    if let Some(task_id) = self.task_origin(request.post_id).await? {
-                        if let Some(task) = self.task_facts(&actor, &task_id).await? {
+                    if let Some(task_id) = self.task_origin(request.post_id).await?
+                        && let Some(task) = self.task_facts(&actor, &task_id).await? {
                             return Ok(existing_task_response(
                                 task.get("id").and_then(Value::as_str).unwrap_or_default(),
                                 task.get("state")
@@ -868,7 +882,6 @@ impl BetaBackend for PgBetaBackend {
                                     .unwrap_or_default(),
                             ));
                         }
-                    }
                     Err(error)
                 }
             }

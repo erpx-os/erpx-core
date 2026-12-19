@@ -38,6 +38,11 @@ impl CurrentServiceDetailQuality {
         Ok(())
     }
 }
+fn ids_within_bound(ids: &[String]) -> bool {
+    ids.iter()
+        .try_fold(0usize, |n, id| n.checked_add(id.chars().count()))
+        .is_some_and(|n| n <= 2097152)
+}
 pub async fn lock_service_detail_quality(c: &mut PgConnection) -> Result<(), Error> {
     if !c.is_in_transaction() {
         return Err(PersistenceError::new("QUALITY_TRANSACTION_REQUIRED").into());
@@ -69,12 +74,7 @@ async fn capture(
     ids: &[String],
     include_spares: bool,
 ) -> Result<Image, Error> {
-    if ids.len() > 10000
-        || ids
-            .iter()
-            .try_fold(0usize, |n, id| n.checked_add(id.len()))
-            .is_none_or(|n| n > 2097152)
-    {
+    if ids.len() > 10000 || !ids_within_bound(ids) {
         return Err(limited());
     }
     let rows=sqlx::query("WITH source AS MATERIALIZED (SELECT h.* FROM inventory_quality_holds h WHERE $2 AND h.company_id=$3 AND h.warehouse_id=ANY($1::text[]) AND h.status NOT IN ('released','cancelled','disposed')), measured AS (SELECT *,sum(octet_length(to_jsonb(source)::text)) OVER() bytes,count(*) OVER() count,row_number() OVER() ordinal FROM source) SELECT CASE WHEN bytes<=2097152 AND count<=10000 THEN warehouse_id END warehouse_id,CASE WHEN bytes<=2097152 AND count<=10000 THEN product_id END product_id,CASE WHEN bytes<=2097152 AND count<=10000 THEN lot_id END lot_id,CASE WHEN bytes<=2097152 AND count<=10000 THEN quantity_scope END quantity_scope,CASE WHEN bytes<=2097152 AND count<=10000 THEN held_quantity_milli END held_quantity_milli,encode(sha256(convert_to((to_jsonb(measured)-'bytes'-'count'-'ordinal')::text,'UTF8')),'hex') digest FROM measured WHERE (bytes<=2097152 AND count<=10000) OR ordinal=1 ORDER BY warehouse_id,product_id,id").bind(ids).bind(include_spares).bind(company.as_str()).fetch_all(c).await?;
@@ -124,4 +124,17 @@ fn limited() -> Error {
         "The Service Quality detail exceeds its bounded read.",
     )
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warehouse_ids_count_unicode_scalars() {
+        assert!(ids_within_bound(&["ก".repeat(2097152)]));
+        assert!(ids_within_bound(&["😀".repeat(2097152)]));
+        assert!(!ids_within_bound(&["ก".repeat(2097153)]));
+        assert!(!ids_within_bound(&["😀".repeat(2097153)]));
+    }
 }

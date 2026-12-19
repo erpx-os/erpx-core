@@ -1,16 +1,43 @@
-<!-- BEGIN:nextjs-agent-rules -->
-
-## This is NOT the Next.js you know
-
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
-
-This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
-
-<!-- END:nextjs-agent-rules -->
-
 # AGENTS.md
 
-ERPX is a Bun workspaces monorepo of Next.js applications rooted at this directory (rebuilt from Rust/Dioxus on 2026-09-02). The accepted Rust modular-monolith and domain-aligned frontend migration is recorded in `docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md`; implementation status is explicit and foundation code is not a migrated business backend.
+ERPX is an operations platform for finance, purchasing, inventory, and field service rooted at this directory. This `codex/erpx-dioxus-foundation` branch carries the Rust and Dioxus foundation; legacy Next.js applications remain only during the migration recorded in `docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md` and `docs/adr/ADR-059-dioxus-foundation.md`. Implementation status is explicit and foundation code is not a migrated business backend or production acceptance. Do not use Next.js agent rules or `node_modules/next` guidance for new work on this branch.
+
+## Foundation branch coordination
+
+Use English for all documentation, plans, task descriptions, issue and pull request text, commit messages, code, tests, diagnostics and generated reports. Preserve localized product strings, Unicode fixtures, legal identifiers and immutable evidence. Keep translations in localization resources. Review generated output after editing its source.
+
+On `codex/erpx-dioxus-foundation`, follow `docs/production-plan.md#foundation` and GitHub Project #1. The previous migration coordinator and its branch-only push instructions apply only on the migration branch. Do not change its ledger, claim its tasks or overwrite its evidence. When the owner invokes [GOAL.md](GOAL.md), one Muse Ember 1.1 lead owns coordination, shared contracts, integration, Git and GitHub through P08. Start with the [combined goal and WIP](GOAL.md#resume-the-local-wip) and check for newer evidence in the [handoff](docs/status/foundation/delivery/muse-handoff.md). Older Wonder, CLI worker, fixed fleet and supervisor restart instructions are historical. Follow the [adaptive policy](GOAL.md#adaptive-native-parallelism), preserve contributor settings and verify live project claims. Defer broad tests, TypeScript parity, E2E, comprehensive database sweeps and CI until late P08 unless cutover safety, security or data integrity requires them earlier. The lead pushes each reviewed milestone with `[skip ci]` and verifies the remote SHA. Defer local and hosted CI until the [final CI gate](GOAL.md#parallel-work-and-final-ci-policy), then push a fresh candidate without the skip marker. Keep one writer per path and resource. Never commit credentials or raw agent logs.
+
+## GitHub Community project management (P00-COMMUNITY, permanent)
+
+Use [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) as the sole live source for task status, ownership, priorities and progress. This supersedes older queue and handoff instructions. The 141 Foundation task cards use Stable Task ID. The 29 linked issues are roadmap summaries. Do not count summaries as tasks. The repository stores implementation, contracts and evidence. Treat queue.json, community.csv, mapping snapshots and generated progress as historical only. Never sync their state back to GitHub.
+
+1. Read the live board with `python3 scripts/community/board.py` and inspect an exact ID with `python3 scripts/community/board.py P04-READY`. If unavailable, retry before assigning or closing work. Preserve existing edits.
+2. The lead reserves each scope on the board before dispatch. Keep private resource locks and temporary worker IDs out of public fields. Workers report evidence to the lead. Only the lead changes project fields.
+3. Update the card directly on GitHub or use `python3 scripts/community/board.py TASK_ID --expect "In Progress" --set-status "In Review"`. Re-read after each write. Keep implementation, verification and release readiness separate. A waiver does not count as acceptance.
+4. Preserve other contributors' changes. Publish only sanitized evidence links. Never publish secrets, private hosts, customer data, logs or transcripts. Never delete issues or milestones automatically.
+
+Views that GitHub only supports in the web UI (the fifteen named roadmap, board, and readiness views) are configured by a maintainer following `docs/community/views.md`; never fabricate that they exist. Progress is reported in five separate dimensions (implementation, verification, release readiness, migration, Next.js retirement) from reviewed deliverables only, never from agent percentages, commit counts, or elapsed time.
+
+## Foundation execution environment
+
+On this Mac, keep only PostgreSQL, MinIO, Nginx and Cloudflare Tunnel (cloudflared) in Docker. The tunnel shares the Nginx network namespace. Preserve both containers and their routing. Run all other ERPX workloads, including the 3100 gateway, API, jobs, development tools, agents, builds and tests, directly on macOS. Reuse existing services and preserve data and WIP. Follow the [four-service policy](GOAL.md#four-service-policy) and [migration safeguards](docs/status/foundation/contracts/operations.md#erpx-development-infrastructure-migration).
+
+## Development with AI agents
+
+- Use only direct native Muse Ember 1.1 subagents of the Ember 1.1 lead in this checkout. The ceiling is 64 concurrent children across all roles, subject to the runtime limit. Never start nested agents, external worker processes, worktrees, independent supervisors or a second lead. Limit grants by real dependencies, disjoint paths, available resources and review capacity. Refill eligible slots on completion. Only a lead explicitly invoked by the owner may dispatch.
+- Apply Domain-Driven Design and Hexagonal Architecture using Ports and Adapters. Keep each business rule with its bounded context and point dependencies inward.
+- Separate commands and queries with CQRS. Queries must not change business state. Use the simplest storage and deployment model that satisfies the use case.
+- Migrate user tasks from Next.js to Dioxus. Preserve business outcomes, data, permissions and supported links. Redesign screens and flows for usability across platforms.
+- Use one Dioxus business UI for standalone and Shell. Keep platform-specific behavior behind adapters.
+- Reuse before you write, in this order: owning public exports and shared platform crates, then other in-repo owners, then maintained upstream libraries/frameworks (including outside this repo), then new code only for a proven gap. Search existing Rust and TypeScript code and the Cargo workspace before adding anything; consolidate duplicates in the same task. Before adopting upstream, record license, maintenance activity, security advisories, platform support (Web/WASM, Blitz, native macOS/Linux) and measured footprint (binary/download/build impact) in the grant or report. Never vendor, fork or copy upstream code without lead approval; wrap it behind a shared adapter instead.
+- Keep business rules with their owner. Default to one shared workspace version pin and one shared adapter in `platform/` (for example `platform/client`) for identical semantics; product-local copies and per-crate version drift are defects. The lead alone promotes shared contracts, versions and adapters. Preserve API compatibility, permissions and data behavior.
+- Keep optional contributor images small and shared. Do not start a Dev Container or a per-worker container on this Mac.
+- Aim for 85% implementation during feature work when dependencies permit. Adapt for recovery, integration and release gates under GOAL.md. Run only focused compilation and focused tests for changed crates; defer broad test suites, E2E, TypeScript parity, comprehensive database checks and CI to the final P08 gate unless cutover safety, security or data integrity requires earlier proof. Record deferred verification explicitly; never mark unverified scope passed. Security and data-integrity gates are never deferred.
+- Write code only in source and test files. Add no comments, including line, block, TODO, FIXME and Rust documentation comments. Do not leave commented-out code.
+- Express intent through names, types, small functions and executable tests. Keep rationale, examples and API guides in docs/ and ADRs. Update affected documentation in the same change.
+- Preserve required legal notices and existing evidence. Do not modify generated files by hand or disable checks to bypass these rules.
+- Verify affected callers before removing obsolete code. Return a concise result with changed paths, checks, blockers and evidence references.
 
 ## Rust migration task coordination
 

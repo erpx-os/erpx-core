@@ -43,8 +43,10 @@ pub struct LifecycleTarget {
     pub origin: String,
 }
 
+type Configured = BTreeMap<(String, String), (LifecycleTarget, Arc<LifecyclePorts>)>;
+
 struct LifecycleState {
-    targets: BTreeMap<(String, String), (LifecycleTarget, Arc<LifecyclePorts>)>,
+    targets: Configured,
 }
 
 fn missing() -> BusinessError {
@@ -124,7 +126,7 @@ fn actor(headers: &HeaderMap) -> Result<LifecycleActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (LifecycleTarget, Arc<LifecyclePorts>)>,
-) -> Result<BTreeMap<(String, String), (LifecycleTarget, Arc<LifecyclePorts>)>, BusinessError> {
+) -> Result<Configured, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()

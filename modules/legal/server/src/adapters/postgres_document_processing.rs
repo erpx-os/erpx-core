@@ -153,7 +153,7 @@ pub async fn retain_current_legal_extraction<
             object.insert("computedInput".into(),serde_json::json!({"format":"erpx-document-extraction/v1","jobId":source.job().id.as_str(),"attempt":source.lease().attempts,"documentId":loaded.document.id.as_str(),"documentVersion":loaded.document.version,"checksum":loaded.document.checksum_sha256,"sourceDataSha256":loaded.source_data_sha256,"preparedAt":computed.prepared_at,"computedAt":computed.computed_at}));
             let json = serde_json::to_string(&result)
                 .map_err(|_| PersistenceError::new("LEGAL_INSPECTION_ENCODING_FAILED"))?;
-            if json.len() > crate::domain::processing::PROCESSING_RESULT_LIMIT {
+            if json.chars().count() > crate::domain::processing::PROCESSING_RESULT_LIMIT {
                 return Err(PersistenceError::new("LEGAL_INSPECTION_OUTPUT_LIMIT").into());
             }
             let inserted=sqlx::query("INSERT INTO legal_document_inspections(id,document_id,kind,result_json,created_by,created_at) SELECT $1,$2,'ocr',$3,$4,$5 WHERE NOT EXISTS(SELECT 1 FROM legal_destructions WHERE item_id=$6 AND state IN ('executing','completed'))")
@@ -326,13 +326,13 @@ async fn document(
     ))
 }
 fn witness(value: &str) -> Result<(), Error> {
-    if value.is_empty() || value.len() > 200 {
+    if value.is_empty() || value.chars().count() > 200 {
         return Err(extraction_changed().into());
     }
     Ok(())
 }
 fn digest(value: &str) -> Result<(), Error> {
-    if value.len() != 64
+    if value.chars().count() != 64
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))

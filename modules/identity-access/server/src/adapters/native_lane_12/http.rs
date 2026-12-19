@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 
 #[derive(Clone, Debug, Deserialize)]
 struct ReadQuery {
@@ -32,6 +33,14 @@ struct LaneState {
 
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "NATIVE_LANE_12_ACTOR_FORBIDDEN",
+        "The actor is not an active member of this company.",
+    )
 }
 
 fn invalid() -> BusinessError {
@@ -50,7 +59,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -175,8 +184,14 @@ async fn read(
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
         let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
+        let actor = unique_header(request.headers(), CONTEXT_USER)?
+            .filter(|value| valid_id(value))
+            .ok_or_else(invalid)?;
+        if !reader.actor_active(company, actor).await? {
+            return Err(forbidden());
+        }
         let read = AttributeRead::parse(
             &kind,
             company,
@@ -213,6 +228,12 @@ async fn approval_read(
         let company = unique_header(request.headers(), CONTEXT_COMPANY)?
             .filter(|value| valid_id(value))
             .ok_or_else(invalid)?;
+        let actor = unique_header(request.headers(), CONTEXT_USER)?
+            .filter(|value| valid_id(value))
+            .ok_or_else(invalid)?;
+        if !reader.actor_active(company, actor).await? {
+            return Err(forbidden());
+        }
         if !query
             .get("company")
             .is_some_and(|value| value.as_str() == company)
@@ -286,6 +307,14 @@ mod tests {
             let label = self.label.clone();
             Box::pin(async move { Ok(ReadPage::new(vec![json!({"reader": label, "kind": kind})])) })
         }
+        fn actor_active<'a>(
+            &'a self,
+            _company: &'a str,
+            actor: &'a str,
+        ) -> super::super::application::AttributeReadFuture<'a, bool> {
+            let active = actor == "user-1";
+            Box::pin(async move { Ok(active) })
+        }
     }
 
     fn target() -> Vec<LaneTarget> {
@@ -306,7 +335,9 @@ mod tests {
             .uri(path)
             .header(header::HOST, host);
         if let Some(company) = company {
-            builder = builder.header(CONTEXT_COMPANY, company);
+            builder = builder
+                .header(CONTEXT_COMPANY, company)
+                .header(CONTEXT_USER, "user-1");
         }
         let response = app
             .clone()

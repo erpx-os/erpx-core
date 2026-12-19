@@ -48,7 +48,7 @@ use crate::adapters::web_push_preferences::{
     CurrentPushPreferenceAuthority, lock_push_preference_sources, save_push_preferences,
 };
 use crate::application::push_session::{
-    PushActor, PushSessionPorts, RegisterPushReceipt, RemovePushReceipt,
+    PushActor, PushSessionPorts, RegisterPush, RegisterPushReceipt, RemovePushReceipt,
     SavePushPreferencesReceipt, register_push, remove_current_push_session, remove_push_device,
 };
 use crate::domain::push_session::{
@@ -65,7 +65,6 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, TimestampMillis};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -301,7 +300,7 @@ impl PushLandingPort for StaticPushLandingPort {
 
 fn valid_routing_host(host: &str) -> bool {
     !host.is_empty()
-        && host.len() <= 253
+        && host.chars().count() <= 253
         && !host
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '@' | '?'))
@@ -309,7 +308,7 @@ fn valid_routing_host(host: &str) -> bool {
 
 fn valid_landing_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -317,7 +316,7 @@ fn valid_landing_slug(slug: &str) -> bool {
 
 fn valid_path_segment(segment: &str) -> bool {
     !segment.is_empty()
-        && segment.len() <= 128
+        && segment.chars().count() <= 128
         && !segment
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '#' | '?'))
@@ -809,7 +808,7 @@ pub struct PushQueuedAuthorityFacts {
 }
 
 fn valid_queued_fact(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 256 && value.chars().all(|c| !c.is_control())
+    !value.is_empty() && value.chars().count() <= 256 && value.chars().all(|c| !c.is_control())
 }
 
 /// Real preferences witness: re-runs the retained queued permission
@@ -913,11 +912,11 @@ impl CurrentPushPreferenceAuthority for ActorPreferenceAuthority {
     fn user_id(&self) -> &str {
         &self.actor.user_id
     }
-    fn require_current(
+    async fn require_current(
         &self,
         connection: &mut PgConnection,
-    ) -> impl Future<Output = Result<(), PgTransactionError<BusinessError>>> + Send {
-        async move { self.witness.require_current(connection, &self.actor).await }
+    ) -> Result<(), PgTransactionError<BusinessError>> {
+        self.witness.require_current(connection, &self.actor).await
     }
 }
 
@@ -1047,7 +1046,18 @@ impl PushSessionHttpBackend for LocalPushSessionBackend {
                     let id = id.clone();
                     Box::pin(async move {
                         let mut unit = PgPushSessionUnit::new(connection);
-                        register_push(&mut unit, &ports, &actor, &origin, &landing, &raw, now, &id)
+                        register_push(
+                            &mut unit,
+                            &ports,
+                            RegisterPush {
+                                actor: &actor,
+                                origin: &origin,
+                                inbox_path: &landing,
+                                raw: &raw,
+                                now,
+                                new_id: &id,
+                            },
+                        )
                             .await
                     })
                 })
@@ -1548,12 +1558,14 @@ mod tests {
         let receipt = register_push(
             &mut unit,
             &ports,
-            &actor("company-1"),
-            "https://acme.example.test",
-            "/holdings/acme/inbox?tab=updates",
-            &valid_subscription(),
-            10,
-            "sub-1",
+            RegisterPush {
+                actor: &actor("company-1"),
+                origin: "https://acme.example.test",
+                inbox_path: "/holdings/acme/inbox?tab=updates",
+                raw: &valid_subscription(),
+                now: 10,
+                new_id: "sub-1",
+            },
         )
         .await
         .unwrap();
@@ -1878,6 +1890,13 @@ mod tests {
         assert!(QueuedPushPreferenceAuthority::with_system_clock(queued_facts()).is_ok());
     }
 
+    #[test]
+    fn queued_fact_bound_counts_unicode_scalars() {
+        assert!(valid_queued_fact(&"é".repeat(256)));
+        assert!(!valid_queued_fact(&"é".repeat(257)));
+        assert!(!valid_queued_fact(""));
+    }
+
     #[tokio::test]
     async fn unavailable_actor_port_supplies_no_combined_resolution() {
         let port = UnavailablePushActorPort;
@@ -1897,7 +1916,7 @@ mod tests {
         assert!(seal.configured());
         let sealed = seal
             .seal(&PushSubscriptionInput {
-                endpoint: JsString::from_str("https://fcm.googleapis.com/fcm/send/test-token"),
+                endpoint: JsString::from_text("https://fcm.googleapis.com/fcm/send/test-token"),
                 p256dh: format!("{}AQE", "AQEB".repeat(21)),
                 auth: format!("{}Ag", "AgIC".repeat(5)),
             })

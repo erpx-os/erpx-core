@@ -4,7 +4,7 @@
 //! No IO lives here: DNS, the pinned HTTPS request and gateway reserve/finish
 //! are application ports. The API key is held only to build the outbound
 //! header; it is never serialized, logged or placed in an error.
-use super::providers::{AiProtocol, ai_base_url};
+use super::providers::{AiProtocol, ai_base_url, local_base_url};
 use super::quota::FundingSource;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
@@ -65,11 +65,30 @@ pub fn base_url(value: &str) -> Result<String, BusinessError> {
 
 /// Hostname of a validated base URL, for DNS pinning and gateway `provider`.
 pub fn host_of(base: &str) -> &str {
-    base.strip_prefix("https://")
+    base.split_once("://")
+        .map(|(_, rest)| rest)
         .unwrap_or(base)
         .split('/')
         .next()
         .unwrap_or_default()
+}
+
+pub fn loopback_base_url(value: &str) -> Result<String, BusinessError> {
+    local_base_url(value)
+}
+
+pub fn loopback_literal_of(base: &str) -> Option<&'static str> {
+    let host = host_of(base);
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next()?
+    } else {
+        host.split(':').next()?
+    };
+    match name {
+        "127.0.0.1" | "localhost" => Some("127.0.0.1"),
+        "::1" => Some("::1"),
+        _ => None,
+    }
 }
 
 /// Mirrors the retained public-unicast predicate, including its special-purpose
@@ -138,7 +157,7 @@ pub fn billable_units(value: &Value) -> BTreeMap<String, i64> {
                 return;
             }
             let valid = !key.is_empty()
-                && key.len() <= 61
+                && key.chars().count() <= 61
                 && key.as_bytes()[0].is_ascii_alphabetic()
                 && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
             if !valid {

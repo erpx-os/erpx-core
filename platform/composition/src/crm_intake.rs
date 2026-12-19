@@ -443,8 +443,8 @@ impl<G: Clock + Sync> PgCommandAuthority for Authority<'_, G> {
 
 enum Prepared {
     LeadCreate {
-        input: LeadCreateInput,
-        plan: LeadCreatePlan,
+        input: Box<LeadCreateInput>,
+        plan: Box<LeadCreatePlan>,
     },
     CreateAccount {
         plan: AccountCreatePlan,
@@ -527,8 +527,8 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                     )
                     .await?;
                 self.prepared = Some(Prepared::LeadCreate {
-                    input: input.clone(),
-                    plan,
+                    input: Box::new(input.clone()),
+                    plan: Box::new(plan),
                 });
                 Ok(receipt_output(&descriptor)?)
             }

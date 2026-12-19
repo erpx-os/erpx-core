@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "product_id": "external.example.kitchen",
+  "owner": "kitchen-team",
+  "publisher": "Example Kitchen Ltd",
+  "version": "1.4.0",
+  "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "signature": "sig:example-kitchen-ci",
+  "provides_api_major": 3,
+  "requires_api_major_min": 2,
+  "surfaces": ["standalone", "shell", "window"],
+  "permissions": ["kitchen.read", "kitchen.write"],
+  "routes": ["/kitchen", "/kitchen/orders"],
+  "entrypoint": "/kitchen",
+  "depends_on": [{ "module": "pos", "min_version": "2.0.0" }],
+  "companies": ["acme"],
+  "migration": { "id": "kitchen-0001", "reversible": true }
+}

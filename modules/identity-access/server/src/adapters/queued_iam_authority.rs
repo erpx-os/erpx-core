@@ -23,11 +23,12 @@
 //! → permission → version). The combined landed fns keep their
 //! landed plan → context → version order for existing callers.
 use super::control_read_plan::{SQL_IAM_AUTHORITY_COMPANY, SQL_IAM_AUTHORITY_PLATFORM, renumber};
+use super::deployment_edition::queued_deployment_edition;
 use super::permission_catalog::permission_catalog;
 use crate::domain::effective_authority::effective_authority_permissions;
 use crate::domain::queued_iam_authority::{
     CapturedIamAuthority, CurrentIamAuthority, compare_queued_iam_fields, queued_fresh_until,
-    queued_person_user_ids, require_queued_permission,
+    queued_person_user_ids, require_queued_permission_in_edition,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -209,12 +210,15 @@ pub async fn require_queued_iam_authority(
     };
     compare_queued_iam_fields(&input.captured, &current)?;
     if let Some(permission) = input.permission {
-        require_queued_permission(
+        let deployment_edition =
+            queued_deployment_edition(&mut *connection, input.company_id).await?;
+        require_queued_permission_in_edition(
             permission_catalog()?,
             &current,
             permission,
             input.scope,
             !input.user_id.is_empty(),
+            deployment_edition,
         )?;
     }
     Ok(current)

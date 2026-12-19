@@ -255,7 +255,7 @@ fn valid_origin(origin: &str) -> bool {
     let Some((scheme, authority)) = origin.split_once("://") else {
         return false;
     };
-    if !matches!(scheme, "https" | "http") || authority.is_empty() || authority.len() > 255 {
+    if !matches!(scheme, "https" | "http") || authority.is_empty() || authority.chars().count() > 255 {
         return false;
     }
     let (host, port) = match authority.rsplit_once(':') {
@@ -263,12 +263,12 @@ fn valid_origin(origin: &str) -> bool {
         None => (authority, None),
     };
     if host.is_empty()
-        || host.len() > 253
+        || host.chars().count() > 253
         || host.starts_with('.')
         || host.ends_with('.')
         || !host.split('.').all(|label| {
             !label.is_empty()
-                && label.len() <= 63
+                && label.chars().count() <= 63
                 && label
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
@@ -282,7 +282,7 @@ fn valid_origin(origin: &str) -> bool {
         None => true,
         Some(port) => {
             !port.is_empty()
-                && port.len() <= 5
+                && port.chars().count() <= 5
                 && port.bytes().all(|byte| byte.is_ascii_digit())
                 && port.parse::<u16>().is_ok_and(|value| value > 0)
         }
@@ -488,11 +488,10 @@ pub fn front_parts(workspace: &SwitcherWorkspace) -> Result<FrontRoleScope, Busi
 }
 
 fn json_int(value: &Value) -> Option<i64> {
-    if let Some(int) = value.as_i64() {
-        if value.is_i64() || value.is_u64() {
+    if let Some(int) = value.as_i64()
+        && (value.is_i64() || value.is_u64()) {
             return Some(int);
         }
-    }
     let float = value.as_f64()?;
     if float.fract() == 0.0 && float.abs() < 9_223_372_036_854_775_808.0 {
         Some(float as i64)
@@ -534,7 +533,7 @@ pub fn parse_role_selection(value: &Value) -> Result<RoleSelectionInput, Busines
         }
         SwitcherRoleVersion::Number(number)
     } else if let Some(text) = version_value.as_str() {
-        if text.len() != 64
+        if text.chars().count() != 64
             || !text
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -558,7 +557,7 @@ pub fn parse_role_selection(value: &Value) -> Result<RoleSelectionInput, Busines
 }
 
 fn valid_idempotency_key(key: &str) -> bool {
-    (8..=128).contains(&key.len())
+    (8..=128).contains(&key.chars().count())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':' | b'-'))
@@ -569,11 +568,11 @@ impl AccountSwitcherHttpState {
         let mut configured = BTreeMap::new();
         for target in targets {
             if target.host.is_empty()
-                || target.host.len() > 253
+                || target.host.chars().count() > 253
                 || target.host.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
                 || target.host.contains('/')
                 || target.audience.is_empty()
-                || target.audience.len() > 64
+                || target.audience.chars().count() > 64
                 || !target.audience.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()

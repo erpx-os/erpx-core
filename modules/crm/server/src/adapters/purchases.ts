@@ -6,7 +6,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import {financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {replayCommand} from '@erpx/workflow-server/public/commands';
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {commercePackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {commercePackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {isTransactionalSqlDatabase,type SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";

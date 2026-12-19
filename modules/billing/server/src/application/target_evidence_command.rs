@@ -4,6 +4,7 @@
 //! the immutable evidence row, then writes audit/receipt and verifies readback.
 use super::BillingFuture;
 use super::cost::{AccountSnapshot, AuditEntry, ReceiptSnapshot};
+use super::target_rollout::RolloutFacts;
 use crate::domain::actor::BillingActor;
 use crate::domain::command::{
     CommandReceipt, account_required, holding_not_found, idempotency_conflict, js_trim,
@@ -21,6 +22,17 @@ use crate::domain::target_evidence_command::{
 use crate::domain::target_pricing::month_bounds;
 use crate::domain::target_rollout::{TargetRolloutReadiness, previous_month};
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
+
+#[derive(Clone, Copy, Debug)]
+pub struct RolloutApproval<'a> {
+    pub draft: &'a ValidatedTargetRollout,
+    pub holding: &'a HoldingId,
+    pub shadow_month_1: &'a str,
+    pub shadow_month_2: &'a str,
+    pub actor: &'a BillingActor,
+    pub reason: &'a str,
+    pub now: TimestampMillis,
+}
 
 pub trait TargetEvidenceRepository: Send {
     type Error: From<BusinessError> + Send;
@@ -99,24 +111,12 @@ pub trait TargetEvidenceRepository: Send {
     /// and never approves a rollout by itself.
     fn rollout_readiness<'a>(
         &'a mut self,
-        holding: &'a HoldingId,
-        effective_month: &'a str,
-        shadow_month_1: &'a str,
-        shadow_month_2: &'a str,
-        minimum_margin_bps: i64,
-        now: TimestampMillis,
-        storage_limit: i64,
+        facts: RolloutFacts<'a>,
     ) -> BillingFuture<'a, TargetRolloutReadiness, Self::Error>;
 
     fn insert_rollout_approval<'a>(
         &'a mut self,
-        draft: &'a ValidatedTargetRollout,
-        holding: &'a HoldingId,
-        shadow_month_1: &'a str,
-        shadow_month_2: &'a str,
-        actor: &'a BillingActor,
-        reason: &'a str,
-        now: TimestampMillis,
+        approval: RolloutApproval<'a>,
     ) -> BillingFuture<'a, bool, Self::Error>;
 
     fn increment_account_version<'a>(
@@ -258,29 +258,29 @@ pub async fn execute_target_evidence<R: TargetEvidenceRepository>(
             let first = previous_month(&current_month, 32)?;
             repository.lock_rollout_sources().await?;
             let readiness = repository
-                .rollout_readiness(
-                    target,
-                    &draft.target_month,
-                    &first,
-                    &second,
-                    draft.minimum_margin_bps,
+                .rollout_readiness(RolloutFacts {
+                    holding: target,
+                    effective_month: &draft.target_month,
+                    shadow_month_1: &first,
+                    shadow_month_2: &second,
+                    minimum_margin_bps: draft.minimum_margin_bps,
                     now,
                     storage_limit,
-                )
+                })
                 .await?;
             if !readiness.ready {
                 return Err(rollout_evidence_incomplete().into());
             }
             if !repository
-                .insert_rollout_approval(
+                .insert_rollout_approval(RolloutApproval {
                     draft,
-                    target,
-                    &first,
-                    &second,
+                    holding: target,
+                    shadow_month_1: &first,
+                    shadow_month_2: &second,
                     actor,
-                    js_trim(command.reason()),
+                    reason: js_trim(command.reason()),
                     now,
-                )
+                })
                 .await?
             {
                 return Err(rollout_already_approved().into());

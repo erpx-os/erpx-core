@@ -262,6 +262,125 @@ fn placeholder_count(sql: &str) -> usize {
     if max > 0 { max } else { sql.matches('?').count() }
 }
 
+fn literal_free(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character != '\'' {
+            out.push(character);
+            continue;
+        }
+        out.push('\'');
+        while let Some(next) = chars.next() {
+            if next != '\'' {
+                out.push(' ');
+                continue;
+            }
+            if chars.peek() == Some(&'\'') {
+                chars.next();
+                out.push_str("  ");
+                continue;
+            }
+            out.push('\'');
+            break;
+        }
+    }
+    out
+}
+
+fn placeholder_index(sql: &str, at: usize) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    match bytes.get(at) {
+        Some(b'$') => {
+            let mut number = 0usize;
+            let mut cursor = at + 1;
+            while let Some(digit) = bytes.get(cursor).filter(|byte| byte.is_ascii_digit()) {
+                number = number * 10 + (*digit - b'0') as usize;
+                cursor += 1;
+            }
+            if cursor > at + 1 && number > 0 {
+                Some(number - 1)
+            } else {
+                None
+            }
+        }
+        Some(b'?') => Some(sql[..at].bytes().filter(|byte| *byte == b'?').count()),
+        _ => None,
+    }
+}
+
+fn holding_value_indexes(kind: &str, raw_sql: &str) -> Vec<usize> {
+    if matches!(kind, RECORD_COMMAND_AUDIT | RECORD_SCHEDULED_CHANGE) {
+        return vec![1];
+    }
+    let sql = literal_free(raw_sql);
+    let bytes = sql.as_bytes();
+    let mut indexes = Vec::new();
+    let mut search = 0usize;
+    while let Some(found) = sql[search..].find("holding_id") {
+        let after = search + found + "holding_id".len();
+        let mut cursor = after;
+        while bytes.get(cursor).is_some_and(|byte| byte.is_ascii_whitespace()) {
+            cursor += 1;
+        }
+        if bytes.get(cursor) == Some(&b'=') {
+            let mut at = cursor + 1;
+            while bytes.get(at).is_some_and(|byte| byte.is_ascii_whitespace()) {
+                at += 1;
+            }
+            if let Some(index) = placeholder_index(&sql, at) {
+                indexes.push(index);
+            }
+        }
+        search = after;
+    }
+    if let Some(insert_at) = sql.find("INSERT INTO") {
+        let tail = &sql[insert_at..];
+        if let (Some(open_rel), Some(values_rel)) = (tail.find('('), tail.find("VALUES")) {
+            if values_rel > open_rel {
+                let open = insert_at + open_rel;
+                if let Some(close_rel) = sql[open..].find(')') {
+                    let close = open + close_rel;
+                    let columns: Vec<&str> = sql[open + 1..close]
+                        .split(',')
+                        .map(|column| column.trim().trim_matches('"'))
+                        .collect();
+                    let values_at = insert_at + values_rel + "VALUES".len();
+                    if let Some(vopen_rel) = sql[values_at..].find('(') {
+                        let vopen = values_at + vopen_rel;
+                        if let Some(vclose_rel) = sql[vopen..].find(')') {
+                            let vclose = vopen + vclose_rel;
+                            let mut token_starts = Vec::new();
+                            let mut cursor = vopen + 1;
+                            for token in sql[vopen + 1..vclose].split(',') {
+                                let trimmed = token.trim();
+                                let start = sql[cursor..vclose]
+                                    .find(trimmed)
+                                    .map(|rel| cursor + rel)
+                                    .unwrap_or(cursor);
+                                token_starts.push(start);
+                                cursor = start + trimmed.len();
+                            }
+                            for (position, column) in columns.iter().enumerate() {
+                                if *column == "holding_id" || *column == "customer_holding_id" {
+                                    if let Some(start) = token_starts.get(position) {
+                                        if let Some(index) = placeholder_index(&sql, *start) {
+                                            indexes.push(index);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    indexes.sort_unstable();
+    indexes.dedup();
+    indexes
+}
+
 /// Build the owner statement. The kind is allow-listed in the domain, the SQL
 /// is selected here, and only positional argument values come from the
 /// transport - never statement text. The caller owns execution and effects.
@@ -282,6 +401,11 @@ pub fn billing_owner_statement(
         || (expected == 0 && !FIXED_STATEMENT_KINDS.contains(&kind.as_str()))
     {
         return Err(invalid());
+    }
+    for index in holding_value_indexes(kind.as_str(), statement) {
+        if input.values[index].as_str() != Some(holding.as_str()) {
+            return Err(invalid());
+        }
     }
     Ok(BillingOwnerStatement {
         sql: statement.to_owned(),
@@ -1009,5 +1133,73 @@ mod tests {
         assert!(ADVISORY_UNLOCK_SQL.contains("pg_advisory_unlock"));
         assert_ne!(BILLING_RD_ADVISORY_XACT_LOCK, BILLING_RD_ADVISORY_UNLOCK);
         assert_ne!(ADVISORY_XACT_LOCK_SQL, ADVISORY_UNLOCK_SQL);
+    }
+
+    #[test]
+    fn holding_bind_must_match_authorized_holding() {
+        let holding = HoldingId::new("h001").unwrap();
+        let build = |kind: &str, values: Vec<serde_json::Value>| {
+            billing_owner_statement(
+                &holding,
+                &BillingOwnerWriteInput {
+                    kind: kind.into(),
+                    values,
+                    now: 1,
+                },
+            )
+        };
+        assert!(build(
+            APPROVED_RATED_PERIOD,
+            vec![serde_json::json!("h002"), serde_json::json!("2027-02")],
+        )
+        .is_err());
+        assert!(build(
+            APPROVED_RATED_PERIOD,
+            vec![serde_json::json!("h001"), serde_json::json!("2027-02")],
+        )
+        .is_ok());
+        assert!(build(
+            BETA_RETAIN_CUSTOMER,
+            vec![
+                serde_json::json!("cus-1"),
+                serde_json::json!(1),
+                serde_json::json!("h002"),
+            ],
+        )
+        .is_err());
+        assert!(build(
+            APP_FINANCE_PROJECTION,
+            vec![serde_json::json!("inv-1"), serde_json::json!("h002")],
+        )
+        .is_err());
+        assert!(build(
+            BILLING_RD_PENDING_EVENTS,
+            vec![serde_json::json!(1), serde_json::json!("h002")],
+        )
+        .is_err());
+        assert!(build(
+            RECORD_COMMAND_AUDIT,
+            vec![
+                serde_json::json!("a1"),
+                serde_json::json!("h002"),
+                serde_json::json!("u1"),
+                serde_json::json!("act"),
+                serde_json::json!("reason"),
+                serde_json::json!("{}"),
+                serde_json::json!(1),
+            ],
+        )
+        .is_err());
+        let mut rated = vec![serde_json::json!("h002")];
+        rated.extend((0..12).map(|_| serde_json::json!(1)));
+        assert!(build(RETAIN_RATED_PERIOD, rated).is_err());
+        let mut rated_ok = vec![serde_json::json!("h001")];
+        rated_ok.extend((0..12).map(|_| serde_json::json!(1)));
+        assert!(build(RETAIN_RATED_PERIOD, rated_ok).is_ok());
+        assert!(build(
+            BILLING_RD_RECEIPT,
+            vec![serde_json::json!("receipt-1")],
+        )
+        .is_ok());
     }
 }

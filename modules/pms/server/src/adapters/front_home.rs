@@ -435,7 +435,7 @@ fn b64url_decode(text: &str) -> Option<Vec<u8>> {
         table[*byte as usize] = index as u8;
     }
     let body = text.trim_end_matches('=');
-    if body.len() % 4 == 1 {
+    if body.chars().count() % 4 == 1 {
         return None;
     }
     let mut out = Vec::with_capacity(body.len() * 3 / 4);
@@ -585,8 +585,7 @@ fn task_page(
 ) -> Result<Value, BusinessError> {
     let scope = task_scope_hash(context, property_id, mine, label);
     let cursor = match cursor_raw {
-        None => None,
-        Some(raw) if raw.is_empty() => None,
+        None | Some("") => None,
         Some(raw) => Some(decode_task_cursor(raw, &scope)?),
     };
     let reverse = cursor.as_ref().is_some_and(|c| c.reverse);
@@ -877,14 +876,13 @@ struct HomeQuery {
 /// as `Object.fromEntries(search)` keeps it).
 fn parse_home_query(query: &[(String, String)]) -> Result<HomeQuery, BusinessError> {
     let view = bounded_param(query, "view", usize::MAX)?;
-    if let Some(view) = &view {
-        if !matches!(view.as_str(), "mine" | "team" | "handover" | "company") {
+    if let Some(view) = &view
+        && !matches!(view.as_str(), "mine" | "team" | "handover" | "company") {
             return Err(invalid("Request validation failed."));
         }
-    }
     let label = bounded_param(query, "label", usize::MAX)?;
-    if let Some(label) = &label {
-        if !matches!(
+    if let Some(label) = &label
+        && !matches!(
             label.as_str(),
             "arrivals"
                 | "departures"
@@ -899,7 +897,6 @@ fn parse_home_query(query: &[(String, String)]) -> Result<HomeQuery, BusinessErr
         ) {
             return Err(invalid("Request validation failed."));
         }
-    }
     let before = match query_last(query, "before") {
         None => None,
         Some(raw) => {
@@ -1169,18 +1166,17 @@ fn post_action_gate(input: &Value) -> Result<(), BusinessError> {
             return Err(invalid("Request validation failed."));
         }
     }
-    if let Some(active) = map.get("active") {
-        if !active.is_boolean() {
+    if let Some(active) = map.get("active")
+        && !active.is_boolean() {
             return Err(invalid("Request validation failed."));
         }
-    }
     if let Some(version) = map.get("expectedVersion") {
         let valid = version
             .as_i64()
-            .is_some_and(|value| value >= 1 && value <= MAX_SAFE_VERSION)
+            .is_some_and(|value| (1..=MAX_SAFE_VERSION).contains(&value))
             || version
                 .as_u64()
-                .is_some_and(|value| value >= 1 && value as u64 <= MAX_SAFE_VERSION as u64);
+                .is_some_and(|value| value >= 1 && value <= MAX_SAFE_VERSION as u64);
         if !valid {
             return Err(invalid("Request validation failed."));
         }
@@ -1218,14 +1214,13 @@ pub async fn front_pms_home_write(
     }
     if segments.len() == 3 && segments[0] == "handover" && segments[2] == "acknowledgement" {
         assert_post_scope(ports, context, &segments[1]).await?;
-        if let Some(version) = handover_version {
-            if !(1..=MAX_SAFE_VERSION).contains(&version) {
+        if let Some(version) = handover_version
+            && !(1..=MAX_SAFE_VERSION).contains(&version) {
                 return Err(BusinessError::invalid(
                     "HANDOVER_VERSION_INVALID",
                     "Provide the handover version shown on this page.",
                 ));
             }
-        }
         return ports
             .acknowledge_handover(context, &segments[1], key, handover_version)
             .await;

@@ -7,7 +7,7 @@
 pub use crate::adapters::capability_decision_postgres::PgCapabilityDecisionReader;
 pub use crate::application::capability_decision::{
     CapabilityCheck, CapabilityDecisionObservation, CapabilityDecisionPort, CapabilityScope,
-    MAX_CAPABILITIES, MAX_CAPABILITY_BYTES, MAX_GRANTS, MAX_HISTORY_RIGHTS, PurchasedAccess,
+    MAX_CAPABILITIES, MAX_CAPABILITY_CHARS, MAX_GRANTS, MAX_HISTORY_RIGHTS, PurchasedAccess,
     PurchasedAccessCodes, check_purchased_capability, decide_effective_capability,
     purchased_access, purchased_accesses, require_purchased_capability, validate_capability,
     validate_purchase_facts,

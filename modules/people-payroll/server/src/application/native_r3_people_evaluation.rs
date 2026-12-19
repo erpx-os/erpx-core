@@ -23,6 +23,9 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
+type RolePair = (Option<String>, Option<String>);
+type DetailedEntry = (String, RolePair, RolePair);
+
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -228,6 +231,29 @@ pub trait EvaluationRepository: Send + Sync {
     ) -> Fut<'a, Option<Value>>;
 }
 
+pub struct CommitRequest<'a> {
+    pub actor: &'a EvaluationActor,
+    pub key: &'a str,
+    pub operation: &'a str,
+    pub record_id: &'a str,
+    pub version: i64,
+    pub result: Value,
+    pub request_hash: &'a str,
+    pub effects: Vec<Effect>,
+}
+
+pub struct ApproveWorkflowRequest<'a> {
+    pub evidence_id: &'a str,
+    pub key: &'a str,
+    pub draft_id: &'a str,
+    pub operation: &'a str,
+    pub user_id: &'a str,
+    pub assignment_id: &'a str,
+    pub expected_version: i64,
+    pub input_json: &'a str,
+    pub now: i64,
+}
+
 /// Idempotent command ledger (`command_receipts`), the Rust successor of
 /// TS `replayCommand` + `nativePpCommit`.
 pub trait EvaluationCommandPort: Send + Sync {
@@ -238,17 +264,7 @@ pub trait EvaluationCommandPort: Send + Sync {
         record_id: &'a str,
         request_hash: &'a str,
     ) -> Fut<'a, Option<Value>>;
-    fn commit<'a>(
-        &'a self,
-        actor: &'a EvaluationActor,
-        key: &'a str,
-        operation: &'a str,
-        record_id: &'a str,
-        version: i64,
-        result: Value,
-        request_hash: &'a str,
-        effects: Vec<Effect>,
-    ) -> Fut<'a, Value>;
+    fn commit<'a>(&'a self, request: CommitRequest<'a>) -> Fut<'a, Value>;
 }
 
 /// Cross-owner facts with no People-owned SQL in the TS application.
@@ -299,15 +315,7 @@ pub trait EvaluationExternalPorts: Send + Sync {
     ) -> Fut<'a, Effect>;
     fn approve_workflow_effect<'a>(
         &'a self,
-        evidence_id: &'a str,
-        key: &'a str,
-        draft_id: &'a str,
-        operation: &'a str,
-        user_id: &'a str,
-        assignment_id: &'a str,
-        expected_version: i64,
-        input_json: &'a str,
-        now: i64,
+        request: ApproveWorkflowRequest<'a>,
     ) -> Fut<'a, Effect>;
     fn ai_provider_snapshot<'a>(
         &'a self,
@@ -730,19 +738,19 @@ impl EvaluationService {
                 let start = e["startDate"].as_str().unwrap_or("");
                 let end = e["endDate"].as_str();
                 start <= date.as_str()
-                    && end.map_or(true, |end| end >= year_start.as_str())
+                    && end.is_none_or(|end| end >= year_start.as_str())
                     && query
                         .department_id
                         .as_ref()
-                        .map_or(true, |d| e["departmentId"].as_str() == Some(d.as_str()))
+                        .is_none_or(|d| e["departmentId"].as_str() == Some(d.as_str()))
                     && query
                         .level_id
                         .as_ref()
-                        .map_or(true, |l| e["levelId"].as_str() == Some(l.as_str()))
+                        .is_none_or(|l| e["levelId"].as_str() == Some(l.as_str()))
                     && query
                         .engagement_id
                         .as_ref()
-                        .map_or(true, |id| e["id"].as_str() == Some(id.as_str()))
+                        .is_none_or(|id| e["id"].as_str() == Some(id.as_str()))
             })
             .collect();
         let assessments = match cycle {
@@ -791,12 +799,12 @@ impl EvaluationService {
                 if query.family.is_some()
                     && role
                         .as_ref()
-                        .map_or(true, |r| r["family"].as_str() != query.family.as_deref())
+                        .is_none_or(|r| r["family"].as_str() != query.family.as_deref())
                 {
                     continue;
                 }
                 if query.location.is_some()
-                    && role.as_ref().map_or(true, |r| {
+                    && role.as_ref().is_none_or(|r| {
                         r["location"].as_str() != query.location.as_deref()
                     })
                 {
@@ -993,11 +1001,12 @@ impl EvaluationService {
             })
             .map(|d| {
                 let mut item = d.clone();
-                if !can_compensation && item["kind"] == "policy" {
-                    if let Some(data) = item["data"].as_object_mut() {
-                        data.remove("maxRaisePercent");
-                        data.remove("compensationRule");
-                    }
+                if !can_compensation
+                    && item["kind"] == "policy"
+                    && let Some(data) = item["data"].as_object_mut()
+                {
+                    data.remove("maxRaisePercent");
+                    data.remove("compensationRule");
                 }
                 item
             })
@@ -1019,11 +1028,9 @@ impl EvaluationService {
             "engagementId": query.engagement_id,
         });
         let mut policy_view = policy.clone();
-        if !can_compensation {
-            if let Some(data) = policy_view.as_object_mut() {
-                data.remove("maxRaisePercent");
-                data.remove("compensationRule");
-            }
+        if !can_compensation && let Some(data) = policy_view.as_object_mut() {
+            data.remove("maxRaisePercent");
+            data.remove("compensationRule");
         }
         Ok(json!({
             "rows": rows,
@@ -1133,14 +1140,12 @@ impl EvaluationService {
         } else {
             None
         };
-        if let Some(old) = &old {
-            if old["version"].as_i64() != Some(expected) {
-                return Err(err(
-                    FailureKind::Conflict,
-                    "VERSION_CONFLICT",
-                    "Criteria changed. Reload before saving.",
-                ));
-            }
+        if let Some(old) = &old && old["version"].as_i64() != Some(expected) {
+            return Err(err(
+                FailureKind::Conflict,
+                "VERSION_CONFLICT",
+                "Criteria changed. Reload before saving.",
+            ));
         }
         let mut checks: Vec<Effect> = Vec::new();
         if kind == "role" {
@@ -1301,16 +1306,16 @@ impl EvaluationService {
         }
         let hash = replay_hash(actor, op, &id, raw);
         self.commands
-            .commit(
+            .commit(CommitRequest {
                 actor,
                 key,
-                op.operation(),
-                &id,
-                next,
-                json!({"id": id, "version": next}),
-                &hash,
+                operation: op.operation(),
+                record_id: &id,
+                version: next,
+                result: json!({"id": id, "version": next}),
+                request_hash: &hash,
                 effects,
-            )
+            })
             .await
     }
 
@@ -1373,16 +1378,16 @@ impl EvaluationService {
             .collect();
         let hash = replay_hash(actor, op, &id, raw);
         self.commands
-            .commit(
+            .commit(CommitRequest {
                 actor,
                 key,
-                op.operation(),
-                &id,
-                1,
-                json!({"id": id, "imported": rows.len(), "confirmed": false}),
-                &hash,
+                operation: op.operation(),
+                record_id: &id,
+                version: 1,
+                result: json!({"id": id, "imported": rows.len(), "confirmed": false}),
+                request_hash: &hash,
                 effects,
-            )
+            })
             .await
     }
 
@@ -1410,11 +1415,7 @@ impl EvaluationService {
         // operations history port returns that zoned date as
         // `effective_date`, falling back to the raw instant date part.
         // Rebuild with before-pairs for the assigned-period rule.
-        let mut detailed: Vec<(
-            String,
-            (Option<String>, Option<String>),
-            (Option<String>, Option<String>),
-        )> = Vec::new();
+        let mut detailed: Vec<DetailedEntry> = Vec::new();
         for entry in &history {
             let before = parse_json(entry["before_json"].as_str().unwrap_or_default())
                 .unwrap_or(Value::Null);
@@ -1459,8 +1460,7 @@ impl EvaluationService {
         }
         let prior = detailed
             .iter()
-            .filter(|(date, _, _)| date.as_str() <= period_start)
-            .last();
+            .rfind(|(date, _, _)| date.as_str() <= period_start);
         let future = detailed
             .iter()
             .find(|(date, _, _)| date.as_str() > period_start);
@@ -1504,10 +1504,10 @@ impl EvaluationService {
         let engagement_id = f_id(raw, "engagementId")?;
         let cycle_id = f_id(raw, "cycleId")?;
         let role_ref = field(raw, "role")?.clone();
-        if role_ref.as_object().map_or(true, |map| {
+        if role_ref.as_object().is_none_or(|map| {
             map.len() != 2 || !map.contains_key("id") || !map.contains_key("version")
         }) || !valid_id(role_ref["id"].as_str().unwrap_or_default())
-            || role_ref["version"].as_i64().map_or(true, |v| v <= 0)
+            || role_ref["version"].as_i64().is_none_or(|v| v <= 0)
         {
             return Err(validation());
         }
@@ -1551,7 +1551,7 @@ impl EvaluationService {
             || period_start.as_str() < start_date.as_str()
             || end_date
                 .as_ref()
-                .map_or(false, |end| period_end.as_str() > end.as_str())
+                .is_some_and(|end| period_end.as_str() > end.as_str())
         {
             return Err(err(
                 FailureKind::InvalidInput,
@@ -1621,16 +1621,16 @@ impl EvaluationService {
         ];
         let hash = replay_hash(actor, op, &id, raw);
         self.commands
-            .commit(
+            .commit(CommitRequest {
                 actor,
                 key,
-                op.operation(),
-                &id,
-                1,
-                json!({"id": id, "status": "draft", "version": 1}),
-                &hash,
+                operation: op.operation(),
+                record_id: &id,
+                version: 1,
+                result: json!({"id": id, "status": "draft", "version": 1}),
+                request_hash: &hash,
                 effects,
-            )
+            })
             .await
     }
 
@@ -1730,7 +1730,7 @@ impl EvaluationService {
             || period_start.as_str() < employee["startDate"].as_str().unwrap_or_default()
             || employee["endDate"]
                 .as_str()
-                .map_or(false, |end| period_end.as_str() > end)
+                .is_some_and(|end| period_end.as_str() > end)
         {
             return Err(err(
                 FailureKind::InvalidInput,
@@ -1772,15 +1772,15 @@ impl EvaluationService {
                 ));
             }
         }
-        if let Some(target) = &target {
-            if let Some(reqs) = target["data"]["requirements"].as_array() {
-                for req in reqs {
-                    allowed.push(format!(
-                        "{}:{}",
-                        req["skill"]["id"].as_str().unwrap_or_default(),
-                        req["skill"]["version"].as_i64().unwrap_or(0)
-                    ));
-                }
+        if let Some(target) = &target
+            && let Some(reqs) = target["data"]["requirements"].as_array()
+        {
+            for req in reqs {
+                allowed.push(format!(
+                    "{}:{}",
+                    req["skill"]["id"].as_str().unwrap_or_default(),
+                    req["skill"]["version"].as_i64().unwrap_or(0)
+                ));
             }
         }
         if content["skills"]
@@ -1839,7 +1839,7 @@ impl EvaluationService {
         if cited.iter().any(|id| {
             !evidence.iter().any(|e| {
                 e["id"].as_str() == Some(id.as_str())
-                    && e["observed_on"].as_str().map_or(false, |d| {
+                    && e["observed_on"].as_str().is_some_and(|d| {
                         d >= period_start.as_str() && d <= period_end.as_str()
                     })
             })
@@ -1914,16 +1914,16 @@ impl EvaluationService {
         ];
         let hash = replay_hash(actor, op, assessment_id, raw);
         self.commands
-            .commit(
+            .commit(CommitRequest {
                 actor,
                 key,
-                op.operation(),
-                assessment_id,
-                expected + 1,
-                json!({"id": assessment_id, "version": expected + 1, "status": status}),
-                &hash,
+                operation: op.operation(),
+                record_id: assessment_id,
+                version: expected + 1,
+                result: json!({"id": assessment_id, "version": expected + 1, "status": status}),
+                request_hash: &hash,
                 effects,
-            )
+            })
             .await
     }
 
@@ -2066,16 +2066,16 @@ impl EvaluationService {
         ];
         let hash = replay_hash(actor, op, assessment_id, raw);
         self.commands
-            .commit(
+            .commit(CommitRequest {
                 actor,
                 key,
-                op.operation(),
-                assessment_id,
-                expected + 1,
-                json!({"id": assessment_id, "status": next, "version": expected + 1}),
-                &hash,
+                operation: op.operation(),
+                record_id: assessment_id,
+                version: expected + 1,
+                result: json!({"id": assessment_id, "status": next, "version": expected + 1}),
+                request_hash: &hash,
                 effects,
-            )
+            })
             .await
     }
 
@@ -2338,16 +2338,16 @@ impl EvaluationService {
         ];
         let hash = replay_hash(actor, op, &id, raw);
         self.commands
-            .commit(
+            .commit(CommitRequest {
                 actor,
                 key,
-                op.operation(),
-                &id,
-                1,
-                json!({"id": id, "assessmentVersion": expected + 1}),
-                &hash,
+                operation: op.operation(),
+                record_id: &id,
+                version: 1,
+                result: json!({"id": id, "assessmentVersion": expected + 1}),
+                request_hash: &hash,
                 effects,
-            )
+            })
             .await
     }
 
@@ -2469,16 +2469,16 @@ impl EvaluationService {
         ];
         let hash = replay_hash(actor, op, engagement_id, raw);
         self.commands
-            .commit(
+            .commit(CommitRequest {
                 actor,
                 key,
-                op.operation(),
-                engagement_id,
-                expected + 1,
-                json!({"id": engagement_id, "version": expected + 1}),
-                &hash,
+                operation: op.operation(),
+                record_id: engagement_id,
+                version: expected + 1,
+                result: json!({"id": engagement_id, "version": expected + 1}),
+                request_hash: &hash,
                 effects,
-            )
+            })
             .await
     }
 
@@ -2767,16 +2767,16 @@ impl EvaluationService {
         });
         let hash = replay_hash(actor, op, assessment_id, raw);
         self.commands
-            .commit(
+            .commit(CommitRequest {
                 actor,
                 key,
-                op.operation(),
-                assessment_id,
-                1,
-                json!({"id": draft_id, "compensationId": comp_id, "status": "draft", "version": 1}),
-                &hash,
+                operation: op.operation(),
+                record_id: assessment_id,
+                version: 1,
+                result: json!({"id": draft_id, "compensationId": comp_id, "status": "draft", "version": 1}),
+                request_hash: &hash,
                 effects,
-            )
+            })
             .await
     }
 
@@ -2845,17 +2845,17 @@ impl EvaluationService {
         let evidence_id = uuid::Uuid::new_v4().to_string();
         let workflow_effect = self
             .external
-            .approve_workflow_effect(
-                &evidence_id,
+            .approve_workflow_effect(ApproveWorkflowRequest {
+                evidence_id: &evidence_id,
                 key,
                 draft_id,
-                op.operation(),
-                &actor.user_id,
-                &actor.assignment_id,
-                expected,
-                &raw.to_string(),
+                operation: op.operation(),
+                user_id: &actor.user_id,
+                assignment_id: &actor.assignment_id,
+                expected_version: expected,
+                input_json: &raw.to_string(),
                 now,
-            )
+            })
             .await?;
         let compensation_id = draft["compensation_id"].clone();
         let previous_id = draft["previous_id"].clone();
@@ -2963,16 +2963,16 @@ impl EvaluationService {
         ];
         let hash = replay_hash(actor, op, draft_id, raw);
         self.commands
-            .commit(
+            .commit(CommitRequest {
                 actor,
                 key,
-                op.operation(),
-                draft_id,
-                expected + 1,
-                json!({"id": draft_id, "status": "approved", "version": expected + 1}),
-                &hash,
+                operation: op.operation(),
+                record_id: draft_id,
+                version: expected + 1,
+                result: json!({"id": draft_id, "status": "approved", "version": expected + 1}),
+                request_hash: &hash,
                 effects,
-            )
+            })
             .await
     }
 
@@ -3049,16 +3049,16 @@ impl EvaluationService {
         ];
         let hash = replay_hash(actor, op, draft_id, raw);
         self.commands
-            .commit(
+            .commit(CommitRequest {
                 actor,
                 key,
-                op.operation(),
-                draft_id,
-                expected + 1,
-                json!({"id": draft_id, "status": "cancelled", "version": expected + 1}),
-                &hash,
+                operation: op.operation(),
+                record_id: draft_id,
+                version: expected + 1,
+                result: json!({"id": draft_id, "status": "cancelled", "version": expected + 1}),
+                request_hash: &hash,
                 effects,
-            )
+            })
             .await
     }
 }
@@ -3083,7 +3083,7 @@ fn decimal_to_minor(amount: &str) -> i64 {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let round_up = fraction.as_bytes().get(2).map_or(false, |b| *b >= b'5');
+    let round_up = fraction.as_bytes().get(2).is_some_and(|b| *b >= b'5');
     sign * (whole_value * 100 + cents + if round_up { 1 } else { 0 })
 }
 
@@ -3287,16 +3287,16 @@ impl EvaluationService {
         ];
         let hash_request = replay_hash(actor, op, &id, raw);
         self.commands
-            .commit(
+            .commit(CommitRequest {
                 actor,
                 key,
-                op.operation(),
-                &id,
-                1,
-                json!({"id": id, "state": "queued"}),
-                &hash_request,
+                operation: op.operation(),
+                record_id: &id,
+                version: 1,
+                result: json!({"id": id, "state": "queued"}),
+                request_hash: &hash_request,
                 effects,
-            )
+            })
             .await
     }
 
@@ -3340,8 +3340,8 @@ impl EvaluationService {
                 let parsed = parse_json(job["result_json"].as_str().unwrap_or_default())?;
                 if parsed["people"]
                     .as_array()
-                    .map_or(true, |items| !(1..=30).contains(&items.len()))
-                    || parsed.as_object().map_or(true, |map| map.len() != 1)
+                    .is_none_or(|items| !(1..=30).contains(&items.len()))
+                    || parsed.as_object().is_none_or(|map| map.len() != 1)
                 {
                     return Err(validation());
                 }

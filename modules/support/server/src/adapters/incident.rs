@@ -24,7 +24,7 @@ fn unavailable() -> BusinessError {
 /// opaque ASCII tokens; callers never supply SQL syntax or a second selector.
 pub fn scoped_incident_id(id: &str) -> Result<&str, BusinessError> {
     if id.is_empty()
-        || id.len() > MAX_ID
+        || id.chars().count() > MAX_ID
         || !id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')

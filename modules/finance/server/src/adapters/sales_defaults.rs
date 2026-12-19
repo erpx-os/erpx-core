@@ -111,12 +111,12 @@ fn parse(value: String) -> Result<Value, Error> {
 
 fn valid_reason(value: &str) -> bool {
     let trimmed = value.trim();
-    (10..=2000).contains(&trimmed.len())
+    (10..=2000).contains(&trimmed.chars().count())
 }
 
 fn validate_prepare(input: &SalesDefaultsPrepareInput) -> Result<(), Error> {
     if input.chart_id.is_empty()
-        || input.currency.len() != 3
+        || input.currency.chars().count() != 3
         || !input.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         || input.receivable_account_id.is_empty()
         || input.revenue_account_id.is_empty()
@@ -223,7 +223,7 @@ pub async fn read_sales_defaults(
     company: &str,
 ) -> Result<SalesDefaultsWorkspace, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     let charts: Vec<Value> = sqlx::query_scalar(
@@ -437,7 +437,7 @@ pub async fn decide_sales_defaults(
         || input.expected_version < 1
         || !valid_reason(&input.reason)
         || id.is_empty()
-        || id.len() > 200
+        || id.chars().count() > 200
     {
         return Err(invalid(
             "SALES_DEFAULTS_DECISION_INVALID",
@@ -566,4 +566,18 @@ pub async fn decide_sales_defaults(
     )
     .await?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_reason;
+
+    #[test]
+    fn reason_bound_counts_unicode_scalars_not_bytes() {
+        assert!(valid_reason(&"é".repeat(1500)));
+        assert!(valid_reason(&"a".repeat(2000)));
+        assert!(!valid_reason(&"é".repeat(2001)));
+        assert!(!valid_reason(&"é".repeat(9)));
+        assert!(valid_reason(" 1234567890 "));
+    }
 }

@@ -29,6 +29,7 @@ pub mod package_obligation_fragments;
 pub mod payment_status;
 pub mod pms_command;
 pub mod pms_http;
+pub mod pms_plan_execute;
 pub mod pms_import;
 pub mod pms_owner_write;
 pub mod pms_social_event;

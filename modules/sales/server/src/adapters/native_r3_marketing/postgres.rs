@@ -5,18 +5,21 @@ use crate::adapters::native_r3_marketing::application::{
 use crate::adapters::native_r3_marketing::domain::{
     assets_sql, branches_sql, campaign_summary_sql, campaigns_sql, candidate_detail_sql,
     candidate_source_sql, candidates_sql, cost_sources_sql, creative_sql, form_content_sql,
-    history_sql, presentation_refs, publications_sql,
+    history_sql, presentation_refs, publications_sql, request_invalid,
 };
-use erpx_platform_runtime_server::public::postgres::DatabasePool;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row, types::Json};
 
-/// Kept for source compatibility; unbound pool reads must not become authority.
-pub struct PgMarketingStore;
+pub struct PgMarketingStore {
+    pool: DatabasePool,
+}
 impl PgMarketingStore {
-    pub fn new(_pool: DatabasePool) -> Self {
-        Self
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
     }
 }
 
@@ -259,16 +262,106 @@ pub async fn candidate_source_exists_on_connection(
 }
 
 impl MarketingStore for PgMarketingStore {
-    fn workspace<'a>(&'a self, _input: MarketingInput<'a>) -> MarketingFuture<'a, WorkspaceRows> {
-        Box::pin(async { Err(unavailable()) })
+    fn workspace<'a>(&'a self, input: MarketingInput<'a>) -> MarketingFuture<'a, WorkspaceRows> {
+        if input.company_id.is_empty() || input.user_id.is_empty() {
+            return Box::pin(async { Err(request_invalid()) });
+        }
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let company = input.company_id.to_owned();
+        let branch = input.branch_id.map(str::to_owned);
+        let department = input.department_id.map(str::to_owned);
+        let user = input.user_id.to_owned();
+        let candidate = input.candidate_id.map(str::to_owned);
+        let (enforced, can_link_cost, finance_history, publications_readable) = (
+            input.enforced,
+            input.can_link_cost,
+            input.finance_history,
+            input.publications_readable,
+        );
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company = company.clone();
+                let branch = branch.clone();
+                let department = department.clone();
+                let user = user.clone();
+                let candidate = candidate.clone();
+                Box::pin(async move {
+                    let input = MarketingInput {
+                        company_id: &company,
+                        branch_id: branch.as_deref(),
+                        department_id: department.as_deref(),
+                        user_id: &user,
+                        candidate_id: candidate.as_deref(),
+                        enforced,
+                        can_link_cost,
+                        finance_history,
+                        publications_readable,
+                    };
+                    read_workspace_on_connection(connection, input)
+                        .await
+                        .map_err(PgTransactionError::from)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
     }
 
     fn detail<'a>(
         &'a self,
-        _input: MarketingInput<'a>,
-        _candidate_id: &'a str,
+        input: MarketingInput<'a>,
+        candidate_id: &'a str,
     ) -> MarketingFuture<'a, DetailRows> {
-        Box::pin(async { Err(unavailable()) })
+        if input.company_id.is_empty() || input.user_id.is_empty() {
+            return Box::pin(async { Err(request_invalid()) });
+        }
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let company = input.company_id.to_owned();
+        let branch = input.branch_id.map(str::to_owned);
+        let department = input.department_id.map(str::to_owned);
+        let user = input.user_id.to_owned();
+        let candidate = input.candidate_id.map(str::to_owned);
+        let target = candidate_id.to_owned();
+        let (enforced, can_link_cost, finance_history, publications_readable) = (
+            input.enforced,
+            input.can_link_cost,
+            input.finance_history,
+            input.publications_readable,
+        );
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company = company.clone();
+                let branch = branch.clone();
+                let department = department.clone();
+                let user = user.clone();
+                let candidate = candidate.clone();
+                let target = target.clone();
+                Box::pin(async move {
+                    let input = MarketingInput {
+                        company_id: &company,
+                        branch_id: branch.as_deref(),
+                        department_id: department.as_deref(),
+                        user_id: &user,
+                        candidate_id: candidate.as_deref(),
+                        enforced,
+                        can_link_cost,
+                        finance_history,
+                        publications_readable,
+                    };
+                    read_detail_on_connection(connection, input, &target)
+                        .await
+                        .map_err(PgTransactionError::from)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
     }
 }
 
@@ -287,5 +380,70 @@ mod tests {
             "DATABASE_NUMBER_OUT_OF_RANGE"
         );
         assert!(safe_row(json!({"amount": 1.25, "text": "9007199254740992"})).is_ok());
+    }
+
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
+    use std::time::Duration;
+
+    fn store() -> PgMarketingStore {
+        let config = DatabaseConfig::from_url("postgres://unused.invalid/erpx").unwrap();
+        let pool = connect_pool_lazy(
+            &config,
+            PoolLimits {
+                max_connections: 1,
+                acquire_timeout: Duration::from_secs(1),
+            },
+        )
+        .unwrap();
+        PgMarketingStore::new(pool)
+    }
+
+    fn input() -> MarketingInput<'static> {
+        MarketingInput {
+            company_id: "company",
+            branch_id: Some("branch"),
+            department_id: None,
+            user_id: "owner",
+            candidate_id: None,
+            enforced: true,
+            can_link_cost: true,
+            finance_history: true,
+            publications_readable: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn store_rejects_unscoped_input_without_a_database() {
+        let mut unscoped = input();
+        unscoped.company_id = "";
+        let error = store().workspace(unscoped).await.unwrap_err();
+        assert_eq!(error.code, "MARKETING_REQUEST_INVALID");
+        let mut anonymous = input();
+        anonymous.user_id = "";
+        let error = store().detail(anonymous, "candidate-1").await.unwrap_err();
+        assert_eq!(error.code, "MARKETING_REQUEST_INVALID");
+    }
+
+    #[test]
+    fn statements_are_company_scoped_and_read_only() {
+        for sql in [
+            assets_sql().to_owned(),
+            candidates_sql(true),
+            candidates_sql(false),
+            candidate_detail_sql().to_owned(),
+            branches_sql().to_owned(),
+            campaigns_sql().to_owned(),
+        ] {
+            assert!(sql.contains("company_id=$1") || sql.contains("company_id = $1"));
+            let upper = sql.to_ascii_uppercase();
+            let words: Vec<&str> = upper
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .collect();
+            for word in ["INSERT", "UPDATE", "DELETE"] {
+                assert!(!words.contains(&word));
+            }
+        }
     }
 }

@@ -8,6 +8,8 @@ pub struct NativeStatement {
     pub sql: &'static str,
     pub bind_count: usize,
     pub scope: &'static str,
+    pub int_binds: &'static [usize],
+    pub company_bind: Option<usize>,
 }
 
 const STATEMENTS: &[NativeStatement] = &[
@@ -16,42 +18,56 @@ const STATEMENTS: &[NativeStatement] = &[
         sql: r#"INSERT INTO marketing_public_limits(key,bucket,count) VALUES($1,$2,1) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN marketing_public_limits.bucket=excluded.bucket THEN marketing_public_limits.count+1 ELSE 1 END,bucket=excluded.bucket RETURNING count"#,
         bind_count: 2,
         scope: "holding",
+        int_binds: &[],
+        company_bind: None,
     }, // public-submission.ts
     NativeStatement {
         kind: "marketing_stmt_2",
         sql: r#"INSERT INTO marketing_lead_candidates(id,company_id,branch_id,department_id,form_id,form_version,contact_name,contact_detail,consent_evidence,attribution_json,brief,status,crm_lead_id,created_by,reviewed_by,version,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'pending',NULL,'public-form',NULL,1,$12,$13)"#,
         bind_count: 13,
         scope: "holding",
+        int_binds: &[5, 11, 12],
+        company_bind: Some(1),
     }, // public-submission.ts
     NativeStatement {
         kind: "marketing_stmt_3",
         sql: r#"INSERT INTO marketing_engagement_events(id,candidate_id,version,event_type,channel,evidence,actor_id,created_at) VALUES($1,$2,1,'form_submit','web',$3,'public-form',$4)"#,
         bind_count: 4,
         scope: "holding",
+        int_binds: &[3],
+        company_bind: None,
     }, // public-submission.ts
     NativeStatement {
         kind: "marketing_stmt_4",
         sql: r#"INSERT INTO marketing_public_receipts(key,request_hash,candidate_id,created_at) VALUES($1,$2,$3,$4)"#,
         bind_count: 4,
         scope: "holding",
+        int_binds: &[3],
+        company_bind: None,
     }, // public-submission.ts
     NativeStatement {
         kind: "marketing_stmt_6",
         sql: r#"INSERT INTO marketing_campaign_costs(id,company_id,campaign_id,journal_line_id,evidence,reviewed_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)"#,
         bind_count: 7,
         scope: "holding",
+        int_binds: &[6],
+        company_bind: Some(1),
     }, // campaigns.ts cost link
     NativeStatement {
         kind: "marketing_campaigns_read",
         sql: r#"SELECT id,code,name,version FROM marketing_campaigns WHERE company_id=$1 ORDER BY code"#,
         bind_count: 1,
         scope: "holding",
+        int_binds: &[],
+        company_bind: Some(0),
     }, // campaigns.ts workspace campaign list
     NativeStatement {
         kind: COMMAND_RECEIPT_KIND,
         sql: r#"SELECT 1 WHERE $1||$2||$3||$4||$5||$6||$7||$8<>''"#,
         bind_count: 8,
         scope: "holding",
+        int_binds: &[],
+        company_bind: None,
     }, // ledger-only command receipt
 ];
 
@@ -64,6 +80,31 @@ pub fn statement(kind: &str) -> Option<&'static NativeStatement> {
 }
 pub fn supported(kind: &str) -> bool {
     statement(kind).is_some()
+}
+
+pub fn int_binds(kind: &str) -> &'static [usize] {
+    statement(kind).map_or(&[], |entry| entry.int_binds)
+}
+
+pub fn int_binds_for_sql(sql: &str) -> &'static [usize] {
+    STATEMENTS
+        .iter()
+        .find(|entry| entry.sql == sql)
+        .map_or(&[], |entry| entry.int_binds)
+}
+
+pub fn company_bind(kind: &str) -> Option<usize> {
+    statement(kind).and_then(|entry| entry.company_bind)
+}
+
+pub fn candidate_bind_for_sql(sql: &str) -> Option<usize> {
+    STATEMENTS.iter().find(|entry| entry.sql == sql).and_then(|entry| {
+        match entry.kind {
+            "marketing_stmt_3" => Some(1),
+            "marketing_stmt_4" => Some(2),
+            _ => None,
+        }
+    })
 }
 
 /// Only admitted write statements may carry the workflow commit envelope.
@@ -101,6 +142,44 @@ mod tests {
         assert_eq!(read.bind_count, 1);
         assert_eq!(read.scope, "holding");
         assert!(statement("marketing_stmt_5").is_none());
+    }
+
+    #[test]
+    fn declared_integer_and_company_binds_are_in_range() {
+        for entry in STATEMENTS {
+            for index in entry.int_binds {
+                assert!(*index < entry.bind_count, "{}", entry.kind);
+            }
+            if let Some(index) = entry.company_bind {
+                assert!(index < entry.bind_count, "{}", entry.kind);
+            }
+            assert_eq!(int_binds_for_sql(entry.sql), entry.int_binds, "{}", entry.kind);
+        }
+        assert_eq!(int_binds("marketing_stmt_2"), &[5, 11, 12]);
+        assert_eq!(company_bind("marketing_stmt_6"), Some(1));
+        assert_eq!(company_bind("marketing_campaigns_read"), Some(0));
+        assert_eq!(company_bind("marketing_stmt_1"), None);
+    }
+
+    #[test]
+    fn candidate_binds_cover_only_engagement_and_receipt_writes() {
+        assert_eq!(
+            candidate_bind_for_sql(statement("marketing_stmt_3").unwrap().sql),
+            Some(1)
+        );
+        assert_eq!(
+            candidate_bind_for_sql(statement("marketing_stmt_4").unwrap().sql),
+            Some(2)
+        );
+        assert_eq!(
+            candidate_bind_for_sql(statement("marketing_stmt_6").unwrap().sql),
+            None
+        );
+        assert_eq!(
+            candidate_bind_for_sql(statement("marketing_stmt_2").unwrap().sql),
+            None
+        );
+        assert_eq!(candidate_bind_for_sql("SELECT 1"), None);
     }
 
     #[test]

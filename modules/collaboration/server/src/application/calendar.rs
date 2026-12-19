@@ -33,7 +33,7 @@ use crate::adapters::calendar_read_pg::{
     READ_68, READ_69, execute_calendar_read,
 };
 use crate::adapters::calendar_write_pg::{
-    CalendarNode, EligiblePerson, PreparationTaskRow, WriteError, absence_witness,
+    CalendarNode, EligiblePerson, HistoryInsert, PreparationTaskRow, WriteError, absence_witness,
     active_recipient_ids, actor_staff_persons, announcement_dates, announcement_status,
     announcement_upsert, appointment_clone, appointment_status_write, appointment_update,
     appointment_upsert, appointment_version_bump, attendee_clone, attendee_conflict,
@@ -46,7 +46,8 @@ use crate::adapters::calendar_write_pg::{
     series_upsert, task_assignee, task_row, unlinked_user_person, write_command_receipt,
 };
 use crate::domain::calendar_command::{
-    AnnouncementStatus, AppointmentScope, CalendarCommandKind, CalendarCommandReceipt,
+    AnnouncementStatus, AppointmentSaveInput, AppointmentScope, CalendarCommandKind,
+    CalendarCommandReceipt,
     ChangeScope, ClearanceReference, TaskCompletionStatus,
 };
 use crate::domain::calendar_recurrence::{
@@ -592,6 +593,16 @@ pub struct CalendarService<'a> {
     task_ports: Option<Arc<dyn CalendarTaskPorts>>,
 }
 
+struct CalendarNotice<'a> {
+    appointment_id: &'a str,
+    version: i64,
+    kind: &'a str,
+    preview: &'a str,
+    users: &'a [String],
+    source_type: &'a str,
+    now: i64,
+}
+
 impl<'a> CalendarService<'a> {
     pub fn new(
         connection: &'a mut PgConnection,
@@ -1015,14 +1026,16 @@ impl<'a> CalendarService<'a> {
         let source = kind.action().split('.').next().unwrap_or(kind.action());
         history_insert(
             &mut *self.connection,
-            key,
-            &actor.company_id,
-            source,
-            record_id,
-            &kind.history_action(),
-            &actor.user_id,
-            result.version,
-            now,
+            HistoryInsert {
+                key,
+                company_id: &actor.company_id,
+                source,
+                record_id,
+                action: &kind.history_action(),
+                actor_id: &actor.user_id,
+                version: result.version,
+                now,
+            },
         )
         .await
         .map_err(write_err)?;
@@ -1152,15 +1165,15 @@ impl<'a> CalendarService<'a> {
                     })
                     .into_iter()
                     .collect();
-                self.calendar_notice(
-                    id,
-                    result.version,
-                    &format!("response:{}:{key}", actor.user_id),
-                    &format!("Meeting response: {}", response.as_str()),
-                    &users,
-                    "calendar_appointment",
+                self.calendar_notice(CalendarNotice {
+                    appointment_id: id,
+                    version: result.version,
+                    kind: &format!("response:{}:{key}", actor.user_id),
+                    preview: &format!("Meeting response: {}", response.as_str()),
+                    users: &users,
+                    source_type: "calendar_appointment",
                     now,
-                )
+                })
                 .await?;
                 result
             }
@@ -1324,19 +1337,19 @@ impl<'a> CalendarService<'a> {
         let starts_at = result
             .get("starts_at")
             .and_then(Value::as_i64)
-            .ok_or_else(|| calendar_time())?;
+            .ok_or_else(calendar_time)?;
         let ends_at = result
             .get("ends_at")
             .and_then(Value::as_i64)
-            .ok_or_else(|| calendar_time())?;
+            .ok_or_else(calendar_time)?;
         let start_local = result
             .get("start_local")
             .and_then(Value::as_str)
-            .ok_or_else(|| calendar_time())?;
+            .ok_or_else(calendar_time)?;
         let end_local = result
             .get("end_local")
             .and_then(Value::as_str)
-            .ok_or_else(|| calendar_time())?;
+            .ok_or_else(calendar_time)?;
         if start_local != start
             || end_local != end
             || ends_at <= starts_at
@@ -1637,51 +1650,52 @@ impl<'a> CalendarService<'a> {
                     .map_err(write_err)?;
                 }
                 let users = self.appointment_users(id).await?;
-                self.calendar_notice(
-                    id,
-                    result.version,
-                    "moved",
-                    &format!("Meeting time changed: {old_title}"),
-                    &users,
-                    "calendar_appointment",
+                self.calendar_notice(CalendarNotice {
+                    appointment_id: id,
+                    version: result.version,
+                    kind: "moved",
+                    preview: &format!("Meeting time changed: {old_title}"),
+                    users: &users,
+                    source_type: "calendar_appointment",
                     now,
-                )
+                })
                 .await?;
                 if let Some(split_id) = &future_split_id {
                     let split_users = self.appointment_users(split_id).await?;
-                    self.calendar_notice(
-                        split_id,
-                        1,
-                        "invited",
-                        &format!("Meeting invitation: {old_title}"),
-                        &split_users,
-                        "calendar_appointment",
+                    self.calendar_notice(CalendarNotice {
+                        appointment_id: split_id,
+                        version: 1,
+                        kind: "invited",
+                        preview: &format!("Meeting invitation: {old_title}"),
+                        users: &split_users,
+                        source_type: "calendar_appointment",
                         now,
-                    )
+                    })
                     .await?;
                 }
                 result
             }
-            CalendarCommandKind::AppointmentSave {
-                id,
-                expected_version,
-                organizer_person_id,
-                participant_ids,
-                attendees,
-                title,
-                description,
-                start_local,
-                end_local,
-                all_day,
-                start_date,
-                end_date,
-                recurrence,
-                timezone,
-                location,
-                meeting_url,
-                private,
-                guests,
-            } => {
+            CalendarCommandKind::AppointmentSave(input) => {
+                let AppointmentSaveInput {
+                    id,
+                    expected_version,
+                    organizer_person_id,
+                    participant_ids,
+                    attendees,
+                    title,
+                    description,
+                    start_local,
+                    end_local,
+                    all_day,
+                    start_date,
+                    end_date,
+                    recurrence,
+                    timezone,
+                    location,
+                    meeting_url,
+                    private,
+                    guests,
+                } = input.as_ref();
                 let old = match id {
                     Some(id) => self.appointment_row_with(id, READ_26).await?,
                     None => None,
@@ -1723,7 +1737,7 @@ impl<'a> CalendarService<'a> {
                         .or_else(|| access.staff_person_id.clone()),
                     attendance: "organizer".to_owned(),
                 }];
-                let mut put = |chosen: &mut Vec<Chosen>, entry: Chosen| {
+                let put = |chosen: &mut Vec<Chosen>, entry: Chosen| {
                     if let Some(existing) =
                         chosen.iter_mut().find(|slot| slot.user_id == entry.user_id)
                     {
@@ -2020,35 +2034,35 @@ impl<'a> CalendarService<'a> {
                     .filter(|user| !user_ids.contains(user) && **user != actor.user_id)
                     .cloned()
                     .collect();
-                self.calendar_notice(
-                    &record_id,
-                    result.version,
-                    "invited",
-                    &format!("Meeting invitation: {title}"),
-                    &added,
-                    "calendar_appointment",
+                self.calendar_notice(CalendarNotice {
+                    appointment_id: &record_id,
+                    version: result.version,
+                    kind: "invited",
+                    preview: &format!("Meeting invitation: {title}"),
+                    users: &added,
+                    source_type: "calendar_appointment",
                     now,
-                )
+                })
                 .await?;
-                self.calendar_notice(
-                    &record_id,
-                    result.version,
-                    "updated",
-                    &format!("Meeting updated: {title}"),
-                    &retained,
-                    "calendar_appointment",
+                self.calendar_notice(CalendarNotice {
+                    appointment_id: &record_id,
+                    version: result.version,
+                    kind: "updated",
+                    preview: &format!("Meeting updated: {title}"),
+                    users: &retained,
+                    source_type: "calendar_appointment",
                     now,
-                )
+                })
                 .await?;
-                self.calendar_notice(
-                    &record_id,
-                    result.version,
-                    "removed",
-                    "A meeting invitation was withdrawn.",
-                    &removed,
-                    "calendar_removed",
+                self.calendar_notice(CalendarNotice {
+                    appointment_id: &record_id,
+                    version: result.version,
+                    kind: "removed",
+                    preview: "A meeting invitation was withdrawn.",
+                    users: &removed,
+                    source_type: "calendar_removed",
                     now,
-                )
+                })
                 .await?;
                 result
             }
@@ -2154,15 +2168,15 @@ impl<'a> CalendarService<'a> {
                     .unwrap_or_default()
                     .to_owned();
                 let users = self.appointment_users(id).await?;
-                self.calendar_notice(
-                    id,
-                    result.version,
-                    status.as_str(),
-                    &format!("Meeting {}: {title}", status.as_str()),
-                    &users,
-                    "calendar_appointment",
+                self.calendar_notice(CalendarNotice {
+                    appointment_id: id,
+                    version: result.version,
+                    kind: status.as_str(),
+                    preview: &format!("Meeting {}: {title}", status.as_str()),
+                    users: &users,
+                    source_type: "calendar_appointment",
                     now,
-                )
+                })
                 .await?;
                 result
             }
@@ -2176,14 +2190,17 @@ impl<'a> CalendarService<'a> {
     /// all; the actor is filtered out of the recipients.
     async fn calendar_notice(
         &mut self,
-        appointment_id: &str,
-        version: i64,
-        kind: &str,
-        preview: &str,
-        users: &[String],
-        source_type: &str,
-        now: i64,
+        notice: CalendarNotice<'_>,
     ) -> Result<(), BusinessError> {
+        let CalendarNotice {
+            appointment_id,
+            version,
+            kind,
+            preview,
+            users,
+            source_type,
+            now,
+        } = notice;
         if users.is_empty() {
             return Ok(());
         }

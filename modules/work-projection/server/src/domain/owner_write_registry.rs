@@ -105,9 +105,11 @@ pub fn supported(kind: &str) -> bool {
 
 /// Calendar commands write the Holding calendar tables, not the Work read
 /// model. Composition uses this to select the same Holding pool as the native
-/// calendar read router instead of the projection read-model writer.
 pub fn is_calendar_write(kind: &str) -> bool {
-    kind.starts_with("wp_cal_") || kind.starts_with("wp_inbox_")
+    kind.starts_with("wp_cal_")
+        || kind.starts_with("wp_inbox_")
+        || kind.starts_with("wp_rd_")
+        || kind.starts_with("wp_lock_")
 }
 
 pub fn validate(kind: &str, value_count: usize) -> Result<(), BusinessError> {
@@ -176,6 +178,11 @@ mod tests {
         assert!(is_calendar_write(WP_CAL_HISTORY_INSERT));
         assert!(!is_calendar_write(WP_DAILY_PLAN_WRITE));
         assert!(!is_calendar_write(WP_WORK_ITEM_UPSERT));
+        assert!(is_calendar_write("wp_rd_calendar_appointment_version"));
+        assert!(is_calendar_write("wp_rd_work_cache_fence"));
+        assert!(is_calendar_write("wp_rd_list_page_cursor_asc"));
+        assert!(is_calendar_write("wp_lock_calendar_manual_sources"));
+        assert!(is_calendar_write("wp_lock_page_layout"));
         assert!(is_calendar_write(WP_CAL_COMMAND_RECEIPT));
         assert!(validate(WP_CAL_COMMAND_RECEIPT, 8).is_ok());
         assert!(validate(WP_CAL_COMMAND_RECEIPT, 7).is_err());

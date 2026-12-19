@@ -139,7 +139,7 @@ async fn continuation_page(
     // decision owner; a gateway-proxied request carries no scheme,
     // so the TS `url.origin` equality is this Host equality.
     let account_guard_ok = host.as_deref() == Some(state.account_host.as_str())
-        && parts.uri.authority().map_or(true, |authority| {
+        && parts.uri.authority().is_none_or(|authority| {
             host.as_deref() == Some(authority.as_str())
         });
     let outcome = legal_enrollment_continue_request(

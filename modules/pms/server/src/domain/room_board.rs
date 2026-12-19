@@ -580,14 +580,14 @@ pub fn validate_properties(
     }
     for row in &rows {
         if row.id.is_empty()
-            || row.id.len() > 200
+            || row.id.chars().count() > 200
             || row.company_id != actor.company_id
             || actor
                 .branch_id
                 .as_ref()
                 .is_some_and(|branch| branch != &row.branch_id)
             || row.name.chars().count() > 400
-            || row.business_date.len() != 10
+            || row.business_date.chars().count() != 10
             || row.version < 1
         {
             return Err(read_limit("The hotel list contains an invalid value."));
@@ -607,8 +607,8 @@ pub fn validate_board_data(
             .is_some_and(|branch| branch != &data.property.branch_id)
         || data.records.len() > MAX_RECORDS
         || data.ids.len() > PAGE_SIZE
-        || data.from.len() != 10
-        || data.to.len() != 10
+        || data.from.chars().count() != 10
+        || data.to.chars().count() != 10
         || data.from > data.to
     {
         return Err(read_invalid());
@@ -626,9 +626,9 @@ pub fn validate_board_data(
 
 pub(crate) fn validate_record(record: &PmsRecord) -> Result<(), BusinessError> {
     if record.id.is_empty()
-        || record.id.len() > 200
+        || record.id.chars().count() > 200
         || record.kind.is_empty()
-        || record.kind.len() > 40
+        || record.kind.chars().count() > 40
         || record.version < 1
         || record.updated_at < 0
         || !record.data.is_object()
@@ -803,7 +803,7 @@ pub fn staff(mut rows: Vec<PmsStaff>) -> Result<Vec<PmsStaff>, BusinessError> {
     rows.dedup_by(|left, right| left.id == right.id);
     if rows
         .iter()
-        .any(|row| row.id.is_empty() || row.id.len() > 200 || row.name.chars().count() > 400)
+        .any(|row| row.id.is_empty() || row.id.chars().count() > 200 || row.name.chars().count() > 400)
     {
         return Err(read_limit(
             "The hotel staff list contains an invalid value.",

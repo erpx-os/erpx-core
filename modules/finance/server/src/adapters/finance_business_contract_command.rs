@@ -346,8 +346,6 @@ struct ContractRow {
     number: String,
     party_id: String,
     chart_id: String,
-    start_date: String,
-    end_date: String,
     edition: i64,
     version: i64,
     status: String,
@@ -371,7 +369,6 @@ struct ConfigurationAccount {
     category: String,
     control_kind: String,
     currency: Option<String>,
-    version: i64,
 }
 
 struct ConfigurationTaxCode {
@@ -483,7 +480,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -550,7 +547,7 @@ fn money_units(value: &str) -> Option<BigInt> {
     let (whole, fraction) = trimmed.split_once('.').unwrap_or((trimmed, ""));
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || trimmed.contains('.') && (fraction.is_empty() || fraction.len() > 2)
+        || trimmed.contains('.') && (fraction.is_empty() || fraction.chars().count() > 2)
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
     {
         return None;
@@ -585,11 +582,10 @@ pub fn validate_contract_input(
     let number = trimmed_in_range(&input.number, 1, 80).ok_or_else(fail)?;
     let name = trimmed_in_range(&input.name, 1, 160).ok_or_else(fail)?;
     let reason = trimmed_in_range(&input.reason, 3, 2000).ok_or_else(fail)?;
-    if let Some(parent_id) = &input.parent_id {
-        if utf16_len(parent_id) < 1 || input.expected_version.is_none() {
+    if let Some(parent_id) = &input.parent_id
+        && (utf16_len(parent_id) < 1 || input.expected_version.is_none()) {
             return Err(fail());
         }
-    }
     let expected_version = match input.expected_version {
         Some(0) => return Err(fail()),
         Some(version) => Some(i64::try_from(version).map_err(|_| fail())?),
@@ -600,16 +596,14 @@ pub fn validate_contract_input(
     {
         return Err(fail());
     }
-    if let Some(tax_code) = &input.tax_code {
-        if utf16_len(tax_code) > 64 {
+    if let Some(tax_code) = &input.tax_code
+        && utf16_len(tax_code) > 64 {
             return Err(fail());
         }
-    }
-    if let Some(tax_account_id) = &input.tax_account_id {
-        if utf16_len(tax_account_id) < 1 {
+    if let Some(tax_account_id) = &input.tax_account_id
+        && utf16_len(tax_account_id) < 1 {
             return Err(fail());
         }
-    }
     for (key, value) in &input.dimensions {
         if utf16_len(key) > 80 || utf16_len(value) > 160 {
             return Err(fail());
@@ -668,7 +662,7 @@ pub fn validate_contract_input(
     let mut obligations = Vec::with_capacity(input.obligations.len());
     for obligation in &input.obligations {
         let key_ok = !obligation.key.is_empty()
-            && obligation.key.len() <= 40
+            && obligation.key.chars().count() <= 40
             && obligation
                 .key
                 .bytes()
@@ -772,7 +766,7 @@ pub fn validate_decision_input(
 }
 
 fn valid_month(value: &str) -> bool {
-    value.len() == 7
+    value.chars().count() == 7
         && value.as_bytes().get(4) == Some(&b'-')
         && value.get(0..4).is_some_and(|year| {
             year.bytes().all(|byte| byte.is_ascii_digit())
@@ -793,11 +787,10 @@ pub fn validate_billing_input(
             "Review the billing details.",
         )
     };
-    if let Some(month) = &input.month {
-        if !valid_month(month) {
+    if let Some(month) = &input.month
+        && !valid_month(month) {
             return Err(fail());
         }
-    }
     if !valid_date(&input.invoice_date)
         || !valid_date(&input.due_date)
         || input.usage_units > 1_000_000_000
@@ -1195,20 +1188,34 @@ async fn replay_decide(
 /// retained TS `nativeFinanceCommit` values. The business writes
 /// already executed on this unit share its transaction, so
 /// receipt and effects commit or roll back together.
+struct CommitReceiptRequest<'a, T> {
+    actor: &'a FinanceBusinessContractCommandActor,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    command: &'a CommandKey,
+    now: i64,
+    result: &'a T,
+}
+
 async fn commit_receipt<T>(
     c: &mut PgConnection,
-    actor: &FinanceBusinessContractCommandActor,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    command: &CommandKey,
-    now: i64,
-    result: &T,
+    request: CommitReceiptRequest<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let CommitReceiptRequest {
+        actor,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = request;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1330,8 +1337,6 @@ async fn get_contract(
         number: row.try_get("number")?,
         party_id: row.try_get("party_id")?,
         chart_id: row.try_get("chart_id")?,
-        start_date: row.try_get("start_date")?,
-        end_date: row.try_get("end_date")?,
         edition: row.try_get("edition")?,
         version: row.try_get("version")?,
         status: row.try_get("status")?,
@@ -1391,7 +1396,7 @@ async fn configuration_evidence(
         ));
     }
     let mut ids: Vec<String> = Vec::new();
-    let mut push_id = |id: &str, ids: &mut Vec<String>| {
+    let push_id = |id: &str, ids: &mut Vec<String>| {
         if !ids.iter().any(|existing| existing == id) {
             ids.push(id.to_owned());
         }
@@ -1401,11 +1406,10 @@ async fn configuration_evidence(
     for obligation in &contract.obligations {
         push_id(&obligation.revenue_account_id, &mut ids);
     }
-    if contract.tax_bps != 0 {
-        if let Some(tax_account) = &contract.tax_account_id {
+    if contract.tax_bps != 0
+        && let Some(tax_account) = &contract.tax_account_id {
             push_id(tax_account, &mut ids);
         }
-    }
     let accounts_sql = plan_sql("finance_rd_contract_configuration_accounts", 3).await?;
     let account_rows = sqlx::query(sqlx::AssertSqlSafe(accounts_sql))
         .bind(&actor.company_id)
@@ -1420,7 +1424,6 @@ async fn configuration_evidence(
             category: row.try_get("category")?,
             control_kind: row.try_get("control_kind")?,
             currency: row.try_get("currency")?,
-            version: row.try_get("version")?,
         });
     }
     let by_id = |id: &str| accounts.iter().find(|account| account.id == id);
@@ -1740,7 +1743,7 @@ pub fn contract_billing_calculation(
             contract.flat_amount.as_deref().unwrap_or_default(),
             2,
         )
-        .map_err(|error| fail("Contract money is invalid."))?;
+        .map_err(|_error| fail("Contract money is invalid."))?;
         if contract.cycle == "usage" {
             subtotal *= BigInt::from(billing.usage_units);
         }
@@ -1758,7 +1761,7 @@ pub fn contract_billing_calculation(
             let bound = tier.up_to.unwrap_or(billing.usage_units);
             let units = remaining.min((bound - previous).max(0));
             subtotal += BigInt::from(units)
-                * decimal_to_units(&tier.unit_price, 2).map_err(|error| fail("Contract money is invalid."))?;
+                * decimal_to_units(&tier.unit_price, 2).map_err(|_error| fail("Contract money is invalid."))?;
             remaining -= units;
             previous = bound;
             if remaining == 0 {
@@ -1784,7 +1787,7 @@ pub fn contract_billing_calculation(
             .iter()
             .find(|(key, _)| key == &obligation.key)
             .map(|(_, units)| units.clone())
-            .ok_or_else(|| unavailable())?;
+            .ok_or_else(unavailable)?;
         let mut dates: Vec<(String, BigInt)> = Vec::new();
         if obligation.mode == "point" {
             dates.push((end.clone(), BigInt::from(1)));
@@ -1866,7 +1869,6 @@ pub fn contract_billing_calculation(
 struct InvoiceDraftFacts {
     id: String,
     version: i64,
-    total_minor: i64,
 }
 
 #[derive(Clone)]
@@ -2067,14 +2069,13 @@ async fn create_billing_invoice(
     {
         let stored: InvoiceCreateResult =
             serde_json::from_str(&raw).map_err(|_| unavailable())?;
-        let total_minor = decimal_to_units(&stored.total, 2)
+        let _total_minor = decimal_to_units(&stored.total, 2)
             .map_err(|_| unavailable())?
             .to_i64()
             .ok_or_else(unavailable)?;
         return Ok(InvoiceDraftFacts {
             id: stored.id,
             version: stored.version,
-            total_minor,
         });
     }
     require_two_decimal_scale(c, &actor.company_id, currency).await?;
@@ -2315,20 +2316,21 @@ async fn create_billing_invoice(
     let hash = fingerprint(actor, "finance.invoice.create", &invoice_id, &input_json);
     let _ = commit_receipt(
         c,
-        actor,
-        "finance.invoice.create",
-        &invoice_id,
-        1,
-        &hash,
-        &inner_key,
-        now,
-        &result,
+        CommitReceiptRequest {
+            actor,
+            operation: "finance.invoice.create",
+            record_id: &invoice_id,
+            version: 1,
+            request_hash: &hash,
+            command: &inner_key,
+            now,
+            result: &result,
+        },
     )
     .await?;
     Ok(InvoiceDraftFacts {
         id: invoice_id,
         version: 1,
-        total_minor,
     })
 }
 pub async fn prepare_business_contract(
@@ -2414,19 +2416,45 @@ pub async fn prepare_business_contract(
         source_hash: hash.clone(),
     };
     let request_hash = fingerprint(actor, operation, &id, &input_json);
-    commit_receipt(c, actor, operation, &id, 1, &request_hash, command, now, &result).await
+    commit_receipt(
+        c,
+        CommitReceiptRequest {
+            actor,
+            operation,
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await
+}
+
+pub struct DecideBusinessContractRequest<'a> {
+    pub actor: &'a FinanceBusinessContractCommandActor,
+    pub facts: &'a FinanceBusinessContractCommandFacts,
+    pub command: &'a CommandKey,
+    pub contract_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a BusinessContractDecisionInput,
+    pub now: i64,
 }
 
 pub async fn decide_business_contract(
     c: &mut PgConnection,
-    actor: &FinanceBusinessContractCommandActor,
-    facts: &FinanceBusinessContractCommandFacts,
-    command: &CommandKey,
-    contract_id: &str,
-    action: &str,
-    input: &BusinessContractDecisionInput,
-    now: i64,
+    request: DecideBusinessContractRequest<'_>,
 ) -> Result<DecidedBusinessContractResult, Error> {
+    let DecideBusinessContractRequest {
+        actor,
+        facts,
+        command,
+        contract_id,
+        action,
+        input,
+        now,
+    } = request;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -2486,8 +2514,8 @@ pub async fn decide_business_contract(
             }
         }
     }
-    if action == "approve" {
-        if let Some(parent_id) = &row.parent_id {
+    if action == "approve"
+        && let Some(parent_id) = &row.parent_id {
             let updated = sqlx::query(
                 "UPDATE finance_business_contracts SET status='superseded',version=version+1,updated_at=$1 WHERE id=$2",
             )
@@ -2499,7 +2527,6 @@ pub async fn decide_business_contract(
                 return Err(unavailable());
             }
         }
-    }
     // Retained draft guard condition, rechecked from the row
     // read above on this unit: required status at the expected
     // version, predicated on the decision update itself.
@@ -2544,14 +2571,16 @@ pub async fn decide_business_contract(
     let hash = fingerprint(actor, operation, contract_id, &input_json);
     commit_receipt(
         c,
-        actor,
-        operation,
-        contract_id,
-        decision.expected_version + 1,
-        &hash,
-        command,
-        now,
-        &result,
+        CommitReceiptRequest {
+            actor,
+            operation,
+            record_id: contract_id,
+            version: decision.expected_version + 1,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await
 }
@@ -2669,7 +2698,20 @@ pub async fn prepare_business_billing(
         },
     };
     let request_hash = fingerprint(actor, operation, &id, &request_json);
-    commit_receipt(c, actor, operation, &id, 1, &request_hash, command, now, &result).await
+    commit_receipt(
+        c,
+        CommitReceiptRequest {
+            actor,
+            operation,
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await
 }
 
 #[cfg(test)]

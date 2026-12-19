@@ -171,7 +171,7 @@ pub fn marketing_campaign_precheck(
     actor: &MarketingCampaignActor,
     operation: Operation,
 ) -> Result<(), BusinessError> {
-    if actor.has_permission(&marketing_campaign_required_permission(operation.is_read()))
+    if actor.has_permission(marketing_campaign_required_permission(operation.is_read()))
         && actor.has_module_access(MARKETING_MODULE)
     {
         return Ok(());

@@ -6,9 +6,10 @@
 //! projection, and the application layer rechecks Company isolation on every
 //! returned row. Failures map to explicit HTTP statuses with no TypeScript
 //! fallback.
+use crate::adapters::actor_context::ActorContext;
 use crate::adapters::native_lane_40::application::{Lane40Reader, read};
 use crate::adapters::native_lane_40::domain::{
-    Lane40ReadInput, configuration_invalid, invalid, missing, valid_id,
+    Lane40Actor, Lane40ReadInput, configuration_invalid, invalid, missing,
 };
 use crate::adapters::native_lane_40::postgres::PgLane40Reader;
 use erpx_platform_runtime_server::public::http_support::{
@@ -21,7 +22,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const BODY_LIMIT: usize = 8 * 1024;
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 
 /// A registered Holding origin for this owner-local router.
 pub struct LaneTarget {
@@ -79,7 +79,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -158,9 +158,14 @@ async fn read_lane_40(
             .targets
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        let company = unique_header(&headers, CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(invalid)?;
+        let actor_context = ActorContext::required(&headers, false)?;
+        let actor = Lane40Actor {
+            company_id: actor_context.company_id.clone(),
+            user_id: actor_context.user_id.clone(),
+            branch_id: actor_context.branch_id.clone(),
+            department_id: actor_context.department_id.clone(),
+            permissions: actor_context.permissions.clone(),
+        };
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -168,7 +173,7 @@ async fn read_lane_40(
             .await
             .map_err(|_| invalid())?;
         let input: Lane40ReadInput = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        let result = read(reader.as_ref(), &input, company).await?;
+        let result = read(reader.as_ref(), &input, &actor).await?;
         Ok::<_, BusinessError>(serde_json::json!({"data": result}))
     }
     .await;
@@ -206,9 +211,16 @@ mod tests {
         headers.append(header::HOST, HeaderValue::from_static("other.example.test"));
         assert!(unique_header(&headers, header::HOST).is_err());
         let mut headers = HeaderMap::new();
-        headers.insert(CONTEXT_COMPANY, HeaderValue::from_static("company-1"));
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-1"),
+        );
         assert_eq!(
-            unique_header(&headers, CONTEXT_COMPANY).unwrap(),
+            unique_header(
+                &headers,
+                HeaderName::from_static("x-erpx-context-company"),
+            )
+            .unwrap(),
             Some("company-1")
         );
         assert!(valid_slug("acme-dev_1"));
@@ -235,7 +247,14 @@ mod tests {
     #[tokio::test]
     async fn application_fail_closed_maps_to_503() {
         let input: Lane40ReadInput = serde_json::from_str(r#"{"kind":"candidate-list"}"#).unwrap();
-        let error = read(&Broken, &input, "company-1").await.unwrap_err();
+        let actor = Lane40Actor {
+            company_id: "company-1".into(),
+            user_id: Some("user-1".into()),
+            branch_id: None,
+            department_id: None,
+            permissions: vec!["records.read".into()],
+        };
+        let error = read(&Broken, &input, &actor).await.unwrap_err();
         assert_eq!(error.code, "MARKETING_LANE40_READ_UNAVAILABLE");
         assert_eq!(status(error.kind), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(RD_CANDIDATE_LIST, "candidate-list");

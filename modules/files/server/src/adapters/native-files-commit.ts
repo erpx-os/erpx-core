@@ -23,10 +23,10 @@ async function runEffects(db: SqlDatabase, actor: WorkContext, effects: readonly
     const candidate = effect as SqlStatement & {
       sql?: unknown;
       __nativeWrite?: boolean;
-      withContext?: (context: { now: number; db: SqlDatabase; companyId: string }) => SqlStatement;
+      withContext?: (context: { now: number; db: SqlDatabase; companyId: string; userId?: string; assignmentId?: string }) => SqlStatement;
     };
     if (candidate.__nativeWrite === true && typeof candidate.withContext === 'function') {
-      await candidate.withContext({ now: Date.now(), db, companyId: actor.companyId }).run();
+      await candidate.withContext({ now: Date.now(), db, companyId: actor.companyId, userId: actor.userId, assignmentId: actor.assignmentId }).run();
       continue;
     }
     if (typeof candidate.run === 'function' && typeof candidate.sql !== 'string') {

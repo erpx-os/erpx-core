@@ -380,8 +380,8 @@ pub async fn count_source_access_pg(
     axes: &dyn CountPurchaseAxesResolver,
     authority: &dyn MarkedCountAuthorityPort,
 ) -> TxResult<Option<CountSourceAccessFacts>> {
-    if let Some(id) = id {
-        if let Some(kind) = detect_marked_kind(connection, id).await? {
+    if let Some(id) = id
+        && let Some(kind) = detect_marked_kind(connection, id).await? {
             if actor.department_id.is_some() {
                 return Err(scope_required().into());
             }
@@ -405,7 +405,6 @@ pub async fn count_source_access_pg(
             let facts = aggregate_marked_count_axes(kind, axes).map_err(Error::from)?;
             return Ok(Some(facts));
         }
-    }
     if mode == InventoryEnforcementMode::Disabled {
         return Ok(None);
     }

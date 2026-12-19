@@ -18,7 +18,8 @@
 
 use crate::adapters::command_ledger::{self, LedgerRows};
 use crate::application::inbox_write::{
-    CandidateFacts, InboxWriteError, InboxWriteFuture, InboxWriteRepository,
+    CandidateFacts, CommitNotice, InboxWriteError, InboxWriteFuture, InboxWriteRepository,
+    InsertEvent, InsertNotice,
 };
 use crate::domain::inbox_write::{AudienceNode, InboxActor, NoticeReceipt};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -216,6 +217,7 @@ impl InboxWriteRepository for PgInboxWriteRepository {
                 &actor.user_id,
                 record_id,
                 fingerprint,
+                &actor.company_id,
             )
             .await?;
             match value {
@@ -231,14 +233,17 @@ impl InboxWriteRepository for PgInboxWriteRepository {
 
     fn commit_notice<'a>(
         &'a mut self,
-        connection: Option<&'a mut PgConnection>,
-        actor: &'a InboxActor,
-        key: &'a str,
-        operation: &'a str,
-        fingerprint: &'a str,
-        result: &'a NoticeReceipt,
-        now: i64,
+        commit: CommitNotice<'a>,
     ) -> InboxWriteFuture<'a, ()> {
+        let CommitNotice {
+            connection,
+            actor,
+            key,
+            operation,
+            fingerprint,
+            result,
+            now,
+        } = commit;
         Box::pin(async move {
             let connection = connection.ok_or_else(unavailable)?;
             let value = serde_json::to_value(result).map_err(|_| unavailable())?;
@@ -248,6 +253,7 @@ impl InboxWriteRepository for PgInboxWriteRepository {
                     key,
                     operation,
                     actor: &actor.user_id,
+                    company: &actor.company_id,
                     assignment: &actor.assignment_id,
                     record_id: &result.id,
                     record_version: 1,
@@ -325,15 +331,18 @@ impl InboxWriteRepository for PgInboxWriteRepository {
 
     fn insert_notice<'a>(
         &'a mut self,
-        connection: Option<&'a mut PgConnection>,
-        notice_id: &'a str,
-        actor: &'a InboxActor,
-        title: &'a str,
-        body: &'a str,
-        audience_json: &'a str,
-        recipient_count: i64,
-        now: i64,
+        insert: InsertNotice<'a>,
     ) -> InboxWriteFuture<'a, ()> {
+        let InsertNotice {
+            connection,
+            notice_id,
+            actor,
+            title,
+            body,
+            audience_json,
+            recipient_count,
+            now,
+        } = insert;
         Box::pin(async move {
             let connection = connection.ok_or_else(unavailable)?;
             sqlx::query(INSERT_NOTICE_SQL)
@@ -354,14 +363,17 @@ impl InboxWriteRepository for PgInboxWriteRepository {
 
     fn insert_event<'a>(
         &'a mut self,
-        connection: Option<&'a mut PgConnection>,
-        event_id: &'a str,
-        actor: &'a InboxActor,
-        key: &'a str,
-        source_id: &'a str,
-        preview: &'a str,
-        now: i64,
+        insert: InsertEvent<'a>,
     ) -> InboxWriteFuture<'a, ()> {
+        let InsertEvent {
+            connection,
+            event_id,
+            actor,
+            key,
+            source_id,
+            preview,
+            now,
+        } = insert;
         Box::pin(async move {
             let connection = connection.ok_or_else(unavailable)?;
             sqlx::query(INSERT_EVENT_SQL)
@@ -765,21 +777,30 @@ mod tests {
         );
         assert_unavailable(
             repository
-                .insert_notice(None, "notice-k", &actor, "t", "b", "{}", 1, 0)
+                .insert_notice(InsertNotice {
+                    connection: None,
+                    notice_id: "notice-k",
+                    actor: &actor,
+                    title: "t",
+                    body: "b",
+                    audience_json: "{}",
+                    recipient_count: 1,
+                    now: 0,
+                })
                 .await
                 .unwrap_err(),
         );
         assert_unavailable(
             repository
-                .insert_event(
-                    None,
-                    "e-1",
-                    &actor,
-                    "notice:notice-k",
-                    "notice-k",
-                    "preview",
-                    0,
-                )
+                .insert_event(InsertEvent {
+                    connection: None,
+                    event_id: "e-1",
+                    actor: &actor,
+                    key: "notice:notice-k",
+                    source_id: "notice-k",
+                    preview: "preview",
+                    now: 0,
+                })
                 .await
                 .unwrap_err(),
         );
@@ -857,15 +878,15 @@ mod tests {
         };
         assert_unavailable(
             repository
-                .commit_notice(
-                    None,
-                    &actor,
-                    "key-1",
-                    "inbox.notice.send",
-                    "fp",
-                    &receipt,
-                    0,
-                )
+                .commit_notice(CommitNotice {
+                    connection: None,
+                    actor: &actor,
+                    key: "key-1",
+                    operation: "inbox.notice.send",
+                    fingerprint: "fp",
+                    result: &receipt,
+                    now: 0,
+                })
                 .await
                 .unwrap_err(),
         );

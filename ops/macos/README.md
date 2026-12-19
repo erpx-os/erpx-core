@@ -97,3 +97,23 @@ Add the new hostname's DNS and Tunnel ingress while the old hostname remains ava
 ## Acceptance record
 
 See `.scratch/local-deploy/` for this workstation's build/test logs (not committed, no credentials). Test actual service crash/restart after install without touching other projects. Schedule a full Mac reboot only when the owner is ready; do not reboot automatically. Public registration must remain closed while email verification or HTTPS acceptance is incomplete.
+
+## Local preview bundle (opt-in, unsigned)
+
+`package-launcher-preview.sh` wraps a prebuilt `erpx-launcher` binary in a standard `.app` bundle for local preview. It never builds, signs, installs into system locations, or deploys. The bundle is unsigned, so Gatekeeper may require an explicit local override.
+
+```sh
+ops/macos/package-launcher-preview.sh --binary target/release/erpx-launcher --output /tmp/ERPX.app --dry-run
+ops/macos/package-launcher-preview.sh --binary target/release/erpx-launcher --output /tmp/ERPX.app
+ops/macos/package-launcher-preview.sh --verify /tmp/ERPX.app
+```
+
+Output must be a new `.app` path outside system locations; `--replace` works only when the existing bundle identifier matches. `--verify` checks `Info.plist`, the executable, and the `Contents/Resources/preview.sha256` manifest without writing anything.
+
+## Local preview bundle (opt-in, unsigned)
+
+ wraps a prebuilt  binary in a standard  bundle for local preview. It never builds, signs, installs into system locations, or deploys. The bundle is unsigned, so Gatekeeper may require an explicit local override.
+
+
+
+Output must be a new  path outside system locations;  works only when the existing bundle identifier matches.  checks , the executable, and the  manifest without writing anything.

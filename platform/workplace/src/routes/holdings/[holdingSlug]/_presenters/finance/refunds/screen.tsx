@@ -40,7 +40,7 @@ export default async function RefundsPage({
           <div>
             <BookingRefunds
               base={base}
-              rows={bookingRefunds}
+              rows={[...bookingRefunds]}
               canRecoverReceipt={hasPermission(actor,"finance.approve")}
               canApprove={hasPermission(actor, "pms.approve")}
             />

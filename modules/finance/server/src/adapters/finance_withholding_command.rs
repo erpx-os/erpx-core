@@ -515,22 +515,29 @@ where
         .ok_or_else(unavailable)
 }
 
+struct ReceiptCommit<'a, T> {
+    actor: &'a WithholdingCommandActor,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 /// Write the single workflow receipt for a multi-step commit through
 /// the ledger-only `finance_command_receipt` kind.
 async fn commit_receipt<T>(
     c: &mut PgConnection,
-    actor: &WithholdingCommandActor,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    result: &T,
+    req: ReceiptCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        actor, key, now, operation, record_id, version, request_hash, result,
+    } = req;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -930,7 +937,7 @@ fn decimal_to_minor(value: &str, scale: usize) -> Result<i64, Error> {
     {
         return Err(invalid("INVALID_MONEY", "Money must be a decimal string."));
     }
-    if fraction.len() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
+    if fraction.chars().count() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
         return Err(invalid(
             "MONEY_SCALE",
             if scale == 6 {
@@ -989,7 +996,7 @@ fn amount_text(value: &str) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=2).contains(&fraction.len()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            (1..=2).contains(&fraction.chars().count()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -1494,7 +1501,7 @@ async fn capture_withholding(
         };
         let fx_ok = invoice
             .get("fx_rate_micros")
-            .map(|value| value.to_string() == "1000000")
+            .map(|value| value == "1000000")
             .unwrap_or(true);
         let invoice_ok = opt_text(&invoice, "kind").as_deref() == Some("payable")
             && opt_text(&invoice, "party_id").as_deref() == Some(party_id.as_str())
@@ -1827,17 +1834,24 @@ async fn payment_row(
     Ok(rows.into_iter().next())
 }
 
+pub struct PrepareWithholding<'a, 'p> {
+    actor: &'a WithholdingCommandActor,
+    facts: &'a WithholdingCommandFacts,
+    command: &'a CommandKey,
+    payment_id: &'a str,
+    input: &'a WithholdingPrepareInput,
+    now: i64,
+    ports: &'a WithholdingPorts<'p>,
+}
+
 /// Prepare one withholding assessment draft for a supplier payment.
 pub async fn prepare_withholding_assessment(
     c: &mut PgConnection,
-    actor: &WithholdingCommandActor,
-    facts: &WithholdingCommandFacts,
-    command: &CommandKey,
-    payment_id: &str,
-    input: &WithholdingPrepareInput,
-    now: i64,
-    ports: &WithholdingPorts<'_>,
+    req: PrepareWithholding<'_, '_>,
 ) -> Result<WithholdingPrepareResult, Error> {
+    let PrepareWithholding {
+        actor, facts, command, payment_id, input, now, ports,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -2024,17 +2038,24 @@ fn source_input_from_stored(
     }
 }
 
+pub struct DecideWithholding<'a, 'p> {
+    actor: &'a WithholdingCommandActor,
+    facts: &'a WithholdingCommandFacts,
+    command: &'a CommandKey,
+    id: &'a str,
+    input: &'a WithholdingDecisionInput,
+    now: i64,
+    ports: &'a WithholdingPorts<'p>,
+}
+
 /// Decide (approve/reject/cancel) one withholding assessment.
 pub async fn decide_withholding_assessment(
     c: &mut PgConnection,
-    actor: &WithholdingCommandActor,
-    facts: &WithholdingCommandFacts,
-    command: &CommandKey,
-    id: &str,
-    input: &WithholdingDecisionInput,
-    now: i64,
-    ports: &WithholdingPorts<'_>,
+    req: DecideWithholding<'_, '_>,
 ) -> Result<WithholdingDecisionResult, Error> {
+    let DecideWithholding {
+        actor, facts, command, id, input, now, ports,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -3129,14 +3150,16 @@ pub async fn remit_withholding_package(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        operation,
-        id,
-        prepared.expected_version + 1,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation,
+            record_id: id,
+            version: prepared.expected_version + 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -3377,14 +3400,16 @@ pub async fn reverse_withholding_remittance(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        operation,
-        id,
-        prepared.expected_version + 1,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation,
+            record_id: id,
+            version: prepared.expected_version + 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }

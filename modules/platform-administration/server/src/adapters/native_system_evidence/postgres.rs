@@ -6,19 +6,17 @@
 //! the workflow `command_receipts` ledger like the release writes. Files
 //! attachment preparation behind the bind runs through the wired
 //! [`SystemEvidenceFilesPrepare`] port on this connection; the default
-//! port fails closed, never falling back to TypeScript or advancing the
-//! owner version without a prepared binding.
 
 use crate::adapters::native_system_evidence::application::{
-    SystemEvidenceFuture, SystemEvidencePorts, authorize_company_with_mfa, authorize_permission,
-    bind_system_evidence, fingerprint,
+    EvidencePrepare, SystemEvidenceFuture, SystemEvidencePorts, authorize_company_with_mfa,
+    authorize_permission, bind_system_evidence, fingerprint,
 };
 use crate::adapters::native_system_evidence::domain::{
-    RECEIPT_INSERT_SQL, RECEIPT_SELECT_SQL, SystemEvidenceActor, SystemEvidenceInput,
-    SystemEvidenceTarget, idempotency_conflict,
+    RECEIPT_INSERT_SQL, RECEIPT_SELECT_SQL, SystemEvidenceActor, SystemEvidenceTarget,
+    idempotency_conflict,
 };
 use crate::adapters::native_system_evidence::files::{
-    FilesPrepareRequest, SystemEvidenceFilesPrepare, UnavailableFilesPrepare,
+    FilesPrepareRequest, PgSystemEvidenceFilesPrepare, SystemEvidenceFilesPrepare,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -46,9 +44,8 @@ pub struct PgSystemEvidenceBind<'c> {
 }
 
 impl<'c> PgSystemEvidenceBind<'c> {
-    /// Fail-closed files port: the bind refuses at prepare.
     pub fn new(connection: &'c mut PgConnection) -> Self {
-        Self::with_prepare(connection, Arc::new(UnavailableFilesPrepare))
+        Self::with_prepare(connection, Arc::new(PgSystemEvidenceFilesPrepare))
     }
 
     pub fn with_prepare(
@@ -138,16 +135,19 @@ impl SystemEvidencePorts for PgSystemEvidenceBind<'_> {
 
     fn prepare<'a>(
         &'a mut self,
-        actor: &'a SystemEvidenceActor,
-        target: SystemEvidenceTarget,
-        id: &'a str,
-        input: &'a SystemEvidenceInput,
-        version: i64,
-        _purpose: &'a str,
-        _binding_id: &'a str,
-        key: &'a str,
+        request: EvidencePrepare<'a>,
     ) -> SystemEvidenceFuture<'a, Value> {
-        let request = FilesPrepareRequest::new(actor, target, id, input, version, key);
+        let EvidencePrepare {
+            actor,
+            target,
+            id,
+            input,
+            version,
+            key,
+            now,
+            ..
+        } = request;
+        let request = FilesPrepareRequest::new(actor, target, id, input, version, key, now);
         let port = self.prepare_port.clone();
         Box::pin(async move { port.prepare(&mut *self.connection, &request).await })
     }
@@ -218,7 +218,6 @@ impl SystemEvidencePorts for PgSystemEvidenceBind<'_> {
 }
 
 /// Run one bind on the owner's pool inside a single unit of work.
-/// The default files port fails closed at prepare.
 pub async fn bind_system_evidence_on_pool(
     pool: DatabasePool,
     actor: SystemEvidenceActor,
@@ -228,7 +227,7 @@ pub async fn bind_system_evidence_on_pool(
     key: &str,
     now: i64,
 ) -> Result<Value, BusinessError> {
-    bind_system_evidence_on_pool_with_prepare(
+    bind_system_evidence_on_pool_with_prepare(SystemEvidenceBindOnPool {
         pool,
         actor,
         target,
@@ -236,23 +235,37 @@ pub async fn bind_system_evidence_on_pool(
         raw,
         key,
         now,
-        Arc::new(UnavailableFilesPrepare),
-    )
+        prepare_port: Arc::new(PgSystemEvidenceFilesPrepare),
+    })
     .await
+}
+
+pub struct SystemEvidenceBindOnPool<'a> {
+    pub pool: DatabasePool,
+    pub actor: SystemEvidenceActor,
+    pub target: SystemEvidenceTarget,
+    pub id: &'a str,
+    pub raw: &'a Value,
+    pub key: &'a str,
+    pub now: i64,
+    pub prepare_port: Arc<dyn SystemEvidenceFilesPrepare>,
 }
 
 /// Run one bind with the composition files-prepare port wired on the
 /// transaction connection.
 pub async fn bind_system_evidence_on_pool_with_prepare(
-    pool: DatabasePool,
-    actor: SystemEvidenceActor,
-    target: SystemEvidenceTarget,
-    id: &str,
-    raw: &Value,
-    key: &str,
-    now: i64,
-    prepare_port: Arc<dyn SystemEvidenceFilesPrepare>,
+    args: SystemEvidenceBindOnPool<'_>,
 ) -> Result<Value, BusinessError> {
+    let SystemEvidenceBindOnPool {
+        pool,
+        actor,
+        target,
+        id,
+        raw,
+        key,
+        now,
+        prepare_port,
+    } = args;
     let unit = PgUnitOfWork::new(pool);
     let id = id.to_owned();
     let raw = raw.clone();

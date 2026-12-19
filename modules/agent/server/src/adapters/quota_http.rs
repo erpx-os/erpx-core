@@ -124,7 +124,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -133,7 +133,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -261,6 +261,7 @@ fn parse_kind(body: &serde_json::Value) -> Result<AgentQuotaHttpKind, BusinessEr
                 funding_source: match text(body, "fundingSource")? {
                     "erpx" => crate::domain::quota::FundingSource::Erpx,
                     "byok" => crate::domain::quota::FundingSource::Byok,
+                    "local" => crate::domain::quota::FundingSource::Local,
                     _ => return Err(malformed()),
                 },
                 provider: text(body, "provider")?.to_owned(),
@@ -285,7 +286,7 @@ fn parse_kind(body: &serde_json::Value) -> Result<AgentQuotaHttpKind, BusinessEr
             if let Some(serde_json::Value::Object(map)) = body.get("units") {
                 for (key, value) in map {
                     let amount = value.as_i64().ok_or_else(malformed)?;
-                    if key.is_empty() || key.len() > 80 || amount < 0 || units.contains_key(key) {
+                    if key.is_empty() || key.chars().count() > 80 || amount < 0 || units.contains_key(key) {
                         return Err(malformed());
                     }
                     units.insert(key.clone(), amount);

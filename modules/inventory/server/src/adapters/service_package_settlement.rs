@@ -116,7 +116,7 @@ async fn capture(
         outstanding,
         revision,
     };
-    if result.outstanding < 0 || result.revision.len() != 64 {
+    if result.outstanding < 0 || result.revision.chars().count() != 64 {
         return Err(changed());
     }
     Ok(result)

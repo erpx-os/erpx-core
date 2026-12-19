@@ -5,6 +5,9 @@
 //! fail-closed error envelope. Composition mounts this router; this lane never
 //! edits composition.
 
+use crate::adapters::finance_actor_context::{
+    FinanceActorContextPort, deny_actor, require_company_header, resolve_actor,
+};
 use super::application::{FinanceReferenceRead, read_guard, read_reference};
 use super::domain::{
     GuardKind, ReferenceKind, configuration_invalid, invalid, missing, unique_header, valid_id,
@@ -12,7 +15,7 @@ use super::domain::{
 };
 use super::postgres::PgFinanceReferenceRead;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, get, header, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
@@ -20,7 +23,6 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_KIND: HeaderName = HeaderName::from_static("x-erpx-lane4-kind");
 const CONTEXT_ID: HeaderName = HeaderName::from_static("x-erpx-lane4-id");
 const CONTEXT_CHART: HeaderName = HeaderName::from_static("x-erpx-lane4-chart");
@@ -35,6 +37,7 @@ pub struct LaneTarget {
 
 struct LaneState {
     targets: BTreeMap<(String, String), Arc<dyn FinanceReferenceRead>>,
+    actor: Arc<dyn FinanceActorContextPort>,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -91,18 +94,31 @@ async fn read_value(
     read_reference(reader.as_ref(), kind, company).await
 }
 
+struct GuardRead<'a> {
+    host: Option<&'a str>,
+    slug: &'a str,
+    kind: &'a str,
+    company: Option<&'a str>,
+    id: Option<&'a str>,
+    chart: Option<&'a str>,
+    currency: Option<&'a str>,
+}
+
 /// Resolve and run one lock-free posting guard probe after the same target and
 /// Company validation as the reference reads.
 async fn read_guard_value(
     state: &LaneState,
-    host: Option<&str>,
-    slug: &str,
-    kind: &str,
-    company: Option<&str>,
-    id: Option<&str>,
-    chart: Option<&str>,
-    currency: Option<&str>,
+    args: GuardRead<'_>,
 ) -> Result<serde_json::Value, BusinessError> {
+    let GuardRead {
+        host,
+        slug,
+        kind,
+        company,
+        id,
+        chart,
+        currency,
+    } = args;
     let host = host.filter(|value| !value.is_empty()).ok_or_else(missing)?;
     let reader = state
         .targets
@@ -116,7 +132,7 @@ async fn read_guard_value(
     let currency = currency
         .filter(|value| {
             !value.is_empty()
-                && value.len() <= 16
+                && value.chars().count() <= 16
                 && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
         })
         .ok_or_else(invalid)?;
@@ -136,6 +152,7 @@ const GUARD_PATH: &str = "/api/v1/holdings/{holding_slug}/finance/native-lane-4/
 /// the router uses this seam, so per-Holding pools cannot weaken isolation.
 fn configure_entries(
     entries: Vec<(LaneTarget, Arc<dyn FinanceReferenceRead>)>,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Arc<LaneState>, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
@@ -153,6 +170,7 @@ fn configure_entries(
     }
     Ok(Arc::new(LaneState {
         targets: configured,
+        actor,
     }))
 }
 
@@ -166,8 +184,16 @@ fn into_router(state: Arc<LaneState>) -> Router {
 /// Build the owner router with one pool for every target. The lead mounts it
 /// on the private native API; the lane does not touch composition.
 pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, BusinessError> {
+    router_with_actor(pool, targets, deny_actor())
+}
+
+pub fn router_with_actor(
+    pool: DatabasePool,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
     let reader: Arc<dyn FinanceReferenceRead> = Arc::new(PgFinanceReferenceRead::new(pool));
-    router_with_reader(reader, targets)
+    router_with_reader_and_actor(reader, targets, actor)
 }
 
 /// Testable construction seam: one injected reader shared by all targets.
@@ -175,11 +201,20 @@ pub fn router_with_reader(
     reader: Arc<dyn FinanceReferenceRead>,
     targets: Vec<LaneTarget>,
 ) -> Result<Router, BusinessError> {
+    router_with_reader_and_actor(reader, targets, deny_actor())
+}
+
+pub fn router_with_reader_and_actor(
+    reader: Arc<dyn FinanceReferenceRead>,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
     let state = configure_entries(
         targets
             .into_iter()
             .map(|target| (target, Arc::clone(&reader)))
             .collect(),
+        actor,
     )?;
     Ok(into_router(state))
 }
@@ -190,6 +225,13 @@ pub fn router_with_reader(
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
+    router_for_holdings_with_actor(targets, deny_actor())
+}
+
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
     let state = configure_entries(
         targets
             .into_iter()
@@ -199,6 +241,7 @@ pub fn router_for_holdings(
                 (target, reader)
             })
             .collect(),
+        actor,
     )?;
     Ok(into_router(state))
 }
@@ -210,11 +253,15 @@ async fn read(
 ) -> Response {
     let result = async move {
         let host = unique_header(request.headers(), header::HOST)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?;
+        let headers = request.headers().clone();
+        let host_str = host.filter(|value| !value.is_empty()).ok_or_else(missing)?;
+        let actor = resolve_actor(state.actor.as_ref(), host_str, &slug, &headers, "finance.read")
+            .await?;
+        require_company_header(&actor, &headers)?;
         let kind = unique_header(request.headers(), CONTEXT_KIND)?
             .filter(|value| !value.is_empty())
             .ok_or_else(invalid)?;
-        let data = read_value(&state, host, &slug, kind, company).await?;
+        let data = read_value(&state, host, &slug, kind, Some(&actor.company_id)).await?;
         Ok::<_, BusinessError>(serde_json::json!({"data": data}))
     }
     .await;
@@ -231,15 +278,30 @@ async fn posting_guard(
 ) -> Response {
     let result = async move {
         let host = unique_header(request.headers(), header::HOST)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?;
+        let headers = request.headers().clone();
+        let host_str = host.filter(|value| !value.is_empty()).ok_or_else(missing)?;
+        let actor = resolve_actor(state.actor.as_ref(), host_str, &slug, &headers, "finance.read")
+            .await?;
+        require_company_header(&actor, &headers)?;
         let kind = unique_header(request.headers(), CONTEXT_KIND)?
             .filter(|value| !value.is_empty())
             .ok_or_else(invalid)?;
         let id = unique_header(request.headers(), CONTEXT_ID)?;
         let chart = unique_header(request.headers(), CONTEXT_CHART)?;
         let currency = unique_header(request.headers(), CONTEXT_CURRENCY)?;
-        let data =
-            read_guard_value(&state, host, &slug, kind, company, id, chart, currency).await?;
+        let data = read_guard_value(
+            &state,
+            GuardRead {
+                host,
+                slug: &slug,
+                kind,
+                company: Some(&actor.company_id),
+                id,
+                chart,
+                currency,
+            },
+        )
+        .await?;
         Ok::<_, BusinessError>(data)
     }
     .await;
@@ -253,6 +315,7 @@ async fn posting_guard(
 mod tests {
     use super::*;
     use crate::adapters::native_lane_4::domain::{GuardRow, ReferenceRow};
+    use erpx_platform_runtime_server::public::http_support::HeaderMap;
     use std::future::Future;
     use std::pin::Pin;
 
@@ -319,7 +382,15 @@ mod tests {
             ("acme.jesadakorn.com".to_owned(), "acme".to_owned()),
             Arc::new(FakeReader) as Arc<dyn FinanceReferenceRead>,
         );
-        LaneState { targets }
+        LaneState {
+            targets,
+            actor: crate::adapters::finance_actor_context::static_actor(
+                "company-1",
+                None,
+                None,
+                &["finance.read"],
+            ),
+        }
     }
 
     #[tokio::test]
@@ -390,13 +461,15 @@ mod tests {
         let state = state();
         let ok = read_guard_value(
             &state,
-            Some("acme.jesadakorn.com"),
-            "acme",
-            "chart_active",
-            Some("company-1"),
-            Some("chart-1"),
-            None,
-            Some("THB"),
+            GuardRead {
+                host: Some("acme.jesadakorn.com"),
+                slug: "acme",
+                kind: "chart_active",
+                company: Some("company-1"),
+                id: Some("chart-1"),
+                chart: None,
+                currency: Some("THB"),
+            },
         )
         .await
         .unwrap();
@@ -404,13 +477,15 @@ mod tests {
         assert_eq!(
             read_guard_value(
                 &state,
-                Some("acme.jesadakorn.com"),
-                "acme",
-                "account_liability",
-                Some("company-1"),
-                Some("acct-1"),
-                None,
-                Some("THB"),
+                GuardRead {
+                    host: Some("acme.jesadakorn.com"),
+                    slug: "acme",
+                    kind: "account_liability",
+                    company: Some("company-1"),
+                    id: Some("acct-1"),
+                    chart: None,
+                    currency: Some("THB"),
+                },
             )
             .await
             .unwrap_err(),
@@ -419,13 +494,15 @@ mod tests {
         assert_eq!(
             read_guard_value(
                 &state,
-                Some("acme.jesadakorn.com"),
-                "acme",
-                "party_customer",
-                Some("company-1"),
-                Some("party-1"),
-                None,
-                Some("BAD-CURRENCY"),
+                GuardRead {
+                    host: Some("acme.jesadakorn.com"),
+                    slug: "acme",
+                    kind: "party_customer",
+                    company: Some("company-1"),
+                    id: Some("party-1"),
+                    chart: None,
+                    currency: Some("BAD-CURRENCY"),
+                },
             )
             .await
             .unwrap_err(),
@@ -434,13 +511,15 @@ mod tests {
         assert_eq!(
             read_guard_value(
                 &state,
-                Some("wrong.example"),
-                "acme",
-                "chart_active",
-                Some("company-1"),
-                Some("chart-1"),
-                None,
-                Some("THB"),
+                GuardRead {
+                    host: Some("wrong.example"),
+                    slug: "acme",
+                    kind: "chart_active",
+                    company: Some("company-1"),
+                    id: Some("chart-1"),
+                    chart: None,
+                    currency: Some("THB"),
+                },
             )
             .await
             .unwrap_err(),
@@ -452,22 +531,30 @@ mod tests {
     async fn two_targets_route_to_two_distinct_readers() {
         let first: Arc<dyn FinanceReferenceRead> = Arc::new(LabeledReader { label: "a" });
         let second: Arc<dyn FinanceReferenceRead> = Arc::new(LabeledReader { label: "b" });
-        let state = configure_entries(vec![
-            (
-                LaneTarget {
-                    host: "acme.jesadakorn.com".to_owned(),
-                    holding_slug: "acme".to_owned(),
-                },
-                Arc::clone(&first),
+        let state = configure_entries(
+            vec![
+                (
+                    LaneTarget {
+                        host: "acme.jesadakorn.com".to_owned(),
+                        holding_slug: "acme".to_owned(),
+                    },
+                    Arc::clone(&first),
+                ),
+                (
+                    LaneTarget {
+                        host: "northstar.jesadakorn.com".to_owned(),
+                        holding_slug: "northstar".to_owned(),
+                    },
+                    Arc::clone(&second),
+                ),
+            ],
+            crate::adapters::finance_actor_context::static_actor(
+                "company-1",
+                None,
+                None,
+                &["finance.read"],
             ),
-            (
-                LaneTarget {
-                    host: "northstar.jesadakorn.com".to_owned(),
-                    holding_slug: "northstar".to_owned(),
-                },
-                Arc::clone(&second),
-            ),
-        ])
+        )
         .unwrap();
         assert_eq!(state.targets.len(), 2);
         let acme = state
@@ -588,6 +675,7 @@ mod tests {
 
     #[test]
     fn duplicate_headers_are_rejected() {
+        use crate::adapters::finance_actor_context::CONTEXT_COMPANY;
         let mut headers = HeaderMap::new();
         headers.insert(CONTEXT_COMPANY, HeaderValue::from_static("company-1"));
         assert_eq!(

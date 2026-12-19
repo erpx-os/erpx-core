@@ -7,7 +7,6 @@
 use crate::business_http::BusinessScopeSlugs;
 use erpx_customer_360_server::public::customer_notes::{
     ChangeCustomerNoteInput, CreateCustomerNoteInput, CustomerNoteCommandResult,
-    CustomerNoteHistoryRow, CustomerNoteOrder, CustomerNoteRow, CustomerNoteSource,
     CustomerNotesReadActor, CustomerNotesView, customer_unavailable, note_changed,
     note_owner_required, note_unavailable, read_customer_notes,
 };
@@ -22,12 +21,12 @@ use erpx_identity_access_server::public::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CompanyId, FailureKind, HoldingId, IdentifierSource, RecordId,
+    BusinessError, Clock, CompanyId, FailureKind, IdentifierSource, RecordId,
 };
 use erpx_workflow_server::public::commands::{
     CommandActor, CommandDisposition, CommandEventScope, CommandField, CommandJson, CommandOutcome,
@@ -712,7 +711,7 @@ impl<C: Clock + Send + Sync + 'static> CustomerNotesService<C> {
                 move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
-                    let clock = clock.clone();
+                    let _clock = clock.clone();
                     let customer_id = customer_id.clone();
                     let order_id = order_id.clone();
                     Box::pin(async move {

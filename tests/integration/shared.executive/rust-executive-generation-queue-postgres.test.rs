@@ -400,7 +400,7 @@ fn ready(metric: &str, input_tokens: i64) -> ExecutiveProviderOutcome {
         },
     });
     ExecutiveProviderOutcome::Ready {
-        proposal: ExecutiveGenerationProposal::parse(proposal.to_string().as_bytes()).unwrap(),
+        proposal: Box::new(ExecutiveGenerationProposal::parse(proposal.to_string().as_bytes()).unwrap()),
         input_tokens,
         output_tokens: 34,
     }

@@ -107,13 +107,12 @@ impl Transport {
         if value.get("livemode").and_then(serde_json::Value::as_bool) == Some(true) {
             return Err(port_error("LIVE_STRIPE_OBJECT_REJECTED"));
         }
-        if let Some(items) = value.get("data").and_then(serde_json::Value::as_array) {
-            if items.iter().any(|item| {
+        if let Some(items) = value.get("data").and_then(serde_json::Value::as_array)
+            && items.iter().any(|item| {
                 item.get("livemode").and_then(serde_json::Value::as_bool) == Some(true)
             }) {
                 return Err(port_error("LIVE_STRIPE_OBJECT_REJECTED"));
             }
-        }
         Ok(())
     }
 

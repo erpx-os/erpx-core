@@ -1,0 +1,27 @@
+.entry {
+  margin-bottom: 1rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 1rem;
+}
+.context {
+  margin: 0 0 .75rem;
+  font-weight: 650;
+}
+.mode { font-weight: 400; }
+.action { margin: 0; }
+.link {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  min-height: 44px;
+  padding: .45rem .9rem;
+  border-radius: .6rem;
+  border: 1px solid currentColor;
+  color: inherit;
+  text-decoration: none;
+  font: inherit;
+  font-weight: 650;
+}
+.link:hover { box-shadow: inset 0 0 0 1px currentColor; }
+.link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }

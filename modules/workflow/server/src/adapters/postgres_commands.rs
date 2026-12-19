@@ -416,15 +416,15 @@ impl<'c, A: PgCommandAuthority, C: Clock + Sync, Ids: IdentifierSource>
         // Bound persisted legacy data before transferring it into this process.
         // A parser limit after fetching an arbitrary TEXT value is too late.
         let row = sqlx::query("SELECT
-            CASE WHEN octet_length(request_hash)<=$2 THEN request_hash END request_hash,
-            CASE WHEN octet_length(result_json)<=$2 THEN result_json END result_json,
-            CASE WHEN octet_length(operation)<=$2 THEN operation END operation,
-            CASE WHEN octet_length(actor_id)<=$2 THEN actor_id END actor_id,
-            CASE WHEN octet_length(record_id)<=$2 THEN record_id END record_id,
-            CASE WHEN octet_length(authority_json)<=$2 THEN authority_json END authority_json,
-            (COALESCE(octet_length(request_hash),0)>$2 OR COALESCE(octet_length(result_json),0)>$2
-             OR COALESCE(octet_length(operation),0)>$2 OR COALESCE(octet_length(actor_id),0)>$2
-             OR COALESCE(octet_length(record_id),0)>$2 OR COALESCE(octet_length(authority_json),0)>$2) oversized
+            CASE WHEN char_length(request_hash)<=$2 THEN request_hash END request_hash,
+            CASE WHEN char_length(result_json)<=$2 THEN result_json END result_json,
+            CASE WHEN char_length(operation)<=$2 THEN operation END operation,
+            CASE WHEN char_length(actor_id)<=$2 THEN actor_id END actor_id,
+            CASE WHEN char_length(record_id)<=$2 THEN record_id END record_id,
+            CASE WHEN char_length(authority_json)<=$2 THEN authority_json END authority_json,
+            (COALESCE(char_length(request_hash),0)>$2 OR COALESCE(char_length(result_json),0)>$2
+             OR COALESCE(char_length(operation),0)>$2 OR COALESCE(char_length(actor_id),0)>$2
+             OR COALESCE(char_length(record_id),0)>$2 OR COALESCE(char_length(authority_json),0)>$2) oversized
             FROM command_receipts WHERE command_id=$1 FOR SHARE")
             .bind(&command.key).bind(crate::domain::command_json::LIMIT as i32)
             .fetch_optional(&mut *self.connection).await?;
@@ -467,9 +467,15 @@ impl<'c, A: PgCommandAuthority, C: Clock + Sync, Ids: IdentifierSource>
                 .verify_command(self.connection, actor, command, CommandDisposition::Replay)
                 .await?;
             self.require_same(command, actor).await?;
-            let result = canonical_guest_account_json(&CommandJson::parse(
-                &row.try_get::<String, _>("result_json")?,
-            )?)?;
+            let result_text: Option<String> = row.try_get("result_json")?;
+            let result_text = result_text.ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::Unavailable,
+                    "COMMAND_RECEIPT_TOO_LARGE",
+                    "The retained command exceeds the bounded receipt reader.",
+                )
+            })?;
+            let result = canonical_guest_account_json(&CommandJson::parse(&result_text)?)?;
             return Ok(Some(CommandOutcome {
                 result,
                 replayed: true,
@@ -515,7 +521,7 @@ fn validate(command: &WorkflowRequest) -> Result<(), BusinessError> {
     Ok(())
 }
 pub fn validate_key(key: &str) -> Result<(), BusinessError> {
-    if !(8..=180).contains(&key.len())
+    if !(8..=180).contains(&key.chars().count())
         || !key
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b':' | b'_' | b'.' | b'-'))

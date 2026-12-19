@@ -24,7 +24,7 @@ use crate::adapters::account_work_roles::{
     RetainedAccountWorkSelection,
 };
 use crate::adapters::authorized_work::HoldingWorkSourcePreparation;
-use crate::adapters::holding_work_context::{HoldingAccountWorkScope, HoldingWorkContextInspector};
+use crate::adapters::holding_work_context::HoldingAccountWorkScope;
 use crate::adapters::native_r3_account_quick_access_postgres::{
     preference_audience, PgQuickAccessAccess, PgQuickAccessSession, QuickAccessHoldingEntry,
     QuickAccessVerifiedSession, QuickAccessWorkSources, QUICK_ACCESS_COMPANY_IDS_SQL,
@@ -93,14 +93,6 @@ fn changed() -> BusinessError {
         FailureKind::Conflict,
         "WORK_CONTEXT_CHANGED",
         "Your access or work role changed. Review and choose again.",
-    )
-}
-
-fn session_revoked() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unauthenticated,
-        "SESSION_REVOKED",
-        "Sign in again to edit your account.",
     )
 }
 
@@ -941,11 +933,10 @@ pub fn front_has_permission(
     if definition.availability != PermissionAvailability::Live {
         return false;
     }
-    if let Some(scopes) = &definition.permitted_scopes {
-        if !scopes.iter().any(|scope| scope == workspace_kind) {
+    if let Some(scopes) = &definition.permitted_scopes
+        && !scopes.iter().any(|scope| scope == workspace_kind) {
             return false;
         }
-    }
     if definition.identity_based {
         return !user_id.is_empty();
     }
@@ -958,7 +949,7 @@ pub fn front_has_permission(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::permission_catalog::{PermissionMetadata, PermissionNamespace};
+    use crate::domain::permission_catalog::{PermissionEdition, PermissionMetadata, PermissionNamespace};
 
     fn meta(
         id: &str,
@@ -979,6 +970,7 @@ mod tests {
             permitted_scopes: permitted_scopes
                 .map(|scopes| scopes.iter().map(|s| (*s).to_owned()).collect()),
             identity_based,
+            edition: PermissionEdition::Community,
         }
     }
 

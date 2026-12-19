@@ -172,7 +172,7 @@ pub fn validate_schedule(
     }
     let anchor_date = match anchor_date {
         None => None,
-        Some(raw) if raw.is_empty() => None,
+        Some("") => None,
         Some(raw) => {
             if !valid_date(raw) {
                 return Err(invalid_input("Choose a valid anchor date."));

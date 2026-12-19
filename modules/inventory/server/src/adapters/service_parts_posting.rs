@@ -45,11 +45,11 @@ pub async fn read_service_parts_inventory_history(
     company: &CompanyId,
     warehouses: &[String],
 ) -> Result<CurrentServicePartsInventoryHistory, Error> {
-    let bytes = warehouses
+    let chars = warehouses
         .iter()
-        .try_fold(0usize, |n, id| n.checked_add(id.len()))
+        .try_fold(0usize, |n, id| n.checked_add(id.chars().count()))
         .ok_or_else(invalid)?;
-    if bytes > 2 * 1024 * 1024 || warehouses.len() > 10000 {
+    if chars > 2 * 1024 * 1024 || warehouses.len() > 10000 {
         return Err(invalid());
     }
     let unit = unit(c).await?;

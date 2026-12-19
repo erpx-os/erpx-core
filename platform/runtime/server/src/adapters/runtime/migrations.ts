@@ -8,13 +8,17 @@ import type { PostgresDatabase } from "@erpx/platform-runtime-server/adapters/ru
 import type { PoolClient } from 'pg';
 import { planRuntimeControlPlane } from '../native-runtime-control-plane';
 
+export type MigrationPlanner = (kind: string, values?: readonly unknown[]) => Promise<{ sql: string; values: readonly unknown[] }>;
+
+const nativeMigrationPlanner: MigrationPlanner = (kind, values) => planRuntimeControlPlane(kind, values ?? []);
+
 /** Lock on the caller's own connection; the owner plans the fixed-key SQL. */
-async function migrationLock(client: PoolClient) {
-  const plan = await planRuntimeControlPlane('runtime_rd_migration_lock');
+async function migrationLock(client: PoolClient, planner: MigrationPlanner) {
+  const plan = await planner('runtime_rd_migration_lock');
   await client.query(plan.sql, [...plan.values]);
 }
-async function migrationUnlock(client: PoolClient) {
-  const plan = await planRuntimeControlPlane('runtime_rd_migration_unlock');
+async function migrationUnlock(client: PoolClient, planner: MigrationPlanner) {
+  const plan = await planner('runtime_rd_migration_unlock');
   await client.query(plan.sql, [...plan.values]);
 }
 
@@ -39,6 +43,7 @@ export async function inspectMigrations(
   db: PostgresDatabase,
   track: MigrationStatus['track'],
   root = runtimeResourcePath('migrations/postgres'),
+  planner: MigrationPlanner = nativeMigrationPlanner,
 ): Promise<MigrationStatus> {
   const files = (await readdir(join(root, track))).filter(file => file.endsWith('.sql')).sort();
   let names: string[] = [];
@@ -47,14 +52,14 @@ export async function inspectMigrations(
     // receipt table. The migration-owned, read-only function exposes only the
     // receipt names needed by the operational screen while preserving that
     // boundary.
-    const plan = await planRuntimeControlPlane('runtime_rd_migration_receipts');
+    const plan = await planner('runtime_rd_migration_receipts');
     names = (await db.prepare(plan.sql).bind(...plan.values).all<{ name: string }>()).results.map(row => row.name);
   } catch (error) {
     if (!['42P01', '42883'].includes((error as { code?: string }).code ?? '')) throw error;
     // A missing function does not prove that no migrations were applied.
     // Older Control tracks have receipts without the narrow read-only reader.
     // Inspect catalogue presence without falling back to privileged table reads.
-    const plan = await planRuntimeControlPlane('runtime_rd_receipt_table_present');
+    const plan = await planner('runtime_rd_receipt_table_present');
     const receiptTable = await db.prepare(plan.sql).bind(...plan.values).first<boolean>('present');
     if (receiptTable) throw Object.assign(new Error('MIGRATION_RECEIPTS_UNAVAILABLE'), {
       code: 'MIGRATION_RECEIPTS_UNAVAILABLE', cause: error,
@@ -69,33 +74,33 @@ export async function inspectMigrations(
   };
 }
 
-async function refreshCoverage(client: PoolClient, track: string) {
+async function refreshCoverage(client: PoolClient, track: string, planner: MigrationPlanner) {
   if (track !== 'holding-write') return;
-  const probe = await planRuntimeControlPlane('runtime_rd_coverage_procedure_present');
+  const probe = await planner('runtime_rd_coverage_procedure_present');
   if (!(await client.query(probe.sql, [...probe.values])).rows[0].present) return;
-  const refresh = await planRuntimeControlPlane('runtime_rd_coverage_refresh');
+  const refresh = await planner('runtime_rd_coverage_refresh');
   await client.query(refresh.sql, [...refresh.values]);
 }
 
 /** Schema clones still need the migration engine's repair for newly created tables. */
-export async function refreshMigrationCoverage(db: PostgresDatabase, track: string) {
+export async function refreshMigrationCoverage(db: PostgresDatabase, track: string, planner: MigrationPlanner = nativeMigrationPlanner) {
   if (!['control','control-read','holding-write','holding-read'].includes(track)) throw new Error('INVALID_MIGRATION_TRACK');
   const client = await db.pool.connect();
   try {
-    await migrationLock(client);
-    await refreshCoverage(client, track);
-  } finally { await migrationUnlock(client).catch(() => {}); client.release(); }
+    await migrationLock(client, planner);
+    await refreshCoverage(client, track, planner);
+  } finally { await migrationUnlock(client, planner).catch(() => {}); client.release(); }
 }
 
-export async function migrateDatabase(db: PostgresDatabase, track: string, root = runtimeResourcePath('migrations/postgres')) {
+export async function migrateDatabase(db: PostgresDatabase, track: string, root = runtimeResourcePath('migrations/postgres'), planner: MigrationPlanner = nativeMigrationPlanner) {
   if (!['control','control-read','holding-write','holding-read'].includes(track)) throw new Error('INVALID_MIGRATION_TRACK');
   const client = await db.pool.connect();
   try {
-    await migrationLock(client);
+    await migrationLock(client, planner);
     await client.query('CREATE TABLE IF NOT EXISTS erpx_migrations(name TEXT PRIMARY KEY,checksum TEXT NOT NULL,applied_at TIMESTAMPTZ NOT NULL DEFAULT now())');
     for (const name of (await readdir(join(root, track))).filter(f => f.endsWith('.sql')).sort()) {
       const sql = await readFile(join(root, track, name), 'utf8'), checksum = createHash('sha256').update(sql).digest('hex');
-      const checksumPlan = await planRuntimeControlPlane('runtime_rd_migration_checksum', [name]);
+      const checksumPlan = await planner('runtime_rd_migration_checksum', [name]);
       const previous = await client.query(checksumPlan.sql, [...checksumPlan.values]);
       if (previous.rows.length) {
         // Two shipped 0041 variants exist in development. Preserve the original receipt;
@@ -117,6 +122,6 @@ export async function migrateDatabase(db: PostgresDatabase, track: string, root 
       try { await client.query(sql); await client.query(migrationReceiptSql, [name, checksum]); await client.query('COMMIT'); }
       catch (error) { await client.query('ROLLBACK'); throw error; }
     }
-    await refreshCoverage(client, track);
-  } finally { await migrationUnlock(client).catch(() => {}); client.release(); }
+    await refreshCoverage(client, track, planner);
+  } finally { await migrationUnlock(client, planner).catch(() => {}); client.release(); }
 }

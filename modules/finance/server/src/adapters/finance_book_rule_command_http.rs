@@ -16,7 +16,7 @@
 //! responsibilities supplied through the backend trait; the router
 //! never mints a session, actor, Company scope or permission.
 use super::finance_book_rule_command::{
-    BookOpeningRow, BookRuleDecisionInput, BookRulePrepareInput, DecidedBookRuleResult,
+    BookRuleDecisionInput, BookRulePrepareInput, DecidedBookRuleResult,
     PreparedBookRuleResult,
     validate_book_rule_decision_input, validate_book_rule_input,
 };
@@ -216,7 +216,7 @@ impl FinanceBookRuleCommandHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -428,6 +428,7 @@ pub fn finance_book_rule_command_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::finance_book_rule_command::BookOpeningRow;
     use std::sync::Mutex;
 
     const HOST: &str = "acme.example.com";

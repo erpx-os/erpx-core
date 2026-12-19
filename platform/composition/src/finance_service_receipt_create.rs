@@ -135,12 +135,12 @@ impl HoldingWorkSourcePreparation for ReceiptSources {
     }
 }
 enum PreparedCreate {
-    Field(PreparedServiceReceiptCreate),
-    Generic(PreparedGenericPayment),
+    Field(Box<PreparedServiceReceiptCreate>),
+    Generic(Box<PreparedGenericPayment>),
 }
 enum RetainedCreate {
-    Field(RetainedServiceReceiptCreate),
-    Generic(RetainedGenericPayment),
+    Field(Box<RetainedServiceReceiptCreate>),
+    Generic(Box<RetainedGenericPayment>),
 }
 impl RetainedCreate {
     async fn require_current(&self, c: &mut PgConnection) -> Result<(), Error> {
@@ -215,7 +215,7 @@ impl<C: Clock + Send + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 BusinessError::invalid("MONEY_OVERFLOW", "Money exceeds supported precision.")
             })?;
             (
-                PreparedCreate::Field(prepared),
+                PreparedCreate::Field(Box::new(prepared)),
                 serde_json::json!({"id":r.record_id,"amount":amount,"outstanding":amount,"status":"draft","version":1,"settlementInvoiceId":self.input.settlement_invoice_id}),
             )
         } else {
@@ -228,7 +228,7 @@ impl<C: Clock + Send + Sync> PgOwnerCommandEffects for Effects<'_, C> {
             )
             .await?;
             let result = prepared.result()?;
-            (PreparedCreate::Generic(prepared), result)
+            (PreparedCreate::Generic(Box::new(prepared)), result)
         };
         let result = CommandJson::from_serializable(&result)?;
         self.prepared = Some(prepared);
@@ -245,8 +245,10 @@ impl<C: Clock + Send + Sync> PgOwnerCommandEffects for Effects<'_, C> {
         _: &WorkflowRequest,
     ) -> Result<(), Error> {
         let retained = match self.prepared.take().ok_or_else(unavailable)? {
-            PreparedCreate::Field(plan) => RetainedCreate::Field(plan.persist(c).await?),
-            PreparedCreate::Generic(plan) => RetainedCreate::Generic(plan.persist(c).await?),
+            PreparedCreate::Field(plan) => RetainedCreate::Field(Box::new(plan.persist(c).await?)),
+            PreparedCreate::Generic(plan) => {
+                RetainedCreate::Generic(Box::new(plan.persist(c).await?))
+            }
         };
         self.retained = Some(retained);
         Ok(())

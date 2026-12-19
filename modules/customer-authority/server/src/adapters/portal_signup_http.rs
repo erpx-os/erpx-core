@@ -110,12 +110,11 @@ pub(crate) fn failure_response(failure: PortalSignupFailure) -> Response {
             error_response(status, &code, &message)
         }
         PortalSignupFailure::Business(error) => {
-            error_response(status(error.kind), error.code, error.message.as_ref())
+            error_response(status(error.kind), error.code, error.message)
         }
     }
 }
 
-/// Retained TS zod bounds, measured in UTF-16 units like JavaScript length:
 /// name trimmed 1..=100, password 12..=200. Runs before any reservation, so a
 /// malformed body never consumes an enrollment attempt.
 pub(crate) fn bounded_name(value: Option<&Value>) -> Result<String, BusinessError> {
@@ -123,7 +122,7 @@ pub(crate) fn bounded_name(value: Option<&Value>) -> Result<String, BusinessErro
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|name| {
-            let units = name.encode_utf16().count();
+            let units = name.chars().count();
             (1..=100).contains(&units)
         })
         .ok_or_else(malformed)?;
@@ -134,7 +133,7 @@ pub(crate) fn bounded_password(value: Option<&Value>) -> Result<String, Business
     let password = value
         .and_then(Value::as_str)
         .filter(|password| {
-            let units = password.encode_utf16().count();
+            let units = password.chars().count();
             (12..=200).contains(&units)
         })
         .ok_or_else(malformed)?;
@@ -146,7 +145,7 @@ pub fn portal_signup_http_router(
 ) -> Result<Router, BusinessError> {
     let mut configured = std::collections::BTreeMap::new();
     for target in targets {
-        if target.host.is_empty() || target.host.len() > 253 {
+        if target.host.is_empty() || target.host.chars().count() > 253 {
             return Err(BusinessError::invalid(
                 "CUSTOMER_PORTAL_ENROLLMENT_CONFIGURATION_INVALID",
                 "Use one exact Account origin.",
@@ -199,5 +198,21 @@ async fn signup(State(state): State<Arc<PortalSignupHttpState>>, request: Reques
     match result {
         Ok(outcome) => outcome_response(outcome),
         Err(failure) => failure_response(failure),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn name_and_password_bounds_count_unicode_scalars() {
+        assert!(bounded_name(Some(&json!("ก".repeat(100)))).is_ok());
+        assert!(bounded_name(Some(&json!("ก".repeat(101)))).is_err());
+        assert!(bounded_password(Some(&json!("😀".repeat(200)))).is_ok());
+        assert!(bounded_password(Some(&json!("😀".repeat(201)))).is_err());
+        assert!(bounded_password(Some(&json!("😀".repeat(12)))).is_ok());
+        assert!(bounded_password(Some(&json!("😀".repeat(11)))).is_err());
     }
 }

@@ -1,10 +1,12 @@
 # Run the Service Count demo
 
+For source changes and focused checks, start in the [Foundation Dev Container](../.devcontainer/foundation/README.md#contributor-quickstart). Use fictional data for public contributions. The Service Count demo on this page is a separate legacy demo workspace, not the Foundation contributor default: use it only to evaluate the count workflow with fictional data, and do not treat it as qualification for other applications.
+
 Use a fictional Company to create a draft count for Service parts and reopen it after saving.
 
 ## Before you start
 
-The qualified contributor environment uses macOS ARM64 with the dedicated Colima profile `erpx-opensource-dev`, Git, and standalone `docker-compose`. Follow the [environment setup](contracts/next/service-count-devcontainer.md#supported-host-and-isolation) for the dedicated socket, disk headroom, and local port requirements. Install the Dev Containers CLI or editor integration if you want to attach your editor to the Linux source volume.
+Required for this demo: macOS ARM64 with the dedicated Colima profile `erpx-opensource-dev`, Git, and standalone `docker-compose`. Follow the [environment setup](contracts/next/service-count-devcontainer.md#supported-host-and-isolation) for the dedicated socket, disk headroom, and local port requirements, and the [environment guide](development/environment.md) for the Foundation-first setup. Optional: install the Dev Containers CLI or editor integration if you want to attach your editor to the Linux source volume. Cloudflare is operator-only and not a prerequisite for this demo.
 
 ## Start the workspace
 

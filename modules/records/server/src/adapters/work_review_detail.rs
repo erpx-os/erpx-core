@@ -29,6 +29,8 @@ use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
+const ATTACHMENT_LIMIT: usize = 250;
+
 const REQUEST_SELECT: &str = "SELECT id,company_id,branch_id,department_id,kind,category,state,version,\
  evidence_version,items_json,approval_json,title,currency,requester_user_id,created_by,\
  team_id,assignee_user_id,purchase_order_id,updated_at,needed_date,blocked_reason,description,impact \
@@ -78,11 +80,14 @@ async fn request_attachments(
     let rows = sqlx::query(
         "SELECT id,original_name,media_type,bytes FROM attachments \
          WHERE owner_type='employee_request' AND owner_id=$1 AND revoked_at IS NULL \
-         ORDER BY created_at,id",
+         ORDER BY created_at,id LIMIT 251",
     )
     .bind(request_id)
     .fetch_all(&mut *connection)
     .await?;
+    if rows.len() > ATTACHMENT_LIMIT {
+        return Err(PersistenceError::new("RECORDS_WORK_REVIEW_ATTACHMENT_LIMIT").into());
+    }
     rows.iter()
         .map(attachment)
         .collect::<Result<_, _>>()
@@ -96,11 +101,14 @@ async fn task_attachments(
     let rows = sqlx::query(
         "SELECT id,original_name,media_type,bytes FROM attachments \
          WHERE owner_type='staff_task' AND owner_id=$1 AND revoked_at IS NULL \
-         ORDER BY created_at",
+         ORDER BY created_at,id LIMIT 251",
     )
     .bind(task_id)
     .fetch_all(&mut *connection)
     .await?;
+    if rows.len() > ATTACHMENT_LIMIT {
+        return Err(PersistenceError::new("RECORDS_WORK_REVIEW_ATTACHMENT_LIMIT").into());
+    }
     rows.iter()
         .map(attachment)
         .collect::<Result<_, _>>()
@@ -284,6 +292,10 @@ mod tests {
              ('project-1','company','Pump overhaul','owner-1',1,1);\
              INSERT INTO staff_tasks(id,company_id,branch_id,department_id,title,description,creator_user_id,assignee_user_id,due_at,project_id,state,version,created_at,updated_at) VALUES \
              ('task-1','company','branch-1','dept-1','Fix pump','Pump desc','creator-1','handler-1',1000,'project-1','ready',2,10,222);\
+             INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at) VALUES \
+             ('upload-req','employee_request','req-1','request_evidence','quote.pdf','application/pdf',42,'stage-req','ready','creator-1',9999,10,10),\
+             ('upload-task','staff_task','task-1','evidence','photo.jpg','image/jpeg',84,'stage-task','ready','creator-1',9999,20,20),\
+             ('upload-rev','staff_task','task-1','evidence','gone.jpg','image/jpeg',1,'stage-rev','ready','creator-1',9999,30,30);\
              INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at) VALUES \
              ('att-req','upload-req','employee_request','req-1','request_evidence','key-req',1,'quote.pdf','application/pdf',42,'sum-req','creator-1',10),\
              ('att-task','upload-task','staff_task','task-1','evidence','key-task',1,'photo.jpg','image/jpeg',84,'sum-task','handler-1',20),\

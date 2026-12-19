@@ -34,7 +34,8 @@ mod postgres;
 
 pub use application::{
     LearningWorkerStartupEnginePort, LearningWorkerStartupFuture, LearningWorkerStartupStorePort,
-    WsAccess, WsAccount, WsBackend, WsConsumer, WsEngagement, WsManager, WsNode, WsPerson,
+    WsAccess, WsAccount, WsBackend, WsConsumer, WsDirectoryRequest, WsEngagement, WsManager,
+    WsNode, WsPerson,
     WsPlacement, WsPolicy, WsPosition, WsPurpose, WsSource, WsState, ws_policy,
 };
 pub use domain::{
@@ -50,9 +51,14 @@ pub use engine::{
     OP_DIRECTORY_CREATE, OP_DIRECTORY_UPDATE, OP_LIFECYCLE_CANCEL, OP_LIFECYCLE_SUBMIT,
     WorkerStartupEngine,
 };
-pub use http::{LearningWorkerStartupPorts, router, router_with_ports};
+pub use http::{
+    LearningWorkerStartupAuthority, LearningWorkerStartupAuthorityRequest,
+    LearningWorkerStartupPorts, UnconfiguredLearningWorkerStartupAuthority, router,
+    router_with_authority, router_with_ports,
+};
 pub use pg_backend::{
     PgWsBackend, PgWsPoolBackend, SQL_ACTIVE_STAFF_PERSON, SQL_WORKER_STARTUP_CONTROL_ACCOUNT,
+    SQL_WORKER_STARTUP_PURCHASE_LOCKS,
     SQL_WORKER_STARTUP_CONTROL_OPTIONS, SQL_WORKER_STARTUP_EVIDENCE, SQL_WORKER_STARTUP_ORG_IMAGE,
     SQL_WORKER_STARTUP_ORG_LEVELS, SQL_WORKER_STARTUP_ORG_NODES, SQL_WORKER_STARTUP_ORG_POSITIONS,
     SQL_WORKER_STARTUP_SUBJECTS, SQL_WORKER_STARTUP_SUBJECT_LINKAGE,

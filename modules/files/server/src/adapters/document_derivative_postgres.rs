@@ -10,7 +10,7 @@ use crate::adapters::document_derivative_authority_sql::{
     CLAIM_GUARD_CONDITION, EVIDENCE_V1_GUARD_CONDITION, EVIDENCE_V2_BOUND_GUARD_CONDITION,
     EVIDENCE_V2_DRAFT_GUARD_CONDITION, PAYMENT_GUARD_CONDITION,
 };
-use crate::application::document_derivative::{DocumentDerivativePorts, SaveDocumentPage};
+use crate::application::document_derivative::{CommitDerivative, DocumentDerivativePorts};
 use crate::domain::document_derivative::{
     DERIVATIVE_OPERATION, DerivativeAuthority, DocumentDerivativeResult, DocumentPageSource,
     EvidenceVariant,
@@ -35,12 +35,12 @@ WHERE id=$1 AND company_id=$2 AND revoked_at IS NULL AND source_state='available
 "#;
 
 const RECEIPT_SQL: &str = r#"
-SELECT operation,request_hash,result_json FROM command_receipts WHERE command_id=$1
+SELECT operation,request_hash,result_json FROM command_receipts WHERE command_id=$1 AND actor_id=$2
 "#;
 
 const EXISTING_SQL: &str = r#"
 SELECT id,page_number FROM attachment_derivatives
-WHERE attachment_id=$1 AND page_number=$2 AND original_checksum=$3
+WHERE attachment_id=$1 AND company_id=$2 AND page_number=$3 AND original_checksum=$4
 "#;
 
 const RECEIPT_INSERT_SQL: &str = r#"
@@ -266,16 +266,28 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
     fn replay<'a>(
         &'a self,
         c: &'a mut PgConnection,
+        actor: &'a CommandActor,
         key: &'a str,
         fingerprint: &'a str,
     ) -> PgWorkFuture<'a, Option<DocumentDerivativeResult>, BusinessError> {
         Box::pin(async move {
             let row: Option<(String, String, Option<String>)> = sqlx::query_as(RECEIPT_SQL)
                 .bind(key)
+                .bind(actor.user_id.as_str())
                 .fetch_optional(&mut *c)
                 .await
                 .map_err(|_| PgTransactionError::Business(unavailable()))?;
             let Some((operation, request_hash, result_json)) = row else {
+                let foreign: Option<String> = sqlx::query_scalar(
+                    "SELECT command_id FROM command_receipts WHERE command_id=$1",
+                )
+                .bind(key)
+                .fetch_optional(&mut *c)
+                .await
+                .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                if foreign.is_some() {
+                    return Err(PgTransactionError::Business(conflict()));
+                }
                 return Ok(None);
             };
             if operation != DERIVATIVE_OPERATION || request_hash != fingerprint {
@@ -304,6 +316,7 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
     fn existing<'a>(
         &'a self,
         c: &'a mut PgConnection,
+        company_id: &'a str,
         attachment_id: &'a str,
         page: u32,
         original_checksum: &'a str,
@@ -311,6 +324,7 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
         Box::pin(async move {
             let row: Option<(String, i64)> = sqlx::query_as(EXISTING_SQL)
                 .bind(attachment_id)
+                .bind(company_id)
                 .bind(page as i64)
                 .bind(original_checksum)
                 .fetch_optional(&mut *c)
@@ -328,12 +342,15 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
         c: &'a mut PgConnection,
         actor: &'a CommandActor,
         authority: &'a DerivativeAuthority,
-        fingerprint: &'a str,
-        result: &'a DocumentDerivativeResult,
-        object_key: &'a str,
-        command: &'a SaveDocumentPage<'b>,
-        now: i64,
+        call: CommitDerivative<'a, 'b>,
     ) -> PgWorkFuture<'a, (), BusinessError> {
+        let CommitDerivative {
+            fingerprint,
+            result,
+            object_key,
+            command,
+            now,
+        } = call;
         Box::pin(async move {
             require_serializable(c).await?;
             let company = actor.company_id.as_str();
@@ -377,7 +394,11 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
                 let payment_ok = eval_guard(
                     c,
                     PAYMENT_GUARD_CONDITION,
-                    &[GuardBind::Text(payment_id), GuardBind::Int(payment_version)],
+                    &[
+                        GuardBind::Text(payment_id),
+                        GuardBind::Text(company.to_owned()),
+                        GuardBind::Int(payment_version),
+                    ],
                 )
                 .await?;
                 if !payment_ok {
@@ -388,6 +409,7 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
                 EvidenceVariant::V1 => (
                     EVIDENCE_V1_GUARD_CONDITION,
                     vec![
+                        GuardBind::Text(company.to_owned()),
                         GuardBind::Text(authority.expense_id.clone()),
                         GuardBind::OptText(authority.payment_id.clone()),
                     ],
@@ -420,6 +442,7 @@ impl<A: ExpenseDerivativeAuthority> DocumentDerivativePorts<PgConnection>
                 page_count_guard.condition,
                 &[
                     GuardBind::Text(command.attachment_id.to_owned()),
+                    GuardBind::Text(company.to_owned()),
                     GuardBind::Text(command.original_checksum.to_owned()),
                     GuardBind::Int(command.page_count as i64),
                 ],
@@ -526,8 +549,8 @@ mod tests {
     #[test]
     fn guard_conditions_keep_retained_bind_counts() {
         assert_eq!(CLAIM_GUARD_CONDITION.matches('?').count(), 4);
-        assert_eq!(PAYMENT_GUARD_CONDITION.matches('?').count(), 2);
-        assert_eq!(EVIDENCE_V1_GUARD_CONDITION.matches('?').count(), 3);
+        assert_eq!(PAYMENT_GUARD_CONDITION.matches('?').count(), 3);
+        assert_eq!(EVIDENCE_V1_GUARD_CONDITION.matches('?').count(), 4);
         assert_eq!(EVIDENCE_V2_BOUND_GUARD_CONDITION.matches('?').count(), 4);
         assert_eq!(EVIDENCE_V2_DRAFT_GUARD_CONDITION.matches('?').count(), 4);
         let condition =
@@ -535,8 +558,9 @@ mod tests {
         assert_eq!(condition.matches('?').count(), 8);
         assert!(condition.ends_with("=?::jsonb"));
         let page = guard_statement(FILES_GUARD_DOCUMENT_PAGE_COUNT).unwrap();
-        assert_eq!(page.bind_count, 3);
-        assert_eq!(page.condition.matches('?').count(), 3);
+        assert_eq!(page.bind_count, 4);
+        assert_eq!(page.condition.matches('?').count(), 4);
+        assert!(page.condition.contains("company_id=?"));
         let storage = guard_statement(FILES_GUARD_DOCUMENT_STORAGE).unwrap();
         assert_eq!(storage.bind_count, 4);
         assert_eq!(storage.condition.matches('?').count(), 4);

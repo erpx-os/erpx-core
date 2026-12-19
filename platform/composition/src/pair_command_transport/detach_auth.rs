@@ -1,0 +1,1275 @@
+use axum::http::HeaderMap;
+use erpx_identity_access_server::public::field_sharing::{DetachApproval, InstallationPair};
+use erpx_platform_shared_server::public::{BusinessError, RecordId};
+use std::collections::BTreeSet;
+
+use super::{sender_unauthenticated, sha256_hex, single_header};
+
+pub const DETACH_SIGNATURE_HEADER: &str = "x-erpx-detach-signature";
+pub const DETACH_SIGNED_AT_HEADER: &str = "x-erpx-detach-signed-at-ms";
+pub const DETACH_MAX_SKEW_MS: i64 = 300_000;
+
+const WRITE_DOMAIN: &[u8] = b"erpx-permanent-detach-v1";
+const PREFLIGHT_DOMAIN: &[u8] = b"erpx-detach-preflight-v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetachDirection {
+    InitiatorToPeer,
+    PeerToInitiator,
+}
+
+impl DetachDirection {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::InitiatorToPeer => "initiator-to-peer",
+            Self::PeerToInitiator => "peer-to-initiator",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetachPin {
+    pub local_installation_id: String,
+    pub peer_installation_id: String,
+    pub pair_id: String,
+    pub direction: DetachDirection,
+    pub public_key: [u8; 32],
+}
+
+impl DetachPin {
+    pub fn new(
+        local_installation_id: impl Into<String>,
+        peer_installation_id: impl Into<String>,
+        pair_id: impl Into<String>,
+        direction: DetachDirection,
+        public_key_hex: &str,
+    ) -> Result<Self, BusinessError> {
+        let local_installation_id = local_installation_id.into();
+        let peer_installation_id = peer_installation_id.into();
+        let pair_id = pair_id.into();
+        if local_installation_id.is_empty()
+            || peer_installation_id.is_empty()
+            || local_installation_id == peer_installation_id
+        {
+            return Err(sender_unauthenticated());
+        }
+        RecordId::new(&pair_id).map_err(|_| sender_unauthenticated())?;
+        let bytes = hex::decode(public_key_hex).map_err(|_| sender_unauthenticated())?;
+        let public_key: [u8; 32] = bytes.try_into().map_err(|_| sender_unauthenticated())?;
+        if public_key.iter().all(|byte| *byte == 0) {
+            return Err(sender_unauthenticated());
+        }
+        Ok(Self {
+            local_installation_id,
+            peer_installation_id,
+            pair_id,
+            direction,
+            public_key,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DetachPins {
+    pins: Vec<DetachPin>,
+}
+
+impl DetachPins {
+    pub fn new(pins: Vec<DetachPin>) -> Result<Self, BusinessError> {
+        let mut seen = BTreeSet::new();
+        for pin in &pins {
+            let binding = (
+                pin.local_installation_id.as_str(),
+                pin.peer_installation_id.as_str(),
+                pin.pair_id.as_str(),
+                pin.direction.as_str(),
+                pin.public_key,
+            );
+            if !seen.insert(binding) {
+                return Err(sender_unauthenticated());
+            }
+        }
+        Ok(Self { pins })
+    }
+
+    pub fn empty() -> Self {
+        Self { pins: Vec::new() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pins.is_empty()
+    }
+
+    fn scoped_keys(
+        &self,
+        pair: &InstallationPair,
+        local_installation_id: &str,
+        peer_installation_id: &str,
+        direction: DetachDirection,
+    ) -> Vec<[u8; 32]> {
+        let mut keys: Vec<[u8; 32]> = self
+            .pins
+            .iter()
+            .filter(|pin| {
+                pin.local_installation_id == local_installation_id
+                    && pin.peer_installation_id == peer_installation_id
+                    && pin.pair_id == pair.id.as_str()
+                    && pin.direction == direction
+            })
+            .map(|pin| pin.public_key)
+            .collect();
+        if direction == DetachDirection::PeerToInitiator {
+            keys.retain(|key| sha256_hex(key) == pair.peer_fingerprint);
+        }
+        keys
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetachProof {
+    signature: Vec<u8>,
+    signed_at_ms: i64,
+}
+
+impl DetachProof {
+    pub fn new(signature_hex: &str, signed_at_ms: i64) -> Result<Self, BusinessError> {
+        if signed_at_ms <= 0 {
+            return Err(sender_unauthenticated());
+        }
+        let signature = hex::decode(signature_hex).map_err(|_| sender_unauthenticated())?;
+        if signature.len() != 64 {
+            return Err(sender_unauthenticated());
+        }
+        Ok(Self {
+            signature,
+            signed_at_ms,
+        })
+    }
+
+    pub fn from_headers(headers: &HeaderMap) -> Result<Self, BusinessError> {
+        let signature =
+            single_header(headers, DETACH_SIGNATURE_HEADER).ok_or_else(sender_unauthenticated)?;
+        let signed_at =
+            single_header(headers, DETACH_SIGNED_AT_HEADER).ok_or_else(sender_unauthenticated)?;
+        let signed_at_ms: i64 = signed_at
+            .trim()
+            .parse()
+            .map_err(|_| sender_unauthenticated())?;
+        Self::new(&signature, signed_at_ms)
+    }
+
+    pub fn signed_at_ms(&self) -> i64 {
+        self.signed_at_ms
+    }
+
+    pub fn signature_hex(&self) -> String {
+        hex::encode(&self.signature)
+    }
+
+    pub fn headers(&self) -> Vec<(String, String)> {
+        vec![
+            (DETACH_SIGNATURE_HEADER.to_owned(), self.signature_hex()),
+            (
+                DETACH_SIGNED_AT_HEADER.to_owned(),
+                self.signed_at_ms.to_string(),
+            ),
+        ]
+    }
+}
+
+pub(crate) fn direction_for(
+    pair: &InstallationPair,
+    local_installation_id: &str,
+    sender_installation_id: &str,
+) -> Result<DetachDirection, BusinessError> {
+    let sender_is_initiator = sender_installation_id == pair.initiator_installation_id.as_str();
+    let sender_is_peer = sender_installation_id == pair.peer_installation_id.as_str();
+    let local_is_initiator = local_installation_id == pair.initiator_installation_id.as_str();
+    let local_is_peer = local_installation_id == pair.peer_installation_id.as_str();
+    if sender_is_initiator && local_is_peer && !sender_is_peer && !local_is_initiator {
+        Ok(DetachDirection::InitiatorToPeer)
+    } else if sender_is_peer && local_is_initiator && !sender_is_initiator && !local_is_peer {
+        Ok(DetachDirection::PeerToInitiator)
+    } else {
+        Err(sender_unauthenticated())
+    }
+}
+
+fn require_fresh(proof: &DetachProof, now: i64) -> Result<(), BusinessError> {
+    if now <= 0 || proof.signed_at_ms <= 0 {
+        return Err(sender_unauthenticated());
+    }
+    if now.saturating_sub(proof.signed_at_ms).unsigned_abs() > DETACH_MAX_SKEW_MS as u64 {
+        return Err(sender_unauthenticated());
+    }
+    Ok(())
+}
+
+fn push_field(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn push_number(out: &mut Vec<u8>, value: i64) {
+    push_field(out, &value.to_be_bytes());
+}
+
+pub(crate) fn write_payload(
+    pair_id: &str,
+    local_installation_id: &str,
+    sender_installation_id: &str,
+    direction: DetachDirection,
+    approval: &DetachApproval,
+    expected_version: i64,
+    signed_at_ms: i64,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    push_field(&mut out, WRITE_DOMAIN);
+    push_field(&mut out, b"permanent-detach");
+    push_field(&mut out, local_installation_id.as_bytes());
+    push_field(&mut out, pair_id.as_bytes());
+    push_field(&mut out, sender_installation_id.as_bytes());
+    push_field(&mut out, direction.as_str().as_bytes());
+    push_number(&mut out, expected_version);
+    push_number(&mut out, signed_at_ms);
+    push_field(&mut out, approval.branch_approver_person_id.as_bytes());
+    push_field(
+        &mut out,
+        approval.branch_approver_user_id.as_str().as_bytes(),
+    );
+    push_field(&mut out, approval.centre_approver_person_id.as_bytes());
+    push_field(
+        &mut out,
+        approval.centre_approver_user_id.as_str().as_bytes(),
+    );
+    push_field(&mut out, approval.grant_revision.as_bytes());
+    push_field(&mut out, approval.manifest_ref.as_bytes());
+    push_field(&mut out, approval.rollback_plan_ref.as_bytes());
+    push_field(
+        &mut out,
+        if approval.replacement_sign_in_approved {
+            b"1".as_slice()
+        } else {
+            b"0".as_slice()
+        },
+    );
+    out
+}
+
+pub(crate) fn preflight_payload(
+    pair_id: &str,
+    local_installation_id: &str,
+    sender_installation_id: &str,
+    direction: DetachDirection,
+    signed_at_ms: i64,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    push_field(&mut out, PREFLIGHT_DOMAIN);
+    push_field(&mut out, b"detach-preflight");
+    push_field(&mut out, local_installation_id.as_bytes());
+    push_field(&mut out, pair_id.as_bytes());
+    push_field(&mut out, sender_installation_id.as_bytes());
+    push_field(&mut out, direction.as_str().as_bytes());
+    push_number(&mut out, signed_at_ms);
+    out
+}
+
+#[cfg(feature = "existing-business")]
+fn verify_any(keys: &[[u8; 32]], payload: &[u8], signature: &[u8]) -> Result<(), BusinessError> {
+    if signature.len() != 64 {
+        return Err(sender_unauthenticated());
+    }
+    for key in keys {
+        let verifier = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, *key);
+        if verifier.verify(payload, signature).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(sender_unauthenticated())
+}
+
+#[cfg(not(feature = "existing-business"))]
+fn verify_any(_keys: &[[u8; 32]], _payload: &[u8], _signature: &[u8]) -> Result<(), BusinessError> {
+    Err(sender_unauthenticated())
+}
+
+pub(crate) fn verify_detach_write(
+    pins: &DetachPins,
+    pair: &InstallationPair,
+    local_installation_id: &str,
+    sender_installation_id: &str,
+    direction: DetachDirection,
+    approval: &DetachApproval,
+    expected_version: i64,
+    proof: &DetachProof,
+    now: i64,
+) -> Result<(), BusinessError> {
+    require_fresh(proof, now)?;
+    let keys = pins.scoped_keys(
+        pair,
+        local_installation_id,
+        sender_installation_id,
+        direction,
+    );
+    if keys.is_empty() {
+        return Err(sender_unauthenticated());
+    }
+    let payload = write_payload(
+        pair.id.as_str(),
+        local_installation_id,
+        sender_installation_id,
+        direction,
+        approval,
+        expected_version,
+        proof.signed_at_ms,
+    );
+    verify_any(&keys, &payload, &proof.signature)
+}
+
+pub(crate) fn verify_detach_preflight(
+    pins: &DetachPins,
+    pair: &InstallationPair,
+    local_installation_id: &str,
+    sender_installation_id: &str,
+    direction: DetachDirection,
+    proof: &DetachProof,
+    now: i64,
+) -> Result<(), BusinessError> {
+    require_fresh(proof, now)?;
+    let keys = pins.scoped_keys(
+        pair,
+        local_installation_id,
+        sender_installation_id,
+        direction,
+    );
+    if keys.is_empty() {
+        return Err(sender_unauthenticated());
+    }
+    let payload = preflight_payload(
+        pair.id.as_str(),
+        local_installation_id,
+        sender_installation_id,
+        direction,
+        proof.signed_at_ms,
+    );
+    verify_any(&keys, &payload, &proof.signature)
+}
+
+pub struct DetachSigner {
+    seed: [u8; 32],
+    local_installation_id: String,
+    sender_installation_id: String,
+    pair_id: String,
+    direction: DetachDirection,
+}
+
+impl DetachSigner {
+    pub fn new(
+        local_installation_id: impl Into<String>,
+        sender_installation_id: impl Into<String>,
+        pair_id: impl Into<String>,
+        direction: DetachDirection,
+        seed_hex: &str,
+    ) -> Result<Self, BusinessError> {
+        let local_installation_id = local_installation_id.into();
+        let sender_installation_id = sender_installation_id.into();
+        let pair_id = pair_id.into();
+        if local_installation_id.is_empty()
+            || sender_installation_id.is_empty()
+            || local_installation_id == sender_installation_id
+        {
+            return Err(sender_unauthenticated());
+        }
+        RecordId::new(&pair_id).map_err(|_| sender_unauthenticated())?;
+        let bytes = hex::decode(seed_hex).map_err(|_| sender_unauthenticated())?;
+        let seed: [u8; 32] = bytes.try_into().map_err(|_| sender_unauthenticated())?;
+        if seed.iter().all(|byte| *byte == 0) {
+            return Err(sender_unauthenticated());
+        }
+        Ok(Self {
+            seed,
+            local_installation_id,
+            sender_installation_id,
+            pair_id,
+            direction,
+        })
+    }
+
+    pub fn local_installation_id(&self) -> &str {
+        &self.local_installation_id
+    }
+
+    pub fn sender_installation_id(&self) -> &str {
+        &self.sender_installation_id
+    }
+
+    pub fn pair_id(&self) -> &str {
+        &self.pair_id
+    }
+
+    pub fn direction(&self) -> DetachDirection {
+        self.direction
+    }
+
+    pub fn public_key(&self) -> Result<[u8; 32], BusinessError> {
+        public_key_for(&self.seed)
+    }
+
+    pub fn write_proof(
+        &self,
+        approval: &DetachApproval,
+        expected_version: i64,
+        signed_at_ms: i64,
+    ) -> Result<DetachProof, BusinessError> {
+        if signed_at_ms <= 0 {
+            return Err(sender_unauthenticated());
+        }
+        let payload = write_payload(
+            &self.pair_id,
+            &self.local_installation_id,
+            &self.sender_installation_id,
+            self.direction,
+            approval,
+            expected_version,
+            signed_at_ms,
+        );
+        Ok(DetachProof {
+            signature: sign_seed(&self.seed, &payload)?,
+            signed_at_ms,
+        })
+    }
+
+    pub fn preflight_proof(&self, signed_at_ms: i64) -> Result<DetachProof, BusinessError> {
+        if signed_at_ms <= 0 {
+            return Err(sender_unauthenticated());
+        }
+        let payload = preflight_payload(
+            &self.pair_id,
+            &self.local_installation_id,
+            &self.sender_installation_id,
+            self.direction,
+            signed_at_ms,
+        );
+        Ok(DetachProof {
+            signature: sign_seed(&self.seed, &payload)?,
+            signed_at_ms,
+        })
+    }
+}
+
+impl std::fmt::Debug for DetachSigner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DetachSigner")
+            .field("seed", &"<redacted>")
+            .field("local_installation_id", &self.local_installation_id)
+            .field("sender_installation_id", &self.sender_installation_id)
+            .field("pair_id", &self.pair_id)
+            .field("direction", &self.direction)
+            .finish()
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn sign_seed(seed: &[u8; 32], payload: &[u8]) -> Result<Vec<u8>, BusinessError> {
+    let key_pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(seed)
+        .map_err(|_| sender_unauthenticated())?;
+    Ok(key_pair.sign(payload).as_ref().to_vec())
+}
+
+#[cfg(not(feature = "existing-business"))]
+fn sign_seed(_seed: &[u8; 32], _payload: &[u8]) -> Result<Vec<u8>, BusinessError> {
+    Err(sender_unauthenticated())
+}
+
+#[cfg(feature = "existing-business")]
+fn public_key_for(seed: &[u8; 32]) -> Result<[u8; 32], BusinessError> {
+    use ring::signature::KeyPair;
+    let key_pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(seed)
+        .map_err(|_| sender_unauthenticated())?;
+    let bytes = key_pair.public_key().as_ref();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(bytes);
+    Ok(out)
+}
+
+#[cfg(not(feature = "existing-business"))]
+fn public_key_for(_seed: &[u8; 32]) -> Result<[u8; 32], BusinessError> {
+    Err(sender_unauthenticated())
+}
+
+#[cfg(all(test, feature = "existing-business"))]
+pub(crate) fn test_public_key(seed: &[u8; 32]) -> [u8; 32] {
+    use ring::signature::KeyPair;
+    let key_pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(seed).unwrap();
+    let bytes = key_pair.public_key().as_ref();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(bytes);
+    out
+}
+
+#[cfg(all(test, feature = "existing-business"))]
+pub(crate) fn test_sign(seed: &[u8; 32], payload: &[u8]) -> Vec<u8> {
+    let key_pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(seed).unwrap();
+    key_pair.sign(payload).as_ref().to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_identity_access_server::public::field_sharing::{InstallationId, PairState};
+    use erpx_platform_shared_server::public::{CompanyId, HoldingId, UserId};
+
+    const NOW: i64 = 1_000_000;
+    #[cfg(feature = "existing-business")]
+    const SEED_A: [u8; 32] = [11u8; 32];
+    #[cfg(feature = "existing-business")]
+    const SEED_B: [u8; 32] = [12u8; 32];
+
+    fn pair(peer_fingerprint: String) -> InstallationPair {
+        InstallationPair {
+            id: RecordId::new("pair-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            initiator_company_id: CompanyId::new("company-1").unwrap(),
+            peer_company_id: CompanyId::new("company-1").unwrap(),
+            initiator_installation_id: InstallationId::new("install-a").unwrap(),
+            peer_installation_id: InstallationId::new("install-b").unwrap(),
+            peer_fingerprint,
+            agreement_ref: "agreement-1".to_owned(),
+            grant_revision: "a".repeat(64),
+            state: PairState::Active,
+            version: 2,
+            initiator_person_id: "person-initiator".to_owned(),
+            initiator_user_id: UserId::new("user-initiator").unwrap(),
+            peer_approver_person_id: Some("person-peer".to_owned()),
+            peer_approver_user_id: Some(UserId::new("user-peer").unwrap()),
+            proposed_at: 100,
+            effective_at: Some(200),
+            expires_at: None,
+            decided_at: Some(200),
+            terminal_at: None,
+        }
+    }
+
+    fn approval() -> DetachApproval {
+        DetachApproval {
+            branch_approver_person_id: "person-branch".to_owned(),
+            branch_approver_user_id: UserId::new("user-branch").unwrap(),
+            centre_approver_person_id: "person-centre".to_owned(),
+            centre_approver_user_id: UserId::new("user-centre").unwrap(),
+            grant_revision: "a".repeat(64),
+            manifest_ref: "manifest-1".to_owned(),
+            rollback_plan_ref: "rollback-1".to_owned(),
+            replacement_sign_in_approved: true,
+        }
+    }
+
+    #[test]
+    fn pin_and_proof_construction_rejects_bad_material() {
+        let direction = DetachDirection::InitiatorToPeer;
+        assert!(
+            DetachPin::new(
+                "install-b",
+                "install-b",
+                "pair-1",
+                direction,
+                &"ab".repeat(32)
+            )
+            .is_err()
+        );
+        assert!(DetachPin::new("install-b", "install-a", "", direction, &"ab".repeat(32)).is_err());
+        assert!(DetachPin::new("install-b", "install-a", "pair-1", direction, "aa").is_err());
+        assert!(
+            DetachPin::new(
+                "install-b",
+                "install-a",
+                "pair-1",
+                direction,
+                &hex::encode([0u8; 32])
+            )
+            .is_err()
+        );
+        let pin = DetachPin::new(
+            "install-b",
+            "install-a",
+            "pair-1",
+            direction,
+            &"ab".repeat(32),
+        )
+        .unwrap();
+        assert!(DetachPins::new(vec![pin.clone(), pin]).is_err());
+        assert!(DetachProof::new("ab", NOW).is_err());
+        assert!(DetachProof::new(&"ab".repeat(64), 0).is_err());
+        assert!(DetachProof::new(&"zz".repeat(64), NOW).is_err());
+    }
+
+    #[test]
+    fn direction_requires_opposite_pair_sides() {
+        let pair = pair("b".repeat(64));
+        assert_eq!(
+            direction_for(&pair, "install-b", "install-a").unwrap(),
+            DetachDirection::InitiatorToPeer
+        );
+        assert_eq!(
+            direction_for(&pair, "install-a", "install-b").unwrap(),
+            DetachDirection::PeerToInitiator
+        );
+        assert!(direction_for(&pair, "install-b", "install-b").is_err());
+        assert!(direction_for(&pair, "install-x", "install-a").is_err());
+        assert!(direction_for(&pair, "install-b", "install-x").is_err());
+    }
+
+    #[test]
+    fn proof_headers_round_trip_and_require_both() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::HeaderName::from_static(DETACH_SIGNATURE_HEADER),
+            axum::http::HeaderValue::from_str(&"ab".repeat(64)).unwrap(),
+        );
+        headers.insert(
+            axum::http::HeaderName::from_static(DETACH_SIGNED_AT_HEADER),
+            axum::http::HeaderValue::from_str("1000000").unwrap(),
+        );
+        let proof = DetachProof::from_headers(&headers).unwrap();
+        assert_eq!(proof.signed_at_ms(), NOW);
+        let mut partial = HeaderMap::new();
+        partial.insert(
+            axum::http::HeaderName::from_static(DETACH_SIGNATURE_HEADER),
+            axum::http::HeaderValue::from_str(&"ab".repeat(64)).unwrap(),
+        );
+        assert!(DetachProof::from_headers(&partial).is_err());
+    }
+
+    #[cfg(not(feature = "existing-business"))]
+    #[test]
+    fn verify_denies_without_ring() {
+        let pair = pair("b".repeat(64));
+        let pin = DetachPin::new(
+            "install-b",
+            "install-a",
+            "pair-1",
+            DetachDirection::InitiatorToPeer,
+            &hex::encode([0xabu8; 32]),
+        )
+        .unwrap();
+        let pins = DetachPins::new(vec![pin]).unwrap();
+        let proof = DetachProof::new(&hex::encode([7u8; 64]), NOW).unwrap();
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn pins_for(
+        seed: &[u8; 32],
+        local: &str,
+        peer: &str,
+        direction: DetachDirection,
+    ) -> DetachPins {
+        let pin = DetachPin::new(
+            local,
+            peer,
+            "pair-1",
+            direction,
+            &hex::encode(test_public_key(seed)),
+        )
+        .unwrap();
+        DetachPins::new(vec![pin]).unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn signed_write(
+        seed: &[u8; 32],
+        local: &str,
+        sender: &str,
+        direction: DetachDirection,
+        approval: &DetachApproval,
+        expected_version: i64,
+        signed_at_ms: i64,
+    ) -> DetachProof {
+        let payload = write_payload(
+            "pair-1",
+            local,
+            sender,
+            direction,
+            approval,
+            expected_version,
+            signed_at_ms,
+        );
+        DetachProof::new(&hex::encode(test_sign(seed, &payload)), signed_at_ms).unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn valid_write_proof_verifies() {
+        let pair = pair("b".repeat(64));
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &approval(),
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_ok()
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn tampered_payload_and_wrong_version_fail() {
+        let pair = pair("b".repeat(64));
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &approval(),
+            2,
+            NOW,
+        );
+        let mut tampered = approval();
+        tampered.manifest_ref = "manifest-2".to_owned();
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &tampered,
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                3,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn stale_and_future_proofs_fail() {
+        let pair = pair("b".repeat(64));
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        for signed_at in [NOW - DETACH_MAX_SKEW_MS - 1, NOW + DETACH_MAX_SKEW_MS + 1] {
+            let proof = signed_write(
+                &SEED_A,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                signed_at,
+            );
+            assert!(
+                verify_detach_write(
+                    &pins,
+                    &pair,
+                    "install-b",
+                    "install-a",
+                    DetachDirection::InitiatorToPeer,
+                    &approval(),
+                    2,
+                    &proof,
+                    NOW,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn unpinned_and_misscoped_keys_fail() {
+        let pair = pair("b".repeat(64));
+        let proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &approval(),
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_write(
+                &DetachPins::empty(),
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        let wrong_key = pins_for(
+            &SEED_B,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        assert!(
+            verify_detach_write(
+                &wrong_key,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        let wrong_direction = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::PeerToInitiator,
+        );
+        assert!(
+            verify_detach_write(
+                &wrong_direction,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        let wrong_audience = pins_for(
+            &SEED_A,
+            "install-x",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        assert!(
+            verify_detach_write(
+                &wrong_audience,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn peer_direction_requires_stored_fingerprint_binding() {
+        let blinded = pair(sha256_hex(&test_public_key(&SEED_B)));
+        let pins = pins_for(
+            &SEED_B,
+            "install-a",
+            "install-b",
+            DetachDirection::PeerToInitiator,
+        );
+        let proof = signed_write(
+            &SEED_B,
+            "install-a",
+            "install-b",
+            DetachDirection::PeerToInitiator,
+            &approval(),
+            2,
+            NOW,
+        );
+        let bound = pair(sha256_hex(&test_public_key(&SEED_B)));
+        assert!(
+            verify_detach_write(
+                &pins,
+                &bound,
+                "install-a",
+                "install-b",
+                DetachDirection::PeerToInitiator,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_ok()
+        );
+        let mismatched = pins_for(
+            &SEED_A,
+            "install-a",
+            "install-b",
+            DetachDirection::PeerToInitiator,
+        );
+        assert!(
+            verify_detach_write(
+                &mismatched,
+                &blinded,
+                "install-a",
+                "install-b",
+                DetachDirection::PeerToInitiator,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn preflight_proof_binds_pair_and_sender() {
+        let pair = pair("b".repeat(64));
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        let payload = preflight_payload(
+            "pair-1",
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            NOW,
+        );
+        let proof = DetachProof::new(&hex::encode(test_sign(&SEED_A, &payload)), NOW).unwrap();
+        assert!(
+            verify_detach_preflight(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &proof,
+                NOW,
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_detach_preflight(
+                &pins,
+                &pair,
+                "install-b",
+                "install-x",
+                DetachDirection::InitiatorToPeer,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        let write_proof = signed_write(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+            &approval(),
+            2,
+            NOW,
+        );
+        assert!(
+            verify_detach_preflight(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &write_proof,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn signer_construction_rejects_bad_scope_and_key() {
+        let seed = hex::encode([11u8; 32]);
+        assert!(
+            DetachSigner::new(
+                "install-b",
+                "install-b",
+                "pair-1",
+                DetachDirection::InitiatorToPeer,
+                &seed,
+            )
+            .is_err()
+        );
+        assert!(
+            DetachSigner::new(
+                "",
+                "install-a",
+                "pair-1",
+                DetachDirection::InitiatorToPeer,
+                &seed,
+            )
+            .is_err()
+        );
+        assert!(
+            DetachSigner::new(
+                "install-b",
+                "install-a",
+                "",
+                DetachDirection::InitiatorToPeer,
+                &seed,
+            )
+            .is_err()
+        );
+        assert!(
+            DetachSigner::new(
+                "install-b",
+                "install-a",
+                "pair-1",
+                DetachDirection::InitiatorToPeer,
+                &hex::encode([0u8; 32]),
+            )
+            .is_err()
+        );
+        assert!(
+            DetachSigner::new(
+                "install-b",
+                "install-a",
+                "pair-1",
+                DetachDirection::InitiatorToPeer,
+                "zz",
+            )
+            .is_err()
+        );
+        let signer = DetachSigner::new(
+            "install-b",
+            "install-a",
+            "pair-1",
+            DetachDirection::InitiatorToPeer,
+            &seed,
+        )
+        .unwrap();
+        assert_eq!(signer.local_installation_id(), "install-b");
+        assert_eq!(signer.sender_installation_id(), "install-a");
+        assert_eq!(signer.pair_id(), "pair-1");
+        assert_eq!(signer.direction(), DetachDirection::InitiatorToPeer);
+        assert!(!format!("{:?}", signer).contains(&seed));
+        assert!(signer.write_proof(&approval(), 2, 0).is_err());
+        assert!(signer.preflight_proof(0).is_err());
+    }
+
+    #[cfg(not(feature = "existing-business"))]
+    #[test]
+    fn signer_denies_without_ring() {
+        let signer = DetachSigner::new(
+            "install-b",
+            "install-a",
+            "pair-1",
+            DetachDirection::InitiatorToPeer,
+            &hex::encode([11u8; 32]),
+        )
+        .unwrap();
+        assert!(signer.public_key().is_err());
+        assert!(signer.write_proof(&approval(), 2, NOW).is_err());
+        assert!(signer.preflight_proof(NOW).is_err());
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn signer() -> DetachSigner {
+        DetachSigner::new(
+            "install-b",
+            "install-a",
+            "pair-1",
+            DetachDirection::InitiatorToPeer,
+            &hex::encode(SEED_A),
+        )
+        .unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn signer_write_and_preflight_proofs_verify_and_tamper_fails() {
+        let pair = pair("b".repeat(64));
+        let pins = pins_for(
+            &SEED_A,
+            "install-b",
+            "install-a",
+            DetachDirection::InitiatorToPeer,
+        );
+        let signer = signer();
+        assert_eq!(signer.public_key().unwrap(), test_public_key(&SEED_A));
+        let proof = signer.write_proof(&approval(), 2, NOW).unwrap();
+        assert_eq!(proof.signed_at_ms(), NOW);
+        assert_eq!(proof.signature_hex().len(), 128);
+        let mut headers = HeaderMap::new();
+        for (name, value) in proof.headers() {
+            headers.insert(
+                name.parse::<axum::http::HeaderName>().unwrap(),
+                axum::http::HeaderValue::from_str(&value).unwrap(),
+            );
+        }
+        assert_eq!(DetachProof::from_headers(&headers).unwrap(), proof);
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &proof,
+                NOW,
+            )
+            .is_ok()
+        );
+        let mut tampered = approval();
+        tampered.manifest_ref = "manifest-2".to_owned();
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &tampered,
+                2,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                3,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        let preflight = signer.preflight_proof(NOW).unwrap();
+        assert!(
+            verify_detach_preflight(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &preflight,
+                NOW,
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_detach_preflight(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &proof,
+                NOW,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &preflight,
+                NOW,
+            )
+            .is_err()
+        );
+        let foreign = DetachSigner::new(
+            "install-x",
+            "install-a",
+            "pair-1",
+            DetachDirection::InitiatorToPeer,
+            &hex::encode(SEED_A),
+        )
+        .unwrap()
+        .write_proof(&approval(), 2, NOW)
+        .unwrap();
+        assert!(
+            verify_detach_write(
+                &pins,
+                &pair,
+                "install-b",
+                "install-a",
+                DetachDirection::InitiatorToPeer,
+                &approval(),
+                2,
+                &foreign,
+                NOW,
+            )
+            .is_err()
+        );
+    }
+}

@@ -11,71 +11,23 @@ import {
   reconcileLayout,
   resetWidgetToOrganization,
 } from "@erpx/work-projection-ui/lib/page-layouts";
-import { pageLayoutRequest } from "@erpx/work-projection-server/public/page-layouts";
 import { seedExpenseCompany } from "../../../fixtures/expenses/company";
+import { fixtureNativeContext, fixtureNativeHttp } from "../../support/helpers/expense-fixture";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { applyMigrations, env } from "../../support/runtime-env";
 let actor: WorkContext;
-let user = "",
-  sessionId = "",
-  assignment = "";
+let user = "";
+let seedMember: Awaited<ReturnType<typeof seedExpenseCompany>>["member"];
 vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({ runtimeEnv: async () => env, holdingResources: async () => ({ write: env.H001_DB }) }));
-vi.mock("@erpx/identity-access-server/public/authorization", () => ({
-  currentSession: async () => ({
-    session: await env.CONTROL_DB.prepare("SELECT id FROM session WHERE id=?").bind(sessionId).first() ? { user: { id: user }, session: { id: sessionId } } : null,
-  }),
-  requirePlatformContext: async () => ({
-    userId: user,
-    assignmentId: assignment,
-    role: "platform_admin",
-  }),
-  requireWorkContext: async () => actor,
-  publicScope: (work: WorkContext) => work.scope,
-
-}));
-vi.mock("@erpx/work-projection-server/public/navigation-context", () => ({ navigationContext: async () => ({
-  workspaceBase: "/holdings/test", scopeKind: "holding", role: actor.role,
-  adminSections: ["people", "organization"], executiveVisible: true,
-}) }));
 beforeAll(async () => {
   await applyMigrations(env.CONTROL_DB, env.CONTROL_TEST_MIGRATIONS);
   await applyMigrations(env.H001_DB, env.STAFF_TEST_MIGRATIONS);
 });
 beforeEach(async () => {
-  actor = (await seedExpenseCompany(env.H001_DB, env.H001_FILES, false)).owner;
+  const seeded = await seedExpenseCompany(env.H001_DB, env.H001_FILES, false);
+  actor = seeded.owner;
+  seedMember = seeded.member;
   user = actor.userId;
-  sessionId = crypto.randomUUID();
-  assignment = crypto.randomUUID();
-  const now = new Date().toISOString();
-  await env.CONTROL_DB.prepare(
-    'INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES(?,?,?,0,?,?)',
-  )
-    .bind(user, "Layout test", `${user}@example.test`, Date.now(), Date.now())
-    .run();
-  await env.CONTROL_DB.prepare(
-    'INSERT INTO session(id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES(?,?,?,?,?,?)',
-  )
-    .bind(
-      sessionId,
-      user,
-      crypto.randomUUID(),
-      new Date(Date.now() + 3600000).toISOString(),
-      now,
-      now,
-    )
-    .run();
-  await env.CONTROL_DB.prepare(
-    "INSERT INTO platform_assignments(id,user_id,role,modules_json,valid_from,valid_until) VALUES(?,?,?,?,?,?)",
-  )
-    .bind(
-      assignment,
-      user,
-      "platform_admin",
-      "[]",
-      Date.now() - 1000,
-      Date.now() + 3600000,
-    )
-    .run();
 });
 const layout = (hidden = false) => ({
   schemaVersion: 1,
@@ -88,26 +40,26 @@ async function request(
   key = crypto.randomUUID(),
   page = "people-directory",
   account = false,
+  nativeActor: WorkContext = actor,
 ) {
-  const response = await pageLayoutRequest(
-    new Request(
-      `http://localhost:3100/api/v1/me/page-layouts/${page}`,
-      body
-        ? {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "Idempotency-Key": key,
-            },
-            body: JSON.stringify(body),
-          }
-        : undefined,
-    ),
-    page,
-    account ? undefined : "test",
-    account,
-  );
-  return { status: response.status, ...(await response.json()) };
+  const session = await fixtureNativeContext(nativeActor);
+  const slug = session.host.split(".")[0];
+  const path = account
+    ? `/api/v1/me/page-layouts/${page}`
+    : `/api/v1/holdings/${slug}/page-layouts/${page}`;
+  const result = await fixtureNativeHttp(session.base, path, {
+    method: body ? "POST" : "GET",
+    host: session.host,
+    origin: `https://${session.host}`,
+    cookie: session.cookie,
+    headers: { ...session.context, ...(body ? { "idempotency-key": key } : {}) },
+    body,
+  });
+  return { status: result.status, ...(result.json ?? {}) } as {
+    status: number;
+    data: any;
+    error: { code: string };
+  };
 }
 it("persists across sessions and resets without saving business data", async () => {
   expect((await request()).data.personal).toBeNull();
@@ -156,8 +108,11 @@ it("rejects concurrent saves, replays identical commands, and audits once", asyn
 });
 it("isolates account owners and rejects unknown widgets and cross-scope pages", async () => {
   await request({ action: "save", expectedVersion: 0, layout: layout() });
-  user = crypto.randomUUID();
-  expect((await request()).data.personal).toBeNull();
+  const other = await seedMember("layout-other", "holding_owner", 10);
+  expect(
+    (await request(undefined, undefined, "people-directory", false, other)).data
+      .personal,
+  ).toBeNull();
   expect(
     (
       await request({
@@ -216,8 +171,9 @@ it("publishes organization revisions while retaining personal layouts until rese
   ).toBeNull();
 });
 it("refuses mutation after session revocation", async () => {
-  await env.CONTROL_DB.prepare("DELETE FROM session WHERE id=?")
-    .bind(sessionId)
+  await fixtureNativeContext(actor);
+  await env.CONTROL_DB.prepare('DELETE FROM session WHERE "userId"=?')
+    .bind(user)
     .run();
   expect(
     (await request({ action: "save", expectedVersion: 0, layout: layout() }))
@@ -358,11 +314,48 @@ it("describes personal layout changes and resets one widget to its organization 
 });
 
 it("rejects GET and POST on retired page keys in all layout scopes", async () => {
-  for (const [page, holding, account] of [["work", "test", false], ["finance-bank", "test", false], ["handbook", "test", false], ["platform-home", undefined, false], ["account-security", undefined, true]] as const) {
-    for (const method of ["GET", "POST"]) {
-      const response = await pageLayoutRequest(new Request("http://localhost:3100/api/v1/page-layouts", { method }), page, holding, account);
-      expect(response.status).toBe(404);
-      expect((await response.json()).error.code).toBe("PAGE_LAYOUT_UNKNOWN");
+  const session = await fixtureNativeContext(actor);
+  const slug = session.host.split(".")[0];
+  const scopes = [
+    (page: string) => ({
+      path: `/api/v1/holdings/${slug}/page-layouts/${page}`,
+      host: session.host,
+    }),
+    (page: string) => ({
+      path: `/api/v1/platform/page-layouts/${page}`,
+      host: "erpx-internal.jesadakorn.com",
+    }),
+    (page: string) => ({
+      path: `/api/v1/me/page-layouts/${page}`,
+      host: session.host,
+    }),
+  ];
+  for (const [page, scope] of [
+    ["work", 0],
+    ["finance-bank", 0],
+    ["handbook", 0],
+    ["platform-home", 1],
+    ["account-security", 2],
+  ] as const) {
+    for (const method of ["GET", "POST"] as const) {
+      const target = scopes[scope](page);
+      const result = await fixtureNativeHttp(session.base, target.path, {
+        method,
+        host: target.host,
+        origin: `https://${target.host}`,
+        cookie: session.cookie,
+        headers: {
+          ...session.context,
+          ...(method === "POST" ? { "idempotency-key": crypto.randomUUID() } : {}),
+        },
+        body:
+          method === "POST"
+            ? { action: "reset", expectedVersion: 0, layout: null }
+            : undefined,
+      });
+      expect(result.status).toBe(404);
+      const codeOf = (value: { error?: { code?: unknown } } | null) => value?.error?.code;
+      expect(codeOf(result.json)).toBe("PAGE_LAYOUT_UNKNOWN");
     }
   }
 });

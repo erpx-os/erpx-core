@@ -2,7 +2,15 @@
 
 The exact registrations in `platform/contracts/src/holding-hosts.ts` are `acme.jesadakorn.com` (h001), `northstar.jesadakorn.com` (h002), and `admin.jesadakorn.com` (h003). Account uses `account-dev-erpx.jesadakorn.com`. The future production name for h003 is `admin.erpx.com`.
 
-The h003 cutover retained its Holding binding and Company IDs. The gateway serves a generic 404 at the old `erpx-internal.jesadakorn.com` hostname. Leave its existing tunnel rule as a tombstone.
+## Current operational status — 2026-12-17
+
+- The Foundation Linux workspace (Docker context `colima-erpx-foundation`) is the default for all contributors. See the [Docker runbook](../../.devcontainer/foundation/README.md) and the [development environment map](../../docs/development/environment.md).
+- The shared development connector runs in Docker; the host `com.erpx.tunnel` is disabled and unloaded. Do not re-enable it or run a second connector.
+- The five registered development health endpoints (the three Holding hosts, Account and Console health) returned HTTP 200 at last check. Staging hostnames and `erpx-internal.jesadakorn.com` return generic 404.
+- Remote DNS deletion is not verified; do not rely on it. Cloudflare changes are operator-only and are not a prerequisite for local or Docker work.
+- The host development gateway (3100), private API (3197), jobs and database remain authoritative until a verified cutover replaces them. Never promote work in progress to a supported path.
+
+The h003 cutover retained its Holding binding and Company IDs. `erpx-internal.jesadakorn.com` is retired and returns generic 404 through the Docker connector. Do not restore its hostname or tunnel rule; remote DNS deletion is not verified.
 
 The Admin application listens on 3224. The independent OASIS 3D showroom uses 3218.
 
@@ -14,13 +22,13 @@ Use pinned Bun1.4.3 and Node26.11.1. Inspect the3100 listener and working direct
 
 Preview organization renames with `bun --conditions=react-server scripts/local/migrate-holding-addresses.ts`; add `--apply` only for the intended development databases. This runner applies only1073 through the official migration engine. It does not install unrelated pending migrations. The committed migration is transactional; replacement audit rows retain node IDs, old/new slugs, Company/branch lineage and migration time. Ordinary immutable route constraints resume before commit. Reverting code cannot restore a renamed route: any deliberate reverse rename requires a new reviewed migration under the same transaction/lineage checks.
 
-Verify locally with the registered `Host` header before publishing an exact Cloudflare route to `http://127.0.0.1:3100`. The same existing `erpx-local` Tunnel owns the three CNAMEs; other routes are preserved. The active Holding development cache rule bypasses caching on these exact hosts, including `/__erpx/`. Existing Windows/Android redirect rules exclude registered ERPX development and retired app hosts. Former product DNS/Tunnel entries remain tombstones so requests reach the gateway's generic404; they are never aliases. Console exact health/ready reads still use Account. See the [live receipt](holding-development-live.json).
+Verify locally with the registered `Host` header against the host gateway on `http://127.0.0.1:3100` before any route publication. The shared `erpx-local` connector now runs in Docker (see Current operational status above); the host connector stays disabled and unloaded. Cloudflare route and DNS changes are operator-only, are not a prerequisite for development work, and must preserve other routes. Until a verified cutover, the host gateway remains the authoritative origin. The active Holding development cache rule bypasses caching on these exact hosts, including `/__erpx/`. Existing Windows/Android redirect rules exclude registered ERPX development and retired app hosts. Former product DNS/Tunnel entries remain tombstones so requests reach the gateway's generic404; they are never aliases. Console exact health/ready reads still use Account. See the [live receipt](holding-development-live.json).
 
 Use the normal Account sign-in and current authenticated browser session. Do not bypass authentication or expose stored credentials. Staff pages, POS/PMS and public links use the Holding hostname. Stripe Connect callbacks generated in development use `/__erpx/pos/api/v1/holdings/<holding>/pos/connect/callback`; provider configuration must allow each intended exact development callback before a live provider exercise. Tokens, receipts and original business ownership do not change. Pending Booking/Legal mail constructs the new URL at delivery while retaining the encrypted source and expiry.
 
-Run relevant unit/integration suites, typecheck, lint, catalogue, architecture/structure, documentation and isolated app builds. Do not run full acceptance or build into a live dev output directory. Leave dev/jobs detached with private logs/PIDs under `.scratch/dev/`. Before finishing, recheck local3100 health, public Console health, private3101 health, the affected Holding pages and retired host404. No staging access or private production deployment is authorized by this runbook.
+Run relevant unit/integration suites, typecheck, lint, catalogue, architecture/structure, documentation and isolated app builds. Do not run full acceptance or build into a live dev output directory. Leave dev/jobs detached with private logs/PIDs under `.scratch/dev/`. Before finishing, recheck local3100 health, the five public development health endpoints (Console exact health/ready reads only; other Console paths return generic404), private3101 health, the affected Holding pages and the retired-host404 responses. No staging access or private production deployment is authorized by this runbook.
 
-If a development rollback is necessary, restore the previously verified gateway/worker source and environment together, then verify the authorized development origins before editing only their Cloudflare routes. Do not change session/public-token secrets, alter business records, repurpose staging, or infer that earlier product-host receipts certify this topology.
+If a development rollback is necessary, restore the previously verified gateway/worker source and environment together, then verify the authorized development origins. Cloudflare route or DNS edits are operator-only; never re-enable the host tunnel or restore retired staging origins during rollback. Do not change session/public-token secrets, alter business records, repurpose staging, or infer that earlier product-host receipts certify this topology.
 
 ## Development verification — 2026-10-27
 

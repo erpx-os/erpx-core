@@ -264,20 +264,18 @@ pub fn parse_feature_command(raw: &Value) -> Result<FeatureCommand, BusinessErro
         .category
         .filter(|v| feature_spec(v).is_some())
         .ok_or_else(|| invalid("Choose a current Legal feature category."))?;
-    if let Some(version) = wire.feature_version {
-        if version <= 0 {
+    if let Some(version) = wire.feature_version
+        && version <= 0 {
             return Err(invalid("Use a current workflow version."));
         }
-    }
     let reason = wire.reason.clone().unwrap_or_default();
     if reason.chars().count() > 4000 {
         return Err(invalid("Explain the decision in at most 4,000 characters."));
     }
-    if let Some(data) = &wire.data {
-        if data.values().any(|v| v.chars().count() > 12000) {
+    if let Some(data) = &wire.data
+        && data.values().any(|v| v.chars().count() > 12000) {
             return Err(invalid("Use smaller workflow fields."));
         }
-    }
     Ok(FeatureCommand {
         action,
         id,
@@ -293,11 +291,18 @@ pub fn parse_feature_command(raw: &Value) -> Result<FeatureCommand, BusinessErro
 
 /// Retained `parseFeature` input shape plus domain data validation for the
 /// create path. Returns `(title, owner_id, due_date, data)`.
+struct FeatureInput {
+    title: String,
+    owner_id: String,
+    due_date: Option<String>,
+    data: BTreeMap<String, String>,
+}
+
 fn parse_feature_input(
     raw: &Value,
     category: &str,
     now: i64,
-) -> Result<(String, String, Option<String>, BTreeMap<String, String>), BusinessError> {
+) -> Result<FeatureInput, BusinessError> {
     let wire: FeatureWire = serde_json::from_value(raw.clone())
         .map_err(|_| invalid("Use a current Legal feature action."))?;
     let title = wire.title.unwrap_or_default();
@@ -318,7 +323,12 @@ fn parse_feature_input(
         .data
         .ok_or_else(|| legal_invalid("Complete the workflow fields."))?;
     validate_feature_data(category, &data, now)?;
-    Ok((trimmed.to_owned(), owner_id, due_date, data))
+    Ok(FeatureInput {
+        title: trimmed.to_owned(),
+        owner_id,
+        due_date,
+        data,
+    })
 }
 
 /// Retained `parseFeature` re-validation of merged update data: the stored
@@ -333,11 +343,10 @@ fn validate_merged_feature(
     if !(3..=200).contains(&title.chars().count()) || row.owner_id.is_empty() {
         return Err(legal_invalid("Name the workflow in 3 to 200 characters."));
     }
-    if let Some(due) = &row.due_date {
-        if !valid_calendar_date(due) {
+    if let Some(due) = &row.due_date
+        && !valid_calendar_date(due) {
             return Err(legal_invalid("Use a valid calendar date."));
         }
-    }
     validate_feature_data(category, data, now)
 }
 
@@ -379,20 +388,36 @@ fn budget_amount(item_data: &Value) -> Result<i128, BusinessError> {
         .map_err(|_| legal_invalid("Use a valid counsel budget."))
 }
 
-fn snapshot_json(
-    id: &str,
-    item_id: &str,
-    category: &str,
-    title: &str,
-    owner_id: &str,
-    due_date: Option<&str>,
-    state: &str,
+struct FeatureSnapshot<'a> {
+    id: &'a str,
+    item_id: &'a str,
+    category: &'a str,
+    title: &'a str,
+    owner_id: &'a str,
+    due_date: Option<&'a str>,
+    state: &'a str,
     version: i64,
-    data: &BTreeMap<String, String>,
-    created_by: &str,
-    updated_by: &str,
+    data: &'a BTreeMap<String, String>,
+    created_by: &'a str,
+    updated_by: &'a str,
     updated_at: i64,
-) -> String {
+}
+
+fn snapshot_json(req: FeatureSnapshot<'_>) -> String {
+    let FeatureSnapshot {
+        id,
+        item_id,
+        category,
+        title,
+        owner_id,
+        due_date,
+        state,
+        version,
+        data,
+        created_by,
+        updated_by,
+        updated_at,
+    } = req;
     json!({
         "id": id,
         "item_id": item_id,
@@ -508,7 +533,12 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
 
     let (snapshot_id, snapshot_title, snapshot_state, snapshot_version, snapshot);
     if command.action == FeatureAction::Create {
-        let (title, owner_id, due_date, data) = parse_feature_input(raw, &command.category, now)?;
+        let FeatureInput {
+            title,
+            owner_id,
+            due_date,
+            data,
+        } = parse_feature_input(raw, &command.category, now)?;
         let branch = item.branch_id.as_deref();
         let department = item.department_id.as_deref();
         if !ports
@@ -563,20 +593,20 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                 now,
             )
             .await?;
-        snapshot = snapshot_json(
-            &id,
-            &command.id,
-            &command.category,
-            &title,
-            &owner_id,
-            due_date.as_deref(),
-            spec.initial,
-            1,
-            &data,
-            actor.user_id.as_str(),
-            actor.user_id.as_str(),
-            now,
-        );
+        snapshot = snapshot_json(FeatureSnapshot {
+            id: &id,
+            item_id: &command.id,
+            category: &command.category,
+            title: &title,
+            owner_id: &owner_id,
+            due_date: due_date.as_deref(),
+            state: spec.initial,
+            version: 1,
+            data: &data,
+            created_by: actor.user_id.as_str(),
+            updated_by: actor.user_id.as_str(),
+            updated_at: now,
+        });
         snapshot_id = id;
         snapshot_title = title;
         snapshot_state = spec.initial.to_owned();
@@ -603,9 +633,9 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
             }
         }
         validate_merged_feature(&command.category, &row, &data, now)?;
-        if owner_response {
-            if let Some(provided) = &command.data {
-                if provided.iter().any(|(k, v)| {
+        if owner_response
+            && let Some(provided) = &command.data
+                && provided.iter().any(|(k, v)| {
                     !["response", "evidence"].contains(&k.as_str()) && row.data.get(k) != Some(v)
                 }) {
                     return Err(legal_invalid(
@@ -613,8 +643,6 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                     )
                     .into());
                 }
-            }
-        }
         if command.action == FeatureAction::Update && !EDITABLE_STATES.contains(&row.state.as_str())
         {
             return Err(
@@ -665,8 +693,8 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                     )
                     .into());
                 }
-                if let Some(provided) = &command.data {
-                    if provided.iter().any(|(field, value)| {
+                if let Some(provided) = &command.data
+                    && provided.iter().any(|(field, value)| {
                         field != "evidence" && value.as_str() != data_text(&row.data, field)
                     }) {
                         return Err(conflict(
@@ -675,10 +703,9 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                         )
                         .into());
                     }
-                }
             }
-            if command.category == "privacy_case" {
-                if let Some(error) = privacy_decision_error(&data, &target) {
+            if command.category == "privacy_case"
+                && let Some(error) = privacy_decision_error(&data, &target) {
                     return Err(BusinessError::new(
                         FailureKind::Conflict,
                         "LEGAL_PRIVACY_REVIEW_REQUIRED",
@@ -686,7 +713,6 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                     )
                     .into());
                 }
-            }
             if command.category == "counsel_entry"
                 && data_text(&data, "entryType") != "conflict"
                 && target == "approved"
@@ -739,20 +765,20 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                 now,
             )
             .await?;
-        snapshot = snapshot_json(
-            &row.id,
-            &command.id,
-            &command.category,
-            &row.title,
-            &row.owner_id,
-            row.due_date.as_deref(),
-            &state,
+        snapshot = snapshot_json(FeatureSnapshot {
+            id: &row.id,
+            item_id: &command.id,
+            category: &command.category,
+            title: &row.title,
+            owner_id: &row.owner_id,
+            due_date: row.due_date.as_deref(),
+            state: &state,
             version,
-            &data,
-            &row.created_by,
-            actor.user_id.as_str(),
-            now,
-        );
+            data: &data,
+            created_by: &row.created_by,
+            updated_by: actor.user_id.as_str(),
+            updated_at: now,
+        });
         snapshot_id = row.id.clone();
         snapshot_title = row.title.clone();
         snapshot_state = state;

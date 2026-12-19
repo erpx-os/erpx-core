@@ -30,8 +30,9 @@ pub use crate::adapters::record_purchases::{
     PROBE_SOURCE_READ_SCOPE, PROBE_WORKSPACE_RECORD, PgFieldRecordPurchases,
 };
 pub use crate::application::record_purchases::{
-    FieldRecordPurchasesFuture, FieldRecordPurchasesPlan, FieldRecordPurchasesRead,
-    FieldReportAccessPort, plan_field_record_purchases, require_service_workspace_record_read,
+    FieldRecordPurchasesExecution, FieldRecordPurchasesFuture, FieldRecordPurchasesPlan,
+    FieldRecordPurchasesRead, FieldReportAccessPort, execute_field_record_purchases,
+    plan_field_record_purchases, require_service_workspace_record_read,
     service_metric_history_access, service_source_read_scope,
 };
 pub use crate::domain::record_purchases::{
@@ -39,6 +40,6 @@ pub use crate::domain::record_purchases::{
     FIELD_SERVICE_SOURCE_SCOPE_BIND_COUNT, FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT,
     FRAG_FIELD_SERVICE_SOURCE_RECORDS, FieldMetricHistory, FieldRecordScopeSurface,
     FieldSourceReadScope, METRIC_HISTORY_KEYS, RD_FIELD_WORKSPACE_RECORD_PROBE, is_native_module,
-    native_unit_required, partition_where, record_probe_unavailable, require_fail_closed,
-    service_metric_history,
+    native_unit_required, partition_where, record_probe_unavailable,
+    record_purchases_plan_invalid, require_fail_closed, service_metric_history,
 };

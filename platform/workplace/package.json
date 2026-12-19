@@ -108,6 +108,7 @@
     "./routes/apple-icon.png": "./src/routes/apple-icon.png",
     "./routes/security/security-form": "./src/routes/security/security-form.tsx",
     "./routes/launch/route": "./src/routes/launch/route.ts",
+    "./routes/sso/start/route": "./src/routes/sso/start/route.ts",
     "./routes/choose-work-role/page": "./src/routes/choose-work-role/page.tsx",
     "./routes/icon.svg": "./src/routes/icon.svg",
     "./routes/holdings/forbidden": "./src/routes/holdings/forbidden.tsx",

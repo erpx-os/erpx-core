@@ -118,7 +118,8 @@ pub fn presentation_invalid() -> BusinessError {
 fn text(value: &Value, min: usize, max: usize) -> Result<String, BusinessError> {
     let raw = value.as_str().ok_or_else(invalid)?;
     let trimmed = raw.trim();
-    if trimmed.len() < min || trimmed.len() > max || trimmed.chars().any(|c| c.is_control()) {
+    let count = trimmed.chars().count();
+    if count < min || count > max || trimmed.chars().any(|c| c.is_control()) {
         return Err(invalid());
     }
     Ok(trimmed.to_owned())
@@ -126,7 +127,7 @@ fn text(value: &Value, min: usize, max: usize) -> Result<String, BusinessError> 
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
@@ -159,7 +160,7 @@ fn wire_body(value: &Value) -> Result<Body, BusinessError> {
         None | Some(Value::Null) => None,
         Some(v) => {
             let s = v.as_str().ok_or_else(invalid)?;
-            if s.is_empty() || s.len() > 200 || s.chars().any(|c| c.is_control()) {
+            if s.is_empty() || s.chars().count() > 200 || s.chars().any(|c| c.is_control()) {
                 return Err(invalid());
             }
             Some(s.to_owned())
@@ -235,7 +236,7 @@ pub fn refs_value(value: &Value) -> Result<Refs, BusinessError> {
         Some(v) => {
             let s = v
                 .as_str()
-                .filter(|s| !s.is_empty() && s.len() <= 180)
+                .filter(|s| !s.is_empty() && s.chars().count() <= 180)
                 .ok_or_else(presentation_invalid)?;
             Some(s.to_owned())
         }
@@ -256,7 +257,7 @@ pub fn refs_value(value: &Value) -> Result<Refs, BusinessError> {
         Some(v) => {
             let s = v
                 .as_str()
-                .filter(|s| !s.is_empty() && s.len() <= 180)
+                .filter(|s| !s.is_empty() && s.chars().count() <= 180)
                 .ok_or_else(presentation_invalid)?;
             Some(s.to_owned())
         }
@@ -431,6 +432,49 @@ mod tests {
             !refs("{\"consentRequired\":false}")
                 .unwrap()
                 .consent_required
+        );
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let wire = parse_wire(&json!({
+            "versioned": true,
+            "contactName": "ก".repeat(160),
+            "contactDetail": "😀😀😀",
+            "brief": "ééé",
+            "consentAccepted": true,
+            "source": "hotel site"
+        }))
+        .unwrap();
+        assert_eq!(wire.body.contact_name.chars().count(), 160);
+        assert_eq!(wire.body.contact_detail, "😀😀😀");
+        for bad_name in ["ก".repeat(161), "😀".repeat(161)] {
+            assert_eq!(
+                parse_wire(&json!({
+                    "versioned": true,
+                    "contactName": bad_name,
+                    "contactDetail": "guest@example.invalid",
+                    "brief": "Room inquiry",
+                    "consentAccepted": true,
+                    "source": "hotel site"
+                }))
+                .unwrap_err()
+                .code,
+                "MARKETING_PUBLIC_SUBMISSION_INVALID"
+            );
+        }
+        assert_eq!(
+            parse_wire(&json!({
+                "versioned": true,
+                "contactName": "Test guest",
+                "contactDetail": "éé",
+                "brief": "Room inquiry",
+                "consentAccepted": true,
+                "source": "hotel site"
+            }))
+            .unwrap_err()
+            .code,
+            "MARKETING_PUBLIC_SUBMISSION_INVALID"
         );
     }
 }

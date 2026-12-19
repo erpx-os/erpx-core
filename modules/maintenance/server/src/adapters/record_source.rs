@@ -127,9 +127,9 @@ pub async fn lock_record_sources(c: &mut PgConnection) -> Result<(), Error> {
     Ok(())
 }
 
-const PLAN_SQL: &str = "WITH s AS MATERIALIZED(SELECT * FROM maintenance_preventive_plans WHERE id=$1 AND company_id=$2 FOR SHARE),payload AS(SELECT jsonb_build_object('kind','maintenance_plan','id',s.id,'company_id',s.company_id,'branch_id',s.branch_id,'department_id',s.department_id,'version',s.version,'title',s.title,'status',s.status)::text value,to_jsonb(s)::text image FROM s) SELECT CASE WHEN octet_length(value)<=2097152 AND octet_length(image)<=2097152 THEN value END payload,encode(sha256(convert_to(image,'UTF8')),'hex') digest FROM payload";
+const PLAN_SQL: &str = "WITH s AS MATERIALIZED(SELECT * FROM maintenance_preventive_plans WHERE id=$1 AND company_id=$2 FOR SHARE),payload AS(SELECT jsonb_build_object('kind','maintenance_plan','id',s.id,'company_id',s.company_id,'branch_id',s.branch_id,'department_id',s.department_id,'version',s.version,'title',s.title,'status',s.status)::text value,to_jsonb(s)::text image FROM s) SELECT CASE WHEN char_length(value)<=2097152 AND char_length(image)<=2097152 THEN value END payload,encode(sha256(convert_to(image,'UTF8')),'hex') digest FROM payload";
 
-const WORK_SQL: &str = "WITH s AS MATERIALIZED(SELECT * FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 FOR SHARE),payload AS(SELECT jsonb_build_object('kind','maintenance_work','id',s.id,'company_id',s.company_id,'branch_id',s.branch_id,'department_id',s.department_id,'version',s.version,'title',s.title,'status',s.status)::text value,to_jsonb(s)::text image FROM s) SELECT CASE WHEN octet_length(value)<=2097152 AND octet_length(image)<=2097152 THEN value END payload,encode(sha256(convert_to(image,'UTF8')),'hex') digest FROM payload";
+const WORK_SQL: &str = "WITH s AS MATERIALIZED(SELECT * FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 FOR SHARE),payload AS(SELECT jsonb_build_object('kind','maintenance_work','id',s.id,'company_id',s.company_id,'branch_id',s.branch_id,'department_id',s.department_id,'version',s.version,'title',s.title,'status',s.status)::text value,to_jsonb(s)::text image FROM s) SELECT CASE WHEN char_length(value)<=2097152 AND char_length(image)<=2097152 THEN value END payload,encode(sha256(convert_to(image,'UTF8')),'hex') digest FROM payload";
 
 #[cfg(test)]
 mod tests {
@@ -152,14 +152,18 @@ mod tests {
         ] {
             assert!(plan.contains(key), "missing payload key {key}");
         }
-        assert!(plan.contains("octet_length(value)<=2097152"));
-        assert!(plan.contains("octet_length(image)<=2097152"));
+        assert!(plan.contains("char_length(value)<=2097152"));
+        assert!(plan.contains("char_length(image)<=2097152"));
+        assert!(!plan.contains("octet_length"));
         assert!(plan.contains("sha256"));
 
         let work = sql(SourceKind::MaintenanceWork).unwrap();
         assert!(work.contains("FROM maintenance_work_orders"));
         assert!(work.contains("'maintenance_work'"));
         assert!(work.contains("'status',s.status"));
+        assert!(work.contains("char_length(value)<=2097152"));
+        assert!(work.contains("char_length(image)<=2097152"));
+        assert!(!work.contains("octet_length"));
     }
 
     #[test]

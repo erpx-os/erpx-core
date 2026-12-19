@@ -13,9 +13,10 @@
 pub use crate::adapters::expense_route::{
     DepartmentRouteInput, ExpenseDepartmentPort, ExpenseIdentityPort, ExpensePortFuture,
     ExpensePurchaseAuthorityActor, ExpensePurchasedAccess, ExpenseRouteClaimFact, ExpenseRouteFact,
-    LegacyHeadFact, LevelRankFact, NoExpenseDepartmentPort, NoExpenseIdentityPort,
-    PoolInstanceFact, PoolStepFact, RouteStepFact, SavedStepFact, SpendingExceptionFact,
-    SpendingKind, SpendingTemplateFact, active_level_ranks, decoration_can_manage,
+    ExpenseRouteRequest, LegacyHeadFact, LevelRankFact, NoExpenseDepartmentPort,
+    NoExpenseIdentityPort, PoolInstanceFact, PoolStepFact, RouteStepFact, SavedStepFact,
+    SpendingExceptionFact, SpendingKind, SpendingStepCandidatesRequest, SpendingTemplateFact,
+    active_level_ranks, decoration_can_manage,
     department_step_still_eligible, expense_pool_candidates, expense_purchase_authority_image,
     expense_purchased_access, expense_route, expense_route_claim, has_independent_spending_team,
     independent_accounting_candidates, legacy_department_head, legacy_expense_route,

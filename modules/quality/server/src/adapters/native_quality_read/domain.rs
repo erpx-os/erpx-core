@@ -33,6 +33,14 @@ pub fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "QUALITY_NATIVE_READ_FORBIDDEN",
+        "Use an authorized Quality assignment.",
+    )
+}
+
 pub fn unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -61,14 +69,14 @@ pub fn configuration_invalid() -> BusinessError {
 
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= MAX_SLUG_LEN
+        && slug.chars().count() <= MAX_SLUG_LEN
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
 }
 
 pub fn valid_host(host: &str) -> bool {
-    !host.is_empty() && host.len() <= MAX_HOST_LEN && !host.chars().any(char::is_control)
+    !host.is_empty() && host.chars().count() <= MAX_HOST_LEN && !host.chars().any(char::is_control)
 }
 
 /// Parse the bounded wire envelope. The kind and the bind count are checked
@@ -83,7 +91,7 @@ pub fn parse_query(value: &Value) -> Result<QualityReadQuery, BusinessError> {
         .get("kind")
         .and_then(Value::as_str)
         .ok_or_else(invalid)?;
-    if kind.is_empty() || kind.len() > MAX_KIND_LEN {
+    if kind.is_empty() || kind.chars().count() > MAX_KIND_LEN {
         return Err(invalid());
     }
     let values = object
@@ -101,9 +109,22 @@ pub fn parse_query(value: &Value) -> Result<QualityReadQuery, BusinessError> {
     if values.iter().any(|value| !scalar(value)) {
         return Err(invalid());
     }
+    if !company_value(values) {
+        return Err(invalid());
+    }
     Ok(QualityReadQuery {
         kind: kind.to_owned(),
         values: values.clone(),
+    })
+}
+
+fn company_value(values: &[Value]) -> bool {
+    values.get(1).and_then(Value::as_str).is_some_and(|value| {
+        !value.is_empty()
+            && value.chars().count() <= 200
+            && value.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+            })
     })
 }
 
@@ -132,9 +153,10 @@ mod tests {
 
     #[test]
     fn committed_kinds_are_admitted_with_their_exact_bind_count() {
-        let query = parse_query(&json!({"kind": RD_HOLD_EXISTS, "values": ["hold-1"]})).unwrap();
+        let query =
+            parse_query(&json!({"kind": RD_HOLD_EXISTS, "values": ["hold-1", "company"]})).unwrap();
         assert_eq!(query.kind, RD_HOLD_EXISTS);
-        assert_eq!(query.values, vec![json!("hold-1")]);
+        assert_eq!(query.values, vec![json!("hold-1"), json!("company")]);
     }
 
     #[test]
@@ -164,12 +186,15 @@ mod tests {
         for value in [
             json!({"kind": RD_HOLD_EXISTS}),
             json!({"kind": RD_HOLD_EXISTS, "values": []}),
-            json!({"kind": RD_HOLD_EXISTS, "values": ["a", "b"]}),
+            json!({"kind": RD_HOLD_EXISTS, "values": ["a"]}),
+            json!({"kind": RD_HOLD_EXISTS, "values": ["a", "b", "c"]}),
+            json!({"kind": RD_HOLD_EXISTS, "values": ["a", ""]}),
+            json!({"kind": RD_HOLD_EXISTS, "values": ["a", 1]}),
             json!({"kind": RD_HOLD_EXISTS, "values": "a"}),
-            json!({"kind": 1, "values": ["a"]}),
-            json!({"kind": RD_HOLD_EXISTS, "values": ["a"], "extra": true}),
-            json!({"kind": RD_HOLD_EXISTS, "values": [{"a": 1}]}),
-            json!({"kind": RD_HOLD_EXISTS, "values": [["a"]]}),
+            json!({"kind": 1, "values": ["a", "company"]}),
+            json!({"kind": RD_HOLD_EXISTS, "values": ["a", "company"], "extra": true}),
+            json!({"kind": RD_HOLD_EXISTS, "values": [{"a": 1}, "company"]}),
+            json!({"kind": RD_HOLD_EXISTS, "values": [["a"], "company"]}),
         ] {
             assert_eq!(
                 parse_query(&value).unwrap_err().code,
@@ -182,6 +207,8 @@ mod tests {
     fn failure_codes_match_the_native_transport_contract() {
         assert_eq!(missing().code, "NOT_FOUND");
         assert_eq!(missing().kind, FailureKind::NotFound);
+        assert_eq!(forbidden().code, "QUALITY_NATIVE_READ_FORBIDDEN");
+        assert_eq!(forbidden().kind, FailureKind::Forbidden);
         assert_eq!(unavailable().kind, FailureKind::Unavailable);
         assert_eq!(numeric_overflow().code, "DATABASE_NUMBER_OUT_OF_RANGE");
         assert_eq!(numeric_overflow().kind, FailureKind::Unavailable);
@@ -196,5 +223,8 @@ mod tests {
         assert!(!valid_slug(&"a".repeat(MAX_SLUG_LEN + 1)));
         assert!(valid_host("acme.example.test"));
         assert!(!valid_host("acme.example.test\n"));
+        assert!(valid_host(&"ก".repeat(MAX_HOST_LEN)));
+        assert!(valid_host(&"😀".repeat(MAX_HOST_LEN)));
+        assert!(!valid_host(&"ก".repeat(MAX_HOST_LEN + 1)));
     }
 }

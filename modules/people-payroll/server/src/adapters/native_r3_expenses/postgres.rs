@@ -1,20 +1,3 @@
-//! sqlx execution for the native R3 expenses reads. This is the only layer
-//! in this slice that touches PostgreSQL. Every statement is the exact
-//! People-owned registry literal (`native_read_sql`) the retired TypeScript
-//! adapters planned, renumbered from `?` to `$n` and bound in the retired
-//! order; cross-owner facts (approval views, payers, staff, purchase) arrive
-//! through `ExpenseCrossPorts`.
-//!
-//! Census of the retired `GET /expenses/{...path}` handler:
-//! - `[]` → `listExpenses` + `expenseOptions` (implemented below);
-//! - `[{id}]` → `expenseDetail` bundle (implemented below);
-//! - `[{id}, "ai"]` → `readExpenseAiStatus` (implemented below);
-//! - anything else → 404 `NOT_FOUND` "Expense route not found." (domain).
-//! `POST /expenses/preview` → `previewExpense` (native in application.rs;
-//! its `staff` / `route` ports are the Pg ports below). Legacy draft
-//! decoration's department blocker is the Pg department port below.
-//! Every `POST /expenses/{...path}` branch is a write and stays with the
-//! retired TypeScript handlers behind `ExpenseCommandPort` / AI request.
 
 use super::application::{
     AiStatusFacts, ExpenseAiPort, ExpenseCrossPorts, ExpenseDepartmentPort, ExpenseOptionsPort,
@@ -30,8 +13,8 @@ use super::domain::{
 #[allow(unused_imports)]
 use crate::adapters::expense_ports::PgExpenseDepartmentPort;
 use crate::adapters::expense_route::{
-    ExpenseDepartmentPort as RouteExpenseDepartmentPort, ExpensePurchasedAccess, RouteStepFact,
-    SpendingKind, expense_purchased_access, expense_route,
+    ExpenseDepartmentPort as RouteExpenseDepartmentPort, ExpensePurchasedAccess, ExpenseRouteRequest,
+    RouteStepFact, SpendingKind, expense_purchased_access, expense_route,
 };
 use crate::adapters::native_read_sql as rd;
 use crate::adapters::staff_facts::{StaffPersonFact, staff_people};
@@ -95,26 +78,22 @@ fn column_value(row: &sqlx::postgres::PgRow, index: usize) -> Result<Value, Busi
                 .map_err(|_| unavailable())?
                 .map(Value::String),
         )),
-        "INT8" | "INT4" | "INT2" | "OID" => {
-            let value = row
-                .try_get::<Option<i64>, _>(index)
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    row.try_get::<Option<i32>, _>(index)
-                        .ok()
-                        .flatten()
-                        .map(i64::from)
-                });
-            match value {
-                Some(number) => Ok(json!(number)),
-                None => {
-                    row.try_get::<Option<i64>, _>(index)
-                        .map_err(|_| unavailable())?;
-                    Ok(Value::Null)
-                }
-            }
-        }
+        "INT8" => match row.try_get::<Option<i64>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(number)),
+            None => Ok(Value::Null),
+        },
+        "INT4" => match row.try_get::<Option<i32>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(i64::from(number))),
+            None => Ok(Value::Null),
+        },
+        "INT2" => match row.try_get::<Option<i16>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(i64::from(number))),
+            None => Ok(Value::Null),
+        },
+        "OID" => match row.try_get::<Option<i64>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(number)),
+            None => Ok(Value::Null),
+        },
         "FLOAT8" | "FLOAT4" => Ok(null(
             row.try_get::<Option<f64>, _>(index)
                 .map_err(|_| unavailable())?
@@ -133,7 +112,7 @@ fn column_value(row: &sqlx::postgres::PgRow, index: usize) -> Result<Value, Busi
                 row.try_get::<Option<String>, _>(index)
                     .map_err(|_| unavailable())?
                     .map(|raw| {
-                        serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| Value::String(raw))
+                        serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw))
                     }),
             ))
         }
@@ -311,8 +290,7 @@ async fn can_read(
         vstr(row, "created_by"),
         vstr(row, "approved_by"),
     ]
-    .iter()
-    .any(|value| *value == Some(user))
+    .contains(&Some(user))
     {
         return Ok(true);
     }
@@ -1018,12 +996,14 @@ impl ExpensePreviewRoutePort for PgExpensePreviewRoute {
                         let route = expense_route(
                             connection,
                             &mut department,
-                            &actor.company_id,
-                            &claimant,
-                            &preparers,
-                            false,
-                            kind,
-                            TimestampMillis::new(now_ms()),
+                            ExpenseRouteRequest {
+                                company_id: &actor.company_id,
+                                user_id: &claimant,
+                                excluded: &preparers,
+                                department_only: false,
+                                kind,
+                                now: TimestampMillis::new(now_ms()),
+                            },
                         )
                         .await?;
                         let ids: Vec<String> = route

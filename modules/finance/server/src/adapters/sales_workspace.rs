@@ -78,16 +78,20 @@ pub struct SalesWorkspace {
 pub type SalesWorkspaceCommerceFuture<'a> =
     Pin<Box<dyn Future<Output = Result<SalesWorkspacePage, Error>> + Send + 'a>>;
 
+pub struct SalesDocumentsPageRequest<'a> {
+    pub view: &'a str,
+    pub q: &'a str,
+    pub status: &'a str,
+    pub start_date: Option<&'a str>,
+    pub end_date: Option<&'a str>,
+    pub cursor: Option<&'a str>,
+}
+
 pub trait SalesWorkspaceCommercePort: Send + Sync {
     fn sales_documents_page<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        view: &'a str,
-        q: &'a str,
-        status: &'a str,
-        start_date: Option<&'a str>,
-        end_date: Option<&'a str>,
-        cursor: Option<&'a str>,
+        request: SalesDocumentsPageRequest<'a>,
     ) -> SalesWorkspaceCommerceFuture<'a>;
 }
 
@@ -176,14 +180,14 @@ fn scope_hash(
 }
 
 fn decode_cursor(raw: &str) -> Result<Cursor, Error> {
-    if raw.is_empty() || raw.len() > 4096 {
+    if raw.is_empty() || raw.chars().count() > 4096 {
         return Err(invalid_cursor());
     }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(raw)
         .map_err(|_| invalid_cursor())?;
     let cursor: Cursor = serde_json::from_slice(&bytes).map_err(|_| invalid_cursor())?;
-    if cursor.key.is_empty() || cursor.id.is_empty() || cursor.scope.len() > 200 {
+    if cursor.key.is_empty() || cursor.id.is_empty() || cursor.scope.chars().count() > 200 {
         return Err(invalid_cursor());
     }
     Ok(cursor)
@@ -206,7 +210,7 @@ fn parse(value: String) -> Result<Value, Error> {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes()[4] == b'-'
         && value.as_bytes()[7] == b'-'
         && value
@@ -227,13 +231,13 @@ fn validate(query: &SalesWorkspaceQuery) -> Result<(), Error> {
     ) {
         return Err(invalid("Use the sales workspace filters."));
     }
-    if query.q.len() > 200 || query.status.len() > 40 {
+    if query.q.chars().count() > 200 || query.status.chars().count() > 40 {
         return Err(invalid("Use the sales workspace filters."));
     }
     if query
         .cursor
         .as_deref()
-        .is_some_and(|value| value.is_empty() || value.len() > 2000)
+        .is_some_and(|value| value.is_empty() || value.chars().count() > 2000)
     {
         return Err(invalid("Use the sales workspace filters."));
     }
@@ -257,7 +261,7 @@ fn validate(query: &SalesWorkspaceQuery) -> Result<(), Error> {
         return Err(invalid("End date must follow start date."));
     }
     if query.currency.as_deref().is_some_and(|value| {
-        value.len() != 3 || !value.bytes().all(|byte| byte.is_ascii_uppercase())
+        value.chars().count() != 3 || !value.bytes().all(|byte| byte.is_ascii_uppercase())
     }) {
         return Err(invalid("Use an ISO currency in the sales workspace."));
     }
@@ -475,7 +479,7 @@ pub async fn read_sales_workspace(
 ) -> Result<SalesWorkspace, Error> {
     serializable(c).await?;
     validate(query)?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     let scope = scope_hash(company, branch, department, query)?;
@@ -522,12 +526,14 @@ pub async fn read_sales_workspace(
         let page = port
             .sales_documents_page(
                 c,
-                view,
-                &query.q,
-                &query.status,
-                query.start_date.as_deref(),
-                query.end_date.as_deref(),
-                query.cursor.as_deref(),
+                SalesDocumentsPageRequest {
+                    view,
+                    q: &query.q,
+                    status: &query.status,
+                    start_date: query.start_date.as_deref(),
+                    end_date: query.end_date.as_deref(),
+                    cursor: query.cursor.as_deref(),
+                },
             )
             .await?;
         return Ok(SalesWorkspace {

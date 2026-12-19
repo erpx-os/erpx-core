@@ -9,7 +9,7 @@ use crate::legal_owner_policy::{ActualExternalPolicy, LegalOwnerConfiguration, s
 use erpx_commercial_server::public::purchases::current_package_catalogue;
 use erpx_files_server::public::canonical_original::{LocalOriginalStore, MinioDestructionStore};
 use erpx_files_server::public::attachment_destruction::{
-    PgAttachmentDestruction, PgAttachmentDestructionPort,
+    PgAttachmentDestruction, PgAttachmentDestructionPort, RecordRetirement,
 };
 use erpx_legal_server::public::legal_read_plan::{
     LEGAL_RD_RUNTIME_PRESERVATION, plan_legal_read,
@@ -18,7 +18,8 @@ use erpx_legal_server::public::{
     CurrentDestructionSource, DestructionLedgerEntry, LEGAL_RD_DESTRUCTION_MANIFEST,
     LEGAL_RD_RUNTIME_MUTATION, LegalDestructionExecution, LegalDestructionManifest,
     LegalRetentionUnit, LockedDestructionSource, PgIndependentReview, PgLegalDestructionBridge,
-    PgLegalDestructionManifestBridge, PgLegalDestructionValidate, RuntimePreservationDestruction,
+    PgLegalDestructionManifestBridge, PgLegalDestructionValidate, RetirementRecord,
+    RuntimePreservationDestruction,
     assert_destruction, dispatch_legal_runtime_mutation, execute_with_sources,
     legal_destruction_candidate, read_legal_destruction_manifest, read_legal_queued_authority,
     record_policy::*, require_independent_review,
@@ -289,15 +290,15 @@ impl PgLegalDestructionBridge for ConcreteLegalDestructionBridge {
     async fn record_retirement(
         &mut self,
         c: &mut PgConnection,
-        company: &str,
-        source: &str,
-        action: &str,
-        event_id: &str,
-        details: &str,
-        now: i64,
+        req: RetirementRecord<'_>,
     ) -> Result<(), Error> {
         self.files
-            .record_retirement(c, company, source, action, event_id, details, now)
+            .record_retirement(c, req.company, req.source, RecordRetirement {
+                action: req.action,
+                event_id: req.event_id,
+                details: req.details,
+                now: req.now,
+            })
             .await
     }
 }

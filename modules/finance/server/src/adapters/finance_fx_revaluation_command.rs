@@ -248,7 +248,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -488,20 +488,31 @@ async fn replay_decide(
     Ok(Some(receipt.result_json))
 }
 
-async fn commit_receipt<T>(
-    c: &mut PgConnection,
-    actor: &FinanceFxRevaluationCommandActor,
-    operation: &str,
-    record_id: &str,
+struct ReceiptCommit<'a, T> {
+    actor: &'a FinanceFxRevaluationCommandActor,
+    operation: &'a str,
+    record_id: &'a str,
     version: i64,
-    request_hash: &str,
-    command: &CommandKey,
+    request_hash: &'a str,
+    command: &'a CommandKey,
     now: i64,
-    result: &T,
-) -> Result<T, Error>
+    result: &'a T,
+}
+
+async fn commit_receipt<T>(c: &mut PgConnection, commit: ReceiptCommit<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        actor,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = commit;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -570,15 +581,6 @@ async fn guard_ok(c: &mut PgConnection, kind: &str, binds: Vec<&str>) -> Result<
     }
     let holds: bool = query.fetch_one(&mut *c).await?.try_get(0)?;
     Ok(holds)
-}
-
-async fn read_exists(c: &mut PgConnection, sql: String, binds: Vec<&str>) -> Result<bool, Error> {
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-    for bind in binds {
-        query = query.bind(bind);
-    }
-    let row = query.fetch_optional(&mut *c).await?;
-    Ok(row.is_some())
 }
 
 /// TS `decimalToMinor` error mapping (`finance-policy.ts`):
@@ -708,7 +710,6 @@ struct FxExposure {
 }
 
 struct FxCalculation {
-    chart_id: String,
     base_currency: String,
     exposures: Vec<FxExposure>,
     source_hash: String,
@@ -811,7 +812,6 @@ async fn fx_calculation(
     }
     let source_hash = sha256_hex(&source_hash_json(chart_id, period_id, period_end, &exposures));
     Ok(FxCalculation {
-        chart_id: chart_id.to_owned(),
         base_currency,
         exposures,
         source_hash,
@@ -820,7 +820,6 @@ async fn fx_calculation(
 
 struct PeriodRow {
     end_date: String,
-    state: String,
 }
 
 async fn read_open_period(
@@ -837,7 +836,6 @@ async fn read_open_period(
     row.map(|row| {
         Ok(PeriodRow {
             end_date: row.try_get("end_date")?,
-            state: row.try_get("state")?,
         })
     })
     .transpose()
@@ -855,7 +853,6 @@ async fn read_period_end(
     row.map(|row| {
         Ok(PeriodRow {
             end_date: row.try_get("end_date")?,
-            state: row.try_get("state")?,
         })
     })
     .transpose()
@@ -1101,8 +1098,20 @@ pub async fn prepare_fx_revaluation(
         net_adjustment: minor_text(net)?,
     };
     let request_hash = fingerprint(actor, PREPARE_OPERATION, &run_id, &request_json);
-    commit_receipt(c, actor, PREPARE_OPERATION, &run_id, 1, &request_hash, command, now, &result)
-        .await?;
+    commit_receipt(
+        c,
+        ReceiptCommit {
+            actor,
+            operation: PREPARE_OPERATION,
+            record_id: &run_id,
+            version: 1,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await?;
     Ok(result)
 }
 
@@ -1220,7 +1229,20 @@ pub async fn reject_fx_revaluation(
         version: 2,
     };
     let hash = fingerprint(actor, REJECT_OPERATION, run_id, &input_json);
-    commit_receipt(c, actor, REJECT_OPERATION, run_id, 2, &hash, command, now, &result).await?;
+    commit_receipt(
+        c,
+        ReceiptCommit {
+            actor,
+            operation: REJECT_OPERATION,
+            record_id: run_id,
+            version: 2,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await?;
     Ok(result)
 }
 
@@ -1439,7 +1461,20 @@ pub async fn approve_fx_revaluation(
         loss: minor_text(loss)?,
     };
     let hash = fingerprint(actor, APPROVE_OPERATION, run_id, &input_json);
-    commit_receipt(c, actor, APPROVE_OPERATION, run_id, 2, &hash, command, now, &result).await?;
+    commit_receipt(
+        c,
+        ReceiptCommit {
+            actor,
+            operation: APPROVE_OPERATION,
+            record_id: run_id,
+            version: 2,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await?;
     Ok(result)
 }
 

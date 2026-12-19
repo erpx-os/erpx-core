@@ -871,6 +871,615 @@ fn sql(kind: &str) -> Option<&'static str> {
     })
 }
 
+const COMPANY_TABLES: [&str; 28] = [
+    "pos_audit",
+    "pos_catalog",
+    "pos_connections",
+    "pos_connection_history",
+    "pos_day_closes",
+    "pos_fulfillments",
+    "pos_jobs",
+    "pos_oauth_states",
+    "pos_payments",
+    "pos_postings",
+    "pos_product_images",
+    "pos_receipts",
+    "pos_refunds",
+    "pos_refund_charges",
+    "pos_registers",
+    "pos_room_charge_reversal_requests",
+    "pos_room_charge_reversals",
+    "pos_sales",
+    "pos_sale_charges",
+    "pos_sale_documents",
+    "pos_settings",
+    "pos_settlements",
+    "pos_shifts",
+    "pos_stock_moves",
+    "pos_stripe_events",
+    "pos_stripe_provider_requests",
+    "pos_stripe_provider_results",
+    "pos_stripe_routes",
+];
+
+fn scan_top_level(sql: &str) -> (Vec<i32>, Vec<bool>) {
+    let bytes = sql.as_bytes();
+    let mut depth_before = vec![0_i32; bytes.len() + 1];
+    let mut quoted_before = vec![false; bytes.len() + 1];
+    let mut depth = 0_i32;
+    let mut quote = 0_u8;
+    let mut index = 0_usize;
+    while index < bytes.len() {
+        depth_before[index] = depth;
+        quoted_before[index] = quote != 0;
+        let byte = bytes[index];
+        if quote != 0 {
+            if byte == quote {
+                if bytes.get(index + 1) == Some(&quote) {
+                    if index + 1 < bytes.len() {
+                        depth_before[index + 1] = depth;
+                        quoted_before[index + 1] = true;
+                    }
+                    index += 2;
+                    continue;
+                }
+                quote = 0;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'\'' | b'"' => quote = byte,
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    depth_before[bytes.len()] = depth;
+    quoted_before[bytes.len()] = quote != 0;
+    (depth_before, quoted_before)
+}
+
+fn find_top_level(
+    sql: &str,
+    upper: &str,
+    depth: &[i32],
+    quoted: &[bool],
+    needle: &str,
+    from: usize,
+) -> Option<usize> {
+    let mut index = from;
+    while index + needle.len() <= upper.len() {
+        if depth[index] == 0 && !quoted[index] && upper[index..].starts_with(needle) {
+            return Some(index);
+        }
+        index += 1;
+    }
+    let _ = sql;
+    None
+}
+
+fn identifier_at(sql: &str, mut index: usize) -> (String, usize) {
+    let bytes = sql.as_bytes();
+    while index < bytes.len() && bytes[index] == b' ' {
+        index += 1;
+    }
+    let start = index;
+    while index < bytes.len()
+        && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+    {
+        index += 1;
+    }
+    (sql[start..index].to_ascii_lowercase(), index)
+}
+
+fn placeholder_positions(sql: &str, quoted: &[bool]) -> Vec<usize> {
+    sql.bytes()
+        .enumerate()
+        .filter(|(index, byte)| *byte == b'?' && !quoted[*index])
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn ordinal_before(positions: &[usize], position: usize) -> usize {
+    positions.iter().filter(|&&index| index < position).count()
+}
+
+fn skip_spaces(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() && matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\r') {
+        index += 1;
+    }
+    index
+}
+
+fn word_boundary_after(bytes: &[u8], index: usize) -> bool {
+    index >= bytes.len() || !(bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+}
+
+fn company_binds(sql: &str) -> Vec<usize> {
+    let upper = sql.to_ascii_uppercase();
+    let bytes = upper.as_bytes();
+    let (_, quoted) = scan_top_level(sql);
+    let positions = placeholder_positions(sql, &quoted);
+    let mut ordinals: Vec<usize> = Vec::new();
+    let push_position = |ordinals: &mut Vec<usize>, position: usize| {
+        if let Some(ordinal) = positions.iter().position(|&index| index == position)
+            && !ordinals.contains(&ordinal)
+        {
+            ordinals.push(ordinal);
+        }
+    };
+    let mut index = 0_usize;
+    while index < bytes.len() {
+        if quoted[index] {
+            index += 1;
+            continue;
+        }
+        let ident_end = if bytes[index] == b'"' && upper[index..].starts_with("\"COMPANY_ID\"") {
+            Some(index + 12)
+        } else if upper[index..].starts_with("COMPANY_ID")
+            && (index == 0
+                || !(bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_'))
+            && word_boundary_after(bytes, index + 10)
+        {
+            Some(index + 10)
+        } else {
+            None
+        };
+        if let Some(end) = ident_end {
+            let mut cursor = skip_spaces(bytes, end);
+            if bytes.get(cursor) == Some(&b'=') {
+                cursor = skip_spaces(bytes, cursor + 1);
+                if bytes.get(cursor) == Some(&b'?') {
+                    push_position(&mut ordinals, cursor);
+                    let mut scan = index;
+                    while scan > 0 {
+                        scan -= 1;
+                        if bytes[scan] == b'?' && !quoted[scan] {
+                            let between = upper[scan + 1..index].trim();
+                            if between.starts_with("::TEXT")
+                                && between.contains("IS NULL OR")
+                                && upper[..scan].trim_end().ends_with('(')
+                            {
+                                push_position(&mut ordinals, scan);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        index += 1;
+    }
+    for &position in &positions {
+        let rest = upper[position + 1..].trim_start();
+        let scoped = if let Some(after_cast) = rest.strip_prefix("::TEXT") {
+            let after_cast = after_cast.trim_start();
+            after_cast.strip_prefix("AS ").unwrap_or(after_cast).trim_start()
+        } else {
+            rest
+        };
+        if scoped.starts_with("COMPANY_ID")
+            && word_boundary_after(scoped.as_bytes(), 10)
+        {
+            push_position(&mut ordinals, position);
+        }
+    }
+    if let Some(at) = upper.find("POS-DAILY:") {
+        if let Some(relative) = upper[at..].find('?') {
+            push_position(&mut ordinals, at + relative);
+        }
+    }
+    ordinals.sort_unstable();
+    ordinals
+}
+
+fn fk_parents(table: &str) -> &'static [(&'static str, &'static str)] {
+    match table {
+        "pos_lines" => &[("sale_id", "pos_sales"), ("fulfillment_id", "pos_fulfillments")],
+        "pos_cash_movements" => &[("shift_id", "pos_shifts")],
+        "pos_reservations" => &[("fulfillment_id", "pos_fulfillments")],
+        "pos_refund_payments" => &[("refund_id", "pos_refunds"), ("payment_id", "pos_payments")],
+        "pos_register_catalog" => &[("register_id", "pos_registers")],
+        "pos_tables" => &[("register_id", "pos_registers")],
+        _ => &[],
+    }
+}
+
+fn choose_fk(
+    upper: &str,
+    table: &str,
+    columns: Option<&[String]>,
+) -> Option<(&'static str, &'static str)> {
+    let candidates = fk_parents(table);
+    if candidates.is_empty() {
+        return None;
+    }
+    if let Some(columns) = columns {
+        return candidates
+            .iter()
+            .find(|(fk, _)| columns.iter().any(|column| column.as_str() == *fk))
+            .copied();
+    }
+    let bytes = upper.as_bytes();
+    for &(fk, parent) in candidates {
+        let needle = fk.to_ascii_uppercase();
+        let mut from = 0_usize;
+        while let Some(relative) = upper[from..].find(&needle) {
+            let at = from + relative;
+            let after = skip_spaces(bytes, at + needle.len());
+            if bytes.get(after) == Some(&b'=') {
+                return Some((fk, parent));
+            }
+            from = at + needle.len();
+        }
+    }
+    candidates.first().copied()
+}
+
+fn positional_columns(table: &str) -> &'static [&'static str] {
+    match table {
+        "pos_postings" => &["source_key", "company_id", "journal_id"],
+        "pos_audit" => &[
+            "id",
+            "company_id",
+            "branch_id",
+            "actor_id",
+            "operation",
+            "record_id",
+            "details_json",
+            "created_at",
+        ],
+        "pos_stock_moves" => &[
+            "id",
+            "company_id",
+            "warehouse_id",
+            "product_id",
+            "fulfillment_id",
+            "source_id",
+            "source_number",
+            "kind",
+            "quantity_milli",
+            "value_minor",
+            "movement_date",
+            "created_at",
+        ],
+        "pos_receipts" => &[
+            "id",
+            "company_id",
+            "request_hash",
+            "result_json",
+            "created_at",
+        ],
+        "pos_connection_history" => &["company_id", "account_id", "livemode"],
+        "pos_stripe_routes" => &[
+            "account_id",
+            "livemode",
+            "holding_id",
+            "company_id",
+            "created_at",
+        ],
+        "pos_reservations" => &[
+            "fulfillment_id",
+            "warehouse_id",
+            "product_id",
+            "quantity_milli",
+        ],
+        _ => &[],
+    }
+}
+
+fn split_entries(
+    sql: &str,
+    start: usize,
+    end: usize,
+    depth: &[i32],
+    quoted: &[bool],
+) -> Vec<(usize, usize)> {
+    let bytes = sql.as_bytes();
+    let mut entries = Vec::new();
+    let mut entry = start;
+    let mut index = start;
+    while index < end {
+        if !quoted[index] && depth[index] == 1 && bytes[index] == b',' {
+            entries.push((entry, index));
+            entry = index + 1;
+        }
+        index += 1;
+    }
+    entries.push((entry, end));
+    entries
+}
+
+fn matching_close(sql: &str, open: usize, depth: &[i32]) -> Option<usize> {
+    ((open + 1)..sql.len()).find(|&index| sql.as_bytes()[index] == b')' && depth[index] == 1)
+}
+
+fn scope_insert(
+    sql: &str,
+    upper: &str,
+    depth: &[i32],
+    quoted: &[bool],
+    mut values: Vec<Value>,
+    company: &str,
+) -> Result<(String, Vec<Value>), BusinessError> {
+    let lead = sql.len() - sql.trim_start().len();
+    let into = find_top_level(sql, upper, depth, quoted, " INTO ", lead).ok_or_else(invalid)?;
+    let (table, after_table) = identifier_at(sql, into + 6);
+    if table.is_empty() {
+        return Err(invalid());
+    }
+    let bytes = sql.as_bytes();
+    let cursor = skip_spaces(bytes, after_table);
+    let mut explicit: Option<Vec<String>> = None;
+    if bytes.get(cursor) == Some(&b'(') {
+        let close = matching_close(sql, cursor, depth).ok_or_else(invalid)?;
+        let mut cols = Vec::new();
+        for (start, end) in split_entries(sql, cursor + 1, close, depth, quoted) {
+            cols.push(
+                sql[start..end]
+                    .trim()
+                    .trim_matches('"')
+                    .to_ascii_lowercase(),
+            );
+        }
+        explicit = Some(cols);
+    }
+    let values_at =
+        find_top_level(sql, upper, depth, quoted, " VALUES", after_table).ok_or_else(invalid)?;
+    let open = skip_spaces(bytes, values_at + 7);
+    if bytes.get(open) != Some(&b'(') {
+        return Err(invalid());
+    }
+    let close = matching_close(sql, open, depth).ok_or_else(invalid)?;
+    let entries = split_entries(sql, open + 1, close, depth, quoted);
+    let positions = placeholder_positions(sql, &quoted);
+    let columns: Vec<String> = match explicit {
+        Some(cols) => cols,
+        None => positional_columns(&table)
+            .iter()
+            .map(|column| column.to_string())
+            .collect(),
+    };
+    if columns.is_empty() || entries.len() != columns.len() {
+        return Err(invalid());
+    }
+    let entry_ordinal = |entry: (usize, usize)| -> Result<usize, BusinessError> {
+        let found: Vec<usize> = positions
+            .iter()
+            .enumerate()
+            .filter(|&(_, &position)| position >= entry.0 && position < entry.1)
+            .map(|(ordinal, _)| ordinal)
+            .collect();
+        if found.len() == 1 {
+            Ok(found[0])
+        } else {
+            Err(invalid())
+        }
+    };
+    if let Some(index) = columns.iter().position(|column| column == "company_id") {
+        let ordinal = entry_ordinal(entries[index])?;
+        values[ordinal] = Value::String(company.to_owned());
+        return Ok((sql.to_owned(), values));
+    }
+    let (fk, parent) = choose_fk(upper, &table, Some(&columns)).ok_or_else(invalid)?;
+    let fk_index = columns
+        .iter()
+        .position(|column| column.as_str() == fk)
+        .ok_or_else(invalid)?;
+    let fk_ordinal = entry_ordinal(entries[fk_index])?;
+    let fk_value = values[fk_ordinal].clone();
+    let insert_at = ordinal_before(&positions, close);
+    let mut scoped = String::with_capacity(sql.len() + 72);
+    scoped.push_str(&sql[..values_at]);
+    scoped.push_str(" SELECT ");
+    scoped.push_str(&sql[open + 1..close]);
+    scoped.push_str(&format!(
+        " WHERE EXISTS(SELECT 1 FROM {parent} p WHERE p.id=? AND p.company_id=?)"
+    ));
+    scoped.push_str(&sql[close + 1..]);
+    values.splice(
+        insert_at..insert_at,
+        [fk_value, Value::String(company.to_owned())],
+    );
+    Ok((scoped, values))
+}
+
+pub fn scoped_statement(
+    sql: &str,
+    values: Vec<Value>,
+    company: &str,
+) -> Result<(String, Vec<Value>), BusinessError> {
+    if company.is_empty() {
+        return Err(invalid());
+    }
+    let upper = sql.to_ascii_uppercase();
+    let (depth, quoted) = scan_top_level(sql);
+    let positions = placeholder_positions(sql, &quoted);
+    if positions.len() != values.len() {
+        return Err(invalid());
+    }
+    let mut values = values;
+    let binds = company_binds(sql);
+    for ordinal in binds.iter().copied() {
+        values[ordinal] = Value::String(company.to_owned());
+    }
+    let proven = !binds.is_empty();
+    let trimmed = upper.trim_start();
+    let lead = sql.len() - sql.trim_start().len();
+    if trimmed.starts_with("LOCK TABLE") {
+        return Ok((sql.to_owned(), values));
+    }
+    if trimmed.starts_with("INSERT") {
+        return scope_insert(sql, &upper, &depth, &quoted, values, company);
+    }
+    if proven {
+        return Ok((sql.to_owned(), values));
+    }
+    if upper.contains("TO_REGCLASS(?)") {
+        return Ok((sql.to_owned(), values));
+    }
+    if !(trimmed.starts_with("SELECT")
+        || trimmed.starts_with("UPDATE")
+        || trimmed.starts_with("DELETE")
+        || trimmed.starts_with("WITH"))
+    {
+        return Err(invalid());
+    }
+    if trimmed.starts_with("WITH") {
+        return Err(invalid());
+    }
+    let table_start = if trimmed.starts_with("SELECT") {
+        match find_top_level(sql, &upper, &depth, &quoted, " FROM ", lead) {
+            Some(position) => position + 6,
+            None => return Err(invalid()),
+        }
+    } else if trimmed.starts_with("UPDATE") {
+        lead + 6
+    } else {
+        match find_top_level(sql, &upper, &depth, &quoted, " FROM ", lead) {
+            Some(position) => position + 6,
+            None => return Err(invalid()),
+        }
+    };
+    let (table, after_table) = identifier_at(sql, table_start);
+    if table.is_empty() {
+        let open = skip_spaces(sql.as_bytes(), table_start);
+        if sql.as_bytes().get(open) == Some(&b'(') {
+            if let Some(close) = matching_close(sql, open, &depth) {
+                let (alias, after_alias) = identifier_at(sql, close + 1);
+                if !alias.is_empty() && upper.contains("PMS_SOURCES") {
+                    let where_position = match find_top_level(
+                        sql,
+                        &upper,
+                        &depth,
+                        &quoted,
+                        " WHERE ",
+                        after_alias,
+                    ) {
+                        Some(position) => position,
+                        None => return Err(invalid()),
+                    };
+                    let mut insert_at = sql.len();
+                    for needle in [
+                        " FOR UPDATE",
+                        " FOR SHARE",
+                        " FOR NO KEY",
+                        " RETURNING",
+                        " ORDER BY",
+                        " GROUP BY",
+                        " LIMIT",
+                        " OFFSET",
+                        " UNION",
+                        " INTERSECT",
+                        " EXCEPT",
+                    ] {
+                        if let Some(position) = find_top_level(
+                            sql,
+                            &upper,
+                            &depth,
+                            &quoted,
+                            needle,
+                            where_position + 7,
+                        ) && position < insert_at
+                        {
+                            insert_at = position;
+                        }
+                    }
+                    let bind = ordinal_before(&positions, insert_at);
+                    let predicate = format!(
+                        " AND EXISTS(SELECT 1 FROM pms_properties p WHERE p.id={alias}.property_id AND p.company_id=?)"
+                    );
+                    let mut scoped = String::with_capacity(sql.len() + predicate.len());
+                    scoped.push_str(&sql[..insert_at]);
+                    scoped.push_str(&predicate);
+                    scoped.push_str(&sql[insert_at..]);
+                    values.insert(bind, Value::String(company.to_owned()));
+                    return Ok((scoped, values));
+                }
+            }
+        }
+        return Err(invalid());
+    }
+    let (next, _) = identifier_at(sql, after_table);
+    let alias = if next.is_empty()
+        || matches!(
+            next.as_str(),
+            "where"
+                | "set"
+                | "order"
+                | "limit"
+                | "offset"
+                | "for"
+                | "returning"
+                | "group"
+                | "union"
+                | "left"
+                | "right"
+                | "inner"
+                | "outer"
+                | "cross"
+                | "join"
+                | "on"
+                | "using"
+        ) {
+        table.clone()
+    } else {
+        next
+    };
+    let where_position =
+        match find_top_level(sql, &upper, &depth, &quoted, " WHERE ", after_table) {
+            Some(position) => position,
+            None => return Err(invalid()),
+        };
+    let mut insert_at = sql.len();
+    for needle in [
+        " FOR UPDATE",
+        " FOR SHARE",
+        " FOR NO KEY",
+        " RETURNING",
+        " ORDER BY",
+        " GROUP BY",
+        " LIMIT",
+        " OFFSET",
+        " UNION",
+        " INTERSECT",
+        " EXCEPT",
+    ] {
+        if let Some(position) =
+            find_top_level(sql, &upper, &depth, &quoted, needle, where_position + 7)
+            && position < insert_at
+        {
+            insert_at = position;
+        }
+    }
+    let bind = ordinal_before(&positions, insert_at);
+    let predicate = if COMPANY_TABLES.contains(&table.as_str()) {
+        let joined =
+            find_top_level(sql, &upper, &depth, &quoted, " JOIN ", after_table).is_some();
+        if alias != table || joined {
+            format!(" AND {alias}.company_id=?")
+        } else {
+            " AND company_id=?".to_owned()
+        }
+    } else if let Some((fk, parent)) = choose_fk(&upper, &table, None) {
+        format!(
+            " AND EXISTS(SELECT 1 FROM {parent} p WHERE p.id={alias}.{fk} AND p.company_id=?)"
+        )
+    } else if table.starts_with("pos_") {
+        return Err(invalid());
+    } else {
+        return Ok((sql.to_owned(), values));
+    };
+    let mut scoped = String::with_capacity(sql.len() + predicate.len());
+    scoped.push_str(&sql[..insert_at]);
+    scoped.push_str(&predicate);
+    scoped.push_str(&sql[insert_at..]);
+    values.insert(bind, Value::String(company.to_owned()));
+    Ok((scoped, values))
+}
+
 async fn ready(connection: &mut PgConnection) -> Result<(), Error> {
     if !connection.is_in_transaction()
         || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
@@ -891,7 +1500,7 @@ async fn ready(connection: &mut PgConnection) -> Result<(), Error> {
 /// values come from the caller. Placeholder count is derived from owner SQL.
 pub async fn owner_write_statement(
     connection: &mut PgConnection,
-    _company: &CompanyId,
+    company: &CompanyId,
     kind: &str,
     values: Vec<Value>,
 ) -> Result<PosOwnerStatement, Error> {
@@ -899,19 +1508,18 @@ pub async fn owner_write_statement(
     if !supported(kind) {
         return Err(invalid().into());
     }
-    // Dynamic startup-entry kinds (built/eng production shapes) are planned
-    // from the validated fragment/release stamp in the r34 registry; all
-    // other kinds keep the fixed static statement below.
     if let Some((sql, values)) =
         crate::adapters::read_tail_r34_reads::dynamic_statement(kind, &values)
     {
+        let (sql, values) = scoped_statement(&sql, values, company.as_str())?;
         return Ok(PosOwnerStatement { sql, values });
     }
     let statement = sql(kind).ok_or_else(invalid)?;
     if values.len() != statement.matches('?').count() {
         return Err(invalid().into());
     }
-    Ok(PosOwnerStatement { sql: statement.to_owned(), values })
+    let (sql, values) = scoped_statement(statement, values, company.as_str())?;
+    Ok(PosOwnerStatement { sql, values })
 }
 
 #[cfg(test)]
@@ -951,6 +1559,457 @@ mod tests {
     fn unknown_kind_fails_closed() {
         assert!(!supported("not_a_pos_owner_write"));
         assert!(sql("not_a_pos_owner_write").is_none());
+    }
+    #[test]
+    fn scoped_statement_adds_company_predicate_to_by_id_statements() {
+        use serde_json::json;
+        let (sql, values) = scoped_statement(
+            "SELECT * FROM pos_sales WHERE id=? FOR UPDATE",
+            vec![json!("sale-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "SELECT * FROM pos_sales WHERE id=? AND company_id=? FOR UPDATE");
+        assert_eq!(values, vec![json!("sale-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "UPDATE pos_payments SET payer_email=?,updated_at=? WHERE id=?",
+            vec![json!("a@example.test"), json!(7), json!("pay-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "UPDATE pos_payments SET payer_email=?,updated_at=? WHERE id=? AND company_id=?"
+        );
+        assert_eq!(values[3], json!("co-1"));
+
+        let (sql, values) = scoped_statement(
+            "UPDATE pos_payments SET provider_id=?,state='pending' WHERE id=? AND provider_id IS NULL RETURNING id",
+            vec![json!("prov-1"), json!("pay-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "UPDATE pos_payments SET provider_id=?,state='pending' WHERE id=? AND provider_id IS NULL AND company_id=? RETURNING id"
+        );
+        assert_eq!(values, vec![json!("prov-1"), json!("pay-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "DELETE FROM pos_registers WHERE id=?",
+            vec![json!("reg-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "DELETE FROM pos_registers WHERE id=? AND company_id=?");
+        assert_eq!(values, vec![json!("reg-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "SELECT * FROM pos_catalog WHERE product_id=? FOR UPDATE",
+            vec![json!("prod-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "SELECT * FROM pos_catalog WHERE product_id=? AND company_id=? FOR UPDATE"
+        );
+        assert_eq!(values, vec![json!("prod-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "SELECT * FROM pos_jobs WHERE record_id=? AND kind='checkout' FOR UPDATE",
+            vec![json!("sale-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "SELECT * FROM pos_jobs WHERE record_id=? AND kind='checkout' AND company_id=? FOR UPDATE"
+        );
+        assert_eq!(values, vec![json!("sale-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "SELECT journal_id FROM pos_postings WHERE source_key=?",
+            vec![json!("src-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "SELECT journal_id FROM pos_postings WHERE source_key=? AND company_id=?"
+        );
+        assert_eq!(values, vec![json!("src-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "UPDATE pos_fulfillments SET reserved=false WHERE state='draft' AND id IN (SELECT fulfillment_id FROM pos_lines WHERE sale_id=?)",
+            vec![json!("sale-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "UPDATE pos_fulfillments SET reserved=false WHERE state='draft' AND id IN (SELECT fulfillment_id FROM pos_lines WHERE sale_id=?) AND company_id=?"
+        );
+        assert_eq!(values, vec![json!("sale-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "SELECT * FROM pos_sales s JOIN pos_lines l ON l.sale_id=s.id WHERE s.id=?",
+            vec![json!("sale-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "SELECT * FROM pos_sales s JOIN pos_lines l ON l.sale_id=s.id WHERE s.id=? AND s.company_id=?"
+        );
+        assert_eq!(values, vec![json!("sale-1"), json!("co-1")]);
+    }
+    #[test]
+    fn scoped_statement_overwrites_victim_company_binds() {
+        use serde_json::json;
+        let (sql, values) = scoped_statement(
+            "SELECT * FROM pos_payments WHERE id=? AND company_id=?",
+            vec![json!("pay-1"), json!("victim-co")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "SELECT * FROM pos_payments WHERE id=? AND company_id=?");
+        assert_eq!(values, vec![json!("pay-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "SELECT s.id FROM pos_sales s WHERE s.id=? AND s.company_id=?",
+            vec![json!("sale-1"), json!("victim-co")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "SELECT s.id FROM pos_sales s WHERE s.id=? AND s.company_id=?");
+        assert_eq!(values, vec![json!("sale-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "SELECT * FROM pos_jobs WHERE state='pending' AND (?::text IS NULL OR company_id=?)",
+            vec![Value::Null, json!("victim-co")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "SELECT * FROM pos_jobs WHERE state='pending' AND (?::text IS NULL OR company_id=?)");
+        assert_eq!(values, vec![json!("co-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "SELECT * FROM pos_refunds WHERE company_id=? AND (?::text IS NULL OR branch_id=?) AND state='requested'",
+            vec![json!("victim-co"), Value::Null, json!("branch-victim")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "SELECT * FROM pos_refunds WHERE company_id=? AND (?::text IS NULL OR branch_id=?) AND state='requested'");
+        assert_eq!(values, vec![json!("co-1"), Value::Null, json!("branch-victim")]);
+
+        let (sql, values) = scoped_statement(
+            "SELECT r.id FROM pos_refund_payments rp JOIN pos_refunds r ON r.id=rp.refund_id JOIN pos_payments p ON p.id=rp.payment_id WHERE rp.id=? AND r.company_id=? AND p.company_id=? FOR UPDATE OF rp,r",
+            vec![json!("rp-1"), json!("victim-co"), json!("victim-co")],
+            "co-1",
+        )
+        .unwrap();
+        assert!(sql.contains("FOR UPDATE OF rp,r"));
+        assert_eq!(values, vec![json!("rp-1"), json!("co-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "DELETE FROM pos_register_catalog WHERE product_id=? AND register_id IN (SELECT id FROM pos_registers WHERE company_id=? AND branch_id=?)",
+            vec![json!("prod-1"), json!("victim-co"), json!("br-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "DELETE FROM pos_register_catalog WHERE product_id=? AND register_id IN (SELECT id FROM pos_registers WHERE company_id=? AND branch_id=?)");
+        assert_eq!(values, vec![json!("prod-1"), json!("co-1"), json!("br-1")]);
+
+        let (sql, values) = scoped_statement(
+            "WITH scope AS (SELECT ?::text company_id) SELECT s.id FROM pos_sales s,scope WHERE s.company_id=scope.company_id",
+            vec![json!("victim-co")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "WITH scope AS (SELECT ?::text company_id) SELECT s.id FROM pos_sales s,scope WHERE s.company_id=scope.company_id");
+        assert_eq!(values, vec![json!("co-1")]);
+    }
+    #[test]
+    fn scoped_statement_overwrites_insert_company_binds() {
+        use serde_json::json;
+        let (sql, values) = scoped_statement(
+            "INSERT INTO pos_sales(id,company_id) VALUES(?,?)",
+            vec![json!("sale-1"), json!("victim-co")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "INSERT INTO pos_sales(id,company_id) VALUES(?,?)");
+        assert_eq!(values, vec![json!("sale-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "INSERT INTO pos_connections(company_id,account_id,livemode) VALUES(?,?,?) ON CONFLICT(company_id) DO UPDATE SET account_id=excluded.account_id",
+            vec![json!("victim-co"), json!("acct-1"), json!(true)],
+            "co-1",
+        )
+        .unwrap();
+        assert!(sql.contains("ON CONFLICT(company_id)"));
+        assert_eq!(values, vec![json!("co-1"), json!("acct-1"), json!(true)]);
+
+        let (sql, values) = scoped_statement(
+            "INSERT INTO pos_settings(company_id,enabled,currency,timezone,accounts_json,cashier_discount_bps) VALUES(?,true,?,'Asia/Bangkok',?,0)",
+            vec![json!("victim-co"), json!("THB"), json!("{}")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "INSERT INTO pos_settings(company_id,enabled,currency,timezone,accounts_json,cashier_discount_bps) VALUES(?,true,?,'Asia/Bangkok',?,0)");
+        assert_eq!(values, vec![json!("co-1"), json!("THB"), json!("{}")]);
+
+        let audit: Vec<Value> = (0..8).map(|index| json!(format!("v{index}"))).collect();
+        let (sql, values) = scoped_statement(
+            "INSERT INTO pos_audit VALUES(?,?,?,?,?,?,?,?)",
+            audit,
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "INSERT INTO pos_audit VALUES(?,?,?,?,?,?,?,?)");
+        assert_eq!(values[0], json!("v0"));
+        assert_eq!(values[1], json!("co-1"));
+        assert_eq!(values[2], json!("v2"));
+
+        let routes: Vec<Value> = (0..5).map(|index| json!(format!("v{index}"))).collect();
+        let (sql, values) = scoped_statement(
+            "INSERT INTO pos_stripe_routes VALUES(?,?,?,?,?) ON CONFLICT(account_id,livemode) DO NOTHING",
+            routes,
+            "co-1",
+        )
+        .unwrap();
+        assert!(sql.contains("ON CONFLICT(account_id,livemode)"));
+        assert_eq!(values[3], json!("co-1"));
+        assert_eq!(values[0], json!("v0"));
+
+        let (sql, values) = scoped_statement(
+            "INSERT INTO pos_connection_history VALUES(?,?,?) ON CONFLICT DO NOTHING",
+            vec![json!("victim-co"), json!("acct-1"), json!(true)],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "INSERT INTO pos_connection_history VALUES(?,?,?) ON CONFLICT DO NOTHING");
+        assert_eq!(values[0], json!("co-1"));
+
+        let (sql, values) = scoped_statement(
+            "INSERT INTO pos_reservations VALUES(?,?,?,?)",
+            vec![json!("ful-1"), json!("wh-1"), json!("prod-1"), json!(5)],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "INSERT INTO pos_reservations SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM pos_fulfillments p WHERE p.id=? AND p.company_id=?)"
+        );
+        assert_eq!(
+            values,
+            vec![
+                json!("ful-1"),
+                json!("wh-1"),
+                json!("prod-1"),
+                json!(5),
+                json!("ful-1"),
+                json!("co-1")
+            ]
+        );
+
+        let (sql, values) = scoped_statement(
+            "INSERT INTO pos_register_catalog(register_id,product_id) VALUES(?,?)",
+            vec![json!("reg-1"), json!("prod-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "INSERT INTO pos_register_catalog(register_id,product_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM pos_registers p WHERE p.id=? AND p.company_id=?)"
+        );
+        assert_eq!(
+            values,
+            vec![json!("reg-1"), json!("prod-1"), json!("reg-1"), json!("co-1")]
+        );
+    }
+    #[test]
+    fn scoped_statement_scopes_fk_only_tables_via_parent_exists() {
+        use serde_json::json;
+        let (sql, values) = scoped_statement(
+            "SELECT * FROM pos_refund_payments WHERE id=? FOR UPDATE",
+            vec![json!("rp-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "SELECT * FROM pos_refund_payments WHERE id=? AND EXISTS(SELECT 1 FROM pos_refunds p WHERE p.id=pos_refund_payments.refund_id AND p.company_id=?) FOR UPDATE"
+        );
+        assert_eq!(values, vec![json!("rp-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "UPDATE pos_refund_payments SET provider_id=?,state='pending' WHERE id=? AND provider_id IS NULL RETURNING id",
+            vec![json!("prov-1"), json!("rp-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert!(sql.contains("EXISTS(SELECT 1 FROM pos_refunds p WHERE p.id=pos_refund_payments.refund_id AND p.company_id=?) RETURNING id"));
+        assert_eq!(values, vec![json!("prov-1"), json!("rp-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "DELETE FROM pos_reservations WHERE fulfillment_id=? AND product_id=?",
+            vec![json!("ful-1"), json!("prod-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "DELETE FROM pos_reservations WHERE fulfillment_id=? AND product_id=? AND EXISTS(SELECT 1 FROM pos_fulfillments p WHERE p.id=pos_reservations.fulfillment_id AND p.company_id=?)"
+        );
+        assert_eq!(values, vec![json!("ful-1"), json!("prod-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "DELETE FROM pos_register_catalog WHERE product_id=?",
+            vec![json!("prod-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "DELETE FROM pos_register_catalog WHERE product_id=? AND EXISTS(SELECT 1 FROM pos_registers p WHERE p.id=pos_register_catalog.register_id AND p.company_id=?)"
+        );
+        assert_eq!(values, vec![json!("prod-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "DELETE FROM pos_reservations WHERE fulfillment_id IN (SELECT f.id FROM pos_fulfillments f JOIN pos_lines l ON l.fulfillment_id=f.id WHERE l.sale_id=? AND f.state='draft')",
+            vec![json!("sale-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert!(sql.contains("EXISTS(SELECT 1 FROM pos_fulfillments p WHERE p.id=pos_reservations.fulfillment_id AND p.company_id=?)"));
+        assert_eq!(values, vec![json!("sale-1"), json!("co-1")]);
+
+        let (sql, values) = scoped_statement(
+            "SELECT COALESCE(SUM(quantity_milli),0) n FROM pos_lines WHERE fulfillment_id=? AND id<?",
+            vec![json!("ful-1"), json!("line-9")],
+            "co-1",
+        )
+        .unwrap();
+        assert!(sql.contains("EXISTS(SELECT 1 FROM pos_fulfillments p WHERE p.id=pos_lines.fulfillment_id AND p.company_id=?)"));
+        assert_eq!(values, vec![json!("ful-1"), json!("line-9"), json!("co-1")]);
+    }
+    #[test]
+    fn scoped_statement_fails_closed_when_unproven() {
+        use serde_json::json;
+        let error = scoped_statement("SELECT * FROM pos_sales", vec![], "co-1").unwrap_err();
+        assert_eq!(error.code, "POS_OWNER_WRITE_INVALID");
+        let (sql, values) = scoped_statement(
+            "SELECT * FROM pos_sales WHERE state='open'",
+            vec![],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "SELECT * FROM pos_sales WHERE state='open' AND company_id=?");
+        assert_eq!(values, vec![json!("co-1")]);
+        let error = scoped_statement(
+            "SELECT * FROM pos_sales WHERE id=?",
+            vec![],
+            "co-1",
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "POS_OWNER_WRITE_INVALID");
+        let error = scoped_statement(
+            "SELECT * FROM pos_salesx WHERE id=?",
+            vec![json!("sale-1")],
+            "co-1",
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "POS_OWNER_WRITE_INVALID");
+        let error = scoped_statement(
+            "SELECT * FROM pos_sales WHERE id=?",
+            vec![json!("sale-1")],
+            "",
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "POS_OWNER_WRITE_INVALID");
+
+        let (sql, values) = scoped_statement(
+            "SELECT * FROM assignments WHERE id=?",
+            vec![json!("a-1")],
+            "co-1",
+        )
+        .unwrap();
+        assert_eq!(sql, "SELECT * FROM assignments WHERE id=?");
+        assert_eq!(values, vec![json!("a-1")]);
+
+        let (sql, values) =
+            scoped_statement("LOCK TABLE pos_sales IN SHARE MODE", vec![], "co-1").unwrap();
+        assert_eq!(sql, "LOCK TABLE pos_sales IN SHARE MODE");
+        assert!(values.is_empty());
+    }
+    #[test]
+    fn scoped_statement_keeps_placeholder_alignment_for_every_kind() {
+        use serde_json::json;
+        let mut transformed = 0_usize;
+        let mut failures: Vec<String> = Vec::new();
+        let mut dynamic: Vec<&str> = Vec::new();
+        for kind in KINDS {
+            let Some(template) = sql(kind) else {
+                dynamic.push(kind);
+                continue;
+            };
+            let values: Vec<Value> = template
+                .matches('?')
+                .enumerate()
+                .map(|(index, _)| json!(format!("victim-{index}")))
+                .collect();
+            let (out_sql, out_values) = match scoped_statement(template, values, "co-1") {
+                Ok(pair) => pair,
+                Err(error) => {
+                    failures.push(format!("{kind}: rejected {} {}", error.code, error.message));
+                    continue;
+                }
+            };
+            let (_, out_quoted) = scan_top_level(&out_sql);
+            if out_values.len() != placeholder_positions(&out_sql, &out_quoted).len() {
+                failures.push(format!("{kind}: bind alignment drifted"));
+                continue;
+            }
+            if out_sql != template {
+                transformed += 1;
+            }
+            if out_sql.trim_start().starts_with("LOCK TABLE") {
+                continue;
+            }
+            if template.contains("to_regclass(?)") {
+                continue;
+            }
+            if !out_values.contains(&json!("co-1")) {
+                failures.push(format!("{kind}: no actor company bind in output"));
+                continue;
+            }
+            for ordinal in company_binds(&out_sql) {
+                if out_values[ordinal] != json!("co-1") {
+                    failures.push(format!("{kind}: victim company bind survives at {ordinal}"));
+                }
+            }
+        }
+        assert_eq!(
+            dynamic,
+            [
+                crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_PROD_BUILT_BRANCH,
+                crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_PROD_BUILT_NONBRANCH,
+                crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_PROD_ENG_BRANCH,
+                crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_PROD_ENG_NONBRANCH,
+                crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_AUTO_BRANCH,
+                crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_AUTO_NONBRANCH,
+            ],
+            "dynamic kinds without static SQL must stay explicitly allowlisted"
+        );
+        assert!(
+            failures.is_empty(),
+            "every kind must be scoped or explicitly allowlisted:\n{}",
+            failures.join("\n")
+        );
+        assert!(transformed >= 20, "expected by-id kinds to be scoped, got {transformed}");
     }
     #[test]
     fn expected_arity_matches_owner_sql_placeholder_counts() {

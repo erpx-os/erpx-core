@@ -284,7 +284,7 @@ impl<'c> PgIdentityAssignments<'c> {
                     };
                     Ok(Some(ReceiptSnapshot {
                         request_hash: row.try_get("request_hash")?,
-                        result_json: result.to_string(),
+                        result_json: Some(result.to_string()),
                         operation: operation.to_owned(),
                         actor_id: row.try_get("actor_id")?,
                         record_id: record_id.to_owned(),
@@ -304,7 +304,7 @@ impl<'c> PgIdentityAssignments<'c> {
         row.map(|row| {
             Ok::<_, Error>(ReceiptSnapshot {
                 request_hash: row.try_get("request_hash")?,
-                result_json: row.try_get("result_json")?,
+                result_json: row.try_get::<Option<String>, _>("result_json")?,
                 operation: row.try_get("operation")?,
                 actor_id: row.try_get("actor_id")?,
                 record_id: row.try_get("record_id")?,

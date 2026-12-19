@@ -199,7 +199,7 @@ pub fn cost_frozen() -> BusinessError {
 }
 
 pub fn valid_hash(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Zod v4 string limits count Unicode scalar values (code points).
@@ -428,7 +428,7 @@ pub fn result_json() -> &'static str {
 }
 
 pub fn parse_receipt_result(value: &str) -> Result<(), BusinessError> {
-    if value.len() > RECEIPT_LIMIT {
+    if value.chars().count() > RECEIPT_LIMIT {
         return Err(source_invalid());
     }
     let parsed: Value = serde_json::from_str(value).map_err(|_| source_invalid())?;
@@ -487,4 +487,19 @@ pub fn receipt_replay(
     }
     parse_receipt_result(&receipt.result_json)?;
     Ok(Some(()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receipt_bound_counts_unicode_scalars() {
+        let within = format!("{{\"ok\":\"{}\",\"ok\":true}}", "ก".repeat(170));
+        assert!(parse_receipt_result(&within).is_ok());
+        let astral = format!("{{\"ok\":\"{}\",\"ok\":true}}", "😀".repeat(170));
+        assert!(parse_receipt_result(&astral).is_ok());
+        let beyond = format!("{{\"ok\":\"{}\",\"ok\":true}}", "ก".repeat(600));
+        assert!(parse_receipt_result(&beyond).is_err());
+    }
 }

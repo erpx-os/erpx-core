@@ -6,7 +6,7 @@ import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import type {AttachmentOperation,AttachmentPolicy} from "@erpx/files-server/public/attachments/types";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {crmPurchaseSourceReadLocks,requireCRMCurrentAuthority} from "@erpx/crm-server/adapters/purchases";
 import {nativeCrmReadFirst,nativeCrmGuard,nativeCrmLock,nativeCrmWriteStatement,crmCurrentAuthorityGuards} from './native-crm-read';
 

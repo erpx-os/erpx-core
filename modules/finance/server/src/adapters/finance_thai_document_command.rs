@@ -388,22 +388,35 @@ where
         .ok_or_else(unavailable)
 }
 
+struct ReceiptCommit<'a, T> {
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 /// Write the single workflow receipt for a multi-step commit through
 /// the ledger-only `finance_command_receipt` kind.
 async fn commit_receipt<T>(
     c: &mut PgConnection,
     actor: &ThaiDocumentCommandActor,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    result: &T,
+    arg: ReceiptCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        key,
+        now,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        result,
+    } = arg;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -583,7 +596,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -850,7 +863,7 @@ fn thai_integer(value: i128) -> String {
                 }
             }
         } else if place == 0 {
-            result.push_str(if digit == 1 && text.len() > 1 {
+            result.push_str(if digit == 1 && text.chars().count() > 1 {
                 "เอ็ด"
             } else {
                 digits[digit]
@@ -1164,6 +1177,34 @@ fn render_thai_document(snapshot: &ThaiSnapshot, document_number: &str) -> Resul
                         html_escape(&snapshot.reason),
                     )
                 });
+        let table = format!(
+            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}</tbody><tfoot><tr><th colspan=\"2\">รวม</th><td>{}</td><td>{}</td></tr></tfoot></table><p>{}</p>{}",
+            if wht {
+                "ประเภทเงินได้พึงประเมินที่จ่าย"
+            } else {
+                "ชื่อ ชนิด หรือประเภทสินค้า/บริการ"
+            },
+            if wht {
+                "วัน เดือน ปี ที่จ่าย"
+            } else {
+                "ปริมาณ / ราคาต่อหน่วย"
+            },
+            if wht {
+                "จำนวนเงินที่จ่าย"
+            } else {
+                "มูลค่าก่อนภาษี"
+            },
+            if wht {
+                "ภาษีที่หักและนำส่งไว้"
+            } else {
+                "ภาษีมูลค่าเพิ่ม"
+            },
+            items_html.join(""),
+            minor_to_decimal(snapshot.income_minor),
+            minor_to_decimal(snapshot.tax_minor),
+            total_words,
+            signature_block,
+        );
         articles.push_str(&format!(
             "<article data-copy=\"{}\"><p class=\"copy\">{copy}</p><h1>{title}</h1>{}<p>เลขที่ {} · วันที่ออก {}</p>{}\n    {}{}\n    {}\n    {}<small>รุ่นเอกสาร {} · หลักฐานต้นทาง {} · กฎ {}</small></article>",
             index + 1,
@@ -1192,34 +1233,7 @@ fn render_thai_document(snapshot: &ThaiSnapshot, document_number: &str) -> Resul
                 }
             ),
             wht_block,
-            format!(
-                "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}</tbody><tfoot><tr><th colspan=\"2\">รวม</th><td>{}</td><td>{}</td></tr></tfoot></table><p>{}</p>{}",
-                if wht {
-                    "ประเภทเงินได้พึงประเมินที่จ่าย"
-                } else {
-                    "ชื่อ ชนิด หรือประเภทสินค้า/บริการ"
-                },
-                if wht {
-                    "วัน เดือน ปี ที่จ่าย"
-                } else {
-                    "ปริมาณ / ราคาต่อหน่วย"
-                },
-                if wht {
-                    "จำนวนเงินที่จ่าย"
-                } else {
-                    "มูลค่าก่อนภาษี"
-                },
-                if wht {
-                    "ภาษีที่หักและนำส่งไว้"
-                } else {
-                    "ภาษีมูลค่าเพิ่ม"
-                },
-                items_html.join(""),
-                minor_to_decimal(snapshot.income_minor),
-                minor_to_decimal(snapshot.tax_minor),
-                total_words,
-                signature_block,
-            ),
+            table,
             snapshot.edition,
             html_escape(&source_head),
             html_escape(source_version),
@@ -1269,24 +1283,39 @@ async fn exec_lock(c: &mut PgConnection, bind: &str) -> Result<(), Error> {
     Ok(())
 }
 
+struct KindCommit<'a, T> {
+    kind: &'a str,
+    values: Vec<Value>,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 /// Single-kind commit through the admitted owner-write kinds
 /// with the workflow receipt envelope.
 async fn commit_kind<T>(
     c: &mut PgConnection,
     actor: &ThaiDocumentCommandActor,
-    kind: &str,
-    values: Vec<Value>,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    result: &T,
+    arg: KindCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let KindCommit {
+        kind,
+        values,
+        key,
+        now,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        result,
+    } = arg;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1476,8 +1505,8 @@ async fn sales_invoice_lines(
     let _currency = text_of(&accounts_row, "currency")?;
     sources
         .iter()
-        .enumerate()
-        .map(|(_, line)| {
+
+        .map(|line| {
             let subtotal = num(line, "subtotal_minor")?;
             let tax = num(line, "tax_minor")?;
             Ok(ThaiInvoiceLine {
@@ -1539,16 +1568,26 @@ fn item_value_json(row: &Value) -> String {
 /// change workflow applies. Order-sensitive fields are emitted
 /// from the parsed image; nested identity/source objects keep
 /// their stored bytes via `value_json`.
-fn rebuild_snapshot_json(
-    stored: &Value,
-    payer_json: &str,
-    payee_json: &str,
-    issue_date: &str,
-    previous_document_number: &str,
+struct SnapshotRebuild<'a> {
+    payer_json: &'a str,
+    payee_json: &'a str,
+    issue_date: &'a str,
+    previous_document_number: &'a str,
     edition: i64,
-    reason: &str,
-    source_json: Option<&str>,
-) -> String {
+    reason: &'a str,
+    source_json: Option<&'a str>,
+}
+
+fn rebuild_snapshot_json(stored: &Value, arg: SnapshotRebuild<'_>) -> String {
+    let SnapshotRebuild {
+        payer_json,
+        payee_json,
+        issue_date,
+        previous_document_number,
+        edition,
+        reason,
+        source_json,
+    } = arg;
     let mut out = format!(
         "{{\"schema\":{},\"kind\":{},\"issueDate\":{}",
         value_json(stored, "schema"),
@@ -1800,17 +1839,27 @@ fn millis_decimal(millis: i64) -> String {
     format!("{sign}{whole}.{frac_text}")
 }
 
+pub struct ThaiTaxInvoiceIssue<'a> {
+    pub command: &'a CommandKey,
+    pub invoice_id: &'a str,
+    pub input: &'a ThaiInvoiceIssueInput,
+    pub now: i64,
+}
+
 /// Issue a VAT tax invoice for one posted THB invoice.
 pub async fn issue_thai_tax_invoice(
     c: &mut PgConnection,
     actor: &ThaiDocumentCommandActor,
     facts: &ThaiDocumentCommandFacts,
-    command: &CommandKey,
-    invoice_id: &str,
-    input: &ThaiInvoiceIssueInput,
-    now: i64,
+    arg: ThaiTaxInvoiceIssue<'_>,
     ports: &ThaiDocumentPorts<'_>,
 ) -> Result<ThaiTaxInvoiceIssueResult, Error> {
+    let ThaiTaxInvoiceIssue {
+        command,
+        invoice_id,
+        input,
+        now,
+    } = arg;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -2000,13 +2049,15 @@ pub async fn issue_thai_tax_invoice(
     commit_receipt(
         c,
         actor,
-        command,
-        now,
-        operation,
-        invoice_id,
-        prepared.expected_version,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            key: command,
+            now,
+            operation,
+            record_id: invoice_id,
+            version: prepared.expected_version,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -2103,13 +2154,15 @@ pub async fn prepare_thai_document_change(
     let original_number = text_of(&original, "document_number")?;
     let changed_json = rebuild_snapshot_json(
         &stored,
-        &identity_row_json(&payer),
-        &identity_row_json(&payee),
-        &prepared.issue_date,
-        &original_number,
-        edition,
-        &prepared.reason,
-        None,
+        SnapshotRebuild {
+            payer_json: &identity_row_json(&payer),
+            payee_json: &identity_row_json(&payee),
+            issue_date: &prepared.issue_date,
+            previous_document_number: &original_number,
+            edition,
+            reason: &prepared.reason,
+            source_json: None,
+        },
     );
     let source_json = format!(
         "{{\"documentId\":{},\"originalSha256\":{},\"payerVersion\":{},\"payeeVersion\":{},\"snapshot\":{}}}",
@@ -2131,8 +2184,9 @@ pub async fn prepare_thai_document_change(
     commit_kind(
         c,
         actor,
-        CHANGE_INSERT_KIND,
-        vec![
+        KindCommit {
+            kind: CHANGE_INSERT_KIND,
+            values: vec![
             json!(id),
             json!(actor.company_id),
             json!(document_id),
@@ -2145,14 +2199,15 @@ pub async fn prepare_thai_document_change(
             json!(actor.user_id),
             json!(now),
             json!(now),
-        ],
-        command,
-        now,
-        operation,
-        &id,
-        1,
-        &request_hash,
-        &result,
+            ],
+            key: command,
+            now,
+            operation,
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -2202,17 +2257,27 @@ fn extend_source_json(
     out
 }
 
+pub struct ThaiDocumentDecision<'a> {
+    pub command: &'a CommandKey,
+    pub change_id: &'a str,
+    pub input: &'a ThaiDocumentDecisionInput,
+    pub now: i64,
+}
+
 /// Decide (approve/reject/cancel) one document amendment.
 pub async fn decide_thai_document_change(
     c: &mut PgConnection,
     actor: &ThaiDocumentCommandActor,
     facts: &ThaiDocumentCommandFacts,
-    command: &CommandKey,
-    change_id: &str,
-    input: &ThaiDocumentDecisionInput,
-    now: i64,
+    arg: ThaiDocumentDecision<'_>,
     ports: &ThaiDocumentPorts<'_>,
 ) -> Result<ThaiDocumentDecisionResult, Error> {
+    let ThaiDocumentDecision {
+        command,
+        change_id,
+        input,
+        now,
+    } = arg;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -2478,13 +2543,15 @@ pub async fn decide_thai_document_change(
     commit_receipt(
         c,
         actor,
-        command,
-        now,
-        &operation,
-        change_id,
-        prepared.expected_version + 1,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            key: command,
+            now,
+            operation: &operation,
+            record_id: change_id,
+            version: prepared.expected_version + 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }

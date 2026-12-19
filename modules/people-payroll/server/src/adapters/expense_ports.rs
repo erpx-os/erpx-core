@@ -1,28 +1,3 @@
-//! PostgreSQL expense department/identity ports.
-//!
-//! Composition binds these to `ExpenseDepartmentPort` /
-//! `ExpenseIdentityPort` (`expense_route.rs`) for the retained
-//! expense-routing and Records `requestAccess` spending/resource
-//! sub-ports. People Payroll depends on no owner crate, so the
-//! Organization and Identity reads are executed here byte-exact
-//! with provenance (the `flow_resolution_sql` convention):
-//! - department route: the Organization `staff_department_route`
-//!   algorithm (`organization/adapters/staff_department_route.rs`)
-//!   over its inline policy/seat/legacy/CEO reads, with People
-//!   roster facts from this crate's own `staff_facts::staff_people`;
-//! - department-step eligibility: the Organization
-//!   `department_step_eligible` core over the registry plans
-//!   `dept_auth_read_seat` / `dept_auth_read_legacy_head`
-//!   (byte-exact texts from `organization_owner_write.rs`);
-//! - active department: registry plan `profile_active_department`
-//!   (byte-exact);
-//! - person identities: the Identity lane-11 `identity_ids` read
-//!   (SQL builder + projection + bounds from
-//!   `native_lane_11/postgres.rs` / `domain.rs`, byte-exact).
-//! Long-term these should be replaced by direct composition binds
-//! to the Organization/Identity ports; until a dep path exists,
-//! this port keeps exactly one copy of each owner statement, cited
-//! at its constant.
 use crate::adapters::expense_route::{
     DepartmentRouteInput, ExpenseDepartmentPort, ExpenseIdentityPort, ExpensePortFuture,
     RouteStepFact,
@@ -695,7 +670,7 @@ mod tests {
     use super::*;
     use crate::adapters::expense_route::{
         ExpenseDepartmentPort as _, ExpenseIdentityPort as _, SavedStepFact,
-        spending_step_candidates,
+        SpendingStepCandidatesRequest, spending_step_candidates,
     };
     use crate::adapters::spending_users::SpendingScope;
     use erpx_platform_runtime_server::public::postgres::{
@@ -824,20 +799,23 @@ mod tests {
                 required_role: None,
                 snapshot: route.steps[0].snapshot.clone(),
             };
+            let scope = SpendingScope {
+                company_id: "company".into(),
+                branch_id: Some("branch-1".into()),
+                department_id: Some("dept-a".into()),
+            };
             let candidates = spending_step_candidates(
                 &mut tx,
                 &mut dept,
                 &mut identities,
-                &SpendingScope {
-                    company_id: "company".into(),
-                    branch_id: Some("branch-1".into()),
-                    department_id: Some("dept-a".into()),
+                SpendingStepCandidatesRequest {
+                    scope: &scope,
+                    requester: "requester-user",
+                    preparers: &["creator-user".to_owned()],
+                    step: &step,
+                    decisions: &[],
+                    now: TimestampMillis::new(1_700_000_000_000),
                 },
-                "requester-user",
-                &["creator-user".to_owned()],
-                &step,
-                &[],
-                TimestampMillis::new(1_700_000_000_000),
             )
             .await
             .unwrap();

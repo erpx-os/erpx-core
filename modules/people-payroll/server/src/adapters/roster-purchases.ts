@@ -11,7 +11,7 @@ import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/t
 import { isTransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import {checkPurchasedCapability, companyPurchaseReadLocks, holdingPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure, readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type { CapabilityPurpose } from "@erpx/commercial-server/public/rules/packages";
 import type { RosterCommand, RosterData } from "@erpx/people-payroll-server/domain/roster";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";

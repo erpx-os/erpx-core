@@ -25,7 +25,7 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
-use sqlx::{AssertSqlSafe, Column, Connection, PgConnection, Row};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 /// `finance_rd_payroll_post_periods` (finance owner registry, verbatim).
 pub const SQL_POST_PERIODS: &str = "SELECT id,start_date FROM finance_periods WHERE company_id=$1 AND state='open' AND start_date<=$2 AND end_date>=$3 ORDER BY start_date";
@@ -421,7 +421,9 @@ impl RunWriteStore for PgRunWriteStore<'_> {
                     "This command key was already used with different request data.",
                 ));
             }
-            let result_json: String = row.try_get("result_json").map_err(|_| db_error())?;
+            let result_json: Option<String> =
+                row.try_get("result_json").map_err(|_| db_error())?;
+            let result_json = result_json.ok_or_else(db_error)?;
             Ok(Some(
                 serde_json::from_str(&result_json).map_err(|_| db_error())?,
             ))

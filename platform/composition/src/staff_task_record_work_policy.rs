@@ -20,15 +20,6 @@ const ACTIONS: &str = "work.actions";
 const ROUTINES: &str = "work.advanced-routines";
 const SOCIAL: &str = "work.social";
 
-/// The separate Social owner governs both the point and the selected-row read.
-pub(crate) fn work_task_social_gate_applies(
-    apps_mode: PackageEnforcementMode,
-    project_mode: PackageEnforcementMode,
-) -> bool {
-    apps_mode != PackageEnforcementMode::Disabled
-        || project_mode == PackageEnforcementMode::Enforced
-}
-
 /// The caller applies the separate Social point gate first when it is enabled.
 pub(crate) async fn work_task_purchase_access(
     connection: &mut PgConnection,

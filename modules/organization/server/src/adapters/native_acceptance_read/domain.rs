@@ -45,7 +45,7 @@ fn forbidden() -> BusinessError {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID
+        && value.chars().count() <= MAX_ID
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -134,14 +134,13 @@ impl AcceptanceFacts {
         {
             return Err(invalid());
         }
-        if let Some(current) = &self.current {
-            if !matches!(
+        if let Some(current) = &self.current
+            && (!matches!(
                 current.status.as_str(),
                 "draft" | "submitted" | "rejected" | "accepted" | "revoked"
-            ) || current.version < 1
-            {
-                return Err(invalid());
-            }
+            ) || current.version < 1)
+        {
+            return Err(invalid());
         }
         for event in &self.events {
             if !matches!(

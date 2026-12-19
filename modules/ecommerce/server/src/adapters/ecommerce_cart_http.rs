@@ -167,7 +167,7 @@ impl EcommerceCartHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -814,11 +814,13 @@ pub fn ecommerce_cart_router(
         .with_state(Arc::new(EcommerceCartHttpState::new(targets)?)))
 }
 
-async fn read_body(request: Request) -> Result<(HeaderMap, Option<String>, Vec<u8>), Response> {
+async fn read_body(
+    request: Request,
+) -> Result<(HeaderMap, Option<String>, Vec<u8>), Box<Response>> {
     let (parts, body) = request.into_parts();
     let body = match to_bytes(body, BODY_LIMIT + 1).await {
         Ok(body) => body.to_vec(),
-        Err(_) => return Err(error_response(request_invalid())),
+        Err(_) => return Err(Box::new(error_response(request_invalid()))),
     };
     Ok((parts.headers, parts.uri.query().map(str::to_owned), body))
 }
@@ -834,7 +836,7 @@ async fn create_cart_handler(
                 .create_cart(&headers, &slug, query.as_deref(), &body)
                 .await
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -849,7 +851,7 @@ async fn add_cart_line_handler(
                 .add_cart_line(&headers, &slug, &cart_id, query.as_deref(), &body)
                 .await
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -864,7 +866,7 @@ async fn abandon_cart_handler(
                 .abandon_cart(&headers, &slug, &cart_id, query.as_deref(), &body)
                 .await
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -879,7 +881,7 @@ async fn create_checkout_handler(
                 .create_checkout(&headers, &slug, query.as_deref(), &body)
                 .await
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -894,7 +896,7 @@ async fn checkout_action_handler(
                 .checkout_action(&headers, &slug, &checkout_id, query.as_deref(), &body)
                 .await
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 

@@ -121,7 +121,7 @@ async fn foreign_facts(
         connection, company, branch,
     )
     .await?;
-    let company_id = CompanyId::new(company).map_err(|_| BusinessError::from(unavailable()))?;
+    let company_id = CompanyId::new(company).map_err(|_| unavailable())?;
     let commerce_warehouse_ids =
         erpx_commerce_server::public::pos_catalog::read_pos_day_warehouse_ids(
             connection,
@@ -132,11 +132,11 @@ async fn foreign_facts(
     let mut ids = Vec::with_capacity(owned.sales.len());
     for sale in &owned.sales {
         let value: Value =
-            serde_json::from_str(&sale.row_json).map_err(|_| BusinessError::from(unavailable()))?;
+            serde_json::from_str(&sale.row_json).map_err(|_| unavailable())?;
         ids.push(
             value["id"]
                 .as_str()
-                .ok_or_else(|| BusinessError::from(unavailable()))?
+                .ok_or_else(unavailable)?
                 .to_owned(),
         );
     }
@@ -196,7 +196,7 @@ fn report_facts(
         .value
         .get("blockers")
         .and_then(Value::as_array)
-        .ok_or_else(|| BusinessError::from(unavailable()))?
+        .ok_or_else(unavailable)?
         .iter()
         .map(|item| {
             item.get("message")
@@ -216,19 +216,19 @@ fn report_facts(
         .value
         .get("companyId")
         .and_then(Value::as_str)
-        .ok_or_else(|| BusinessError::from(unavailable()))?
+        .ok_or_else(unavailable)?
         .to_owned();
     let branch_id = report
         .value
         .get("branchId")
         .and_then(Value::as_str)
-        .ok_or_else(|| BusinessError::from(unavailable()))?
+        .ok_or_else(unavailable)?
         .to_owned();
     let business_date = report
         .value
         .get("businessDate")
         .and_then(Value::as_str)
-        .ok_or_else(|| BusinessError::from(unavailable()))?
+        .ok_or_else(unavailable)?
         .to_owned();
     Ok(DayCloseReport {
         facts: DayReportFacts {
@@ -243,10 +243,10 @@ fn report_facts(
             .value
             .get("currency")
             .and_then(Value::as_str)
-            .ok_or_else(|| BusinessError::from(unavailable()))?
+            .ok_or_else(unavailable)?
             .to_owned(),
         snapshot_json: serde_json::to_string(&report.value)
-            .map_err(|_| BusinessError::from(unavailable()))?,
+            .map_err(|_| unavailable())?,
     })
 }
 
@@ -272,7 +272,7 @@ impl DayCloseWitness for CurrentDayWitness<'_> {
                 || facts.branch_id != branch_id
                 || facts.business_date != business_date
             {
-                return Err(BusinessError::from(unavailable()).into());
+                return Err(unavailable().into());
             }
             Ok(self.report.clone())
         })
@@ -436,12 +436,11 @@ impl<C: Clock + Send + Sync + 'static> DayCloseService<C> {
                             today: erpx_pos_server::public::read::PosWorkspaceRepository::business_date(&mut erpx_pos_server::public::read::PgPosWorkspaceRead::new(connection),&company,now).await?,
                         };
                         let mut store = PgPosDayClose::new(connection);
-                        let (id, state) =
+                        let (id, receipt) =
                             execute_day_close(&actor, &identity, &command, &mut store, &witness, now)
                                 .await?;
-                        drop(store);
                         Ok(DayCloseHttpResponse {
-                            data: serde_json::json!({"id": id, "state": state}),
+                            data: day_close_acknowledgement(&id, &receipt, &command)?,
                             context: serde_json::json!({
                                 "userId": current.user_id().as_str(),
                                 "companyId": workspace.company_id.as_str(),
@@ -533,4 +532,50 @@ pub fn pos_day_close_router(
         origin: origin.into(),
         backend,
     }])
+}
+
+fn day_close_acknowledgement(
+    id: &str,
+    receipt: &str,
+    command: &DayCloseCommand,
+) -> Result<serde_json::Value, BusinessError> {
+    let invalid = || {
+        BusinessError::new(
+            FailureKind::Unavailable,
+            "POS_DAY_SOURCE_INVALID",
+            "The POS day-close acknowledgement could not be read back.",
+        )
+    };
+    let state = match command {
+        DayCloseCommand::Prepare { .. } => "prepared",
+        DayCloseCommand::Confirm { id: expected, .. } if expected == id => "confirmed",
+        _ => return Err(invalid()),
+    };
+    let value: serde_json::Value = serde_json::from_str(receipt).map_err(|_| invalid())?;
+    if id.trim().is_empty()
+        || id.len() > 200
+        || value != serde_json::json!({"id": id, "state": state})
+    {
+        return Err(invalid());
+    }
+    Ok(value)
+}
+
+#[test]
+fn day_close_receipt_matches_command_and_record() {
+    let command = DayCloseCommand::Confirm {
+        id: "close1".into(),
+        expected_version: 1,
+    };
+    let receipt = r#"{"id":"close1","state":"confirmed"}"#;
+    assert!(day_close_acknowledgement("close1", receipt, &command).is_ok());
+    assert!(day_close_acknowledgement("other", receipt, &command).is_err());
+    for invalid in [
+        "bad",
+        r#"{"id":"close1","state":"prepared"}"#,
+        r#"{"id":"other","state":"confirmed"}"#,
+        r#"{"id":"close1","state":"confirmed","extra":true}"#,
+    ] {
+        assert!(day_close_acknowledgement("close1", invalid, &command).is_err());
+    }
 }

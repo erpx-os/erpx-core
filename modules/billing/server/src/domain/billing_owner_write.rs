@@ -87,7 +87,8 @@ pub const BILLING_RD_INVOICE_BY_ID: &str = "billing_rd_invoice_by_id";
 pub const BILLING_RD_USAGE_SNAPSHOT_IDENTITY: &str = "billing_rd_usage_snapshot_identity";
 pub const BILLING_RD_USAGE_SNAPSHOT_SEATS: &str = "billing_rd_usage_snapshot_seats";
 pub const BILLING_RD_USAGE_MEASURED_METERS: &str = "billing_rd_usage_measured_meters";
-pub const BILLING_RD_USAGE_MEASURED_SEAT_INTERVALS: &str = "billing_rd_usage_measured_seat_intervals";
+pub const BILLING_RD_USAGE_MEASURED_SEAT_INTERVALS: &str =
+    "billing_rd_usage_measured_seat_intervals";
 pub const BILLING_RD_USAGE_RATING_SNAPSHOT: &str = "billing_rd_usage_rating_snapshot";
 pub const BILLING_RD_USAGE_RATING_METERS: &str = "billing_rd_usage_rating_meters";
 pub const BILLING_RD_USAGE_RATING_SEAT_INTERVALS: &str = "billing_rd_usage_rating_seat_intervals";
@@ -102,7 +103,8 @@ pub const BILLING_RD_PLATFORM_ACCOUNTS: &str = "billing_rd_platform_accounts";
 pub const BILLING_RD_LEGACY_EVENTS: &str = "billing_rd_legacy_events";
 pub const BILLING_RD_ADVISORY_TRY_LOCK: &str = "billing_rd_advisory_try_lock";
 pub const BILLING_RD_EVIDENCE_READINESS_COUNTS: &str = "billing_rd_evidence_readiness_counts";
-pub const BILLING_RD_EVIDENCE_LATEST_FINAL_RECONCILIATION: &str = "billing_rd_evidence_latest_final_reconciliation";
+pub const BILLING_RD_EVIDENCE_LATEST_FINAL_RECONCILIATION: &str =
+    "billing_rd_evidence_latest_final_reconciliation";
 pub const BILLING_RD_EVIDENCE_SOURCES: &str = "billing_rd_evidence_sources";
 pub const BILLING_RD_EVIDENCE_SOURCE_LEDGER: &str = "billing_rd_evidence_source_ledger";
 pub const BILLING_RD_EVIDENCE_STORED_TOTALS: &str = "billing_rd_evidence_stored_totals";
@@ -126,12 +128,18 @@ pub const FIXED_STATEMENT_KINDS: &[&str] = &[
 ];
 
 /// Every owner write kind. Anything else is rejected before an owner unit opens.
-pub const BILLING_RD_EXEC_METRIC_ACTIVE_SUBSCRIPTIONS_STATUS: &str = "billing_rd_exec_metric_active_subscriptions_status";
-pub const BILLING_RD_EXEC_METRIC_ACTIVE_SUBSCRIPTIONS_PLAN: &str = "billing_rd_exec_metric_active_subscriptions_plan";
-pub const BILLING_RD_EXEC_METRIC_ACTIVE_SUBSCRIPTIONS_DEFAULT: &str = "billing_rd_exec_metric_active_subscriptions_default";
-pub const BILLING_RD_EXEC_METRIC_OVERDUE_INVOICES_MONTH: &str = "billing_rd_exec_metric_overdue_invoices_month";
-pub const BILLING_RD_EXEC_METRIC_OVERDUE_INVOICES_STATUS: &str = "billing_rd_exec_metric_overdue_invoices_status";
-pub const BILLING_RD_EXEC_METRIC_OVERDUE_INVOICES_DEFAULT: &str = "billing_rd_exec_metric_overdue_invoices_default";
+pub const BILLING_RD_EXEC_METRIC_ACTIVE_SUBSCRIPTIONS_STATUS: &str =
+    "billing_rd_exec_metric_active_subscriptions_status";
+pub const BILLING_RD_EXEC_METRIC_ACTIVE_SUBSCRIPTIONS_PLAN: &str =
+    "billing_rd_exec_metric_active_subscriptions_plan";
+pub const BILLING_RD_EXEC_METRIC_ACTIVE_SUBSCRIPTIONS_DEFAULT: &str =
+    "billing_rd_exec_metric_active_subscriptions_default";
+pub const BILLING_RD_EXEC_METRIC_OVERDUE_INVOICES_MONTH: &str =
+    "billing_rd_exec_metric_overdue_invoices_month";
+pub const BILLING_RD_EXEC_METRIC_OVERDUE_INVOICES_STATUS: &str =
+    "billing_rd_exec_metric_overdue_invoices_status";
+pub const BILLING_RD_EXEC_METRIC_OVERDUE_INVOICES_DEFAULT: &str =
+    "billing_rd_exec_metric_overdue_invoices_default";
 pub const BILLING_RD_PAID_TARGET_INVOICES: &str = "billing_rd_paid_target_invoices";
 pub const OWNER_WRITE_KINDS: &[&str] = &[
     BETA_RETAIN_CUSTOMER,
@@ -259,11 +267,14 @@ impl OwnerWriteKind {
     pub fn parse(kind: &str) -> Result<Self, BusinessError> {
         OWNER_WRITE_KINDS
             .iter()
-            .find(|candidate| **candidate == kind)
-            .map(|candidate| Self(*candidate))
+            .copied()
+            .find(|candidate| *candidate == kind)
+            .map(Self)
             .ok_or_else(invalid)
     }
-    pub fn as_str(self) -> &'static str { self.0 }
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
 }
 
 #[cfg(test)]

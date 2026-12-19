@@ -14,8 +14,9 @@ mod http;
 mod postgres;
 
 pub use application::{
-    AdvanceFuture, AdvanceNoticePort, AdvancePorts, AdvanceReads, AdvanceUnit,
-    FailClosedAdvanceNotice, decide_advance, key_invalid, request_advance,
+    AdvanceFuture, AdvanceNoticePort, AdvancePorts, AdvanceReads, AdvanceUnit, DecisionCommit,
+    DecisionNotice, FailClosedAdvanceNotice, RequestCommit, decide_advance, key_invalid,
+    request_advance,
 };
 pub use domain::{
     AdvanceActor, AdvanceRow, Bind, DecisionInput, DecisionResult, EngagementRow, OP_REQUEST,

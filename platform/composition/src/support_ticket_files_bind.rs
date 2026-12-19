@@ -40,7 +40,8 @@ use crate::support_ticket_attachment_policy::{
 };
 #[cfg(feature = "existing-business")]
 use crate::support_ticket_staff_task_origin::{
-    support_ticket_staff_task_origin_visible, support_ticket_staff_task_purchase_access,
+    SupportTicketStaffTaskInput, support_ticket_staff_task_origin_visible,
+    support_ticket_staff_task_purchase_access,
 };
 #[cfg(feature = "existing-business")]
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
@@ -247,24 +248,28 @@ impl SupportTicketSourceVisibilityPort for RecordsSourceVisibilityBind {
                     support_ticket_staff_task_purchase_access(
                         c,
                         &resolved.current,
-                        &resolved.catalogue,
-                        resolved.project_mode,
-                        resolved.work_mode,
-                        resolved.scheduled_release,
-                        &id,
-                        resolved.now,
+                        SupportTicketStaffTaskInput {
+                            catalogue: &resolved.catalogue,
+                            project_mode: resolved.project_mode,
+                            work_mode: resolved.work_mode,
+                            scheduled_release: resolved.scheduled_release,
+                            task: &id,
+                            now: resolved.now,
+                        },
                     )
                     .await
                     .map_err(map_error)?;
                     support_ticket_staff_task_origin_visible(
                         c,
                         &resolved.current,
-                        &resolved.catalogue,
-                        resolved.project_mode,
-                        resolved.work_mode,
-                        resolved.scheduled_release,
-                        &id,
-                        resolved.now,
+                        SupportTicketStaffTaskInput {
+                            catalogue: &resolved.catalogue,
+                            project_mode: resolved.project_mode,
+                            work_mode: resolved.work_mode,
+                            scheduled_release: resolved.scheduled_release,
+                            task: &id,
+                            now: resolved.now,
+                        },
                     )
                     .await
                     .map_err(map_error)

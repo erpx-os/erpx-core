@@ -1,3 +1,4 @@
+use crate::domain::permission_catalog::PermissionEdition;
 use crate::domain::work_context::CurrentWorkSelection;
 use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
@@ -106,6 +107,7 @@ pub(crate) struct EffectiveAuthorityFacts {
     pub selection: CurrentWorkSelection,
     pub iam: CurrentIamAuthorityFacts,
     pub beta: bool,
+    pub edition: PermissionEdition,
 }
 /// Current audit/receipt metadata only. A copied snapshot is never a permission
 /// proof and cannot reconstruct a sealed AuthorizedWorkContext.
@@ -170,6 +172,7 @@ pub struct AuthorizedWorkContext {
     pub(crate) selection: CurrentWorkSelection,
     /// Company beta policy observed when this sealed context was admitted.
     pub(crate) beta: bool,
+    pub(crate) edition: PermissionEdition,
     pub(crate) permissions: BTreeSet<String>,
     pub(crate) grantable_permissions: Vec<String>,
     pub(crate) modules: Vec<String>,
@@ -190,6 +193,9 @@ impl AuthorizedWorkContext {
     /// for its existing source/revalidation policy; this getter adds no guard.
     pub fn beta(&self) -> bool {
         self.beta
+    }
+    pub fn edition(&self) -> PermissionEdition {
+        self.edition
     }
     pub fn command_iam_metadata(&self) -> &CommandIamMetadata {
         &self.command_iam

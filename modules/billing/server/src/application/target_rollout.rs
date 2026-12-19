@@ -9,6 +9,17 @@ use crate::domain::target_rollout::{
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
 use std::future::Future;
 
+#[derive(Clone, Copy, Debug)]
+pub struct RolloutFacts<'a> {
+    pub holding: &'a HoldingId,
+    pub effective_month: &'a str,
+    pub shadow_month_1: &'a str,
+    pub shadow_month_2: &'a str,
+    pub minimum_margin_bps: i64,
+    pub now: TimestampMillis,
+    pub storage_limit: i64,
+}
+
 pub trait TargetRolloutRepository {
     type Error: From<BusinessError> + Send;
 
@@ -56,13 +67,15 @@ pub async fn read_target_rollout_readiness<R: TargetRolloutRepository>(
     let first = previous_month(effective_month, 32)?;
     read_target_rollout_readiness_for_months(
         repository,
-        holding,
-        effective_month,
-        &first,
-        &second,
-        minimum_margin_bps,
-        now,
-        storage_limit,
+        RolloutFacts {
+            holding,
+            effective_month,
+            shadow_month_1: &first,
+            shadow_month_2: &second,
+            minimum_margin_bps,
+            now,
+            storage_limit,
+        },
     )
     .await
 }
@@ -73,14 +86,17 @@ pub async fn read_target_rollout_readiness<R: TargetRolloutRepository>(
 /// cycle. The read-only installed parity above keeps effective-month arithmetic.
 pub async fn read_target_rollout_readiness_for_months<R: TargetRolloutRepository>(
     repository: &mut R,
-    holding: &HoldingId,
-    effective_month: &str,
-    shadow_month_1: &str,
-    shadow_month_2: &str,
-    minimum_margin_bps: i64,
-    now: TimestampMillis,
-    storage_limit: i64,
+    facts: RolloutFacts<'_>,
 ) -> Result<TargetRolloutReadiness, R::Error> {
+    let RolloutFacts {
+        holding,
+        effective_month,
+        shadow_month_1,
+        shadow_month_2,
+        minimum_margin_bps,
+        now,
+        storage_limit,
+    } = facts;
     crate::domain::target_pricing::month_bounds(effective_month)?;
     crate::domain::target_pricing::month_bounds(shadow_month_1)?;
     crate::domain::target_pricing::month_bounds(shadow_month_2)?;

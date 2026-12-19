@@ -37,7 +37,7 @@
 //! admission guards mirroring `command_metadata::project`).
 
 use super::effective_authority::{CommandIamMetadata, authority_error};
-use super::permission_catalog::{PermissionAvailability, PermissionCatalog};
+use super::permission_catalog::{PermissionAvailability, PermissionCatalog, PermissionEdition};
 use erpx_platform_shared_server::public::{BusinessError, RecordId, UserId};
 use std::collections::BTreeSet;
 
@@ -215,19 +215,37 @@ pub fn has_queued_permission(
     scope: Option<&str>,
     identity_present: bool,
 ) -> bool {
+    has_queued_permission_in_edition(
+        catalog,
+        current,
+        permission,
+        scope,
+        identity_present,
+        PermissionEdition::Community,
+    )
+}
+pub fn has_queued_permission_in_edition(
+    catalog: &PermissionCatalog,
+    current: &CurrentIamAuthority,
+    permission: &str,
+    scope: Option<&str>,
+    identity_present: bool,
+    deployment: PermissionEdition,
+) -> bool {
     let Some(definition) = catalog.definition(permission) else {
         return false;
     };
     if definition.availability != PermissionAvailability::Live {
         return false;
     }
-    if let Some(scope) = scope.filter(|value| !value.is_empty()) {
-        if let Some(permitted) = &definition.permitted_scopes {
-            if !permitted.iter().any(|allowed| allowed == scope) {
+    if !definition.edition.admits(deployment) {
+        return false;
+    }
+    if let Some(scope) = scope.filter(|value| !value.is_empty())
+        && let Some(permitted) = &definition.permitted_scopes
+            && !permitted.iter().any(|allowed| allowed == scope) {
                 return false;
             }
-        }
-    }
     if definition.identity_based {
         return identity_present;
     }
@@ -240,14 +258,22 @@ pub fn has_queued_permission(
 /// Step 7 (pure): the registry re-check as a decision. Only called
 /// when the queued branch named a permission (the account branch
 /// skips it, exactly as TS `if (permission && ...)`).
-pub fn require_queued_permission(
+pub fn require_queued_permission_in_edition(
     catalog: &PermissionCatalog,
     current: &CurrentIamAuthority,
     permission: &str,
     scope: Option<&str>,
     identity_present: bool,
+    deployment: PermissionEdition,
 ) -> Result<(), BusinessError> {
-    if has_queued_permission(catalog, current, permission, scope, identity_present) {
+    if has_queued_permission_in_edition(
+        catalog,
+        current,
+        permission,
+        scope,
+        identity_present,
+        deployment,
+    ) {
         Ok(())
     } else {
         Err(authority_error(
@@ -256,11 +282,28 @@ pub fn require_queued_permission(
         ))
     }
 }
+pub fn require_queued_permission(
+    catalog: &PermissionCatalog,
+    current: &CurrentIamAuthority,
+    permission: &str,
+    scope: Option<&str>,
+    identity_present: bool,
+) -> Result<(), BusinessError> {
+    require_queued_permission_in_edition(
+        catalog,
+        current,
+        permission,
+        scope,
+        identity_present,
+        PermissionEdition::Community,
+    )
+}
 
 #[cfg(test)]
 mod tests {
     use super::super::permission_catalog::{
-        PermissionAvailability, PermissionCatalog, PermissionMetadata, PermissionNamespace,
+        PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
+        PermissionNamespace,
     };
     use super::*;
 
@@ -276,6 +319,7 @@ mod tests {
             namespace: PermissionNamespace::Customer,
             permitted_scopes: None,
             identity_based: false,
+            edition: PermissionEdition::Community,
         }
     }
 
@@ -661,5 +705,54 @@ mod tests {
         assert!(
             require_queued_permission(&catalog, &current(), "inventory.read", None, true).is_ok()
         );
+    }
+
+    #[test]
+    fn step7_enterprise_permission_denied_in_community_admitted_in_enterprise() {
+        let mut enterprise = meta("enterprise.read");
+        enterprise.edition = PermissionEdition::Enterprise;
+        let catalog =
+            PermissionCatalog::new(vec![meta("inventory.read"), enterprise]).unwrap();
+        let mut current = current();
+        current.permissions = vec!["inventory.read".into(), "enterprise.read".into()];
+        assert!(has_queued_permission(
+            &catalog,
+            &current,
+            "inventory.read",
+            Some("holding"),
+            true
+        ));
+        assert!(!has_queued_permission(
+            &catalog,
+            &current,
+            "enterprise.read",
+            Some("holding"),
+            true
+        ));
+        assert!(has_queued_permission_in_edition(
+            &catalog,
+            &current,
+            "enterprise.read",
+            Some("holding"),
+            true,
+            PermissionEdition::Enterprise,
+        ));
+        assert!(require_queued_permission_in_edition(
+            &catalog,
+            &current,
+            "enterprise.read",
+            Some("holding"),
+            true,
+            PermissionEdition::Enterprise,
+        )
+        .is_ok());
+        assert!(require_queued_permission(
+            &catalog,
+            &current,
+            "enterprise.read",
+            Some("holding"),
+            true
+        )
+        .is_err());
     }
 }

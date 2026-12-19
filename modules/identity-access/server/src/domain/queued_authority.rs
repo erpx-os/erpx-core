@@ -45,14 +45,14 @@ fn present_optional<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 impl QueuedWorkBinding {
     pub fn parse(source: &str) -> Result<Self, BusinessError> {
-        if source.len() > 16384 {
+        if source.chars().count() > 16384 {
             return Err(changed());
         }
         serde_json::from_str(source).map_err(|_| changed())
     }
     pub fn to_json(&self) -> Result<String, BusinessError> {
         let json = serde_json::to_string(self).map_err(|_| changed())?;
-        if json.len() > 16384 {
+        if json.chars().count() > 16384 {
             return Err(changed());
         }
         Ok(json)
@@ -138,10 +138,178 @@ impl QueuedWorkBinding {
                 .hr_appointment_version
                 .is_none_or(|v| Some(v) == current.hr_appointment_version())
     }
+    pub(crate) fn require_reconnect_fresh(
+        &self,
+        current: &AuthorizedWorkContext,
+        now: i64,
+    ) -> Result<(), BusinessError> {
+        let assignment = current.selection().assignment();
+        if self.version != 1
+            || self.assignment_version < 1
+            || self.role_revision < 1
+            || self.identity_version < 0
+            || self.selection_revision < 0
+            || self.role.is_empty()
+            || self.hr_appointment_version.is_some_and(|v| v < 1)
+            || self.department_slug.is_some() && self.department_id.is_none()
+            || self.branch_slug.is_some() && self.branch_id.is_none()
+            || self.expires_at <= now
+            || current.expires_at() <= now
+            || current.selection().expires_at() <= now
+            || assignment.revoked
+            || now < assignment.valid_from
+            || assignment.valid_until <= now
+            || !self.matches_current(current)
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
 }
 pub(crate) fn changed() -> BusinessError {
     super::effective_authority::authority_error(
         "QUEUED_AUTHORITY_CHANGED",
         "The original queued authority is no longer current.",
     )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{
+        effective_authority::{CommandIamMetadata, WorkAuthorizationRequest, WorkPermissionRequirement},
+        permission_catalog::PermissionEdition,
+        work_context::{CurrentWorkSelection, WorkAssignmentFact, WorkScopeKind, WorkspaceLineageFact},
+    };
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId};
+    use std::collections::BTreeSet;
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn ctx() -> AuthorizedWorkContext {
+        let user = UserId::new("user-1").unwrap();
+        AuthorizedWorkContext {
+            prepared_holding_token: None,
+            admitted_access: WorkAuthorizationRequest {
+                permission: WorkPermissionRequirement::Exact("inventory.read".into()),
+                module: Some("inventory".into()),
+                destination: "/inventory".into(),
+                api: true,
+            },
+            selected_unit: None,
+            selected_request: None,
+            #[cfg(feature = "directory-ldaps")]
+            directory_administration: None,
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            user_id: user.clone(),
+            session_id: RecordId::new("session-1").unwrap(),
+            selection: CurrentWorkSelection {
+                workspace: WorkspaceLineageFact {
+                    company_id: CompanyId::new("company-1").unwrap(),
+                    branch_id: None,
+                    department_id: None,
+                    branch_slug: None,
+                    department_slug: None,
+                },
+                assignment: WorkAssignmentFact {
+                    id: AssignmentId::new("assignment-1").unwrap(),
+                    user_id: user.clone(),
+                    company_id: CompanyId::new("company-1").unwrap(),
+                    role: "counter".into(),
+                    modules: vec!["inventory".into()],
+                    scope_kind: WorkScopeKind::Holding,
+                    scope_node_id: None,
+                    version: 2,
+                    valid_from: NOW - 1_000,
+                    valid_until: NOW + 3_600_000,
+                    revoked: false,
+                },
+                revision: 5,
+                role_revision: 2,
+                expires_at: NOW + 60_000,
+            },
+            beta: false,
+            edition: PermissionEdition::Community,
+            permissions: BTreeSet::from(["inventory.read".to_owned()]),
+            grantable_permissions: vec![],
+            modules: vec!["inventory".to_owned()],
+            person_user_ids: BTreeSet::from([user]),
+            person_id: None,
+            principal_id: "principal-1".into(),
+            identity_version: 3,
+            hr_appointment_version: Some(2),
+            emergency_until: None,
+            expires_at: NOW + 60_000,
+            command_iam: CommandIamMetadata {
+                person_user_ids: vec![],
+                emergency_until: None,
+                role_revision: 2,
+                identity_version: 3,
+                permissions: vec!["inventory.read".into()],
+                hr_appointment_version: Some(2),
+                grantable_permissions: vec![],
+                principal_id: "principal-1".into(),
+                person_id: None,
+                fresh_until: None,
+            },
+        }
+    }
+
+    fn denied(binding: &QueuedWorkBinding, current: &AuthorizedWorkContext, now: i64) {
+        let error = binding
+            .require_reconnect_fresh(current, now)
+            .unwrap_err();
+        assert_eq!(error.code, "QUEUED_AUTHORITY_CHANGED");
+    }
+
+    #[test]
+    fn fresh_grant_admitted_at_reconnect() {
+        let current = ctx();
+        let binding = QueuedWorkBinding::from_current(&current);
+        assert!(binding.require_reconnect_fresh(&current, NOW).is_ok());
+        assert!(binding
+            .require_reconnect_fresh(&current, NOW + 59_999)
+            .is_ok());
+    }
+
+    #[test]
+    fn expired_grant_rejected_at_reconnect() {
+        let current = ctx();
+        let mut binding = QueuedWorkBinding::from_current(&current);
+        binding.expires_at = NOW;
+        denied(&binding, &current, NOW);
+        binding.expires_at = NOW - 1;
+        denied(&binding, &current, NOW);
+        let binding = QueuedWorkBinding::from_current(&current);
+        denied(&binding, &current, NOW + 60_000);
+    }
+
+    #[test]
+    fn revoked_grant_rejected_at_reconnect() {
+        let binding = QueuedWorkBinding::from_current(&ctx());
+        let mut revoked = ctx();
+        revoked.selection.assignment.revoked = true;
+        denied(&binding, &revoked, NOW);
+        let mut drifted = ctx();
+        drifted.selection.role_revision += 1;
+        denied(&binding, &drifted, NOW);
+        let mut drifted = ctx();
+        drifted.identity_version += 1;
+        denied(&binding, &drifted, NOW);
+    }
+
+    #[test]
+    fn out_of_range_value_rejected_immediately() {
+        let mut current = ctx();
+        current.selection.assignment.valid_until = NOW + 1_000;
+        let binding = QueuedWorkBinding::from_current(&current);
+        denied(&binding, &current, NOW + 1_000);
+        denied(&binding, &current, NOW + 1_001);
+        let current = ctx();
+        let mut binding = QueuedWorkBinding::from_current(&current);
+        binding.assignment_version = 0;
+        denied(&binding, &current, NOW);
+        let mut binding = QueuedWorkBinding::from_current(&current);
+        binding.role_revision = 0;
+        denied(&binding, &current, NOW);
+    }
 }

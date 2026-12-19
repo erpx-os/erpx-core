@@ -106,7 +106,7 @@ pub fn invalid() -> BusinessError {
 }
 
 fn bounded(value: &str, min: usize, max: usize) -> bool {
-    !value.is_empty() && value.len() <= max && value.chars().count() >= min
+    !value.is_empty() && value.chars().count() <= max && value.chars().count() >= min
 }
 
 fn safe_id(value: &str) -> bool {
@@ -117,11 +117,11 @@ fn safe_id(value: &str) -> bool {
 }
 
 fn currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|b| b.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|b| b.is_ascii_uppercase())
 }
 
 fn calendar_date(value: &str) -> bool {
-    if value.len() != 10
+    if value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || !value
@@ -171,13 +171,12 @@ pub fn validate(query: &EvidenceQuery) -> Result<(), BusinessError> {
     {
         return Err(invalid());
     }
-    if let Some(cursor) = &query.cursor {
-        if !calendar_date(&cursor.event_date)
+    if let Some(cursor) = &query.cursor
+        && (!calendar_date(&cursor.event_date)
             || !bounded(&cursor.id, 1, MAX_ID_LEN)
-            || cursor.id.chars().any(char::is_control)
-        {
-            return Err(invalid());
-        }
+            || cursor.id.chars().any(char::is_control))
+    {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -188,22 +187,22 @@ pub fn valid_row(row: &EvidenceRow) -> bool {
     let kind = row.source_type.as_str();
     matches!(kind, "sale" | "refund" | "payment")
         && !row.id.is_empty()
-        && row.id.len() <= MAX_ID_LEN
+        && row.id.chars().count() <= MAX_ID_LEN
         && row.id.starts_with(&format!("{kind}:"))
         && safe_id(&row.source_id)
         && safe_id(&row.sale_id)
         && calendar_date(&row.event_date)
         && currency(&row.currency)
-        && row.status.len() <= 40
-        && row.sale_status.len() <= 40
-        && row.receipt_number.len() <= 200
-        && row.method.as_deref().is_none_or(|value| value.len() <= 40)
+        && row.status.chars().count() <= 40
+        && row.sale_status.chars().count() <= 40
+        && row.receipt_number.chars().count() <= 200
+        && row.method.as_deref().is_none_or(|value| value.chars().count() <= 40)
         && [&row.amount_minor, &row.contribution_minor, &row.refunded_minor]
             .iter()
-            .all(|value| !value.is_empty() && value.len() <= 40 && value.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'.'))
+            .all(|value| !value.is_empty() && value.chars().count() <= 40 && value.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'.'))
         && [&row.revision, &row.sale_version]
             .iter()
-            .all(|value| !value.is_empty() && value.len() <= 40 && value.bytes().all(|b| b.is_ascii_digit()))
+            .all(|value| !value.is_empty() && value.chars().count() <= 40 && value.bytes().all(|b| b.is_ascii_digit()))
 }
 
 // ---- Wave 2: POS executive evidence detail rows -------------------------
@@ -357,7 +356,7 @@ pub fn valid_day_closes_row(row: &DayClosesRow) -> bool {
     let ccy = get("currency").and_then(|value| value.as_deref());
     id.is_some_and(|value| bounded(value, 1, MAX_ID_LEN))
         && date.is_some_and(calendar_date)
-        && ccy.is_some_and(|value| currency(value))
+        && ccy.is_some_and(currency)
         && get("snapshot_json").and_then(|value| value.as_deref()).is_some()
 }
 

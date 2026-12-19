@@ -99,7 +99,6 @@ pub struct DecidedZeroUsageBillResult {
 }
 
 struct ZeroBillRow {
-    id: String,
     contract_id: String,
     contract_version: i64,
     version: i64,
@@ -530,7 +529,6 @@ fn actor_coherent(actor: &FinanceZeroUsageBillCommandActor) -> bool {
 struct ReceiptRow {
     operation: String,
     request_hash: String,
-    record_id: String,
     result_json: String,
 }
 
@@ -550,7 +548,6 @@ async fn read_receipt(
             Ok(ReceiptRow {
                 operation: row.try_get("operation")?,
                 request_hash: row.try_get("request_hash")?,
-                record_id: row.try_get("record_id")?,
                 result_json: row
                     .try_get::<Option<String>, _>("result_json")?
                     .ok_or_else(unavailable)?,
@@ -578,20 +575,33 @@ async fn replay_decide(
     Ok(Some(receipt.result_json))
 }
 
+struct ReceiptCommit<'a, T> {
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    command: &'a CommandKey,
+    now: i64,
+    result: &'a T,
+}
+
 async fn commit_receipt<T>(
     c: &mut PgConnection,
     actor: &FinanceZeroUsageBillCommandActor,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    command: &CommandKey,
-    now: i64,
-    result: &T,
+    input: ReceiptCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = input;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -667,7 +677,6 @@ async fn get_zero_bill(
         .await?;
     row.map(|row| {
         Ok(ZeroBillRow {
-            id: row.try_get("id")?,
             contract_id: row.try_get("contract_id")?,
             contract_version: row.try_get("contract_version")?,
             version: row.try_get("version")?,
@@ -750,16 +759,29 @@ fn stored_billing(input_json: &str) -> Result<PreparedBusinessBilling, Error> {
 /// decision update (admitted `approve_no_charge` shape plus the
 /// `finance_guard_business_billing_run_draft` predicates) and
 /// the receipt. Reject skips the recompute entirely.
+pub struct DecideZeroUsageBill<'a> {
+    pub actor: &'a FinanceZeroUsageBillCommandActor,
+    pub facts: &'a FinanceZeroUsageBillCommandFacts,
+    pub command: &'a CommandKey,
+    pub bill_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a BusinessContractDecisionInput,
+    pub now: i64,
+}
+
 pub async fn decide_zero_usage_bill(
     c: &mut PgConnection,
-    actor: &FinanceZeroUsageBillCommandActor,
-    facts: &FinanceZeroUsageBillCommandFacts,
-    command: &CommandKey,
-    bill_id: &str,
-    action: &str,
-    input: &BusinessContractDecisionInput,
-    now: i64,
+    params: DecideZeroUsageBill<'_>,
 ) -> Result<DecidedZeroUsageBillResult, Error> {
+    let DecideZeroUsageBill {
+        actor,
+        facts,
+        command,
+        bill_id,
+        action,
+        input,
+        now,
+    } = params;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -907,13 +929,15 @@ pub async fn decide_zero_usage_bill(
     commit_receipt(
         c,
         actor,
-        operation,
-        bill_id,
-        decision.expected_version + 1,
-        &hash,
-        command,
-        now,
-        &result,
+        ReceiptCommit {
+            operation,
+            record_id: bill_id,
+            version: decision.expected_version + 1,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await
 }

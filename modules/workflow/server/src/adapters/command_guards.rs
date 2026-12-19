@@ -14,7 +14,10 @@
 
 use crate::{
     application::commands::{CommandActor, CommandField, WorkAuthority},
-    domain::workflow_wave3::{WF_NATIVE_COMMAND_ASSERTIONS_3, WorkflowWave3Statement, plan},
+    domain::workflow_wave3::{
+        ASSIGNMENT_VERSION_CONDITION, WORK_CONTEXT_CONDITION, WorkflowWave3Statement,
+        assertion_statement,
+    },
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
@@ -23,21 +26,8 @@ use sqlx::PgConnection;
 /// Exact retained row-lock on the selected active work context.
 const WORK_CONTEXT_LOCK_SQL: &str =
     "SELECT session_id FROM active_work_contexts WHERE session_id=? AND company_id=? FOR UPDATE";
-/// Exact retained work-context assertion condition (`activeWorkContextProbeSql` + tail).
-const WORK_CONTEXT_CONDITION: &str = "EXISTS(SELECT 1 FROM active_work_contexts WHERE session_id=? AND company_id=? AND user_id=? AND assignment_id=? AND revision=? AND assignment_version=? AND expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
 /// Exact retained row-lock on the assignment.
 const ASSIGNMENT_LOCK_SQL: &str = "SELECT id FROM assignments WHERE id=? FOR SHARE";
-
-/// Exact retained `assignment-version` assertion condition, including original
-/// whitespace and the owner projection fragments for `c`, `n` and `b`.
-const ASSIGNMENT_VERSION_CONDITION: &str = concat!(
-    "EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=? AND a.user_id=? AND a.role=? AND a.company_id=?\n",
-    "         AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint\n",
-    "         AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=?) OR (a.scope_kind='department' AND a.scope_node_id=?))\n",
-    "         AND EXISTS(SELECT 1 FROM (SELECT \"id\", \"kind\", \"slug\", \"display_name\", \"parent_id\", \"company_id\", \"branch_id\", \"status\", \"hierarchy_revision\" FROM organization_nodes) c WHERE c.id=a.company_id AND c.status='active')\n",
-    "         AND (a.scope_kind='holding' OR EXISTS(SELECT 1 FROM (SELECT \"id\", \"kind\", \"slug\", \"display_name\", \"parent_id\", \"company_id\", \"branch_id\", \"status\", \"hierarchy_revision\" FROM organization_nodes) n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.status='active'\n",
-    "           AND (n.branch_id IS NULL OR EXISTS(SELECT 1 FROM (SELECT \"id\", \"kind\", \"slug\", \"display_name\", \"parent_id\", \"company_id\", \"branch_id\", \"status\", \"hierarchy_revision\" FROM organization_nodes) b WHERE b.id=n.branch_id AND b.company_id=a.company_id AND b.status='active')))))"
-);
 
 fn present<T>(field: &CommandField<T>) -> Option<&T> {
     match field {
@@ -57,20 +47,13 @@ fn number(value: i64) -> Value {
     Value::Number(serde_json::Number::from(value))
 }
 
-/// Build one `command_assertions` statement through the owner's native planner,
-/// identical to `assertion(db, id, step, condition, args)` in the retained owner.
 fn assertion(
     key: &str,
     step: &'static str,
     condition: &str,
     args: Vec<Value>,
 ) -> Result<WorkflowWave3Statement, BusinessError> {
-    let mut values = Vec::with_capacity(args.len() + 2);
-    values.push(Value::String(key.to_owned()));
-    values.push(Value::String(step.to_owned()));
-    values.extend(args);
-    values.push(Value::String(condition.to_owned()));
-    plan(WF_NATIVE_COMMAND_ASSERTIONS_3, values)
+    assertion_statement(key, step, condition, args)
 }
 
 /// Pure planner behind the connection-scoped port. Keeping it connection-free
@@ -146,6 +129,7 @@ pub fn work_context_guards(
 
 #[cfg(test)]
 mod tests {
+    use crate::domain::workflow_wave3::WF_NATIVE_COMMAND_ASSERTIONS_3;
     use super::*;
 
     fn actor() -> CommandActor {

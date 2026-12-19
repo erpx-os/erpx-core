@@ -193,6 +193,8 @@
 @source "../../../../modules/commercial/server/src/domain/capability-decision.ts";
 @source "../../../../modules/commercial/server/src/domain/package-dependencies.ts";
 @source "../../../../modules/commercial/server/src/domain/packages.ts";
+@source "../../../../modules/commercial/server/src/public/development-package-enforcement.ts";
+@source "../../../../modules/commercial/server/src/public/native-owner-read.ts";
 @source "../../../../modules/commercial/server/src/public/package-locks.ts";
 @source "../../../../modules/commercial/server/src/public/packages.ts";
 @source "../../../../modules/commercial/server/src/public/product-registry.ts";
@@ -397,7 +399,6 @@
 @source "../../../../modules/identity-access/server/src/adapters/iam-my-access.ts";
 @source "../../../../modules/identity-access/server/src/adapters/iam-permissions.ts";
 @source "../../../../modules/identity-access/server/src/adapters/iam-person.ts";
-@source "../../../../modules/identity-access/server/src/adapters/iam-probe-sql.ts";
 @source "../../../../modules/identity-access/server/src/adapters/iam-providers.ts";
 @source "../../../../modules/identity-access/server/src/adapters/iam-read-snapshot.ts";
 @source "../../../../modules/identity-access/server/src/adapters/iam-store.ts";
@@ -651,6 +652,12 @@
 @source "../../../../modules/maintenance/server/src/adapters/finance-record-sources.ts";
 @source "../../../../modules/maintenance/server/src/adapters/native-lane-36/client.ts";
 @source "../../../../modules/maintenance/server/src/adapters/purchase-sources.ts";
+@source "../../../../modules/maintenance/server/src/public/attachment-read-sources.ts";
+@source "../../../../modules/maintenance/server/src/public/attachments-operational-facts.ts";
+@source "../../../../modules/maintenance/server/src/public/attachments-policy-facts.ts";
+@source "../../../../modules/maintenance/server/src/public/attachments-service-facts.ts";
+@source "../../../../modules/maintenance/server/src/public/finance-record-sources.ts";
+@source "../../../../modules/maintenance/server/src/public/purchase-sources.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/ai-gateway-sources.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/attachments-finance-facts.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/attachments-service-facts.ts";

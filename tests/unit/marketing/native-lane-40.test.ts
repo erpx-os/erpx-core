@@ -26,7 +26,7 @@ const ok = (data: unknown) => new Response(JSON.stringify({ data }), {
   status: 200,
   headers: { 'content-type': 'application/json' },
 });
-const actor = { holdingId: 'h001', holdingSlug: 'acme', companyId: 'company-1' };
+const actor = { holdingId: 'h001', holdingSlug: 'acme', companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', branchId: null, departmentId: null };
 const holding = (id: string, slug: string, domain: string) => ({
   origin: `https://${domain}`,
   host: domain,
@@ -257,7 +257,7 @@ describe('native Marketing lane-40 read client', () => {
       return ok({ kind: LANE40_CANDIDATE_LIST, companyId: 'company-2', rows: [] });
     }));
     await readMarketingLane40(LANE40_CANDIDATE_LIST, {
-      holdingId: 'h002', holdingSlug: 'northstar', companyId: 'company-2',
+      holdingId: 'h002', holdingSlug: 'northstar', companyId: 'company-2', userId: 'user-1', assignmentId: 'assignment-1', branchId: null, departmentId: null,
     });
     expect(calls).toEqual(['http://127.0.0.1:44995/api/v1/holdings/northstar/marketing/lane-40/read']);
     // Matching only one dimension must not fall through to another Holding.
@@ -267,7 +267,7 @@ describe('native Marketing lane-40 read client', () => {
       { holdingId: 'h002', holdingSlug: 'acme' },
     ]) {
       await expect(readMarketingLane40(LANE40_CANDIDATE_LIST, {
-        ...partial, companyId: 'company-2',
+        ...partial, companyId: 'company-2', userId: 'user-1', assignmentId: 'assignment-1', branchId: null, departmentId: null,
       })).rejects.toMatchObject({ code: 'WORK_CONTEXT_CHANGED', status: 409 });
     }
     expect(calls).toHaveLength(1);
@@ -286,7 +286,7 @@ describe('native Marketing lane-40 read client', () => {
       holding(`h${index + 1}`, `slug${index + 1}`, `host${index + 1}.example.com`));
     process.env[ENV] = config(many);
     await expect(readMarketingLane40(LANE40_CANDIDATE_LIST, {
-      holdingId: 'h64', holdingSlug: 'slug64', companyId: 'company-1',
+      holdingId: 'h64', holdingSlug: 'slug64', companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', branchId: null, departmentId: null,
     })).rejects.toMatchObject({ status: 503 }); // selected, but fetch is stubbed to throw
     for (const bad of [
       [],

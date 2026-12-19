@@ -790,22 +790,22 @@ async fn lock_legacy_module_access(connection: &mut PgConnection) -> Result<(), 
     let org_lock = erpx_organization_server::public::organization_owner_write::lock_statement(
         "org_lock_legacy_authority",
     )
-    .ok_or_else(|| unavailable())?;
+    .ok_or_else(unavailable)?;
     sqlx::query(org_lock.sql).execute(&mut *connection).await?;
     let people_lock = erpx_people_payroll_server::public::native_command::lock_statement(
         erpx_people_payroll_server::public::native_command::PP_LOCK_TABLE_LEGACY_ACCESS,
     )
-    .ok_or_else(|| unavailable())?;
+    .ok_or_else(unavailable)?;
     sqlx::query(people_lock.sql).execute(&mut *connection).await?;
     let beta_lock = erpx_manage_erpx_server::public::owner_lock_statement(
         erpx_manage_erpx_server::public::ME_LK_BETA_POLICY_SHARE,
     )
-    .ok_or_else(|| unavailable())?;
+    .ok_or_else(unavailable)?;
     sqlx::query(beta_lock.sql).execute(&mut *connection).await?;
     let routine_lock = erpx_operations_server::public::native_operations_plan::lock_plan(
         "operations_lock_legacy_routine_sources",
     )
-    .ok_or_else(|| unavailable())?;
+    .ok_or_else(unavailable)?;
     sqlx::query(routine_lock).execute(&mut *connection).await?;
     Ok(())
 }
@@ -977,7 +977,7 @@ async fn legacy_routine_access(
     let template_statement = erpx_operations_server::public::native_operations_read::read_statement(
         erpx_operations_server::public::native_operations_read::RD_LEGACY_ROUTINE_TEMPLATES,
     )
-    .ok_or_else(|| unavailable())?;
+    .ok_or_else(unavailable)?;
     let mut query = sqlx::query(sqlx::AssertSqlSafe(legacy_placeholders(template_statement.sql)));
     let template_binds = vec![
         Value::String(company_id.to_owned()),
@@ -1081,7 +1081,7 @@ async fn legacy_company_module_access(
     company_id: &str,
     now: i64,
 ) -> Result<erpx_commercial_server::public::purchases::LegacyCompanyModuleAccess, Error> {
-    use sqlx::Row as _;
+
     if identity_first(connection, PC_LEGACY_COMPANY_EXISTS, &[Value::String(company_id.to_owned())])
         .await?
         .is_none()
@@ -1243,11 +1243,10 @@ async fn legacy_lease_snapshot(
     )
     .await?;
     let mut boundaries: Vec<i64> = Vec::new();
-    if let Some(row) = &window {
-        if let Ok(Some(deadline)) = row.try_get::<Option<i64>, _>("deadline") {
+    if let Some(row) = &window
+        && let Ok(Some(deadline)) = row.try_get::<Option<i64>, _>("deadline") {
             boundaries.push(deadline);
         }
-    }
     let org_deadline = {
         let (sql, values) = erpx_organization_server::public::organization_owner_write::owner_statement(
             "org_read_hr_transition_deadline",
@@ -1256,8 +1255,7 @@ async fn legacy_lease_snapshot(
                 Value::String(company_id.to_owned()),
                 Value::Number(now.into()),
             ],
-        )
-        .map_err(PgTransactionError::from)?;
+        )?;
         let mut query = sqlx::query(sqlx::AssertSqlSafe(legacy_placeholders(&sql)));
         for value in &values {
             query = bind_plan_value(query, value);
@@ -1579,7 +1577,7 @@ async fn run_package_grant(
                             holding.clone(),
                             company.clone(),
                         );
-                        policy.authorize(&mut unit, &holding, &company).await?;
+                        policy.authorize(&mut unit, holding, company).await?;
                     }
                     let now = clock.now().get();
                     let lease = legacy_lease_snapshot(&mut unit, company.as_str(), now).await?;
@@ -1591,7 +1589,7 @@ async fn run_package_grant(
                             catalogue,
                         );
                         use erpx_commercial_server::public::purchases::CompanyPurchaseReadPort as _;
-                        reader.read(&company).await?.grants
+                        reader.read(company).await?.grants
                     };
                     let comparison = erpx_commercial_server::public::purchases::legacy_package_preview(
                         catalogue,
@@ -1726,7 +1724,7 @@ async fn run_package_grant(
                             holding.clone(),
                             company.clone(),
                         );
-                        policy.authorize(&mut unit, &holding, &company).await?;
+                        policy.authorize(&mut unit, holding, company).await?;
                     }
                     if let Some(source) = &legacy_review.source {
                         legacy_lease_assert_current(&mut unit, source, clock.now().get()).await?;
@@ -1740,7 +1738,7 @@ async fn run_package_grant(
                             holding.clone(),
                             company.clone(),
                         );
-                        policy.authorize(&mut unit, &holding, &company).await?;
+                        policy.authorize(&mut unit, holding, company).await?;
                     }
                     serde_json::json!({ "receipt": result })
                 }
@@ -1937,7 +1935,7 @@ mod legacy_lease_tests {
     #[tokio::test]
     async fn legacy_lease_snapshot_and_preview_match_seeded_expectations() {
         use erpx_platform_runtime_server::public::postgres::{
-            load_migrations, migrate_database, DatabasePool, MigrationTrack,
+            load_migrations, migrate_database, MigrationTrack,
         };
         use sqlx::{Connection, Row};
         use std::str::FromStr as _;
@@ -1975,7 +1973,7 @@ mod legacy_lease_tests {
             .await
             .unwrap();
             let files = load_migrations(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres"),
+                std::path::Path::new("/nonexistent/erpx-migration-root-absent"),
                 MigrationTrack::HoldingWrite,
             )
             .await
@@ -2279,12 +2277,11 @@ mod legacy_lease_tests {
             unit.rollback().await.unwrap();
             pool.close().await;
         };
-        let outcome = run.await;
+        run.await;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
             .execute(&mut admin)
             .await
             .unwrap();
-        outcome;
     }
 
 }

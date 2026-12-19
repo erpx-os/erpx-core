@@ -24,7 +24,7 @@ use erpx_commerce_server::public::receipt::{
 };
 use erpx_commerce_server::public::receipt_http::{
     CommerceReceiptHttpBackend, CommerceReceiptHttpFuture, CommerceReceiptHttpRequest,
-    CommerceReceiptHttpResponse, CommerceReceiptHttpTarget,
+    CommerceReceiptHttpResponse,
 };
 use erpx_commerce_server::public::sales_delivery::{
     CommerceSalesDeliveryGoods, CommerceSalesDeliveryStock, PgCommerceSalesDelivery,
@@ -655,8 +655,10 @@ impl HoldingWorkSourcePreparation for CommerceSources {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 #[derive(Clone, Copy)]
 struct CommerceSaveSources;
+#[cfg(feature = "private-field-api")]
 impl HoldingWorkSourcePreparation for CommerceSaveSources {
     fn prepare<'c>(
         &'c self,
@@ -753,6 +755,14 @@ fn context(current: &AuthorizedWorkContext) -> Value {
         "permissions": current.command_iam_metadata().permissions,
         "expiresAt": current.expires_at(),
     })
+}
+
+pub struct CommerceTransitionRequest {
+    pub order_id: String,
+    pub idempotency_key: String,
+    pub action: erpx_commerce_server::public::order::OrderAction,
+    pub expected_version: i64,
+    pub reason: Option<String>,
 }
 
 pub struct CommerceService<C> {
@@ -968,15 +978,18 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        order_id: String,
-        idempotency_key: String,
-        action: erpx_commerce_server::public::order::OrderAction,
-        expected_version: i64,
-        reason: Option<String>,
+        request: CommerceTransitionRequest,
     ) -> Result<CommerceOrderHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let CommerceTransitionRequest {
+            order_id,
+            idempotency_key,
+            action,
+            expected_version,
+            reason,
+        } = request;
         let holding = self.configuration.holding.clone();
         let companies = self.configuration.companies.clone();
         let clock = self.clock.clone();
@@ -1171,7 +1184,6 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                                 .order_currency(&order_id)
                                 .await?
                                 .ok_or_else(not_found)?;
-                            drop(repository);
                             let money = money_lines
                                 .into_iter()
                                 .map(|(id, subtotal, tax)| {
@@ -1912,11 +1924,13 @@ impl<C: Clock + Send + Sync + 'static> CommerceOrderHttpBackend for CommerceBack
                         request.host,
                         proof,
                         move || selection?.resolve(),
-                        order_id,
-                        idempotency_key,
-                        action,
-                        expected_version,
-                        reason,
+                        CommerceTransitionRequest {
+                            order_id,
+                            idempotency_key,
+                            action,
+                            expected_version,
+                            reason,
+                        },
                     )
                     .await
                     .map_err(business),
@@ -1932,7 +1946,7 @@ impl<C: Clock + Send + Sync + 'static> CommerceOrderHttpBackend for CommerceBack
                         move || selection?.resolve(),
                         order_id,
                         idempotency_key,
-                        input,
+                        *input,
                     )
                     .await
                     .map_err(business),
@@ -2026,19 +2040,21 @@ fn _router(targets: Vec<CommerceOrderHttpTarget>) -> Result<axum::Router, Busine
 
 // Commerce returns session port: the posting-prerequisites session
 // adapter (Holding work authorizer) projected onto the returns actor
-// facts. Journal/invoice ports remain deny-by-default in the PDA mount
-// until real Finance implementations land (approve/complete fail
-// closed 503; request is fully served).
+#[cfg(feature = "private-field-api")]
 use erpx_commerce_server::public::commerce_returns_backend::{
     CommerceReturnsActor, CommerceReturnsBackendFuture, CommerceReturnsSessionPort,
 };
+#[cfg(feature = "private-field-api")]
 use erpx_commerce_server::public::commerce_returns_http::CommerceReturnsHttpRequest;
+#[cfg(feature = "private-field-api")]
 use erpx_finance_server::public::native_r3_posting_prereq::PostingPrereqSessionPort as _;
 
+#[cfg(feature = "private-field-api")]
 pub(crate) struct CommerceReturnsSessionAdapter {
     sessions: Arc<crate::posting_prereq_bind::PostingPrereqSessionAdapter>,
 }
 
+#[cfg(feature = "private-field-api")]
 impl CommerceReturnsSessionPort for CommerceReturnsSessionAdapter {
     fn resolve<'a>(
         &'a self,
@@ -2066,6 +2082,7 @@ impl CommerceReturnsSessionPort for CommerceReturnsSessionAdapter {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 pub(crate) fn commerce_returns_session_adapter(
     authorizer: Arc<HoldingWorkAuthorizer>,
     policy: Arc<AccountPolicy>,

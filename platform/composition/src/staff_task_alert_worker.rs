@@ -1,16 +1,12 @@
 //! Native scheduled Staff Work alert sweep. The Operations owner application
 //! (`escalate_staff_tasks`) plans and stages the same due-soon/overdue alerts as
 //! the retired TS worker, on a caller-owned serializable unit.
-use erpx_identity_access_server::public::SystemAccountClock;
 use erpx_operations_server::public::staff_tasks::{
-    PgStaffTaskSources, ProjectFact, StaffTaskFactDelegates, StaffTaskFuture,
-    StaffTaskRepository, escalate_staff_tasks,
+    PgStaffTaskSources, ProjectFact, StaffTaskFactDelegates, StaffTaskFuture, escalate_staff_tasks,
 };
 use erpx_projects_server::public::staff_facts::staff_project;
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PoolLimits};
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
-use sqlx::{Connection, PgConnection, PgPool};
-use std::time::Duration;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use sqlx::{PgConnection, PgPool};
 
 #[path = "staff_task_alert_scopes.rs"]
 mod staff_task_alert_scopes;
@@ -109,7 +105,7 @@ pub async fn run_once(write: &PgPool, now: i64) -> Result<(u64, u64), BusinessEr
             )
         })?;
     let mut repository = staff_task_alert_scopes::AlertRepository::new(
-        &mut *tx,
+        &mut tx,
         projects_mode,
         apps_mode,
         now,
@@ -144,6 +140,11 @@ pub(crate) async fn run(
     databases: Vec<crate::runtime_database::RuntimeDatabase>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) {
+    use erpx_identity_access_server::public::SystemAccountClock;
+    use erpx_platform_runtime_server::public::postgres::PoolLimits;
+    use erpx_platform_shared_server::public::Clock;
+    use std::time::Duration;
+
     let limits = PoolLimits {
         max_connections: 2,
         acquire_timeout: Duration::from_secs(5),

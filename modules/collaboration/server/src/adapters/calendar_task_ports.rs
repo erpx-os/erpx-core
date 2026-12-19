@@ -209,16 +209,29 @@ fn reason_and_evidence_gates(
 /// (packet §1.2 split): `canCompleteClearance` plus the actor's own
 /// eligible-owner probe (short-circuited exactly as retained), then
 /// the reason and evidence-presence gates.
+pub struct ClearanceGates<'a> {
+    pub actor: &'a CalendarActor,
+    pub clearance_type: &'a str,
+    pub assignee_id: Option<&'a str>,
+    pub status: TaskCompletionStatus,
+    pub reason: &'a str,
+    pub references: &'a [ClearanceReference],
+    pub now: i64,
+}
+
 pub async fn require_clearance_completion_gates_on(
     connection: &mut PgConnection,
-    actor: &CalendarActor,
-    clearance_type: &str,
-    assignee_id: Option<&str>,
-    status: TaskCompletionStatus,
-    reason: &str,
-    references: &[ClearanceReference],
-    now: i64,
+    gates: ClearanceGates<'_>,
 ) -> Result<(), BusinessError> {
+    let ClearanceGates {
+        actor,
+        clearance_type,
+        assignee_id,
+        status,
+        reason,
+        references,
+        now,
+    } = gates;
     if !can_complete_clearance(clearance_type, assignee_id, actor)
         || !eligible_owner(connection, actor, &actor.user_id.clone(), clearance_type, now).await?
     {
@@ -685,13 +698,15 @@ impl CalendarTaskPorts for CollaborationTaskPorts {
             let now = now_on(&mut *connection).await?;
             require_clearance_completion_gates_on(
                 connection,
-                actor,
-                &kind,
-                task.assignee_id.as_deref(),
-                status,
-                reason,
-                references,
-                now,
+                ClearanceGates {
+                    actor,
+                    clearance_type: &kind,
+                    assignee_id: task.assignee_id.as_deref(),
+                    status,
+                    reason,
+                    references,
+                    now,
+                },
             )
             .await?;
             // Retained order (`retirement-clearance.ts:19-22`): per

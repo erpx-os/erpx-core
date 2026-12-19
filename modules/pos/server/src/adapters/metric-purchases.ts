@@ -3,7 +3,7 @@ import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/t
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {posPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {posPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { nativePosMetricHistoryScopeStatement } from "./native-pos-core-statement";
 const capabilities = { "pos-sales": "pos.sales", "net-pos-sales": "pos.sales", "pos-payment-mix": "pos.payments" } as const;
 export async function posMetricHistoryAccess(database: SqlDatabase, actor: WorkContext) {

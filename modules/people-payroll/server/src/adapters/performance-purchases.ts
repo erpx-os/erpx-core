@@ -10,7 +10,7 @@ import {holdingResources} from '../../../../../platform/runtime/server/src/publi
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure, readPurchasedAccess} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {peoplePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {requirePeopleCurrentAuthority} from '@erpx/people-payroll-server/adapters/people-purchases';

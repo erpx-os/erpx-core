@@ -43,7 +43,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID_LEN
+        && value.chars().count() <= MAX_ID_LEN
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -57,10 +57,10 @@ pub fn validate(request: &EvidenceSearchRequest) -> Result<(), BusinessError> {
         || request.limit > MAX_LIMIT
         || (request.from.is_some() != request.to_exclusive.is_some())
         || matches!((request.from, request.to_exclusive), (Some(from), Some(to)) if from >= to)
-        || request.query.as_deref().map(|q| q.len() > MAX_QUERY_LEN).unwrap_or(false)
+        || request.query.as_deref().map(|q| q.chars().count() > MAX_QUERY_LEN).unwrap_or(false)
         || request.cursor.as_ref().map(|cursor| {
             cursor.branch_name.is_empty()
-                || cursor.branch_name.len() > MAX_CURSOR_LEN
+                || cursor.branch_name.chars().count() > MAX_CURSOR_LEN
                 || !valid_id(&cursor.id)
         }).unwrap_or(false)
     {
@@ -83,7 +83,7 @@ pub fn project(rows: Vec<BrandProfileRow>) -> Result<Vec<BrandProfileRow>, Busin
     for row in &rows {
         if !valid_id(&row.id)
             || row.branch_name.is_empty()
-            || row.branch_name.len() > MAX_CURSOR_LEN
+            || row.branch_name.chars().count() > MAX_CURSOR_LEN
             || !matches!(row.document_mode.as_str(), "holding" | "branch" | "both")
             || !row.primary_attachment_id.as_deref().map(valid_id).unwrap_or(true)
             || !row.inverse_attachment_id.as_deref().map(valid_id).unwrap_or(true)
@@ -140,5 +140,29 @@ mod tests {
         assert_eq!(project(vec![row.clone()]).unwrap().len(), 1);
         row.document_mode = "unknown".into();
         assert_eq!(project(vec![row]).unwrap_err().code, "BRAND_EVIDENCE_SEARCH_RESPONSE_INVALID");
+    }
+
+    #[test]
+    fn query_and_cursor_bounds_count_unicode_scalars() {
+        let mut query = request();
+        query.query = Some("ก".repeat(MAX_QUERY_LEN));
+        assert!(validate(&query).is_ok());
+        query.query = Some("😀".repeat(MAX_QUERY_LEN + 1));
+        assert!(validate(&query).is_err());
+        let mut cursor = request();
+        cursor.cursor = Some(EvidenceCursor {
+            branch_name: "ก".repeat(MAX_CURSOR_LEN),
+            id: "profile-1".into(),
+        });
+        assert!(validate(&cursor).is_ok());
+        let row = BrandProfileRow {
+            id: "profile-1".into(),
+            branch_name: "😀".repeat(MAX_CURSOR_LEN),
+            document_mode: "branch".into(),
+            updated_at: 1,
+            primary_attachment_id: None,
+            inverse_attachment_id: None,
+        };
+        assert_eq!(project(vec![row]).unwrap().len(), 1);
     }
 }

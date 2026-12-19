@@ -48,7 +48,7 @@ pub enum Target {
 fn bounded_id(raw: &Value, field: &str) -> Result<String, BusinessError> {
     let v = raw.get(field).and_then(Value::as_str).ok_or_else(invalid)?;
     let t = v.trim();
-    if t.is_empty() || t.len() > 128 || t.chars().any(char::is_control) {
+    if t.is_empty() || t.chars().count() > 128 || t.chars().any(char::is_control) {
         return Err(invalid());
     }
     Ok(t.to_owned())

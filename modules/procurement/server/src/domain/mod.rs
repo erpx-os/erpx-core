@@ -10,10 +10,11 @@ pub(crate) mod rfq_transition;
 pub(crate) mod rfq_request_status;
 pub(crate) mod rfq_transition_normalization;
 pub(crate) mod procurement_work;
+pub(crate) mod supplier_payment_read;
 
 fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if value.chars().count() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
     if !bytes
@@ -40,3 +41,17 @@ fn valid_date(value: &str) -> bool {
 }
 pub(crate) mod native_r3_supplier_bill_workspace;
 pub(crate) mod native_r3_rfq;
+
+#[cfg(test)]
+mod tests {
+    use super::valid_date;
+
+    #[test]
+    fn date_bound_counts_unicode_scalars() {
+        assert!(valid_date("2026-01-01"));
+        assert!(valid_date("2024-02-29"));
+        assert!(!valid_date(&"é".repeat(10)));
+        assert!(!valid_date("2026-01-011"));
+        assert!(!valid_date("2026/01/01"));
+    }
+}

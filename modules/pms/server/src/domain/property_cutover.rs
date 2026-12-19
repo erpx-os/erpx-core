@@ -153,7 +153,6 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
 pub fn validate(company_id: &str, property_id: &str) -> Result<(), BusinessError> {
     let bounded = |value: &str, max: usize| {
         !value.is_empty()
-            && value.len() <= max
             && value.chars().count() <= max
             && !value.chars().any(char::is_control)
     };

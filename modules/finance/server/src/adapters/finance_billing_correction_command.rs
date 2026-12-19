@@ -246,11 +246,8 @@ struct BillRow {
     result_json: String,
     source_hash: String,
     invoice_id: Option<String>,
-    invoice_version: Option<i64>,
     contract_content_json: Option<String>,
-    parent_run_id: Option<String>,
     bill_edition: i64,
-    root_id: String,
 }
 
 struct ContractRow {
@@ -273,7 +270,6 @@ struct InvoiceRow {
     chart_id: String,
     debit_account_id: String,
     credit_account_id: String,
-    tax_account_id: Option<String>,
     line_revision: i64,
     subtotal_minor: i64,
     tax_minor: i64,
@@ -285,16 +281,11 @@ struct InvoiceRow {
     posted_date: String,
     party_id: String,
     invoice_number: String,
-    invoice_date: String,
 }
 
 struct CorrectionRow {
-    id: String,
     billing_run_id: String,
-    invoice_id: String,
     number: String,
-    entry_date: String,
-    period_id: String,
     input_json: String,
     source_hash: String,
     prepared_by: String,
@@ -455,7 +446,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -466,7 +457,7 @@ fn valid_date(value: &str) -> bool {
 }
 
 fn valid_month(value: &str) -> bool {
-    value.len() == 7
+    value.chars().count() == 7
         && value.as_bytes().get(4) == Some(&b'-')
         && value.get(0..4).is_some_and(|year| {
             year.bytes().all(|byte| byte.is_ascii_digit())
@@ -488,11 +479,10 @@ fn validate_revision_billing(
     billing: &BillingRevisionBillingInput,
 ) -> Result<String, Error> {
     let fail = || invalid("VALIDATION_FAILED", "Review the billing revision details.");
-    if let Some(month) = &billing.month {
-        if !valid_month(month) {
+    if let Some(month) = &billing.month
+        && !valid_month(month) {
             return Err(fail());
         }
-    }
     if !valid_date(&billing.invoice_date) || !valid_date(&billing.due_date) {
         return Err(fail());
     }
@@ -944,20 +934,33 @@ async fn replay_decide(
     Ok(Some(receipt.result_json))
 }
 
+struct ReceiptCommit<'a, T> {
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    command: &'a CommandKey,
+    now: i64,
+    result: &'a T,
+}
+
 async fn commit_receipt<T>(
     c: &mut PgConnection,
     actor: &FinanceBillingCorrectionCommandActor,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    command: &CommandKey,
-    now: i64,
-    result: &T,
+    input: ReceiptCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = input;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1220,7 +1223,7 @@ pub(crate) async fn configuration_evidence(
         ));
     }
     let mut ids: Vec<String> = Vec::new();
-    let mut push_id = |id: &str, ids: &mut Vec<String>| {
+    let push_id = |id: &str, ids: &mut Vec<String>| {
         if !ids.iter().any(|existing| existing == id) {
             ids.push(id.to_owned());
         }
@@ -1230,11 +1233,10 @@ pub(crate) async fn configuration_evidence(
     for obligation in &contract.obligations {
         push_id(&obligation.revenue_account_id, &mut ids);
     }
-    if contract.tax_bps != 0 {
-        if let Some(tax_account) = &contract.tax_account_id {
+    if contract.tax_bps != 0
+        && let Some(tax_account) = &contract.tax_account_id {
             push_id(tax_account, &mut ids);
         }
-    }
     let accounts_sql = plan_sql("finance_rd_contract_configuration_accounts", 3).await?;
     let account_rows = sqlx::query(sqlx::AssertSqlSafe(accounts_sql))
         .bind(company)
@@ -1805,11 +1807,8 @@ fn bill_row(row: &sqlx::postgres::PgRow) -> Result<BillRow, Error> {
         result_json: row.try_get("result_json")?,
         source_hash: row.try_get("source_hash")?,
         invoice_id: row.try_get("invoice_id")?,
-        invoice_version: row.try_get("invoice_version")?,
         contract_content_json: row.try_get("contract_content_json")?,
-        parent_run_id: row.try_get("parent_run_id")?,
         bill_edition: row.try_get("bill_edition")?,
-        root_id: row.try_get("root_id")?,
     })
 }
 
@@ -1868,7 +1867,6 @@ fn invoice_row(row: &sqlx::postgres::PgRow) -> Result<InvoiceRow, Error> {
         chart_id: row.try_get("chart_id")?,
         debit_account_id: row.try_get("debit_account_id")?,
         credit_account_id: row.try_get("credit_account_id")?,
-        tax_account_id: row.try_get("tax_account_id")?,
         line_revision: row.try_get("line_revision")?,
         subtotal_minor: row.try_get("subtotal_minor")?,
         tax_minor: row.try_get("tax_minor")?,
@@ -1880,7 +1878,6 @@ fn invoice_row(row: &sqlx::postgres::PgRow) -> Result<InvoiceRow, Error> {
         posted_date: row.try_get("posted_date")?,
         party_id: row.try_get("party_id")?,
         invoice_number: row.try_get("invoice_number")?,
-        invoice_date: row.try_get("invoice_date")?,
     })
 }
 
@@ -1988,12 +1985,8 @@ async fn get_correction(
         .await?;
     row.map(|row| {
         Ok(CorrectionRow {
-            id: row.try_get("id")?,
             billing_run_id: row.try_get("billing_run_id")?,
-            invoice_id: row.try_get("invoice_id")?,
             number: row.try_get("number")?,
-            entry_date: row.try_get("entry_date")?,
-            period_id: row.try_get("period_id")?,
             input_json: row.try_get("input_json")?,
             source_hash: row.try_get("source_hash")?,
             prepared_by: row.try_get("prepared_by")?,
@@ -2108,7 +2101,7 @@ async fn correction_source(
     }
     let contract = get_contract(c, &actor.company_id, &bill.contract_id)
         .await?
-        .ok_or_else(|| unavailable())?;
+        .ok_or_else(unavailable)?;
     if !matches!(contract.status.as_str(), "active" | "cancelled" | "superseded") {
         return Err(conflict(
             "CONTRACT_CHANGED",
@@ -2128,7 +2121,7 @@ async fn correction_source(
     let invoice_id = bill.invoice_id.clone().ok_or_else(unavailable)?;
     let invoice = get_correction_invoice(c, &actor.company_id, &invoice_id)
         .await?
-        .ok_or_else(|| unavailable())?;
+        .ok_or_else(unavailable)?;
     let old_result: Value =
         serde_json::from_str(&bill.result_json).map_err(|_| unavailable())?;
     let old_subtotal = old_result
@@ -2387,7 +2380,6 @@ async fn fx_quote(
 struct InvoiceDraftFacts {
     id: String,
     version: i64,
-    total_minor: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2468,14 +2460,13 @@ async fn create_billing_invoice(
     {
         let stored: InvoiceCreateResult =
             serde_json::from_str(&raw).map_err(|_| unavailable())?;
-        let total_minor = decimal_to_units(&stored.total, 2)
+        let _total_minor = decimal_to_units(&stored.total, 2)
             .map_err(|_| unavailable())?
             .to_i64()
             .ok_or_else(unavailable)?;
         return Ok(InvoiceDraftFacts {
             id: stored.id,
             version: stored.version,
-            total_minor,
         });
     }
     scale_gate(c, &actor.company_id, currency).await?;
@@ -2698,19 +2689,20 @@ async fn create_billing_invoice(
     let _ = commit_receipt(
         c,
         actor,
-        "finance.invoice.create",
-        &invoice_id,
-        1,
-        &hash,
-        &inner_key,
-        now,
-        &result,
+        ReceiptCommit {
+            operation: "finance.invoice.create",
+            record_id: &invoice_id,
+            version: 1,
+            request_hash: &hash,
+            command: &inner_key,
+            now,
+            result: &result,
+        },
     )
     .await?;
     Ok(InvoiceDraftFacts {
         id: invoice_id,
         version: 1,
-        total_minor,
     })
 }
 
@@ -3055,7 +3047,7 @@ async fn prepare_replacement_billing(
     };
     let contract = get_contract(c, &actor.company_id, contract_id)
         .await?
-        .ok_or_else(|| unavailable())?;
+        .ok_or_else(unavailable)?;
     if !matches!(contract.status.as_str(), "active" | "cancelled" | "superseded")
         || contract.version != req.billing.expected_version
     {
@@ -3192,8 +3184,8 @@ async fn prepare_replacement_billing(
         prepared_content_json(&content),
         json_string(&req.reason),
     ));
-    if let Some(parent_invoice_id) = &parent.bill.invoice_id {
-        if owner_credit_prepared_by.is_none() {
+    if let Some(parent_invoice_id) = &parent.bill.invoice_id
+        && owner_credit_prepared_by.is_none() {
             let voided = sqlx::query(
                 "UPDATE finance_invoices SET status='voided',outstanding_minor=0,base_outstanding_minor=0,version=version+1,updated_at=$1 WHERE id=$2 AND company_id=$3",
             )
@@ -3206,7 +3198,6 @@ async fn prepare_replacement_billing(
                 return Err(unavailable());
             }
         }
-    }
     let created_by = owner_credit_prepared_by
         .clone()
         .unwrap_or_else(|| actor.user_id.clone());
@@ -3254,13 +3245,15 @@ async fn prepare_replacement_billing(
     commit_receipt(
         c,
         actor,
-        REVISE_OPERATION,
-        &id,
-        1,
-        &request_hash,
-        command,
-        now,
-        &result,
+        ReceiptCommit {
+            operation: REVISE_OPERATION,
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await?;
     Ok(result)
@@ -3428,13 +3421,15 @@ async fn post_replacement_invoice(
     commit_receipt(
         c,
         actor,
-        "finance.invoice.post",
-        invoice_id,
-        version + 1,
-        &hash,
-        &post_key,
-        now,
-        &result,
+        ReceiptCommit {
+            operation: "finance.invoice.post",
+            record_id: invoice_id,
+            version: version + 1,
+            request_hash: &hash,
+            command: &post_key,
+            now,
+            result: &result,
+        },
     )
     .await?;
     Ok(())
@@ -3560,7 +3555,19 @@ pub async fn prepare_billing_correction(
         source_hash: source.source_hash,
     };
     let request_hash = fingerprint(actor, PREPARE_OPERATION, &id, &request_json);
-    commit_receipt(c, actor, PREPARE_OPERATION, &id, 1, &request_hash, command, now, &result)
+    commit_receipt(
+        c,
+        actor,
+        ReceiptCommit {
+            operation: PREPARE_OPERATION,
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
         .await?;
     Ok(result)
 }
@@ -3690,7 +3697,19 @@ pub async fn reject_billing_correction(
         version,
     };
     let hash = fingerprint(actor, operation, correction_id, &input_json);
-    commit_receipt(c, actor, operation, correction_id, version, &hash, command, now, &result)
+    commit_receipt(
+        c,
+        actor,
+        ReceiptCommit {
+            operation,
+            record_id: correction_id,
+            version,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
         .await?;
     Ok(result)
 }
@@ -3971,7 +3990,19 @@ pub async fn post_billing_correction(
         refund_id: refund_id.clone(),
     };
     let hash = fingerprint(actor, operation, correction_id, &input_json);
-    commit_receipt(c, actor, operation, correction_id, version, &hash, command, now, &response)
+    commit_receipt(
+        c,
+        actor,
+        ReceiptCommit {
+            operation,
+            record_id: correction_id,
+            version,
+            request_hash: &hash,
+            command,
+            now,
+            result: &response,
+        },
+    )
         .await?;
     let replacement_command =
         CommandKey::new(replacement_key_text.clone()).map_err(|_| unavailable())?;
@@ -4099,7 +4130,7 @@ pub async fn prepare_business_billing_revision(
         })?;
     let contract = get_contract(c, &actor.company_id, &contract_id)
         .await?
-        .ok_or_else(|| unavailable())?;
+        .ok_or_else(unavailable)?;
     let billing_input = BusinessBillingInput {
         expected_version: u64::try_from(contract.version).map_err(|_| unavailable())?,
         month: input.billing.month.clone(),

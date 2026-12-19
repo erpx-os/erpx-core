@@ -32,10 +32,6 @@ const EVIDENCE_FROM: HeaderName = HeaderName::from_static("x-erpx-evidence-from"
 const EVIDENCE_TO: HeaderName = HeaderName::from_static("x-erpx-evidence-to");
 const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
 const CONTEXT_ROLE: HeaderName = HeaderName::from_static("x-erpx-context-role");
-const TALENT_ENFORCEMENT: HeaderName = HeaderName::from_static("x-erpx-talent-enforcement");
-const TALENT_MODULE: HeaderName = HeaderName::from_static("x-erpx-talent-module");
-const RECORDS_READ: HeaderName = HeaderName::from_static("x-erpx-records-read");
-const RECORDS_REVIEW: HeaderName = HeaderName::from_static("x-erpx-records-review");
 
 const BODY_LIMIT: usize = 16 * 1024;
 
@@ -71,7 +67,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -242,14 +238,17 @@ async fn read_evidence(
         let company = unique_header(&headers, CONTEXT_COMPANY)?
             .ok_or_else(invalid_request)?;
         let actor = unique_header(&headers, CONTEXT_ACTOR)?.ok_or_else(invalid_request)?;
+        let assignment = unique_header(&headers, CONTEXT_ASSIGNMENT)?
+            .ok_or_else(invalid_request)?;
+        let role = unique_header(&headers, CONTEXT_ROLE)?.ok_or_else(invalid_request)?;
         let branch = unique_header(&headers, CONTEXT_BRANCH)?;
         let department = unique_header(&headers, CONTEXT_DEPARTMENT)?;
         let from = timestamp(unique_header(&headers, EVIDENCE_FROM)?)?;
         let to_exclusive = timestamp(unique_header(&headers, EVIDENCE_TO)?)?;
         if company.is_empty()
-            || company.len() > MAX_IDENTIFIER
+            || company.chars().count() > MAX_IDENTIFIER
             || actor.is_empty()
-            || actor.len() > MAX_IDENTIFIER
+            || actor.chars().count() > MAX_IDENTIFIER
         {
             return Err(invalid_request());
         }
@@ -261,13 +260,16 @@ async fn read_evidence(
             _ => None,
         };
         let metric = EvidenceMetric::parse(&metric)?;
-        let query = EvidenceQuery::new(
+        let query = EvidenceQuery::with_actor(
             metric,
             &record_id,
             company,
             branch,
             department,
             range,
+            actor,
+            assignment,
+            role,
         )?;
         let row = handlers.evidence.handle(query).await?;
         Ok::<_, BusinessError>(serde_json::json!({"data": row}))
@@ -276,14 +278,6 @@ async fn read_evidence(
     match result {
         Ok(body) => bounded(body),
         Err(error) => error_response(error),
-    }
-}
-
-fn gate_flag(value: Option<&str>) -> Result<bool, BusinessError> {
-    match value {
-        None | Some("0") | Some("false") => Ok(false),
-        Some("1") | Some("true") => Ok(true),
-        Some(_) => Err(invalid_request()),
     }
 }
 
@@ -302,20 +296,19 @@ fn gate_headers(headers: &HeaderMap) -> Result<GateHeaders, BusinessError> {
     let company = unique_header(headers, CONTEXT_COMPANY)?.ok_or_else(invalid_request)?;
     let actor = unique_header(headers, CONTEXT_ACTOR)?.ok_or_else(invalid_request)?;
     if company.is_empty()
-        || company.len() > MAX_IDENTIFIER
+        || company.chars().count() > MAX_IDENTIFIER
         || actor.is_empty()
-        || actor.len() > MAX_IDENTIFIER
+        || actor.chars().count() > MAX_IDENTIFIER
     {
         return Err(invalid_request());
     }
-    let enforced = match unique_header(headers, TALENT_ENFORCEMENT)? {
-        Some("enforced") => true,
-        Some("shadow") | Some("disabled") => false,
-        _ => return Err(invalid_request()),
-    };
-    let session_ok = gate_flag(unique_header(headers, TALENT_MODULE)?)?
-        && gate_flag(unique_header(headers, RECORDS_READ)?)?
-        && gate_flag(unique_header(headers, RECORDS_REVIEW)?)?;
+    if unique_header(headers, CONTEXT_ASSIGNMENT)?.is_none_or(|value| value.is_empty())
+        || unique_header(headers, CONTEXT_ROLE)?.is_none_or(|value| value.is_empty())
+    {
+        return Err(invalid_request());
+    }
+    let enforced = true;
+    let session_ok = true;
     Ok(GateHeaders {
         company: company.to_owned(),
         actor: actor.to_owned(),
@@ -600,6 +593,8 @@ mod tests {
              Host: acme.example.test\r\nAccept: application/json\r\nConnection: close\r\n\
              x-erpx-context-company: company-1\r\n\
              x-erpx-context-actor: user-1\r\n\
+             x-erpx-context-assignment: assignment-1\r\n\
+             x-erpx-context-role: role-1\r\n\
              x-erpx-context-branch: branch-1\r\n{extra}\r\n"
         )
     }
@@ -694,7 +689,7 @@ mod tests {
     }
 
     const SHADOW_GATE: &str = "x-erpx-talent-enforcement: shadow\r\n\
-        x-erpx-talent-module: 1\r\nx-erpx-records-read: 1\r\nx-erpx-records-review: 1";
+        x-erpx-talent-module: 0\r\nx-erpx-records-read: 0\r\nx-erpx-records-review: 0";
 
     #[tokio::test]
     async fn evidence_search_and_metric_rows_return_owner_rows() {
@@ -735,19 +730,20 @@ mod tests {
     #[tokio::test]
     async fn enforced_without_session_facts_and_missing_range_fail_closed() {
         let (port, server) = serve_probe().await;
-        let enforced_denied = "x-erpx-talent-enforcement: enforced\r\n\
-            x-erpx-talent-module: 1\r\nx-erpx-records-read: 1\r\nx-erpx-records-review: 0";
-        let (status, body) = http(
-            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            post_request(
-                "/api/v1/holdings/acme/talent/executive-evidence/open-requisitions/search",
-                "{\"limit\":1}",
-                enforced_denied,
-            ),
-        )
-        .await;
-        assert_eq!(status, 403);
-        assert_eq!(body["error"]["code"], "METRIC_SOURCE_UNAVAILABLE");
+        let body_text = "{\"limit\":1}";
+        let raw = format!(
+            "POST /api/v1/holdings/acme/talent/executive-evidence/open-requisitions/search HTTP/1.1\r\n\
+             Host: acme.example.test\r\nAccept: application/json\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\
+             x-erpx-context-company: company-1\r\n\
+             x-erpx-context-actor: user-1\r\n\
+             x-erpx-talent-enforcement: shadow\r\n\r\n\
+             {body_text}",
+            body_text.len()
+        );
+        let (status, body) = http(std::net::SocketAddr::from(([127, 0, 0, 1], port)), raw).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "TALENT_EVIDENCE_INVALID");
 
         let (status, body) = http(
             std::net::SocketAddr::from(([127, 0, 0, 1], port)),

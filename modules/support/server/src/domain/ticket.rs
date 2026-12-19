@@ -341,7 +341,7 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
 
 pub fn text(value: &str, field: &'static str, min: usize, max: usize) -> Result<String, BusinessError> {
     let trimmed = value.trim();
-    if trimmed.len() < min || trimmed.len() > max {
+    if trimmed.chars().count() < min || trimmed.chars().count() > max {
         return Err(invalid(field, "Provide a bounded text value."));
     }
     Ok(trimmed.to_owned())
@@ -433,7 +433,7 @@ pub fn plan_create(
                 None,
                 None,
                 TicketStatus::Triage,
-                "report",
+                "create",
                 None,
             ),
             TicketCreate::Order {
@@ -460,7 +460,7 @@ pub fn plan_create(
                 None,
                 None,
                 TicketStatus::Triage,
-                "report",
+                "create",
                 Some(
                     serde_json::to_string(&SourceRecord {
                         kind: &source.kind,
@@ -903,7 +903,7 @@ mod tests {
             panic!()
         };
         assert_eq!(plan.status, TicketStatus::Triage);
-        assert_eq!(plan.event_action, "report");
+        assert_eq!(plan.event_action, "create");
         assert_eq!(plan.created_by, "agent");
     }
 
@@ -1090,5 +1090,13 @@ mod tests {
         assert_eq!(items[1].responsible_queue, "Independent Support review");
         assert_eq!(items[2].queue, "completed");
         assert!(!items[2].can_act);
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(text(&"ก".repeat(3), "TEST", 3, 3).is_ok());
+        assert!(text(&"😀".repeat(3), "TEST", 3, 3).is_ok());
+        assert!(text(&"😀".repeat(4), "TEST", 3, 3).is_err());
+        assert!(text(&"😀".repeat(2), "TEST", 3, 3).is_err());
     }
 }

@@ -151,7 +151,7 @@ impl<
                 .read_original(self.connection, job, &document, PDF_BUSINESS_LIMIT)
                 .await?;
             check_witness(&source.witness)?;
-            if source.source_data_sha256.len() != 64
+            if source.source_data_sha256.chars().count() != 64
                 || !source
                     .source_data_sha256
                     .bytes()
@@ -456,7 +456,7 @@ async fn require_transaction(connection: &mut PgConnection) -> Result<(), Error>
     Ok(())
 }
 fn check_witness(witness: &str) -> Result<(), PdfVerificationFailure> {
-    if witness.is_empty() || witness.len() > 200 {
+    if witness.is_empty() || witness.chars().count() > 200 {
         Err(PdfVerificationFailure::InvalidSnapshot)
     } else {
         Ok(())

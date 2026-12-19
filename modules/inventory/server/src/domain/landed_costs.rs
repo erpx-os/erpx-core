@@ -271,7 +271,7 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
 
 pub fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if value.chars().count() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
     if !bytes
@@ -307,11 +307,11 @@ pub fn money_minor(value: &str) -> Result<i64, BusinessError> {
     let whole = parts.next().unwrap_or_default();
     let fraction = parts.next();
     if whole.is_empty()
-        || whole.len() > 12
+        || whole.chars().count() > 12
         || !whole.bytes().all(|b| b.is_ascii_digit())
         || parts.next().is_some()
         || fraction
-            .is_some_and(|f| f.is_empty() || f.len() > 2 || !f.bytes().all(|b| b.is_ascii_digit()))
+            .is_some_and(|f| f.is_empty() || f.chars().count() > 2 || !f.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err(invalid_amount());
     }
@@ -321,7 +321,7 @@ pub fn money_minor(value: &str) -> Result<i64, BusinessError> {
         0
     } else {
         fraction.parse::<i64>().map_err(|_| invalid_amount())?
-            * 10_i64.pow(2 - fraction.len() as u32)
+            * 10_i64.pow(2 - fraction.chars().count() as u32)
     };
     let amount = safe(whole * 100 + fraction)?;
     if amount <= 0 {
@@ -358,7 +358,7 @@ pub fn plan_create(
         .trim_matches(char::is_whitespace)
         .to_owned();
     let length = description.chars().count();
-    if length < 5 || length > 500 {
+    if !(5..=500).contains(&length) {
         return Err(invalid(
             "LANDED_COST_DESCRIPTION_REQUIRED",
             "Describe the landed cost between five and five hundred characters.",

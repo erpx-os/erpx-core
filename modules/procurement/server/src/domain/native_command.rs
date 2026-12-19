@@ -62,7 +62,7 @@ impl NativeLedgerCommand {
             })
             .ok_or_else(invalid)?;
         let request_hash = envelope_string(raw, "requestHash", 128)?
-            .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+            .filter(|value| value.chars().count() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(invalid)?;
         let result = envelope_value(raw, "result", 64 * 1024)?.ok_or_else(invalid)?;
         let authority = envelope_value(raw, "authority", 16 * 1024)?
@@ -81,7 +81,7 @@ impl NativeLedgerCommand {
                             return Err(invalid());
                         };
                         if kind.is_empty()
-                            || kind.len() > 120
+                            || kind.chars().count() > 120
                             || !kind
                                 .bytes()
                                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -123,7 +123,7 @@ impl NativeLedgerCommand {
 fn envelope_string(raw: &Value, field: &str, max: usize) -> Result<Option<String>, BusinessError> {
     match raw.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if value.len() <= max => Ok(Some(value.clone())),
+        Some(Value::String(value)) if value.chars().count() <= max => Ok(Some(value.clone())),
         Some(_) => Err(invalid()),
     }
 }
@@ -131,7 +131,7 @@ fn envelope_string(raw: &Value, field: &str, max: usize) -> Result<Option<String
 fn envelope_value(raw: &Value, field: &str, max: usize) -> Result<Option<Value>, BusinessError> {
     match raw.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(value) if value.to_string().len() <= max => Ok(Some(value.clone())),
+        Some(value) if value.to_string().chars().count() <= max => Ok(Some(value.clone())),
         Some(_) => Err(invalid()),
     }
 }
@@ -149,7 +149,7 @@ impl NativeCommand {
             return Err(invalid());
         };
         if kind.is_empty()
-            || kind.len() > 120
+            || kind.chars().count() > 120
             || !kind
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -189,7 +189,7 @@ impl NativeCommand {
             return Err(invalid());
         }
         Ok(CommandPlan {
-            kind: &statement.kind,
+            kind: statement.kind,
             sql: statement.sql,
             values: &self.values,
             now: self.now,
@@ -207,9 +207,9 @@ pub struct CommandPlan<'a> {
 
 fn serialized_len(value: &Value) -> usize {
     match value {
-        Value::String(text) => text.len() + 2,
+        Value::String(text) => text.chars().count() + 2,
         Value::Null | Value::Bool(_) | Value::Number(_) => 32,
-        other => other.to_string().len(),
+        other => other.to_string().chars().count(),
     }
 }
 
@@ -245,6 +245,53 @@ mod tests {
     fn rejects_bad_envelope() {
         assert!(NativeCommand::parse(&json!({"kind":"x"})).is_err());
         assert!(NativeCommand::parse(&json!({"kind":"bad kind","values":[1]})).is_err());
+    }
+
+    #[test]
+    fn request_hash_bound_counts_unicode_scalars() {
+        let raw = json!({
+            "kind":"procurement_stmt_8",
+            "values":["a",2],
+            "operation":"procurement.invoice-policy.update",
+            "recordId":"co-1",
+            "requestHash":"é".repeat(64),
+            "result":{"version":2},
+            "authority":{"companyId":"co-1"}
+        });
+        assert!(NativeLedgerCommand::parse(&raw).is_err());
+    }
+
+    #[test]
+    fn serialized_value_bounds_count_unicode_scalars() {
+        let at_bound =
+            json!({"kind":"procurement_stmt_1","values":["\u{00e9}".repeat(MAX_VALUE_BYTES - 2)]});
+        assert!(NativeCommand::parse(&at_bound).is_ok());
+        let wide_over =
+            json!({"kind":"procurement_stmt_1","values":["\u{1f600}".repeat(MAX_VALUE_BYTES - 1)]});
+        assert!(NativeCommand::parse(&wide_over).is_err());
+        let nested_at_bound = json!({"kind":"procurement_stmt_1","values":[{"k":"\u{00e9}".repeat(MAX_VALUE_BYTES - 8)}]});
+        assert!(NativeCommand::parse(&nested_at_bound).is_ok());
+        let nested_over = json!({"kind":"procurement_stmt_1","values":[{"k":"\u{00e9}".repeat(MAX_VALUE_BYTES - 7)}]});
+        assert!(NativeCommand::parse(&nested_over).is_err());
+    }
+
+    #[test]
+    fn envelope_value_bounds_count_unicode_scalars() {
+        let base = |authority: Value| {
+            json!({
+                "kind":"procurement_stmt_8",
+                "values":["a",2],
+                "operation":"procurement.invoice-policy.update",
+                "recordId":"co-1",
+                "requestHash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "result":{"version":2},
+                "authority":authority
+            })
+        };
+        let at_bound = base(json!({"k": "\u{00e9}".repeat(16 * 1024 - 8)}));
+        assert!(NativeLedgerCommand::parse(&at_bound).is_ok());
+        let over_bound = base(json!({"k": "\u{00e9}".repeat(16 * 1024 - 7)}));
+        assert!(NativeLedgerCommand::parse(&over_bound).is_err());
     }
 
     #[test]

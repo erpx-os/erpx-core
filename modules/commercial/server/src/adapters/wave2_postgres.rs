@@ -5,14 +5,12 @@
 //! `command_receipts` / `audit_events` / `outbox_events` ledger records. It
 //! never opens a transaction and never writes another owner's rows. All SQL
 //! lives here, inside the owner crate.
-use super::plan::{PlannedSql, hash_identity, planned};
 use crate::application::wave2::{
     GrantLedgerEntry, GrantSaveFuture, GrantSaveInput, GrantSaveRepository, StoredGrantReceipt,
 };
 use crate::domain::wave2::invalid;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::BusinessError;
-use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
@@ -37,21 +35,6 @@ pub const GRANT_UPSERT_SQL: &str = "INSERT INTO company_package_grants\
 pub const GRANT_EVENT_SQL: &str = "INSERT INTO company_package_grant_events\
  (id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) \
  VALUES($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8) ON CONFLICT(id) DO NOTHING";
-
-/// Plan-only repository: records the same owner SQL the executor would run.
-pub struct PgGrantSavePlan {
-    pub statements: Vec<PlannedSql>,
-    company: String,
-}
-
-impl PgGrantSavePlan {
-    pub fn new(company: impl Into<String>) -> Self {
-        Self {
-            statements: Vec::new(),
-            company: company.into(),
-        }
-    }
-}
 
 pub struct PgGrantSave<'c> {
     connection: &'c mut PgConnection,
@@ -184,7 +167,7 @@ impl GrantSaveRepository for PgGrantSave<'_> {
             };
             Ok(Some(StoredGrantReceipt {
                 request_hash: row.try_get("request_hash")?,
-                result: Some(row.try_get("result_json")?),
+                result: row.try_get::<Option<serde_json::Value>, _>("result_json")?,
             }))
         })
     }
@@ -240,129 +223,6 @@ impl GrantSaveRepository for PgGrantSave<'_> {
                 .execute(&mut *self.connection)
                 .await?;
             let _ = invalid; // domain guard symbol retained for parity.
-            Ok(())
-        })
-    }
-}
-
-impl GrantSaveRepository for PgGrantSavePlan {
-    type Error = BusinessError;
-
-    fn connection(&mut self) -> Option<&mut PgConnection> {
-        None
-    }
-
-    fn lock_command<'a>(&'a mut self, key: &'a str) -> GrantSaveFuture<'a, (), Self::Error> {
-        Box::pin(async move {
-            self.statements.push(planned(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-                &[Value::String(format!("commercial-wave2-grant:{key}"))],
-            ));
-            Ok(())
-        })
-    }
-
-    fn request_hash<'a>(
-        &'a mut self,
-        identity: &'a str,
-    ) -> GrantSaveFuture<'a, String, Self::Error> {
-        Box::pin(async move { Ok(hash_identity(identity)) })
-    }
-
-    fn receipt<'a>(
-        &'a mut self,
-        _key: &'a str,
-    ) -> GrantSaveFuture<'a, Option<StoredGrantReceipt>, Self::Error> {
-        Box::pin(async move { Ok(None) })
-    }
-
-    fn ledger<'a>(
-        &'a mut self,
-        entry: &'a GrantLedgerEntry<'a>,
-    ) -> GrantSaveFuture<'a, (), Self::Error> {
-        Box::pin(async move {
-            let authority = json!({"companyId": &self.company});
-            self.statements.push(planned(
-                GRANT_RECEIPT_SQL,
-                &[
-                    Value::String(format!("wave2:{}", entry.key)),
-                    Value::String(entry.operation.to_owned()),
-                    Value::String(entry.actor_id.to_owned()),
-                    Value::String(entry.request_hash.to_owned()),
-                    Value::String(entry.record_id.to_owned()),
-                    Value::String(entry.result.to_string()),
-                    json!(entry.now),
-                    Value::String(authority.to_string()),
-                ],
-            ));
-            self.statements.push(planned(
-                GRANT_AUDIT_SQL,
-                &[
-                    Value::String(entry.key.to_owned()),
-                    Value::String(entry.actor_id.to_owned()),
-                    Value::String(entry.operation.to_owned()),
-                    Value::String(entry.record_type.to_owned()),
-                    Value::String(entry.record_id.to_owned()),
-                    json!(entry.version),
-                    json!(entry.now),
-                    Value::String(authority.to_string()),
-                ],
-            ));
-            let payload = json!({
-                "companyId": &self.company,
-                "recordId": entry.record_id,
-                "version": entry.version,
-                "grant": entry.result,
-            });
-            self.statements.push(planned(
-                GRANT_OUTBOX_SQL,
-                &[
-                    Value::String(entry.key.to_owned()),
-                    Value::String(entry.operation.to_owned()),
-                    Value::String(entry.record_type.to_owned()),
-                    Value::String(entry.record_id.to_owned()),
-                    json!(entry.version),
-                    Value::String(payload.to_string()),
-                    json!(entry.now),
-                ],
-            ));
-            Ok(())
-        })
-    }
-
-    fn save_grant<'a>(
-        &'a mut self,
-        input: &'a GrantSaveInput,
-    ) -> GrantSaveFuture<'a, (), Self::Error> {
-        Box::pin(async move {
-            self.statements.push(planned(
-                GRANT_UPSERT_SQL,
-                &[
-                    Value::String(input.company_id.clone()),
-                    Value::String(input.package_id.clone()),
-                    json!(input.package_version),
-                    Value::String(input.state.clone()),
-                    json!(input.starts_at),
-                    input.ends_at.map_or(Value::Null, |value| json!(value)),
-                    json!(input.version),
-                    Value::String(input.reason.clone()),
-                    Value::String(input.evidence.clone()),
-                    json!(input.updated_at),
-                ],
-            ));
-            self.statements.push(planned(
-                GRANT_EVENT_SQL,
-                &[
-                    Value::String(input.idempotency_key.clone()),
-                    Value::String(input.company_id.clone()),
-                    Value::String(input.package_id.clone()),
-                    Value::String(input.actor_id.clone()),
-                    Value::String(input.request_hash.clone()),
-                    input.before_json.clone().map_or(Value::Null, Value::String),
-                    Value::String(input.after_json.clone()),
-                    json!(input.updated_at),
-                ],
-            ));
             Ok(())
         })
     }

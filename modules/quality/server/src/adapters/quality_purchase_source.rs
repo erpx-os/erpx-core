@@ -41,6 +41,7 @@ use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -220,6 +221,34 @@ pub trait PurchaseAxesResolver: Send + Sync {
     fn quality_revision(&self) -> String;
 }
 
+pub const DENIED_AXES: CapabilityAxes = CapabilityAxes {
+    new_work: false,
+    settle_existing: false,
+    history: false,
+};
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PreparedQualityPurchaseAxes {
+    pub axes: BTreeMap<String, CapabilityAxes>,
+    pub revision: String,
+}
+
+impl PreparedQualityPurchaseAxes {
+    pub fn new(axes: BTreeMap<String, CapabilityAxes>, revision: String) -> Self {
+        Self { axes, revision }
+    }
+}
+
+impl PurchaseAxesResolver for PreparedQualityPurchaseAxes {
+    fn purchased(&self, capability: &str) -> CapabilityAxes {
+        self.axes.get(capability).copied().unwrap_or(DENIED_AXES)
+    }
+
+    fn quality_revision(&self) -> String {
+        self.revision.clone()
+    }
+}
+
 /// The resolved per-hold purchase source (retained
 /// `QualityPurchaseSource`).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -360,30 +389,28 @@ pub async fn resolve_quality_hold_purchase_source(
     };
     let root = image_from(&root_row)?;
 
-    if root.spec_id.is_none() && origin_kind_for_source_type(root.source_type.as_deref()).is_some()
-    {
-        if let Some(hit) = origin
+    if root.spec_id.is_none()
+        && origin_kind_for_source_type(root.source_type.as_deref()).is_some()
+        && let Some(hit) = origin
             .origin(Some(&mut *connection), &root)
             .await
             .map_err(Error::from)?
-        {
-            if let Some((capabilities, stock, finance)) = origin_capabilities(&hit.kind) {
-                let witness = serde_json::to_string(&serde_json::json!([
-                    hold.image_json(),
-                    root.image_json(),
-                    hit.witness,
-                ]))
-                .map_err(|_| Error::from(unavailable()))?;
-                return Ok(QualityPurchaseSource {
-                    kind: hit.kind,
-                    capabilities: capabilities.iter().map(|value| value.to_string()).collect(),
-                    stock_capability: stock.to_owned(),
-                    finance_capability: finance.to_owned(),
-                    witness,
-                    hold,
-                });
-            }
-        }
+        && let Some((capabilities, stock, finance)) = origin_capabilities(&hit.kind)
+    {
+        let witness = serde_json::to_string(&serde_json::json!([
+            hold.image_json(),
+            root.image_json(),
+            hit.witness,
+        ]))
+        .map_err(|_| Error::from(unavailable()))?;
+        return Ok(QualityPurchaseSource {
+            kind: hit.kind,
+            capabilities: capabilities.iter().map(|value| value.to_string()).collect(),
+            stock_capability: stock.to_owned(),
+            finance_capability: finance.to_owned(),
+            witness,
+            hold,
+        });
     }
 
     let witness = serde_json::to_string(&serde_json::json!([
@@ -557,6 +584,55 @@ mod tests {
                 CapabilityAxes { new_work: true, settle_existing: true, history: true },
             ),
         ]))
+    }
+
+    #[test]
+    fn prepared_axes_hit_miss_and_revision() {
+        let prepared = PreparedQualityPurchaseAxes::new(
+            BTreeMap::from([(
+                "supply.quality".to_owned(),
+                CapabilityAxes {
+                    new_work: true,
+                    settle_existing: false,
+                    history: true,
+                },
+            )]),
+            "rev-9".to_owned(),
+        );
+        assert_eq!(
+            prepared.purchased("supply.quality"),
+            CapabilityAxes {
+                new_work: true,
+                settle_existing: false,
+                history: true,
+            }
+        );
+        assert_eq!(prepared.purchased("supply.receiving"), DENIED_AXES);
+        assert_eq!(prepared.quality_revision(), "rev-9");
+        let empty = PreparedQualityPurchaseAxes::default();
+        assert_eq!(empty.purchased("supply.quality"), DENIED_AXES);
+        assert_eq!(empty.quality_revision(), "");
+    }
+
+    #[test]
+    fn prepared_axes_aggregate_fail_closed_on_unresolved_capability() {
+        let prepared = PreparedQualityPurchaseAxes::new(
+            BTreeMap::from([(
+                "sales.orders".to_owned(),
+                CapabilityAxes {
+                    new_work: true,
+                    settle_existing: true,
+                    history: true,
+                },
+            )]),
+            "rev-9".to_owned(),
+        );
+        let got = aggregate_quality_axes(
+            Some(&source("customer-return", &["sales.orders", "inventory.stock-core"])),
+            &prepared,
+        );
+        assert!(!got.new_work && !got.settle_existing && !got.history);
+        assert_eq!(got.revision, "rev-9");
     }
 
     #[test]

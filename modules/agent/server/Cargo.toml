@@ -62,6 +62,14 @@ name = "agent_governance_postgres"
 path = "../../../tests/integration/agent/rust-agent-governance-postgres.test.rs"
 
 [[test]]
+name = "supplementary_menu_postgres"
+path = "../../../tests/integration/agent/rust-supplementary-menu-postgres.test.rs"
+
+[[test]]
+name = "supplementary_menu_generation_postgres"
+path = "../../../tests/integration/agent/rust-supplementary-menu-generation-postgres.test.rs"
+
+[[test]]
 name = "agent_gateway_postgres"
 path = "../../../tests/integration/agent/rust-agent-gateway-postgres.test.rs"
 
@@ -74,8 +82,16 @@ name = "assistant_ask_http"
 path = "tests/assistant-ask-http.test.rs"
 
 [[test]]
+name = "agent_plan_execute_postgres"
+path = "tests/plan-execute-postgres.test.rs"
+
+[[test]]
 name = "agent_guided_intake_ports"
 path = "../../../tests/unit/agent/rust-guided-intake-ports.rs"
 
 [lints]
 workspace = true
+
+[[test]]
+name = "agent_menu_conformance"
+path = "../../../tests/integration/agent/rust-agent-menu-conformance.test.rs"

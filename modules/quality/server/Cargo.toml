@@ -75,5 +75,13 @@ name = "quality_work_projection"
 path = "../../../tests/unit/quality/rust-quality-work-projection.test.rs"
 
 [[test]]
+name = "quality_plan_execute_postgres"
+path = "tests/quality_plan_execute_postgres.rs"
+
+[[test]]
 name = "quality_work_detail_core_postgres"
 path = "../../../tests/integration/quality/rust-quality-work-detail-core-postgres.test.rs"
+
+[[test]]
+name = "quality_work_context_backend_postgres"
+path = "tests/quality_work_context_backend_postgres.rs"

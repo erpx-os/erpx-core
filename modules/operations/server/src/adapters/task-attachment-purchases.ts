@@ -12,7 +12,7 @@ import {projectSocialSourceReadLocks} from '@erpx/projects-server/public/social-
 import {socialPmsSourceReadLocks} from '@erpx/pms-server/public/social-source-facts';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {appsPackageEnforcementMode, pmsPackageEnforcementMode, projectsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {appsPackageEnforcementMode, pmsPackageEnforcementMode, projectsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {financeDeferredEffectStatements} from '@erpx/finance-server/public/finance-transactions';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';

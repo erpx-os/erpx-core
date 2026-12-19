@@ -540,6 +540,7 @@ pub async fn discover_saved_ai_models<P: AiProviderPorts>(
     let current = revision(ports, &row, false).await?;
     let raw = json!({
         "baseUrl": current.base_url,
+        "providerPreset": current.provider_preset.as_str(),
         "authMode": current.auth_mode.as_str(),
         "connectionId": id,
         "removeKey": false,

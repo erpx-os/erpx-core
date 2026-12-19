@@ -7,7 +7,7 @@
 //! the retired handler did. POST/PATCH commands stay in the retained
 //! native overtime command ports and are not mounted here.
 
-use super::application::{ApprovalFact, OvertimeApprovalPort, OvertimeRead, OwnerFuture};
+use super::application::{ApprovalFact, OvertimeApprovalPort, OvertimeRead};
 use super::domain::{
     OvertimeActor, OvertimeRow, OvertimeTarget, details_of, invalid, not_found, overtime_not_found,
     permitted_actions, valid_id, valid_slug,
@@ -248,6 +248,7 @@ async fn detail(
 
 #[cfg(test)]
 mod tests {
+    use super::super::application::OwnerFuture;
     use super::*;
     use serde_json::Value;
     use std::collections::BTreeMap as Map;

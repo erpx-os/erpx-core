@@ -181,7 +181,7 @@ pub trait IamRolesReviewRepository {
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn receipt_value(
@@ -208,8 +208,9 @@ fn receipt_value(
     {
         return Err(idempotency_conflict());
     }
+    let result_json = receipt.result_json.ok_or_else(readback_invalid)?;
     let parsed: Value =
-        serde_json::from_str(&receipt.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(&result_json).map_err(|_| readback_invalid())?;
     if parsed["id"].as_str() != Some(record_id) {
         return Err(readback_invalid());
     }

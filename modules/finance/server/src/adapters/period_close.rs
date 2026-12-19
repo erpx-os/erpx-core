@@ -554,7 +554,7 @@ async fn control_accounts(c: &mut PgConnection, company: &str) -> Result<Vec<Val
     .await?;
     rows.into_iter()
         .map(|row| {
-            let (account, chart) = row.split_once('|').ok_or_else(|| unavailable())?;
+            let (account, chart) = row.split_once('|').ok_or_else(unavailable)?;
             let mut account = json_row(account.to_owned())?;
             let chart = json_row(chart.to_owned())?;
             if let Some(object) = account.as_object_mut() {
@@ -1131,8 +1131,8 @@ pub async fn cancel_period_close(
 ) -> Result<PeriodCloseResult, Error> {
     serializable(c).await?;
     require_company(actor)?;
-    if input.reason.trim().len() < 3
-        || input.reason.trim().len() > 2000
+    if input.reason.trim().chars().count() < 3
+        || input.reason.trim().chars().count() > 2000
         || input.expected_version < 1
     {
         return Err(invalid(
@@ -1199,16 +1199,30 @@ pub async fn cancel_period_close(
     Ok(result)
 }
 
+pub struct ClosePeriodWithEvidenceParams<'a, E> {
+    pub c: &'a mut PgConnection,
+    pub actor: &'a SalesInvoiceCommandActor,
+    pub command: &'a CommandKey,
+    pub period_id: &'a str,
+    pub input: &'a PeriodCloseProofInput,
+    pub can_approve: bool,
+    pub now: i64,
+    pub evidence: &'a mut E,
+}
+
 pub async fn close_period_with_evidence<E: PgPeriodCloseEvidence>(
-    c: &mut PgConnection,
-    actor: &SalesInvoiceCommandActor,
-    command: &CommandKey,
-    period_id: &str,
-    input: &PeriodCloseProofInput,
-    can_approve: bool,
-    now: i64,
-    evidence: &mut E,
+    params: ClosePeriodWithEvidenceParams<'_, E>,
 ) -> Result<PeriodCloseResult, Error> {
+    let ClosePeriodWithEvidenceParams {
+        c,
+        actor,
+        command,
+        period_id,
+        input,
+        can_approve,
+        now,
+        evidence,
+    } = params;
     serializable(c).await?;
     require_company(actor)?;
     if !can_approve {
@@ -1217,7 +1231,7 @@ pub async fn close_period_with_evidence<E: PgPeriodCloseEvidence>(
             "Use a current Finance approver to close the period.",
         ));
     }
-    if input.proof.trim().is_empty() || input.proof.trim().len() > 2000 {
+    if input.proof.trim().is_empty() || input.proof.trim().chars().count() > 2000 {
         return Err(invalid(
             "INVALID_CLOSE_PROOF",
             "Record the review evidence before approving the close.",
@@ -1384,7 +1398,7 @@ pub async fn close_period(
     can_approve: bool,
     now: i64,
 ) -> Result<PeriodCloseResult, Error> {
-    close_period_with_evidence(
+    close_period_with_evidence(ClosePeriodWithEvidenceParams {
         c,
         actor,
         command,
@@ -1392,8 +1406,8 @@ pub async fn close_period(
         input,
         can_approve,
         now,
-        &mut UnmountedPeriodCloseEvidence,
-    )
+        evidence: &mut UnmountedPeriodCloseEvidence,
+    })
     .await
 }
 
@@ -1441,7 +1455,7 @@ pub async fn reopen_period(
             "Use a current Finance approver to reopen the period.",
         ));
     }
-    if input.proof.trim().is_empty() || input.proof.trim().len() > 2000 {
+    if input.proof.trim().is_empty() || input.proof.trim().chars().count() > 2000 {
         return Err(invalid(
             "INVALID_CLOSE_PROOF",
             "Record the review evidence before reopening the period.",

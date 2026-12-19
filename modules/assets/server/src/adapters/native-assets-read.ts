@@ -1,7 +1,7 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { executeNativeBatch, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
+import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
 /**
@@ -26,42 +26,30 @@ const ASSETS_RD_PACKAGE_CLOCK = 'package-clock-now-ms';
 /** Wire order mirrors the owner `BindField` registry. */
 export type NativeAssetsReadScope = Readonly<{
   assetId?: string;
-  companyId?: string;
-  /** `packageId === 'assets'`; bound as a PG boolean. */
   isBase?: boolean;
   targetId?: string;
-  assignmentId?: string;
-  userId?: string;
-  role?: string;
-  branchId?: string | null;
-  departmentId?: string | null;
   financeAssetId?: string;
   witness?: string;
-  /** Executive retirements range lower bound, epoch milliseconds. */
   fromMs?: number;
-  /** Executive retirements range upper bound (exclusive), epoch milliseconds. */
   toMs?: number;
-  /** Optional assignment version; absent binds SQL `NULL` behind its guard. */
-  assignmentVersion?: number;
-  /** Optional role revision; absent binds SQL `NULL` behind its guard. */
-  roleRevision?: number;
-  /** Optional work-context session id; absent binds SQL `NULL`. */
-  sessionId?: string;
-  /** Optional identity version; absent binds SQL `NULL` behind its guard. */
-  identityVersion?: number;
-  /** Optional emergency expiry, epoch milliseconds; absent binds SQL `NULL`. */
-  emergencyUntil?: number;
-  /** Current work-context revision; required on authority variants. */
-  revision?: number;
-  /** Optional HR appointment version; absent binds SQL `NULL`. */
-  hrAppointmentVersion?: number;
 }>;
 
 type NativeAssetsPlan = Readonly<{
   kind: string;
   caller: string;
+  sql?: string;
+  values?: readonly (string | null)[];
+  rows?: readonly Record<string, unknown>[];
+  affected?: number;
+}>;
+
+type NativeAssetsStatementPlan = Readonly<{
+  kind: string;
+  caller: string;
   sql: string;
   values: readonly (string | null)[];
+  rows?: readonly Record<string, unknown>[];
+  affected?: number;
 }>;
 
 const KINDS = new Set<string>([
@@ -164,10 +152,7 @@ const PREDICATES = new Set<string>([
   'asset-source-actual-maintenance-work',
   'asset-source-actual-maintenance-plan',
 ]);
-const SCOPE_FIELDS = [
-  'assetId', 'companyId', 'targetId', 'assignmentId', 'userId', 'role',
-  'branchId', 'departmentId', 'financeAssetId', 'witness', 'sessionId',
-] as const;
+const SCOPE_FIELDS = ['assetId', 'targetId', 'financeAssetId', 'witness'] as const;
 
 const unavailable = (): never => {
   throw new ApiError(503, 'ASSETS_NATIVE_READ_UNAVAILABLE', 'The native Assets read service is unavailable.');
@@ -221,16 +206,12 @@ const ROUTES: Record<Route, Readonly<{
 
 function planScopeValid(scope: NativeAssetsReadScope): boolean {
   if (scope.isBase !== undefined && typeof scope.isBase !== 'boolean') return false;
-  for (const value of [scope.fromMs, scope.toMs, scope.assignmentVersion, scope.roleRevision, scope.identityVersion, scope.emergencyUntil, scope.revision, scope.hrAppointmentVersion]) {
+  for (const value of [scope.fromMs, scope.toMs]) {
     if (value !== undefined && !Number.isSafeInteger(value)) return false;
   }
   for (const field of SCOPE_FIELDS) {
     const value = scope[field];
     if (value === undefined) continue;
-    if (field === 'branchId' || field === 'departmentId') {
-      if (value !== null && (typeof value !== 'string' || value.length === 0 || value.length > 200)) return false;
-      continue;
-    }
     if (typeof value !== 'string' || value.length === 0 || value.length > 200) return false;
   }
   return true;
@@ -255,7 +236,6 @@ async function planRoute(route: Route, kind: string, scope: NativeAssetsReadScop
       'cache-control': 'no-cache',
       'idempotency-key': key,
     });
-    if (scope.companyId) headers.set('x-erpx-context-company', scope.companyId);
     response = await fetch(url, {
       method: 'POST',
       headers,
@@ -280,18 +260,29 @@ async function planRoute(route: Route, kind: string, scope: NativeAssetsReadScop
   const payload: unknown = await response.json().catch((): unknown => null);
   const data = record(payload) && record(payload.data) ? payload.data : undefined;
   if (!data || data.kind !== kind || typeof data.caller !== 'string') return unavailable();
+  const rows = data.rows;
+  if (rows !== undefined && (!Array.isArray(rows) || rows.length > 5000 || !rows.every(record))) return unavailable();
+  const affected = data.affected;
+  if (affected !== undefined && (typeof affected !== 'number' || !Number.isSafeInteger(affected) || affected < 0)) return unavailable();
   const statement = record(data.statement) ? data.statement : undefined;
-  if (!statement || typeof statement.sql !== 'string') return unavailable();
-  const sql = statement.sql;
-  if (sql.length > 64 * 1024) return unavailable();
-  const values = statement.values;
-  if (!Array.isArray(values) || values.length !== sql.split('?').length - 1) return unavailable();
-  if (!values.every((v) => v === null || typeof v === 'string')) return unavailable();
+  let sql: string | undefined;
+  let values: readonly (string | null)[] | undefined;
+  if (statement) {
+    if (typeof statement.sql !== 'string') return unavailable();
+    if (statement.sql.length > 64 * 1024) return unavailable();
+    const rawValues = statement.values;
+    if (!Array.isArray(rawValues) || rawValues.length !== statement.sql.split('?').length - 1) return unavailable();
+    if (!rawValues.every((v) => v === null || typeof v === 'string')) return unavailable();
+    sql = statement.sql;
+    values = rawValues as readonly (string | null)[];
+  }
   return {
     kind: data.kind,
     caller: data.caller,
-    sql,
-    values: values as readonly (string | null)[],
+    ...(sql === undefined ? {} : { sql }),
+    ...(values === undefined ? {} : { values }),
+    ...(rows === undefined ? {} : { rows: rows as readonly Record<string, unknown>[] }),
+    ...(affected === undefined ? {} : { affected: affected as number }),
   };
 }
 
@@ -300,15 +291,20 @@ export async function nativeAssetsPlan(kind: string, scope: NativeAssetsReadScop
   return planRoute('read', kind, scope);
 }
 
+function statementPlan(planned: NativeAssetsPlan): NativeAssetsStatementPlan {
+  if (!planned.sql || !planned.values) return unavailable();
+  return { kind: planned.kind, caller: planned.caller, sql: planned.sql, values: planned.values, ...(planned.rows === undefined ? {} : { rows: planned.rows }), ...(planned.affected === undefined ? {} : { affected: planned.affected }) };
+}
+
 /** Ask the owner to plan one fixed guard predicate for the caller's unit. */
-export async function nativeAssetsGuard(kind: string, scope: NativeAssetsReadScope = {}): Promise<NativeAssetsPlan> {
-  return planRoute('guard', kind, scope);
+export async function nativeAssetsGuard(kind: string, scope: NativeAssetsReadScope = {}): Promise<NativeAssetsStatementPlan> {
+  return statementPlan(await planRoute('guard', kind, scope));
 }
 
 /** Ask the owner to plan one embedded predicate fragment; the caller splices
  * the returned statement text and binds into its own query. */
-export async function nativeAssetsPredicate(kind: string, scope: NativeAssetsReadScope = {}): Promise<NativeAssetsPlan> {
-  return planRoute('predicate', kind, scope);
+export async function nativeAssetsPredicate(kind: string, scope: NativeAssetsReadScope = {}): Promise<NativeAssetsStatementPlan> {
+  return statementPlan(await planRoute('predicate', kind, scope));
 }
 
 /** Ask the owner to plan one fixed caller-unit lock for the caller's unit. */
@@ -317,7 +313,7 @@ export async function nativeAssetsLock(
   scope: NativeAssetsReadScope,
   db: SqlDatabase,
 ): Promise<SqlStatement> {
-  const planned = await planRoute('lock', kind, scope);
+  const planned = statementPlan(await planRoute('lock', kind, scope));
   return nativeStatement(db, planned);
 }
 
@@ -327,7 +323,7 @@ export async function nativeAssetsLock(
  * retained in this package, and any owner/transport failure fails closed.
  */
 export async function nativeAssetsClockScalar(): Promise<string> {
-  const planned = await nativeAssetsPlan(ASSETS_RD_PACKAGE_CLOCK);
+  const planned = statementPlan(await nativeAssetsPlan(ASSETS_RD_PACKAGE_CLOCK));
   if (planned.values.length !== 0) return unavailable();
   const sql = planned.sql;
   // Structural guard only: never embed owner query text in the transport.
@@ -343,9 +339,10 @@ export async function nativeAssetsReadAll<T>(
   scope: NativeAssetsReadScope,
   db: SqlDatabase,
 ): Promise<SqlResult<T>> {
+  void db;
   const planned = await nativeAssetsPlan(kind, scope);
-  const results = await executeNativeBatch<T>(db, [planned]);
-  return results[0] ?? { results: [], success: true, meta: { changes: 0, duration: 0 } };
+  if (!planned.rows) return unavailable();
+  return { results: planned.rows as T[], success: true, meta: { changes: planned.affected ?? 0, duration: 0 } };
 }
 
 export async function nativeAssetsReadFirst<T>(

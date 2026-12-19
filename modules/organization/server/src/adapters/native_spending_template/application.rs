@@ -82,8 +82,8 @@ pub async fn handle<S: SpendingStore + ?Sized>(
     input: &SpendingInput,
     key: &str,
 ) -> Result<SpendingEnvelope, BusinessError> {
-    if key.len() < 8
-        || key.len() > 180
+    if key.chars().count() < 8
+        || key.chars().count() > 180
         || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
     {
         return Err(invalid());

@@ -178,19 +178,22 @@ describe('native Agent caller-unit read plan',()=>{
  });
  test('lazily plans one guard and hands the exact condition to the Workflow assertion on the caller unit',async()=>{
   const guardSql='EXISTS(SELECT 1 FROM ai_private_sessions s JOIN ai_private_session_controls c ON c.session_id=s.id WHERE s.id=? AND s.company_id=? AND s.user_id=? AND s.assignment_id=? AND c.status=\'active\' AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)';
-  const assertionSql='INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (EXISTS(SELECT 1 FROM ai_private_sessions s JOIN ai_private_session_controls c ON c.session_id=s.id WHERE s.id=? AND s.company_id=? AND s.user_id=? AND s.assignment_id=? AND c.status=\'active\' AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)) THEN 1 ELSE 0 END)';
+  const assertionSql='INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ('+guardSql+') THEN 1 ELSE 0 END)';
   nativeRequestMock.request.mockImplementation(async()=>reply({data:{kind:'ag_guard_private_session',statements:[{sql:guardSql,values:['session-1','company-1','user-1','assignment-1']}]}}));
   const fetchMock=vi.fn(async()=>reply({data:{sql:assertionSql,values:['key:guard','private-session','session-1','company-1','user-1','assignment-1']}}));vi.stubGlobal('fetch',fetchMock);
   const {db,calls}=nativeReadDb([]);
-  const guard=nativeAgentGuard('ag_guard_private_session','key:guard','private-session',['session-1','company-1','user-1','assignment-1'],db,'company-1') as unknown as {__nativeWrite:boolean;values?:unknown[];run():Promise<unknown>};
+  const guard=nativeAgentGuard('ag_guard_private_session','key:guard','private-session',['session-1','company-1','user-1','assignment-1'],db,'company-1') as unknown as {__nativeWrite:boolean;values?:unknown[];withContext(next:{userId?:string;assignmentId?:string}):unknown;run():Promise<unknown>};
   expect(guard.__nativeWrite).toBe(true);expect(guard.values).toBeUndefined();
+  expect(nativeRequestMock.request).not.toHaveBeenCalled();
+  guard.withContext({userId:'user-1',assignmentId:'assignment-1'});
   await guard.run();
   expect(nativeRequestMock.request).toHaveBeenCalledTimes(1);
   expect(fetchMock).toHaveBeenCalledTimes(1);
-  const assertionCall=fetchMock.mock.calls[0] as unknown as [URL,RequestInit];
-  const body=JSON.parse(assertionCall[1].body as string) as {kind:string;values:unknown[]};
+  const [url,init]=fetchMock.mock.calls[0] as unknown as [URL,{body:string}];
+  expect(String(url)).toContain('/workflow/wave3-command');
+  const body=JSON.parse(init.body) as {kind:string;values:unknown[]};
   expect(body.kind).toBe('wf_native_command_assertions_3');
-  expect(body.values).toEqual(['key:guard','private-session','session-1','company-1','user-1','assignment-1',guardSql]);
+  expect(body.values).toEqual(['key:guard','private-session','session-1','company-1','user-1','assignment-1','agent.ag_guard_private_session']);
   expect(calls).toEqual([{sql:assertionSql,values:['key:guard','private-session','session-1','company-1','user-1','assignment-1']}]);
  });
  test('home-name readers run the owner plan on the caller unit with only the company bind',async()=>{

@@ -44,7 +44,7 @@ import { policyFinanceFacts } from "@erpx/finance-server/public/attachments-poli
 import { policyCommerceFacts } from "@erpx/commerce-server/public/attachments-policy-facts";
 import { policyProcurementFacts } from "@erpx/procurement-server/public/attachments-policy-facts";
 import { policyPlanningFacts } from "@erpx/planning-server/public/attachments-policy-facts";
-import { policyMaintenanceFacts } from "@erpx/maintenance-server/adapters/attachments-policy-facts";
+import { policyMaintenanceFacts } from "@erpx/maintenance-server/public/attachments-policy-facts";
 import { policyAssetsFacts } from "@erpx/assets-server/public/attachments-policy-facts";
 import { policyManufacturingFacts } from "@erpx/manufacturing-server/public/attachments-policy-facts";
 import { policyInventoryFacts } from "@erpx/inventory-server/public/attachments-policy-facts";

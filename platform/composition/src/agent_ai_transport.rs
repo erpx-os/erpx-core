@@ -214,6 +214,10 @@ fn body_mode(status: u16, host: &str) -> BodyMode {
     }
 }
 
+fn loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "[::1]" | "::1" | "localhost")
+}
+
 fn socket_addrs(
     host: &str,
     port: u16,
@@ -296,6 +300,7 @@ async fn pinned_request(
     if resolved.is_empty() {
         return Err(connection_failed());
     }
+    let loopback = parsed.scheme() == "http" && loopback_host(&host);
     let client = reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .resolve_to_addrs(&host, &resolved)
@@ -303,7 +308,7 @@ async fn pinned_request(
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .referer(false)
-        .https_only(true)
+        .https_only(!loopback)
         .connect_timeout(Duration::from_secs(5))
         .pool_max_idle_per_host(1)
         .build()
@@ -373,6 +378,18 @@ impl AiTransportPorts for AiTransport {
     }
 
     async fn dns(&mut self, host: &str, kind: DnsKind) -> Result<DnsAnswer, AiTransportError> {
+        if loopback_host(host) {
+            let answers = match (host, kind) {
+                ("[::1]" | "::1", DnsKind::A) => Vec::new(),
+                ("[::1]" | "::1", DnsKind::Aaaa) => vec![(28, "::1".to_owned())],
+                (_, DnsKind::A) => vec![(1, "127.0.0.1".to_owned())],
+                (_, DnsKind::Aaaa) => vec![(28, "::1".to_owned())],
+            };
+            return Ok(DnsAnswer {
+                status: Some(0),
+                answers,
+            });
+        }
         dns_query(&self.dns_client, &self.dns_base, host, kind).await
     }
 
@@ -761,7 +778,7 @@ mod tests {
         assert!(pinned[1].is_ipv6());
         assert_eq!(pinned[1].port(), 8443);
         let bad = socket_addrs("api.provider.com", 443, &["not-an-ip".into()]);
-        assert!(matches!(bad, Err(_)));
+        assert!(bad.is_err());
     }
 
     #[test]
@@ -775,7 +792,7 @@ mod tests {
         let empty = parse_dns_answer(br#"{"Status":3}"#).expect("parse empty");
         assert_eq!(empty.status, Some(3));
         assert!(empty.answers.is_empty());
-        assert!(matches!(parse_dns_answer(b"nope"), Err(_)));
+        assert!(parse_dns_answer(b"nope").is_err());
     }
 
     #[tokio::test]
@@ -1051,6 +1068,51 @@ mod tests {
             seen.request
         );
         assert!(seen.request.contains("synthetic"), "body: {}", seen.request);
+    }
+
+    #[tokio::test]
+    async fn pinned_loopback_http_request_succeeds_without_tls() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub");
+        let port = listener.local_addr().expect("stub port").port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("stub accept");
+            let mut buf = [0u8; 4096];
+            let count = socket.read(&mut buf).await.expect("stub read");
+            let request = String::from_utf8_lossy(&buf[..count]).into_owned();
+            let body = r#"{"local":true}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("stub write");
+            request
+        });
+        let material = tls_material();
+        let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+        let response = pinned_request(
+            test_tls_config(&material.ca_der),
+            &url,
+            &["127.0.0.1".to_owned()],
+            &stub_headers(),
+            Some(&serde_json::json!({"model": "synthetic"})),
+            5_000,
+        )
+        .await
+        .expect("loopback http request");
+        let request = server.await.expect("stub task");
+        assert_eq!(response.status, 200);
+        assert_eq!(response.json, Some(serde_json::json!({"local": true})));
+        assert!(
+            request.starts_with("POST /v1/chat/completions"),
+            "request: {}",
+            request
+        );
     }
 
     #[tokio::test]

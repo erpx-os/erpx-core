@@ -113,7 +113,7 @@ type MilestoneRow = (
     i64,
     Option<i64>,
 );
-const MILESTONE: &str = "SELECT id,company_id,project_id,parent_milestone_id,ordinal_position,\
+const MILESTONE: &str = "SELECT id,company_id,project_id,parent_milestone_id,ordinal_position::bigint,\
     title,description,due_at,owner_user_id,state,version,completed_at \
     FROM staff_project_milestones WHERE id=$1 AND company_id=$2 AND project_id=$3 FOR UPDATE";
 
@@ -337,16 +337,20 @@ async fn completed_successor(
     .await?)
 }
 
+struct ReceiptRequest<'a> {
+    command_id: &'a str,
+    operation: &'a str,
+    actor_id: &'a str,
+    request_fingerprint: &'a str,
+    record_id: &'a str,
+    authority_json: &'a str,
+    now: i64,
+}
+
 async fn write_receipt(
     connection: &mut PgConnection,
-    command_id: &str,
-    operation: &str,
-    actor_id: &str,
-    request_fingerprint: &str,
-    record_id: &str,
+    req: &ReceiptRequest<'_>,
     result: &MilestoneCommandReceipt,
-    authority_json: &str,
-    now: i64,
 ) -> Result<(), Error> {
     let result_json = serde_json::to_string(result).map_err(|_| {
         BusinessError::new(
@@ -359,45 +363,49 @@ async fn write_receipt(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,\
          result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
     )
-    .bind(command_id)
-    .bind(operation)
-    .bind(actor_id)
-    .bind(request_fingerprint)
-    .bind(record_id)
+    .bind(req.command_id)
+    .bind(req.operation)
+    .bind(req.actor_id)
+    .bind(req.request_fingerprint)
+    .bind(req.record_id)
     .bind(result_json)
-    .bind(now)
-    .bind(authority_json)
+    .bind(req.now)
+    .bind(req.authority_json)
     .execute(&mut *connection)
     .await
     .map_err(sql_error)?;
     Ok(())
 }
 
+struct AuditRequest<'a> {
+    command_id: &'a str,
+    operation: &'a str,
+    actor_id: &'a str,
+    assignment_id: &'a str,
+    record_id: &'a str,
+    record_version: i64,
+    authority_json: &'a str,
+    payload: &'a serde_json::Value,
+    now: i64,
+}
+
 async fn write_audit_outbox(
     connection: &mut PgConnection,
-    command_id: &str,
-    operation: &str,
-    actor_id: &str,
-    assignment_id: &str,
-    record_id: &str,
-    record_version: i64,
-    authority_json: &str,
-    payload: &serde_json::Value,
-    now: i64,
+    req: &AuditRequest<'_>,
 ) -> Result<(), Error> {
     sqlx::query(
         "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,\
          record_id,record_version,purpose,created_at,authority_json) \
          VALUES(gen_random_uuid()::text,$1,$2,$3,$4,'project_milestone',$5,$6,$4,$7,$8)",
     )
-    .bind(command_id)
-    .bind(actor_id)
-    .bind(assignment_id)
-    .bind(operation)
-    .bind(record_id)
-    .bind(record_version)
-    .bind(now)
-    .bind(authority_json)
+    .bind(req.command_id)
+    .bind(req.actor_id)
+    .bind(req.assignment_id)
+    .bind(req.operation)
+    .bind(req.record_id)
+    .bind(req.record_version)
+    .bind(req.now)
+    .bind(req.authority_json)
     .execute(&mut *connection)
     .await?;
     sqlx::query(
@@ -405,12 +413,12 @@ async fn write_audit_outbox(
          aggregate_version,payload_json,created_at) \
          VALUES(gen_random_uuid()::text,$1,$2,'project_milestone',$3,$4,$5,$6)",
     )
-    .bind(command_id)
-    .bind(operation)
-    .bind(record_id)
-    .bind(record_version)
-    .bind(payload.to_string())
-    .bind(now)
+    .bind(req.command_id)
+    .bind(req.operation)
+    .bind(req.record_id)
+    .bind(req.record_version)
+    .bind(req.payload.to_string())
+    .bind(req.now)
     .execute(&mut *connection)
     .await?;
     Ok(())
@@ -828,14 +836,16 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         };
         write_receipt(
             &mut *self.connection,
-            plan.key.as_str(),
-            &plan.operation,
-            &plan.actor_id,
-            &plan.request_fingerprint,
-            &plan.milestone_id,
+            &ReceiptRequest {
+                command_id: plan.key.as_str(),
+                operation: &plan.operation,
+                actor_id: &plan.actor_id,
+                request_fingerprint: &plan.request_fingerprint,
+                record_id: &plan.milestone_id,
+                authority_json: &plan.authority_json,
+                now: plan.now,
+            },
             &receipt,
-            &plan.authority_json,
-            plan.now,
         )
         .await?;
         let payload = serde_json::json!({
@@ -848,15 +858,17 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         });
         write_audit_outbox(
             &mut *self.connection,
-            plan.key.as_str(),
-            &plan.operation,
-            &plan.actor_id,
-            &plan.assignment_id,
-            &plan.milestone_id,
-            plan.version,
-            &plan.authority_json,
-            &payload,
-            plan.now,
+            &AuditRequest {
+                command_id: plan.key.as_str(),
+                operation: &plan.operation,
+                actor_id: &plan.actor_id,
+                assignment_id: &plan.assignment_id,
+                record_id: &plan.milestone_id,
+                record_version: plan.version,
+                authority_json: &plan.authority_json,
+                payload: &payload,
+                now: plan.now,
+            },
         )
         .await?;
         Ok(receipt)
@@ -1008,14 +1020,16 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         };
         write_receipt(
             &mut *self.connection,
-            plan.key.as_str(),
-            &plan.operation,
-            &plan.actor_id,
-            &plan.request_fingerprint,
-            &plan.milestone.id,
+            &ReceiptRequest {
+                command_id: plan.key.as_str(),
+                operation: &plan.operation,
+                actor_id: &plan.actor_id,
+                request_fingerprint: &plan.request_fingerprint,
+                record_id: &plan.milestone.id,
+                authority_json: &plan.authority_json,
+                now: plan.now,
+            },
             &receipt,
-            &plan.authority_json,
-            plan.now,
         )
         .await?;
         let payload = serde_json::json!({
@@ -1028,15 +1042,17 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         });
         write_audit_outbox(
             &mut *self.connection,
-            plan.key.as_str(),
-            &plan.operation,
-            &plan.actor_id,
-            &plan.assignment_id,
-            &plan.milestone.id,
-            plan.version,
-            &plan.authority_json,
-            &payload,
-            plan.now,
+            &AuditRequest {
+                command_id: plan.key.as_str(),
+                operation: &plan.operation,
+                actor_id: &plan.actor_id,
+                assignment_id: &plan.assignment_id,
+                record_id: &plan.milestone.id,
+                record_version: plan.version,
+                authority_json: &plan.authority_json,
+                payload: &payload,
+                now: plan.now,
+            },
         )
         .await?;
         Ok(receipt)

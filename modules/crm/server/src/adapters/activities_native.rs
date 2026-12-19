@@ -6,11 +6,11 @@
 /// `prepareCrmActivityNotification`) until the coordinator wires the Rust
 /// ledger path.
 use crate::application::activities_native::{
-    ActivitiesFuture, ActivityFacts, ActivityRepository, LeadFacts,
+    ActivitiesFuture, ActivityFacts, ActivityRepository, InsertActivityArgs, LeadFacts,
+    UpdateActivityArgs,
 };
 use crate::domain::activities_native::{
-    ActivityActor, ActivityChangeInput, ActivityChangePlan, ActivityCreateInput,
-    ActivityCreatePlan, ActivityReassignIntent, prepare_activity_reassign,
+    ActivityActor, ActivityChangeInput, ActivityReassignIntent, prepare_activity_reassign,
     validate_change_schema_and_permissions,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -107,16 +107,16 @@ impl<'a> PgCrmActivityCommands<'a> {
         .transpose()
     }
 
-    pub async fn insert_activity(
-        &mut self,
-        company_id: &str,
-        record_id: &str,
-        command_key: &str,
-        created_by: &str,
-        plan: &ActivityCreatePlan,
-        input: &ActivityCreateInput,
-        now: i64,
-    ) -> Result<(), Error> {
+    pub async fn insert_activity(&mut self, args: InsertActivityArgs<'_>) -> Result<(), Error> {
+        let InsertActivityArgs {
+            company_id,
+            record_id,
+            command_key,
+            created_by,
+            plan,
+            input,
+            now,
+        } = args;
         serializable(&mut *self.connection).await?;
         sqlx::query(
             "INSERT INTO crm_lead_activities(id,company_id,lead_id,activity_type,subject,details,owner_id,due_date,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
@@ -154,17 +154,17 @@ impl<'a> PgCrmActivityCommands<'a> {
         Ok(())
     }
 
-    pub async fn update_activity(
-        &mut self,
-        company_id: &str,
-        record_id: &str,
-        command_key: &str,
-        actor_id: &str,
-        record: &ActivityFacts,
-        input: &ActivityChangeInput,
-        plan: &ActivityChangePlan,
-        now: i64,
-    ) -> Result<(), Error> {
+    pub async fn update_activity(&mut self, args: UpdateActivityArgs<'_>) -> Result<(), Error> {
+        let UpdateActivityArgs {
+            company_id,
+            record_id,
+            command_key,
+            actor_id,
+            record,
+            input,
+            plan,
+            now,
+        } = args;
         serializable(&mut *self.connection).await?;
         let affected = sqlx::query(
             "UPDATE crm_lead_activities SET status=$1,outcome=$2,version=version+1,updated_at=$3 WHERE id=$4 AND company_id=$5 AND version=$6 AND status='open'",
@@ -382,53 +382,15 @@ impl ActivityRepository for PgCrmActivityCommands<'_> {
 
     fn insert_activity<'a>(
         &'a mut self,
-        company_id: &'a str,
-        record_id: &'a str,
-        command_key: &'a str,
-        created_by: &'a str,
-        plan: &'a ActivityCreatePlan,
-        input: &'a ActivityCreateInput,
-        now: i64,
+        args: InsertActivityArgs<'a>,
     ) -> ActivitiesFuture<'a, (), Self::Error> {
-        Box::pin(async move {
-            PgCrmActivityCommands::insert_activity(
-                self,
-                company_id,
-                record_id,
-                command_key,
-                created_by,
-                plan,
-                input,
-                now,
-            )
-            .await
-        })
+        Box::pin(async move { PgCrmActivityCommands::insert_activity(self, args).await })
     }
 
     fn update_activity<'a>(
         &'a mut self,
-        company_id: &'a str,
-        record_id: &'a str,
-        command_key: &'a str,
-        actor_id: &'a str,
-        record: &'a ActivityFacts,
-        input: &'a ActivityChangeInput,
-        plan: &'a ActivityChangePlan,
-        now: i64,
+        args: UpdateActivityArgs<'a>,
     ) -> ActivitiesFuture<'a, (), Self::Error> {
-        Box::pin(async move {
-            PgCrmActivityCommands::update_activity(
-                self,
-                company_id,
-                record_id,
-                command_key,
-                actor_id,
-                record,
-                input,
-                plan,
-                now,
-            )
-            .await
-        })
+        Box::pin(async move { PgCrmActivityCommands::update_activity(self, args).await })
     }
 }

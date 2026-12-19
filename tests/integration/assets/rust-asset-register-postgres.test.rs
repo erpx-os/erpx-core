@@ -312,9 +312,11 @@ async fn registration_is_scoped_uses_the_cost_handoff_and_persists_direct_readba
                     &mut ledger,
                     &mut cost,
                     &FinanceCurrencyCatalogue,
-                    &input,
-                    "create-key",
-                    500,
+                    CreateAssetInput {
+                        raw: &input,
+                        key: "create-key",
+                        at: 500,
+                    },
                 )
                 .await?;
                 assert_eq!(outcome.result.version, 1);
@@ -1345,9 +1347,11 @@ async fn registration_refuses_foreign_company_sources_and_unscoped_users() {
                     &mut ledger,
                     &mut cost,
                     &FinanceCurrencyCatalogue,
-                    &input,
-                    "foreign-finance-key",
-                    100,
+                    CreateAssetInput {
+                        raw: &input,
+                        key: "foreign-finance-key",
+                        at: 100,
+                    },
                 )
                 .await?;
                 Ok(())
@@ -1461,7 +1465,7 @@ async fn asset_unicode_owner_rows_events_and_invalid_rollback() {
             let mut input=json!({"branchId":"branch","code":key,"name":"Unknown currency","category":"equipment","currency":"ZZZ","acquiredDate":"2026-01-01"});
             input.as_object_mut().unwrap().extend(cost.as_object().unwrap().clone());
             let cost_calls=Arc::new(AtomicUsize::new(0));let observed=cost_calls.clone();
-            let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost{calls:cost_calls};create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,key,500).await?;Ok(())})).await;
+            let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost{calls:cost_calls};create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key,at:500}).await?;Ok(())})).await;
             assert!(matches!(result,Err(PgTransactionError::Business(ref e)) if e.code=="VALIDATION_FAILED"));
             assert_eq!(observed.load(Ordering::SeqCst),0);
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM operational_assets WHERE id=$1").bind(format!("asset-{key}")).fetch_one(pool.raw()).await.unwrap();assert_eq!(count,0);
@@ -1469,12 +1473,12 @@ async fn asset_unicode_owner_rows_events_and_invalid_rollback() {
         let title="😀".repeat(160);let category="🧭".repeat(80);let placement="📍".repeat(200);let reason="🛠".repeat(2000);
         for (key,name) in [("unicode-asset-too-long","😀".repeat(161)),("unicode-asset-too-short","😀".to_owned())] {
             let input=json!({"branchId":"branch","code":format!("BAD-{key}"),"name":name,"category":"equipment","currency":"THB","costMinor":0,"acquiredDate":"2026-01-01"});
-            let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,key,500).await?;Ok(())})).await;
+            let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key,at:500}).await?;Ok(())})).await;
             assert!(matches!(result,Err(PgTransactionError::Business(ref e)) if e.code=="VALIDATION_FAILED"));
             let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM operational_assets WHERE id=$1),(SELECT count(*) FROM operational_asset_events WHERE asset_id=$1)").bind(format!("asset-{key}")).fetch_one(pool.raw()).await.unwrap();assert_eq!(counts,(0,0));
         }
         let input=json!({"branchId":"branch","code":"unicode-asset","name":format!("\u{feff}{title}\u{feff}"),"category":category,"currency":"uſd","costMinor":0,"acquiredDate":"2026-01-01"});
-        command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,"unicode-asset-create",500).await?;Ok(())})).await.unwrap();
+        command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key:"unicode-asset-create",at:500}).await?;Ok(())})).await.unwrap();
         let before:(String,String,i64)=sqlx::query_as("SELECT name,category,version FROM operational_assets WHERE id='asset-unicode-asset-create'").fetch_one(pool.raw()).await.unwrap();assert_eq!(before,(title.clone(),category.clone(),1));
         let currency:String=sqlx::query_scalar("SELECT currency FROM operational_assets WHERE id='asset-unicode-asset-create'").fetch_one(pool.raw()).await.unwrap();assert_eq!(currency,"USD");
         let input=json!({"action":"place","expectedVersion":1,"placement":placement,"custodianId":"user-1","reason":reason});
@@ -1498,7 +1502,7 @@ async fn asset_request_ids_obey_selected_scope_and_foreign_sources_do_not_write(
             command(&pool,|c|Box::pin(async move {
                 let a=actor("user-1","company",Some("branch"),Some("department"));
                 let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();
-                create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,key,500).await?;Ok(())
+                create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key,at:500}).await?;Ok(())
             })).await.unwrap();
             let scope:(String,Option<String>)=sqlx::query_as("SELECT branch_id,department_id FROM operational_assets WHERE id=$1").bind(format!("asset-{key}")).fetch_one(pool.raw()).await.unwrap();
             assert_eq!(scope,("branch".into(),Some("department".into())));
@@ -1507,7 +1511,7 @@ async fn asset_request_ids_obey_selected_scope_and_foreign_sources_do_not_write(
             let input=json!({"branchId":"branch","code":key,"name":"Invalid Finance","category":"equipment","currency":"THB","costMinor":1000,"acquiredDate":"2026-01-01","financeAssetId":finance,"financeAssetVersion":1});
             let result=command(&pool,|c|Box::pin(async move {
                 let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();
-                create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,key,500).await?;Ok(())
+                create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key,at:500}).await?;Ok(())
             })).await;
             assert!(matches!(result,Err(PgTransactionError::Business(ref e)) if e.code=="CONFLICT"),"Finance source {key}: {result:?}");
             let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM operational_assets WHERE id=$1),(SELECT count(*) FROM operational_asset_events WHERE asset_id=$1)").bind(format!("asset-{key}")).fetch_one(pool.raw()).await.unwrap();
@@ -1535,15 +1539,15 @@ async fn registration_uses_iso_scale_and_replays_before_current_scale_lookup() {
         sqlx::query("INSERT INTO company_currency_scales(company_id,currency,scale,configured_by,configured_at) VALUES('company','THB',4,'fixture',0),('company','XAG',3,'fixture',0)").execute(pool.raw()).await.unwrap();
         for (key,currency,cost,expected) in [("fixed-usd","USD","1.23",123_i64),("fixed-thb","THB","1.23",123),("custom-xag","XAG","1.234",1234)] {
             let input=json!({"branchId":"branch","code":key,"name":"Scale Asset","category":"equipment","currency":currency,"cost":cost,"acquiredDate":"2026-01-01"});
-            command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,key,500).await?;Ok(())})).await.unwrap();
+            command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key,at:500}).await?;Ok(())})).await.unwrap();
             let actual:i64=sqlx::query_scalar("SELECT cost_minor FROM operational_assets WHERE id=$1").bind(format!("asset-{key}")).fetch_one(pool.raw()).await.unwrap();assert_eq!(actual,expected,"{key}");
         }
         let too_precise=json!({"branchId":"branch","code":"precise","name":"Precise Asset","category":"equipment","currency":"XAG","cost":"1.2345","acquiredDate":"2026-01-01"});
-        let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&too_precise,"too-precise",500).await?;Ok(())})).await;
+        let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&too_precise,key:"too-precise",at:500}).await?;Ok(())})).await;
         assert!(matches!(result,Err(PgTransactionError::Business(ref e)) if e.code=="MONEY_PRECISION_EXCEEDED"));
         for (key,amount) in [("unsafe-decimal","90071992547409.92".to_owned()),("huge-decimal","9".repeat(100))] {
             let input=json!({"branchId":"branch","code":key,"name":"Scale Asset","category":"equipment","currency":"USD","cost":amount,"acquiredDate":"2026-01-01"});
-            let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,key,500).await?;Ok(())})).await;
+            let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key,at:500}).await?;Ok(())})).await;
             assert!(matches!(result,Err(PgTransactionError::Business(ref e)) if e.code=="MONEY_OVERFLOW"));
         }
         sqlx::query("DELETE FROM company_currency_scales WHERE company_id='company' AND currency='XAG'").execute(pool.raw()).await.unwrap();
@@ -1561,13 +1565,13 @@ async fn registration_uses_iso_scale_and_replays_before_current_scale_lookup() {
         }
         let mut tx=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
         let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(&mut tx,a.clone());let mut ledger=MatchingLedger{expected:input.clone()};let mut cost=RecordingCost::default();
-        let replay=create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,"custom-xag",600).await.unwrap();assert_eq!(replay.result.version,1);assert!(replay.receipt.is_none());assert_eq!(cost.calls.load(Ordering::SeqCst),0);
-        let mut changed=input.clone();changed["cost"]=json!("1.235");let conflict=create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&changed,"custom-xag",600).await;
+        let replay=create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key:"custom-xag",at:600}).await.unwrap();assert_eq!(replay.result.version,1);assert!(replay.receipt.is_none());assert_eq!(cost.calls.load(Ordering::SeqCst),0);
+        let mut changed=input.clone();changed["cost"]=json!("1.235");let conflict=create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&changed,key:"custom-xag",at:600}).await;
         assert!(matches!(conflict,Err(PgTransactionError::Business(ref e)) if e.code=="IDEMPOTENCY_CONFLICT"));
-        let mut malformed=input.clone();malformed["cost"]=json!("1.2x");let rejected=create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&malformed,"custom-xag",600).await;
+        let mut malformed=input.clone();malformed["cost"]=json!("1.2x");let rejected=create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&malformed,key:"custom-xag",at:600}).await;
         assert!(matches!(rejected,Err(PgTransactionError::Business(ref e)) if e.code=="VALIDATION_FAILED"));drop(repo);tx.rollback().await.unwrap();
         let missing=json!({"branchId":"branch","code":"missing-scale","name":"Scale Asset","category":"equipment","currency":"XAG","cost":"1.234","acquiredDate":"2026-01-01"});
-        let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&missing,"missing-scale",500).await?;Ok(())})).await;
+        let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&missing,key:"missing-scale",at:500}).await?;Ok(())})).await;
         assert!(matches!(result,Err(PgTransactionError::Business(ref e)) if e.code=="ASSET_CURRENCY_SCALE_REQUIRED"));
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM operational_assets WHERE id IN ('asset-too-precise','asset-missing-scale','asset-unsafe-decimal','asset-huge-decimal')").fetch_one(pool.raw()).await.unwrap();assert_eq!(count,0);
     }).await;

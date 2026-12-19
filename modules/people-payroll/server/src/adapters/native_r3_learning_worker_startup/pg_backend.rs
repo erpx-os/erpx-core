@@ -48,8 +48,9 @@
 //! verbatim within one transaction.
 
 use super::application::{
-    LearningWorkerStartupFuture, WsAccess, WsAccount, WsBackend, WsConsumer, WsEngagement,
-    WsManager, WsNode, WsPerson, WsPlacement, WsPosition, WsPurpose, WsSource, WsState, ws_policy,
+    LearningWorkerStartupFuture, WsAccess, WsAccount, WsBackend, WsConsumer, WsDirectoryRequest,
+    WsEngagement, WsManager, WsNode, WsPerson, WsPlacement, WsPosition, WsPurpose, WsSource,
+    WsState, ws_policy,
 };
 use super::directory_lifecycle::{
     FixedClock, OnAuthority, UuidIds, cancel_lifecycle_on, command_actor, preview_lifecycle_on,
@@ -84,7 +85,7 @@ use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode,
 };
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+    DatabasePool, PersistenceError, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
 use erpx_workflow_server::public::commands::{
@@ -106,6 +107,8 @@ pub const SQL_WORKER_STARTUP_EVIDENCE: &str = "SELECT jsonb_build_object('receip
 /// `LIMIT 1` branch/department projection is the wrong shape here).
 /// `LIMIT 2` bounds the fetch; two rows already prove ambiguity.
 pub const SQL_ACTIVE_STAFF_PERSON: &str = "SELECT p.id FROM hr_people p JOIN hr_engagements e ON e.person_id=p.id AND e.company_id=p.company_id WHERE p.company_id=$1 AND p.user_id=$2 AND p.status='active' AND p.merged_into_id IS NULL AND p.user_id IS NOT NULL AND e.status='active' AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')) ORDER BY p.legal_name,e.start_date DESC,e.id LIMIT 2";
+
+pub const SQL_WORKER_STARTUP_PURCHASE_LOCKS: &str = "LOCK TABLE company_package_grants,company_package_history_rights IN SHARE MODE NOWAIT";
 
 /// Renumber registry `?` placeholders to sqlx `$n`, in order (the
 /// leave `preview::numbered` precedent, owner-local copy).
@@ -292,26 +295,16 @@ fn optional_text(value: &Option<String>) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn authority_image(
-    holding_id: &str,
-    company_id: &str,
-    branch_id: &Option<String>,
-    department_id: &Option<String>,
-    user_id: &str,
-    assignment_id: &str,
-    role: &Value,
-    authority: &Value,
-    iam: &Value,
-) -> String {
+fn authority_image(identity: &WsUnitIdentity, iam: &Value) -> String {
     let fields = vec![
-        json!(holding_id),
-        json!(company_id),
-        optional_text(branch_id),
-        optional_text(department_id),
-        json!(user_id),
-        json!(assignment_id),
-        role.clone(),
-        authority.clone(),
+        json!(identity.holding_id),
+        json!(identity.company_id),
+        optional_text(&identity.branch_id),
+        optional_text(&identity.department_id),
+        json!(identity.user_id),
+        json!(identity.assignment_id),
+        identity.role.clone(),
+        identity.authority.clone(),
         iam.clone(),
     ];
     serde_json::to_string(&Value::Array(fields)).unwrap_or_default()
@@ -320,17 +313,7 @@ fn authority_image(
 impl WsUnitIdentity {
     /// TS `identity(actor)` / `projectWorkerAuthorityImage` string.
     pub fn image(&self) -> String {
-        authority_image(
-            &self.holding_id,
-            &self.company_id,
-            &self.branch_id,
-            &self.department_id,
-            &self.user_id,
-            &self.assignment_id,
-            &self.role,
-            &self.authority,
-            &self.iam,
-        )
+        authority_image(self, &self.iam)
     }
 
     /// Expected image when only `iam.personId` becomes
@@ -344,17 +327,7 @@ impl WsUnitIdentity {
         if let Value::Object(map) = &mut iam {
             map.insert("personId".to_owned(), json!(person_id));
         }
-        authority_image(
-            &self.holding_id,
-            &self.company_id,
-            &self.branch_id,
-            &self.department_id,
-            &self.user_id,
-            &self.assignment_id,
-            &self.role,
-            &self.authority,
-            &iam,
-        )
+        authority_image(self, &iam)
     }
 
     /// True only when iam is an object whose `personId` is
@@ -1036,18 +1009,18 @@ impl PgWsBackend {
             Vec::new()
         };
         let people: Vec<WsPerson> = people_rows.iter().map(person_of).collect();
-        if person_id.is_none() {
-            if let Some(account) = account {
-                let linked: Vec<&WsPerson> = people
-                    .iter()
-                    .filter(|row| {
-                        row.user_id.as_deref() == Some(account.id.as_str())
-                            || account.person_ids.iter().any(|id| id == &row.id)
-                    })
-                    .collect();
-                if linked.len() == 1 {
-                    person_id = Some(linked[0].id.clone());
-                }
+        if person_id.is_none()
+            && let Some(account) = account
+        {
+            let linked: Vec<&WsPerson> = people
+                .iter()
+                .filter(|row| {
+                    row.user_id.as_deref() == Some(account.id.as_str())
+                        || account.person_ids.iter().any(|id| id == &row.id)
+                })
+                .collect();
+            if linked.len() == 1 {
+                person_id = Some(linked[0].id.clone());
             }
         }
         let person = person_id
@@ -1316,7 +1289,7 @@ impl PgWsBackend {
             .await
             .map_err(purchase_error)?;
         let flag = |capability: &str, pick: fn(&PurchasedAccess) -> bool| {
-            accesses.get(capability).is_some_and(|access| pick(access))
+            accesses.get(capability).is_some_and(pick)
         };
         let active = capabilities
             .iter()
@@ -2014,6 +1987,14 @@ impl WsBackend for PgWsPoolBackend {
             let actor = actor.clone();
             Box::pin(async move {
                 PgWsBackend.owner_source_locks_on(connection, false).await?;
+                sqlx::query(SQL_WORKER_STARTUP_PURCHASE_LOCKS)
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(|error| {
+                        PgTransactionError::Persistence(PersistenceError::pre_snapshot_lock_conflict(
+                            error,
+                        ))
+                    })?;
                 Ok(PgWsBackend
                     .access_on(
                         connection,
@@ -2320,14 +2301,15 @@ impl WsBackend for PgWsPoolBackend {
 
     fn directory<'a>(
         &'a self,
-        actor: &'a LearningWorkerStartupActor,
-        consumer: WsConsumer,
-        key: &'a str,
-        operation: &'a str,
-        input: &'a Value,
-        proof: &'a Value,
-        person_id: Option<&'a str>,
+        request: &'a WsDirectoryRequest<'a>,
     ) -> LearningWorkerStartupFuture<'a, Value> {
+        let actor = request.actor;
+        let consumer = request.consumer;
+        let key = request.key;
+        let operation = request.operation;
+        let input = request.input;
+        let proof = request.proof;
+        let person_id = request.person_id;
         let identity = self.identity(actor);
         let mut registry = match self.registry(&identity, consumer) {
             Ok(registry) => registry,
@@ -2956,6 +2938,14 @@ mod tests {
         )
         .unwrap();
         assert!(disabled.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn purchase_locks_fence_both_grant_tables() {
+        assert_eq!(
+            SQL_WORKER_STARTUP_PURCHASE_LOCKS,
+            "LOCK TABLE company_package_grants,company_package_history_rights IN SHARE MODE NOWAIT"
+        );
     }
 
     #[test]

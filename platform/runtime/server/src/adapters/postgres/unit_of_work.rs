@@ -76,6 +76,21 @@ impl PgUnitOfWork {
         self.execute(options, 4, context, action).await
     }
 
+    pub async fn run_with_control<T: Send + 'static, E: Send + 'static, F>(
+        &self,
+        options: TransactionOptions,
+        control: &mut PgConnection,
+        writes_control: bool,
+        action: F,
+    ) -> Result<T, PgTransactionError<E>>
+    where
+        F: for<'c> FnMut(&'c mut PgConnection, &'c mut PgConnection) -> PgWorkFuture<'c, T, E>
+            + Send,
+    {
+        let attempts = if writes_control { 1 } else { 4 };
+        self.execute(options, attempts, control, action).await
+    }
+
     /// A Control write surrounding committed Holding effects must never replay
     /// its callback or commit attempt. Serialization/deadlock errors are returned
     /// unchanged for the caller's explicit resumable protocol.

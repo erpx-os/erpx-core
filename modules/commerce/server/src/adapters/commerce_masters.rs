@@ -123,17 +123,28 @@ fn receipt_matches(r: &Value, request_hash: &str, id: &str, version: i64) -> boo
             })
 }
 
-async fn write_receipt(
-    c: &mut PgConnection,
-    key: &str,
-    operation: &str,
-    actor_id: &str,
-    company_id: &str,
-    record_id: &str,
-    request_hash: &str,
-    result: &Value,
+struct ReceiptWrite<'a> {
+    key: &'a str,
+    operation: &'a str,
+    actor_id: &'a str,
+    company_id: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a Value,
     now: i64,
-) -> Result<(), Error> {
+}
+
+async fn write_receipt(c: &mut PgConnection, w: ReceiptWrite<'_>) -> Result<(), Error> {
+    let ReceiptWrite {
+        key,
+        operation,
+        actor_id,
+        company_id,
+        record_id,
+        request_hash,
+        result,
+        now,
+    } = w;
     let authority = json!({"companyId": company_id});
     let rows = sqlx::query(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,authority_json,created_at) \
@@ -318,14 +329,16 @@ pub async fn save_product_master(
     }
     write_receipt(
         c,
-        key,
-        &operation,
-        actor_id,
-        company_id,
-        &record,
-        &request_hash,
-        &result,
-        now,
+        ReceiptWrite {
+            key,
+            operation: &operation,
+            actor_id,
+            company_id,
+            record_id: &record,
+            request_hash: &request_hash,
+            result: &result,
+            now,
+        },
     )
     .await?;
     Ok(result)
@@ -409,16 +422,29 @@ pub async fn party_master_probe(
 
 /// Create or update one party (`saveMaster('parties', id, …)`).
 /// `currency` is the Company posting currency supplied by the backend.
+pub struct SavePartyMaster<'a> {
+    pub company_id: &'a str,
+    pub actor_id: &'a str,
+    pub currency: &'a str,
+    pub id: Option<&'a str>,
+    pub raw: &'a Value,
+    pub key: &'a str,
+    pub now: i64,
+}
+
 pub async fn save_party_master(
     c: &mut PgConnection,
-    company_id: &str,
-    actor_id: &str,
-    currency: &str,
-    id: Option<&str>,
-    raw: &Value,
-    key: &str,
-    now: i64,
+    args: SavePartyMaster<'_>,
 ) -> Result<Value, Error> {
+    let SavePartyMaster {
+        company_id,
+        actor_id,
+        currency,
+        id,
+        raw,
+        key,
+        now,
+    } = args;
     let prepared = prepare_party(c, company_id, actor_id, id, raw, key).await?;
     let PartyPrepared {
         input,
@@ -499,14 +525,16 @@ pub async fn save_party_master(
     }
     write_receipt(
         c,
-        key,
-        &operation,
-        actor_id,
-        company_id,
-        &record,
-        &request_hash,
-        &result,
-        now,
+        ReceiptWrite {
+            key,
+            operation: &operation,
+            actor_id,
+            company_id,
+            record_id: &record,
+            request_hash: &request_hash,
+            result: &result,
+            now,
+        },
     )
     .await?;
     Ok(result)
@@ -724,14 +752,16 @@ pub async fn save_warehouse_master(
     }
     write_receipt(
         c,
-        key,
-        &operation,
-        actor_id,
-        company_id,
-        &record,
-        &request_hash,
-        &result,
-        now,
+        ReceiptWrite {
+            key,
+            operation: &operation,
+            actor_id,
+            company_id,
+            record_id: &record,
+            request_hash: &request_hash,
+            result: &result,
+            now,
+        },
     )
     .await?;
     Ok(result)

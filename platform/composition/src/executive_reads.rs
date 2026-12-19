@@ -382,7 +382,7 @@ impl MetricSourceResolver for MetricSourcesResolver {
                         BindValue::Int(number) => json!(*number),
                     })
                     .collect::<Vec<Value>>();
-                (values == self.values).then(|| (spec.sql, values))
+                (values == self.values).then_some((spec.sql, values))
             }
             #[cfg(feature = "existing-business")]
             "collaboration"
@@ -481,7 +481,7 @@ async fn read_ezze_access(
             .ok_or_else(missing)?;
         let (actor, context) = authorize(target, &headers, "executive/ezze-demo").await?;
         let dev = std::env::var("NODE_ENV").as_deref() == Ok("development");
-        if !can_view_ezze_demo(&actor, Some(&host), dev) {
+        if !can_view_ezze_demo(&actor, Some(host), dev) {
             return Err(BusinessError::new(
                 FailureKind::Forbidden,
                 "EZZE_DEMO_ACCESS_REQUIRED",

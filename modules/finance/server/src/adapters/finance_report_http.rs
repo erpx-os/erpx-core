@@ -60,6 +60,7 @@ pub trait FinanceReportHttpBackend: Send + Sync {
 pub struct FinanceReportHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding, for example
     /// `https://acme.jesadakorn.com`.
     pub origin: String,
@@ -75,7 +76,7 @@ pub enum FinanceReportOriginPolicy {
 }
 
 pub struct FinanceReportHttpState {
-    targets: BTreeMap<(String, String), FinanceReportHttpTarget>,
+    targets: BTreeMap<(String, String, String), FinanceReportHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
@@ -132,7 +133,7 @@ fn parse_query(raw: Option<&str>) -> Result<FinancialReportQuery, BusinessError>
         let (key, value) = pair.split_once('=').ok_or_else(query_invalid)?;
         let key = percent_decode(key).ok_or_else(query_invalid)?;
         let value = percent_decode(value).ok_or_else(query_invalid)?;
-        if value.len() > 2000
+        if value.chars().count() > 2000
             || value.chars().any(char::is_control)
             || key.chars().any(char::is_control)
             || !seen.insert(key.clone())
@@ -262,7 +263,8 @@ impl FinanceReportHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.company_id.is_empty()
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -272,7 +274,14 @@ impl FinanceReportHttpState {
                 || target.host.contains(':')
                 || !valid_origin(&target.origin, &target.host, policy)
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(BusinessError::invalid(
@@ -294,10 +303,40 @@ impl FinanceReportHttpState {
         let host = unique_header(headers, "host")?
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
-        let target = self
-            .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let selected = requested.and_then(|company| {
+            self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            ))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = self
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == host && s == holding_slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if candidates.next().is_some() {
+                    return Err(if requested.is_some() {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your work role changed. Reload and review before submitting.",
+                        )
+                    } else {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_COMPANY_REQUIRED",
+                            "Select the Company before reading this Holding workspace.",
+                        )
+                    });
+                }
+                target
+            }
+        };
         let origin = unique_header(headers, "origin")?;
         if origin.is_some_and(|value| value != target.origin) {
             return Err(origin_forbidden());
@@ -487,10 +526,14 @@ mod tests {
         let target = || FinanceReportHttpTarget {
             host: "acme.jesadakorn.com".to_owned(),
             holding_slug: "acme".to_owned(),
+            company_id: "acme-co".to_owned(),
             origin: "https://acme.jesadakorn.com".to_owned(),
             backend: Arc::new(Backend),
         };
         assert!(FinanceReportHttpState::new(vec![target()]).is_ok());
+        let mut beacon = target();
+        beacon.company_id = "beacon-co".to_owned();
+        assert!(FinanceReportHttpState::new(vec![target(), beacon]).is_ok());
         let duplicate = match FinanceReportHttpState::new(vec![target(), target()]) {
             Ok(_) => panic!("duplicate target accepted"),
             Err(error) => error,
@@ -585,6 +628,7 @@ mod tests {
         let state = FinanceReportHttpState::new(vec![FinanceReportHttpTarget {
             host: HOST.to_owned(),
             holding_slug: "acme".to_owned(),
+            company_id: "acme-co".to_owned(),
             origin: ORIGIN.to_owned(),
             backend: fake.clone(),
         }])
@@ -725,6 +769,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn routes_by_context_company_and_rejects_closed() {
+        fn fake() -> Arc<Fake> {
+            Arc::new(Fake {
+                seen: Mutex::new(Vec::new()),
+                error: None,
+                dateless: false,
+            })
+        }
+        fn company_headers(company: Option<&str>) -> HeaderMap {
+            let mut headers = headers(Some(ORIGIN));
+            if let Some(company) = company {
+                headers.insert("x-erpx-context-company", company.parse().unwrap());
+            }
+            headers
+        }
+        let alpha = fake();
+        let beta = fake();
+        let state = FinanceReportHttpState::new(vec![
+            FinanceReportHttpTarget {
+                host: HOST.to_owned(),
+                holding_slug: "acme".to_owned(),
+                company_id: "acme-co".to_owned(),
+                origin: ORIGIN.to_owned(),
+                backend: alpha.clone(),
+            },
+            FinanceReportHttpTarget {
+                host: HOST.to_owned(),
+                holding_slug: "acme".to_owned(),
+                company_id: "beacon-co".to_owned(),
+                origin: ORIGIN.to_owned(),
+                backend: beta.clone(),
+            },
+        ])
+        .unwrap();
+        assert_success(
+            state
+                .trial_balance(&company_headers(Some("beacon-co")), "acme", Some(QUERY))
+                .await,
+            TRIAL_BODY,
+        )
+        .await;
+        assert_eq!(beta.seen.lock().unwrap().as_slice(), [SEEN]);
+        assert!(alpha.seen.lock().unwrap().is_empty());
+        assert_success(
+            state
+                .trial_balance(&company_headers(Some("acme-co")), "acme", Some(QUERY))
+                .await,
+            TRIAL_BODY,
+        )
+        .await;
+        assert_eq!(alpha.seen.lock().unwrap().as_slice(), [SEEN]);
+        assert_error(
+            state
+                .trial_balance(&company_headers(Some("other-co")), "acme", Some(QUERY))
+                .await,
+            StatusCode::CONFLICT,
+            (
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            ),
+        )
+        .await;
+        assert_error(
+            state
+                .trial_balance(&company_headers(None), "acme", Some(QUERY))
+                .await,
+            StatusCode::CONFLICT,
+            (
+                "WORK_COMPANY_REQUIRED",
+                "Select the Company before reading this Holding workspace.",
+            ),
+        )
+        .await;
+        assert_eq!(alpha.seen.lock().unwrap().len(), 1);
+        assert_eq!(beta.seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn backend_error_bytes_are_exact() {
         let (state, fake) = make_state(
             Some(BusinessError::new(
@@ -749,6 +871,7 @@ mod tests {
         let router = finance_report_http_router(vec![FinanceReportHttpTarget {
             host: HOST.to_owned(),
             holding_slug: "acme".to_owned(),
+            company_id: "acme-co".to_owned(),
             origin: ORIGIN.to_owned(),
             backend: fake,
         }])

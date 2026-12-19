@@ -502,7 +502,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
                 return Err(crate::domain::stripe::provider_mismatch().into());
             }
             let proof=sqlx::query("SELECT j.payload_json,r.evidence_json FROM pos_stripe_provider_results r JOIN pos_jobs j ON j.id=r.job_id WHERE r.source_id=$1 AND r.company_id=$2 AND r.account_id=$3 AND r.livemode=$4 AND r.provider_id=$5 AND r.evidence_json->>'state'='paid' ORDER BY r.verified_at,j.id LIMIT 1")
-       .bind(payment_id).bind(actor.company_id.as_str()).bind(row.try_get::<String,_>("stripe_account")?).bind(row.try_get::<bool,_>("livemode")?).bind(row.try_get::<String,_>("provider_id")?).fetch_optional(&mut *self.connection).await?.ok_or_else(crate::domain::stripe::provider_mismatch)?;
+       .bind(payment_id).bind(actor.company_id.as_str()).bind(row.try_get::<Option<String>,_>("stripe_account")?.ok_or_else(crate::domain::stripe::provider_mismatch)?).bind(row.try_get::<bool,_>("livemode")?).bind(row.try_get::<Option<String>,_>("provider_id")?.ok_or_else(crate::domain::stripe::provider_mismatch)?).fetch_optional(&mut *self.connection).await?.ok_or_else(crate::domain::stripe::provider_mismatch)?;
             let original: crate::application::stripe::StripeWorkPayload =
                 serde_json::from_str(&proof.try_get::<String, _>("payload_json")?)
                     .map_err(|_| crate::domain::stripe::provider_mismatch())?;
@@ -3261,6 +3261,50 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
             .transpose()
         })
     }
+    fn sale_open_refunds<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        sale_id: &'a str,
+    ) -> Fut<'a, Vec<PosRefundDetail>> {
+        Box::pin(async move {
+            self.ready().await?;
+            let branch_id: String = sqlx::query_scalar(
+                "SELECT branch_id FROM pos_sales WHERE id=$1 AND company_id=$2 FOR UPDATE",
+            )
+            .bind(sale_id)
+            .bind(company.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?
+            .ok_or_else(crate::domain::commands::not_found)?;
+            let rows = sqlx::query(
+                "SELECT id,sale_id,company_id,branch_id,kind,state,lines_json,amount_minor,tax_minor,accounting_date,requested_by,payout_shift_id,version FROM pos_refunds WHERE sale_id=$1 AND company_id=$2 AND branch_id=$3 AND state IN ('requested','approved','processing','exception') ORDER BY created_at,id",
+            )
+            .bind(sale_id)
+            .bind(company.as_str())
+            .bind(&branch_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            rows.into_iter()
+                .map(|row| {
+                    Ok::<_, Error>(PosRefundDetail {
+                        id: row.try_get("id")?,
+                        sale_id: row.try_get("sale_id")?,
+                        company_id: row.try_get("company_id")?,
+                        branch_id: row.try_get("branch_id")?,
+                        kind: row.try_get("kind")?,
+                        state: row.try_get("state")?,
+                        lines_json: row.try_get("lines_json")?,
+                        amount_minor: row.try_get("amount_minor")?,
+                        tax_minor: row.try_get("tax_minor")?,
+                        accounting_date: row.try_get("accounting_date")?,
+                        requested_by: row.try_get("requested_by")?,
+                        payout_shift_id: row.try_get("payout_shift_id")?,
+                        version: row.try_get("version")?,
+                    })
+                })
+                .collect()
+        })
+    }
     fn sale_succeeded_payments<'a>(
         &'a mut self,
         sale_id: &'a str,
@@ -3461,7 +3505,7 @@ impl PosCommandRepository for PgPosCommandRepository<'_> {
         &'a mut self,
         refund_id: &'a str,
         actor_id: &'a str,
-        now: TimestampMillis,
+        _now: TimestampMillis,
     ) -> Fut<'a, bool> {
         Box::pin(async move {
             self.ready().await?;
@@ -4311,10 +4355,9 @@ impl PgPosCommandRepository<'_> {
         self.ready().await?;
         let sale:Value=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT id,company_id,branch_id,party_id,number,currency,business_date,state,invoice_id,issuer_json,subtotal_minor,discount_minor,tax_minor,total_minor FROM pos_sales WHERE id=$1 AND company_id=$2 AND branch_id=$3) r").bind(&request.sale_id).bind(request.company_id.as_str()).bind(request.branch_id.as_str()).fetch_optional(&mut *self.connection).await?.ok_or_else(crate::domain::commands::not_found)?;
         let mut lines:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT l.id,l.sale_id,l.product_id,l.name,l.quantity_milli,l.price_minor,l.tax_bps,l.tax_inclusive,l.discount_minor,l.bill_discount_minor,l.subtotal_minor,l.tax_minor,l.modifiers_json,l.note FROM pos_lines l JOIN pos_sales s ON s.id=l.sale_id WHERE l.sale_id=$1 AND s.company_id=$2 AND s.branch_id=$3 ORDER BY l.id LIMIT 201) r").bind(&request.sale_id).bind(request.company_id.as_str()).bind(request.branch_id.as_str()).fetch_all(&mut *self.connection).await?;
-        if let Some(charge) = self.read_charge(&request.sale_id).await? {
-            if charge.amounts.total_minor > 0 {
+        let charge = self.read_charge(&request.sale_id).await?;
+        if let Some(charge) = charge.filter(|charge| charge.amounts.total_minor > 0) {
                 lines.push(serde_json::json!({"id":format!("charge:{}",request.sale_id),"sale_id":request.sale_id,"product_id":null,"name":charge.label,"quantity_milli":1000,"price_minor":if charge.policy.tax_inclusive {charge.amounts.total_minor}else{charge.amounts.subtotal_minor},"tax_bps":charge.policy.tax_bps,"tax_inclusive":charge.policy.tax_inclusive,"discount_minor":0,"bill_discount_minor":0,"subtotal_minor":charge.amounts.subtotal_minor,"tax_minor":charge.amounts.tax_minor,"modifiers_json":"[]","note":format!("{} guests; approved bill policy",charge.guest_count)}));
-            }
         }
         let payments=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT p.id,p.sale_id,p.method,p.state,p.amount_minor,p.tendered_minor,p.reference,p.refunded_minor FROM pos_payments p JOIN pos_sales s ON s.id=p.sale_id WHERE p.sale_id=$1 AND p.company_id=$2 AND s.company_id=$2 AND s.branch_id=$3 AND p.state='succeeded' ORDER BY p.created_at,p.id LIMIT 101) r").bind(&request.sale_id).bind(request.company_id.as_str()).bind(request.branch_id.as_str()).fetch_all(&mut *self.connection).await?;
         let snapshot = crate::domain::commands::build_pos_sale_document(

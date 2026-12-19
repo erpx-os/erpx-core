@@ -1,0 +1,176 @@
+name: erpx-local-${ERPX_LOCAL_KEY:?Set ERPX_LOCAL_KEY to a unique lowercase checkout-architecture-local key}
+x-runtime-image: &runtime-image erpx-local-runtime-${ERPX_LOCAL_KEY:?Set ERPX_LOCAL_KEY to a unique lowercase checkout-architecture-local key}:local
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+x-app-volumes: &app-volumes
+  - ../../..:/workspace/erpx
+  - runtime-data:/workspace/erpx/.runtime/local
+  - node-modules:/workspace/erpx/node_modules
+  - cargo-target:/workspace/erpx/target
+  - cargo-registry:/usr/local/cargo/registry
+  - cargo-git:/usr/local/cargo/git
+  - sccache-cache:/sccache
+  - bun-cache:/root/.bun
+  - scanner-socket:/run/erpx-scanner
+  - scanner-definitions:/run/erpx-clamav-definitions:ro
+  - native-files:/workspace/erpx-native-files
+x-web-env: &web-env
+  ERPX_LOCAL_OPERATOR: "1"
+  ERPX_NODE_BIN: /usr/local/bin/node
+  ERPX_BUN_BIN: /usr/local/bin/bun
+  ERPX_DATA_DIR: /workspace/erpx/.runtime/local
+  ERPX_ENVIRONMENT: local
+  ERPX_DATABASE_MANIFEST: /workspace/erpx/.runtime/local/config/databases.json
+  ERPX_AUTH_SECRET_FILE: /workspace/erpx/.runtime/local/config/bootstrap-auth-secret
+  ERPX_CLAMD_SOCKET: /run/erpx-scanner/clamd.sock
+  ERPX_CLAMAV_DATABASE_DIR: /run/erpx-clamav-definitions
+  ERPX_CLAMAV_VERSION: "1.5.4"
+  ERPX_HEIF_CONVERT: /usr/bin/heif-convert
+  ERPX_PDFTOTEXT_BIN: /usr/bin/pdftotext
+  ERPX_PDFINFO_BIN: /usr/bin/pdfinfo
+  ERPX_PDFTOPPM_BIN: /usr/bin/pdftoppm
+  ERPX_TESSERACT_BIN: /usr/bin/tesseract
+  ERPX_TESSDATA_DIR: /usr/share/tesseract-ocr/5/tessdata
+x-native-env: &native-env
+  ERPX_LOCAL_OPERATOR: "1"
+x-native-tmpfs: &native-tmpfs
+  - /run/erpx-native-files-tmp
+services:
+  workspace:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: *runtime-image
+    network_mode: container:${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-workspace-1
+    working_dir: /workspace/erpx
+    init: true
+    command: ["sleep", "infinity"]
+    environment:
+      ERPX_LOCAL_OPERATOR: "1"
+      ERPX_NODE_BIN: /usr/local/bin/node
+      ERPX_BUN_BIN: /usr/local/bin/bun
+      SCCACHE_DIR: /sccache
+      CARGO_INCREMENTAL: "0"
+    volumes: *app-volumes
+    logging: *logging
+  scanner:
+    image: clamav/clamav:1.5.4-debian13-slim@sha256:cce3e1a43ae2bb40e11335c52c0e1e98273b12fa3d587e617f63a6907cc4b70b
+    network_mode: service:workspace
+    volumes:
+      - scanner-socket:/tmp
+      - scanner-definitions:/var/lib/clamav
+    depends_on:
+      workspace: {condition: service_started}
+    logging: *logging
+  web:
+    profiles: ["full"]
+    image: *runtime-image
+    network_mode: service:workspace
+    working_dir: /workspace/erpx
+    init: true
+    command: ["sh", "scripts/local/docker-web.sh"]
+    environment: *web-env
+    volumes: *app-volumes
+    tmpfs: *native-tmpfs
+    depends_on:
+      workspace: {condition: service_started}
+      scanner: {condition: service_started}
+    stop_grace_period: 20s
+    logging: *logging
+  private-api:
+    profiles: ["full"]
+    image: *runtime-image
+    network_mode: service:workspace
+    working_dir: /workspace/erpx
+    init: true
+    command: ["sh", "scripts/local/docker-native.sh", "private-api"]
+    environment: *native-env
+    volumes: *app-volumes
+    tmpfs: *native-tmpfs
+    depends_on:
+      workspace: {condition: service_started}
+      scanner: {condition: service_started}
+    stop_grace_period: 20s
+    logging: *logging
+  jobs-native:
+    profiles: ["full"]
+    image: *runtime-image
+    network_mode: service:workspace
+    working_dir: /workspace/erpx
+    init: true
+    command: ["sh", "scripts/local/docker-native.sh", "jobs-native"]
+    environment: *native-env
+    volumes: *app-volumes
+    tmpfs: *native-tmpfs
+    depends_on:
+      workspace: {condition: service_started}
+      scanner: {condition: service_started}
+    stop_grace_period: 20s
+    logging: *logging
+  jobs:
+    profiles: ["full"]
+    image: *runtime-image
+    network_mode: service:workspace
+    working_dir: /workspace/erpx
+    init: true
+    command: ["sh", "scripts/local/docker-native.sh", "jobs"]
+    environment: *native-env
+    volumes: *app-volumes
+    tmpfs: *native-tmpfs
+    depends_on:
+      workspace: {condition: service_started}
+      scanner: {condition: service_started}
+    stop_grace_period: 20s
+    logging: *logging
+  relay-in:
+    profiles: ["full"]
+    image: *runtime-image
+    network_mode: service:workspace
+    init: true
+    command: ["sh", "-c", "socat TCP-LISTEN:13100,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:3100 & socat TCP-LISTEN:13197,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:3197 & wait"]
+    depends_on:
+      workspace: {condition: service_started}
+    stop_grace_period: 10s
+    logging: *logging
+  relay:
+    profiles: ["full"]
+    image: *runtime-image
+    networks: [operator]
+    init: true
+    command: ["sh", "-c", "socat TCP-LISTEN:3100,reuseaddr,fork TCP:${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-workspace-1:13100 & socat TCP-LISTEN:3197,reuseaddr,fork TCP:${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-workspace-1:13197 & wait"]
+    ports:
+      - "127.0.0.1:3100:3100"
+      - "127.0.0.1:3197:3197"
+    depends_on:
+      workspace: {condition: service_started}
+      relay-in: {condition: service_started}
+    stop_grace_period: 10s
+    logging: *logging
+volumes:
+  runtime-data:
+    name: erpx-local-${ERPX_LOCAL_KEY:?Set ERPX_LOCAL_KEY to a unique lowercase checkout-architecture-local key}-runtime
+  node-modules:
+    name: erpx-local-${ERPX_LOCAL_KEY:?Set ERPX_LOCAL_KEY to a unique lowercase checkout-architecture-local key}-node26.11.1-bun1.4.3-modules
+  native-files:
+    name: erpx-local-${ERPX_LOCAL_KEY:?Set ERPX_LOCAL_KEY to a unique lowercase checkout-architecture-local key}-native-files
+  scanner-socket:
+    name: erpx-local-${ERPX_LOCAL_KEY:?Set ERPX_LOCAL_KEY to a unique lowercase checkout-architecture-local key}-scanner-socket
+  scanner-definitions:
+    name: erpx-local-${ERPX_LOCAL_KEY:?Set ERPX_LOCAL_KEY to a unique lowercase checkout-architecture-local key}-scanner-definitions
+  cargo-target:
+    name: erpx-local-${ERPX_LOCAL_KEY:?Set ERPX_LOCAL_KEY to a unique lowercase checkout-architecture-local key}-rust1.99.1-target
+  cargo-registry:
+    name: erpx-local-${ERPX_LOCAL_KEY:?Set ERPX_LOCAL_KEY to a unique lowercase checkout-architecture-local key}-rust1.99.1-registry
+  cargo-git:
+    name: erpx-local-${ERPX_LOCAL_KEY:?Set ERPX_LOCAL_KEY to a unique lowercase checkout-architecture-local key}-rust1.99.1-git
+  sccache-cache:
+    name: erpx-local-${ERPX_LOCAL_KEY:?Set ERPX_LOCAL_KEY to a unique lowercase checkout-architecture-local key}-rust1.99.1-sccache
+  bun-cache:
+    name: erpx-local-${ERPX_LOCAL_KEY:?Set ERPX_LOCAL_KEY to a unique lowercase checkout-architecture-local key}-bun1.4.3-cache
+networks:
+  operator:
+    external: true
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}_default

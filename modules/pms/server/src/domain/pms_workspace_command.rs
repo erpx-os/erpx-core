@@ -97,12 +97,26 @@ use PmsWorkspaceCommand as C;
 use PmsWorkspaceCommandDisposition as D;
 use PmsWorkspaceCommandLoader as L;
 
+const fn scalar_len(value: &str) -> usize {
+    let bytes = value.as_bytes();
+    let mut count = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] & 0xC0 != 0x80 {
+            count += 1;
+        }
+        index += 1;
+    }
+    count
+}
+
 const fn cmd(operation: &'static str, loader: L, disposition: D) -> C {
     C {
         operation,
         loader,
         disposition,
-        worker_only: operation.len() == 10 && starts_with(operation.as_bytes(), "night.step"),
+        worker_only: scalar_len(operation) == 10
+            && starts_with(operation.as_bytes(), "night.step"),
     }
 }
 
@@ -216,9 +230,9 @@ pub const OPERATIONS: &[PmsWorkspaceCommand] = &[
     // not yet native: cashier beyond the guest-account family. Note
     // `refund.*` here are guest-account entry refunds; the sibling
     // `/pms/booking-refunds` lane covers booking-payment refunds only.
-    cmd("guest_account.close", L::Cashier, D::NotYetNative),
-    cmd("guest_account.credit", L::Generic, D::NotYetNative),
-    cmd("guest_account.merge", L::Generic, D::NotYetNative),
+    cmd("guest_account.close", L::Cashier, D::GuestAccountNative),
+    cmd("guest_account.credit", L::Generic, D::GuestAccountNative),
+    cmd("guest_account.merge", L::Generic, D::GuestAccountNative),
     cmd("payment.receive", L::Cashier, D::NotYetNative),
     cmd("payment.deposit", L::Cashier, D::NotYetNative),
     cmd("payment.apply_deposit", L::Cashier, D::NotYetNative),

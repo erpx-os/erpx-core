@@ -164,7 +164,6 @@ async fn lock_revision_row(c: &mut PgConnection, chart_id: &str) -> Result<(), E
 struct ReceiptRow {
     operation: String,
     request_hash: String,
-    record_id: String,
     result_json: String,
 }
 
@@ -184,7 +183,6 @@ async fn read_receipt(
             Ok(ReceiptRow {
                 operation: row.try_get("operation")?,
                 request_hash: row.try_get("request_hash")?,
-                record_id: row.try_get("record_id")?,
                 result_json: row
                     .try_get::<Option<String>, _>("result_json")?
                     .ok_or_else(unavailable)?,
@@ -215,24 +213,37 @@ async fn replay(
     Ok(Some(receipt.result_json))
 }
 
-/// Commit one admitted owner write with its workflow receipt
-/// envelope on the caller's unit (TS `nativeFinanceCommit`).
-async fn commit<T>(
-    c: &mut PgConnection,
-    actor: &FinanceStatementPackageActor,
-    kind: &str,
+struct CommitParams<'a, T> {
+    c: &'a mut PgConnection,
+    actor: &'a FinanceStatementPackageActor,
+    kind: &'a str,
     values: Vec<Value>,
-    key: &CommandKey,
+    key: &'a CommandKey,
     now: i64,
-    operation: &str,
-    record_id: &str,
-    request_hash: &str,
+    operation: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
     expected_rows: u64,
-    result: &T,
-) -> Result<T, Error>
+    result: &'a T,
+}
+
+async fn commit<T>(params: CommitParams<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let CommitParams {
+        c,
+        actor,
+        kind,
+        values,
+        key,
+        now,
+        operation,
+        record_id,
+        request_hash,
+        expected_rows,
+        result,
+    } = params;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -349,9 +360,7 @@ async fn read_totals(
                 closing_transfer_minor: row.try_get("closing_transfer_minor")?,
             })
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(Error::from)
-}
+        .collect::<Result<Vec<_>, _>>()}
 
 async fn read_evidence(
     c: &mut PgConnection,
@@ -383,9 +392,7 @@ async fn read_evidence(
                 ordinal: row.try_get("ordinal")?,
             })
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(Error::from)
-}
+        .collect::<Result<Vec<_>, _>>()}
 
 async fn read_previous_package(
     c: &mut PgConnection,
@@ -675,20 +682,31 @@ pub async fn prepare_statement_package(
         json!(command.as_str()),
         json!(now),
     ];
-    commit(
+    commit(CommitParams {
         c,
         actor,
-        PREPARE_KIND,
+        kind: PREPARE_KIND,
         values,
-        command,
+        key: command,
         now,
-        PREPARE_OPERATION,
-        &id,
-        &request_hash,
-        2,
-        &result,
-    )
+        operation: PREPARE_OPERATION,
+        record_id: &id,
+        request_hash: &request_hash,
+        expected_rows: 2,
+        result: &result,
+    })
     .await
+}
+
+pub struct DecideStatementPackageParams<'a> {
+    pub c: &'a mut PgConnection,
+    pub actor: &'a FinanceStatementPackageActor,
+    pub facts: &'a FinanceStatementPackageFacts,
+    pub command: &'a CommandKey,
+    pub package_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a ReportingDecisionInput,
+    pub now: i64,
 }
 
 /// Decide a statement package (`issue` / `reject` / `cancel`) on the
@@ -700,15 +718,18 @@ pub async fn prepare_statement_package(
 /// row lock (issue), then the `collab_statement_package_decision`
 /// commit. Result `{id,status,version:next,edition,sha256}`.
 pub async fn decide_statement_package(
-    c: &mut PgConnection,
-    actor: &FinanceStatementPackageActor,
-    facts: &FinanceStatementPackageFacts,
-    command: &CommandKey,
-    package_id: &str,
-    action: &str,
-    input: &ReportingDecisionInput,
-    now: i64,
+    params: DecideStatementPackageParams<'_>,
 ) -> Result<DecidedStatementResult, Error> {
+    let DecideStatementPackageParams {
+        c,
+        actor,
+        facts,
+        command,
+        package_id,
+        action,
+        input,
+        now,
+    } = params;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -808,18 +829,18 @@ pub async fn decide_statement_package(
         json!(command.as_str()),
         json!(now),
     ];
-    commit(
+    commit(CommitParams {
         c,
         actor,
-        DECIDE_KIND,
+        kind: DECIDE_KIND,
         values,
-        command,
+        key: command,
         now,
-        &operation,
-        package_id,
-        &request_hash,
-        2,
-        &result,
-    )
+        operation: &operation,
+        record_id: package_id,
+        request_hash: &request_hash,
+        expected_rows: 2,
+        result: &result,
+    })
     .await
 }

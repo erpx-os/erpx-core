@@ -130,15 +130,15 @@ fn parse_i64(value: Option<String>) -> Result<i64, BusinessError> {
         .map_err(|_| invalid())
 }
 
+type TargetEntry = (
+    LaneTarget,
+    Arc<dyn SeatHistoryRead>,
+    Arc<dyn ProjectionFactsRead>,
+    Arc<dyn SeatSummaryRead>,
+);
+
 /// Validate and index all owner readers per exact (Host, Holding slug) target.
-fn configured_state(
-    entries: Vec<(
-        LaneTarget,
-        Arc<dyn SeatHistoryRead>,
-        Arc<dyn ProjectionFactsRead>,
-        Arc<dyn SeatSummaryRead>,
-    )>,
-) -> Result<Arc<Lane37State>, BusinessError> {
+fn configured_state(entries: Vec<TargetEntry>) -> Result<Arc<Lane37State>, BusinessError> {
     let mut configured: BTreeMap<(String, String), TargetReaders> = BTreeMap::new();
     for (target, seat, projection, seat_summary) in entries {
         if target.host.is_empty()

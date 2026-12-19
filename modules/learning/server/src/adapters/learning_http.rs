@@ -5,6 +5,7 @@
 //! session resolution, selected Company/branch/department scope, purchase
 //! admission and the serializable owner unit remain composition
 //! responsibilities behind [`LearningHttpBackend`].
+use super::learning_plan_execute::{MAX_ROWS, unavailable};
 use super::native_lane_31::{
     CompletionBreakdown, LearningMetricProjection, LearningMetricSourceSelection, OverdueBreakdown,
 };
@@ -45,6 +46,9 @@ pub enum LearningHttpCommand {
     },
     Detail {
         assignment_id: String,
+    },
+    CourseDetail {
+        course_id: String,
     },
     EligibilityFacts {
         query: EligibilityQuery,
@@ -104,8 +108,11 @@ impl LearningHttpMetricSource {
 
     fn valid(&self) -> bool {
         !self.label.is_empty()
-            && self.label.len() <= 1024
-            && self.unit.as_ref().is_none_or(|unit| unit.len() <= 128)
+            && self.label.chars().count() <= 1024
+            && self
+                .unit
+                .as_ref()
+                .is_none_or(|unit| unit.chars().count() <= 128)
             && self.page > 0
             && self.record_id.as_deref().is_none_or(valid_id)
     }
@@ -221,6 +228,40 @@ pub trait LearningHttpBackend: Send + Sync {
     ) -> LearningHttpFuture<'a, LearningHttpResponse>;
 }
 
+pub type LearningPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Value, BusinessError>> + Send + 'a>>;
+
+pub struct LearningPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub values: &'a [Value],
+}
+
+pub struct LearningPlanScopeRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub surface: &'a str,
+    pub sql: &'a str,
+    pub values: &'a [Value],
+}
+
+pub trait LearningPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: LearningPlanExecuteRequest<'a>,
+    ) -> LearningPlanExecuteFuture<'a>;
+
+    fn execute_scope<'a>(
+        &'a self,
+        _request: LearningPlanScopeRequest<'a>,
+    ) -> LearningPlanExecuteFuture<'a> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+}
+
 pub struct LearningHttpTarget {
     pub host: String,
     pub holding_slug: String,
@@ -232,6 +273,7 @@ pub struct LearningHttpTarget {
 
 struct LearningHttpState {
     targets: BTreeMap<(String, String), LearningHttpTarget>,
+    plan_executor: Option<Arc<dyn LearningPlanExecutePort>>,
 }
 
 fn missing() -> BusinessError {
@@ -267,7 +309,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -275,7 +317,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -388,7 +430,7 @@ fn eligibility_query(
     let Some(query) = request.uri().query().filter(|value| !value.is_empty()) else {
         return Err(malformed());
     };
-    if query.len() > 8192 {
+    if query.chars().count() > 8192 {
         return Err(malformed());
     }
     let mut code = None;
@@ -463,13 +505,13 @@ fn strict_key(headers: &HeaderMap) -> Result<String, BusinessError> {
 fn scope_text(value: &Value, key: &str) -> Result<Option<String>, BusinessError> {
     match value.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if text.len() <= 512 => Ok(Some(text.clone())),
+        Some(Value::String(text)) if text.chars().count() <= 512 => Ok(Some(text.clone())),
         _ => Err(malformed()),
     }
 }
 fn scope_required(value: &Value, key: &str) -> Result<String, BusinessError> {
     scope_text(value, key)?
-        .filter(|text| !text.is_empty() && text.len() <= 256)
+        .filter(|text| !text.is_empty() && text.chars().count() <= 256)
         .ok_or_else(malformed)
 }
 fn scope_strings(value: &Value, key: &str) -> Result<Vec<String>, BusinessError> {
@@ -482,7 +524,7 @@ fn scope_strings(value: &Value, key: &str) -> Result<Vec<String>, BusinessError>
     for item in items {
         let text = item
             .as_str()
-            .filter(|text| text.len() <= 256)
+            .filter(|text| text.chars().count() <= 256)
             .ok_or_else(malformed)?;
         out.push(text.to_owned());
     }
@@ -499,7 +541,7 @@ fn plan_source_scope(scope: &Value) -> Result<Value, BusinessError> {
     let scheduled = scope
         .get("scheduled")
         .and_then(Value::as_str)
-        .filter(|text| text.len() <= 32768)
+        .filter(|text| text.chars().count() <= 32768)
         .ok_or_else(malformed)?
         .to_owned();
     let actor = scope
@@ -556,6 +598,13 @@ fn plan_read_body(body: &[u8]) -> Result<Value, BusinessError> {
 }
 
 pub fn learning_http_router(targets: Vec<LearningHttpTarget>) -> Result<Router, BusinessError> {
+    learning_http_router_with_plan_executor(targets, None)
+}
+
+pub fn learning_http_router_with_plan_executor(
+    targets: Vec<LearningHttpTarget>,
+    plan_executor: Option<Arc<dyn LearningPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -599,7 +648,7 @@ pub fn learning_http_router(targets: Vec<LearningHttpTarget>) -> Result<Router, 
         )
         .route(
             "/api/v1/holdings/{holding_slug}/learning/courses/{course_id}",
-            post(change_course),
+            get(read_course).post(change_course),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/learning/assignments",
@@ -615,6 +664,7 @@ pub fn learning_http_router(targets: Vec<LearningHttpTarget>) -> Result<Router, 
         )
         .with_state(Arc::new(LearningHttpState {
             targets: configured,
+            plan_executor,
         })))
 }
 
@@ -681,6 +731,76 @@ async fn read_executive_metric(
     }
 }
 
+fn executed_rows(data: Value, rows: Value) -> Result<Value, BusinessError> {
+    let valid = rows
+        .as_array()
+        .is_some_and(|items| items.len() <= MAX_ROWS && items.iter().all(Value::is_object));
+    if !valid {
+        return Err(unavailable());
+    }
+    let mut data = data;
+    if let Value::Object(object) = &mut data {
+        object.insert("rows".to_owned(), rows);
+    }
+    Ok(data)
+}
+
+async fn planned_with_rows(
+    state: &LearningHttpState,
+    target: &LearningHttpTarget,
+    headers: &HeaderMap,
+    body: &[u8],
+    data: Value,
+) -> Result<Value, BusinessError> {
+    let Some(executor) = &state.plan_executor else {
+        return Ok(data);
+    };
+    let parsed: Value = serde_json::from_slice(body).map_err(|_| malformed())?;
+    if let Some(scope) = parsed.get("sourceScope") {
+        let surface = scope
+            .get("surface")
+            .and_then(Value::as_str)
+            .ok_or_else(malformed)?;
+        let sql = data["statements"][0]["sql"]
+            .as_str()
+            .ok_or_else(unavailable)?
+            .to_owned();
+        let values = data["statements"][0]["values"]
+            .as_array()
+            .cloned()
+            .ok_or_else(unavailable)?;
+        let rows = executor
+            .execute_scope(LearningPlanScopeRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers,
+                surface,
+                sql: &sql,
+                values: &values,
+            })
+            .await?;
+        return executed_rows(data, rows);
+    }
+    let Some(kind) = parsed.get("kind").and_then(Value::as_str) else {
+        return Ok(data);
+    };
+    let values = parsed
+        .get("values")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let rows = executor
+        .execute_plan(LearningPlanExecuteRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers,
+            kind,
+            values: &values,
+        })
+        .await?;
+    executed_rows(data, rows)
+}
+
 async fn plan_read(
     State(state): State<Arc<LearningHttpState>>,
     Path(slug): Path<String>,
@@ -688,11 +808,13 @@ async fn plan_read(
 ) -> Response {
     let result = async move {
         ensure_no_query(&request)?;
-        target(&state, request.headers(), &slug)?;
+        let target = target(&state, request.headers(), &slug)?;
+        let headers = request.headers().clone();
         let body = to_bytes(request.into_body(), PLAN_BODY_LIMIT)
             .await
             .map_err(|_| malformed())?;
-        plan_read_body(&body)
+        let data = plan_read_body(&body)?;
+        planned_with_rows(&state, target, &headers, &body, data).await
     }
     .await;
     match result {
@@ -721,6 +843,36 @@ async fn read_detail(
                 holding_slug: &target.holding_slug,
                 headers: &headers,
                 command: LearningHttpCommand::Detail { assignment_id },
+            })
+            .await
+    }
+    .await;
+    match result {
+        Ok(reply) => bounded(reply.value()),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn read_course(
+    State(state): State<Arc<LearningHttpState>>,
+    Path((slug, course_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        let target = target(&state, request.headers(), &slug)?;
+        ensure_no_query(&request)?;
+        if !valid_id(&course_id) {
+            return Err(missing());
+        }
+        let headers = request.headers().clone();
+        ensure_empty_body(request).await?;
+        target
+            .backend
+            .execute(LearningHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                command: LearningHttpCommand::CourseDetail { course_id },
             })
             .await
     }
@@ -981,7 +1133,7 @@ fn exact_query(request: &Request) -> Result<(Option<String>, bool), BusinessErro
     let Some(query) = request.uri().query().filter(|value| !value.is_empty()) else {
         return Ok((None, false));
     };
-    if query.len() > 8192 {
+    if query.chars().count() > 8192 {
         return Err(malformed());
     }
     let mut id = None;
@@ -1011,7 +1163,7 @@ fn exact_query(request: &Request) -> Result<(Option<String>, bool), BusinessErro
 
 fn route_string(value: &Value) -> Result<String, BusinessError> {
     let text = value.as_str().ok_or_else(malformed)?;
-    let length = text.encode_utf16().count();
+    let length = text.chars().count();
     if !(1..=200).contains(&length) {
         return Err(malformed());
     }
@@ -1022,7 +1174,7 @@ fn route_text(value: &Value, maximum: usize) -> Result<String, BusinessError> {
     let text = value.as_str().ok_or_else(malformed)?;
     // Retained bridge rejects U+0000..U+001F and U+007F only; C1 controls pass.
     if trim_js(text).is_empty()
-        || text.len() > maximum
+        || text.chars().count() > maximum
         || text.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
     {
         return Err(malformed());
@@ -1155,12 +1307,6 @@ fn exact_command(body: &Value, key: String) -> Result<LearningHttpCommand, Busin
                         .ok_or_else(malformed)?,
                     Some(_) => return Err(malformed()),
                 };
-                if action == AssignmentAction::Complete && !attachments.is_empty() {
-                    return Err(BusinessError::invalid(
-                        "LEARNING_ATTACHMENTS_UNAVAILABLE",
-                        "Native Learning completion does not yet bind private attachments.",
-                    ));
-                }
                 let base = AssignmentChange {
                     action,
                     expected_version: route_integer(
@@ -1173,7 +1319,7 @@ fn exact_command(body: &Value, key: String) -> Result<LearningHttpCommand, Busin
                     evidence: None,
                     certificate_valid_from: None,
                     certificate_expires_on: None,
-                    attachment_set_ids: Vec::new(),
+                    attachment_set_ids: attachments,
                 };
                 let input = if action == AssignmentAction::Complete {
                     AssignmentChange {
@@ -1315,6 +1461,25 @@ mod tests {
             route_integer(&serde_json::json!(-1), 0).unwrap_err().code,
             "LEARNING_REQUEST_INVALID"
         );
+    }
+
+    #[test]
+    fn route_text_bounds_count_unicode_scalars() {
+        let thai = "ก".repeat(160);
+        assert_eq!(route_text(&serde_json::json!(thai), 160).unwrap(), thai);
+        let emoji = "😀".repeat(160);
+        assert_eq!(route_text(&serde_json::json!(emoji), 160).unwrap(), emoji);
+        assert_eq!(
+            route_text(&serde_json::json!("😀".repeat(161)), 160)
+                .unwrap_err()
+                .code,
+            "LEARNING_REQUEST_INVALID"
+        );
+        assert_eq!(
+            route_string(&serde_json::json!("ก".repeat(200))).unwrap(),
+            "ก".repeat(200)
+        );
+        assert!(route_string(&serde_json::json!("ก".repeat(201))).is_err());
     }
 
     #[test]
@@ -1602,10 +1767,358 @@ mod tests {
         assert!(reply["statements"][0]["sql"].as_str().expect("sql").ends_with("AND FALSE))"));
         let inner = "x".repeat(30_000);
         let eng_long = format!("(SELECT (FALSE OR ({inner})) FROM (SELECT learning_source.company_id::text company_id) engineering_subject)");
-        assert!(eng_long.len() <= 32768);
+        assert!(eng_long.chars().count() <= 32768);
         let reply = plan_read_body(&plan_scope_body("inbox", &eng_long)).expect("max scheduled plans");
         let sql = reply["statements"][0]["sql"].as_str().expect("sql");
         assert!(sql.contains(&eng_long));
-        assert!(sql.len() <= 64_000);
+        assert!(sql.chars().count() <= 64_000);
+    }
+
+    struct StubBackend;
+
+    impl LearningHttpBackend for StubBackend {
+        fn execute<'a>(
+            &'a self,
+            _request: LearningHttpRequest<'a>,
+        ) -> LearningHttpFuture<'a, LearningHttpResponse> {
+            Box::pin(async move {
+                Ok(LearningHttpResponse {
+                    data: serde_json::json!({}),
+                    context: serde_json::json!({}),
+                })
+            })
+        }
+    }
+
+    struct PlanProbe {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        rows: Option<Value>,
+        deny: bool,
+    }
+
+    impl LearningPlanExecutePort for PlanProbe {
+        fn execute_plan<'a>(
+            &'a self,
+            request: LearningPlanExecuteRequest<'a>,
+        ) -> LearningPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}:{}:{}:{}",
+                    request.host,
+                    request.holding_slug,
+                    request.kind,
+                    serde_json::to_string(request.values).unwrap()
+                ));
+                if self.deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                Ok(self.rows.clone().unwrap_or(Value::Null))
+            })
+        }
+
+        fn execute_scope<'a>(
+            &'a self,
+            request: LearningPlanScopeRequest<'a>,
+        ) -> LearningPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "scope:{}:{}:{}",
+                    request.host,
+                    request.surface,
+                    serde_json::to_string(request.values).unwrap()
+                ));
+                if self.deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                Ok(self.rows.clone().unwrap_or(Value::Null))
+            })
+        }
+    }
+
+    fn plan_state(
+        executor: Option<Arc<dyn LearningPlanExecutePort>>,
+    ) -> Arc<LearningHttpState> {
+        let target = LearningHttpTarget {
+            host: "acme.example.test".to_owned(),
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+            backend: Arc::new(StubBackend),
+        };
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            (target.host.clone(), target.holding_slug.clone()),
+            target,
+        );
+        Arc::new(LearningHttpState {
+            targets,
+            plan_executor: executor,
+        })
+    }
+
+    fn post_plan(host: &str, body: &str) -> Request {
+        use erpx_platform_runtime_server::public::http_support::body::Body;
+        Request::builder()
+            .method("POST")
+            .header("host", host)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    async fn planned_with(
+        state: Arc<LearningHttpState>,
+        slug: &str,
+        request: Request,
+    ) -> (u16, Value) {
+        let response = plan_read(State(state), Path(slug.to_owned()), request).await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn make_probe(
+        rows: Option<Value>,
+        deny: bool,
+    ) -> (Arc<PlanProbe>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        (
+            Arc::new(PlanProbe {
+                seen: seen.clone(),
+                rows,
+                deny,
+            }),
+            seen,
+        )
+    }
+
+    #[tokio::test]
+    async fn executed_read_returns_rows_with_full_payload() {
+        let rows = serde_json::json!([{"image": "{\"id\":\"election-1\"}", "company_id": "company-1"}]);
+        let (probe, seen) = make_probe(Some(rows.clone()), false);
+        let state = plan_state(Some(probe));
+        let body = r#"{"kind":"learning_rd_benefit_eligibility_witness","values":["company-1","election-1"]}"#;
+        let (status, payload) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("acme.example.test", body),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["rows"], rows);
+        assert_eq!(
+            payload["data"]["statements"][0]["sql"],
+            super::super::native_plan_sql::statement(
+                "learning_rd_benefit_eligibility_witness"
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["company-1", "election-1"])
+        );
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["acme.example.test:acme:learning_rd_benefit_eligibility_witness:[\"company-1\",\"election-1\"]"]
+        );
+        assert!(learning_http_router_with_plan_executor(
+            vec![LearningHttpTarget {
+                host: "acme.example.test".to_owned(),
+                holding_slug: "acme".to_owned(),
+                origin: "https://acme.example.test".to_owned(),
+                backend: Arc::new(StubBackend),
+            }],
+            Some(Arc::new(PlanProbe {
+                seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+                rows: None,
+                deny: false,
+            })),
+        )
+        .is_ok());
+    }
+
+    #[tokio::test]
+    async fn locks_guards_writes_and_source_scope_execute_with_rows() {
+        let rows = serde_json::json!([{"id": "x"}]);
+        let (probe, seen) = make_probe(Some(rows.clone()), false);
+        let state = plan_state(Some(probe));
+        for body in [
+            r#"{"kind":"learning_lock_benefit_eligibility_sources","values":[]}"#,
+            r#"{"kind":"learning_guard_sensitive_attachment_course_version","values":["target-1","company-1",3]}"#,
+            r#"{"kind":"learning_wr_sensitive_attachment_course_version","values":[42,"target-1",3]}"#,
+        ] {
+            let (status, payload) = planned_with(
+                state.clone(),
+                "acme",
+                post_plan("acme.example.test", body),
+            )
+            .await;
+            assert_eq!(status, 200, "{body}: {payload}");
+            assert!(payload["data"]["statements"][0]["sql"].is_string(), "{body}");
+            assert_eq!(payload["data"]["rows"], rows, "{body}");
+        }
+        let scope_body = String::from_utf8(plan_scope_body("staff", "TRUE")).unwrap();
+        let (status, payload) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("acme.example.test", &scope_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert!(payload["data"]["statements"][0]["sql"].is_string());
+        assert_eq!(payload["data"]["rows"], rows);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen[0].contains("learning_lock_benefit_eligibility_sources"), "{seen:?}");
+        assert!(seen[1].contains("learning_guard_sensitive_attachment_course_version"), "{seen:?}");
+        assert!(seen[2].contains("learning_wr_sensitive_attachment_course_version"), "{seen:?}");
+        assert!(seen[3].starts_with("scope:acme.example.test:staff:"), "{seen:?}");
+    }
+
+    #[test]
+    fn exact_command_carries_attachment_ids_into_complete_and_waive() {
+        let complete = exact_command(
+            &serde_json::json!({
+                "id": "learning-assignment-1",
+                "action": "complete",
+                "expectedVersion": 2,
+                "reason": "Course and assessment completed",
+                "attendance": "attended",
+                "scoreBps": 9500,
+                "evidence": "Provider result and practical check",
+                "attachmentSetIds": ["learning-file-set-1", "learning-file-set-2"]
+            }),
+            "learning-inline-pin-1".to_owned(),
+        )
+        .unwrap();
+        match complete {
+            LearningHttpCommand::ChangeAssignment { input, .. } => {
+                assert_eq!(input.attachment_set_ids, ["learning-file-set-1", "learning-file-set-2"]);
+            }
+            other => panic!("expected assignment change, got {other:?}"),
+        }
+        let waive = exact_command(
+            &serde_json::json!({
+                "id": "learning-assignment-1",
+                "action": "waive",
+                "expectedVersion": 2,
+                "reason": "Equivalent external certification verified",
+                "attachmentSetIds": ["learning-file-set-1"]
+            }),
+            "learning-inline-pin-1".to_owned(),
+        )
+        .unwrap();
+        match waive {
+            LearningHttpCommand::ChangeAssignment { input, .. } => {
+                assert_eq!(input.attachment_set_ids, ["learning-file-set-1"]);
+            }
+            other => panic!("expected assignment change, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn executor_absent_keeps_statement_only() {
+        let state = plan_state(None);
+        let body = r#"{"kind":"learning_rd_benefit_eligibility_witness","values":["company-1","election-1"]}"#;
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", body),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(payload["data"].get("rows").is_none());
+        assert!(payload["data"]["statements"][0]["sql"].is_string());
+    }
+
+    #[tokio::test]
+    async fn authorization_gates_precede_execution() {
+        let (probe, seen) = make_probe(Some(serde_json::json!([{"id": "x"}])), false);
+        let state = plan_state(Some(probe));
+        let body = r#"{"kind":"learning_rd_benefit_eligibility_witness","values":["company-1","election-1"]}"#;
+        let (status, _) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan("other.example.test", body),
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, _) = planned_with(
+            state.clone(),
+            "northstar",
+            post_plan("acme.example.test", body),
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, _) = planned_with(
+            state,
+            "acme",
+            post_plan(
+                "acme.example.test",
+                r#"{"kind":"learning_rd_unknown","values":[]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn executor_denial_and_invalid_rows_fail_closed() {
+        let body = r#"{"kind":"learning_rd_benefit_eligibility_witness","values":["company-1","election-1"]}"#;
+        let (probe, _) = make_probe(None, true);
+        let (status, payload) = planned_with(
+            plan_state(Some(probe)),
+            "acme",
+            post_plan("acme.example.test", body),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        assert!(payload["data"].get("rows").is_none());
+        let (probe, _) = make_probe(Some(serde_json::json!([1, 2])), false);
+        let (status, payload) = planned_with(
+            plan_state(Some(probe)),
+            "acme",
+            post_plan("acme.example.test", body),
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert_eq!(payload["error"]["code"], "LEARNING_PLAN_EXECUTE_UNAVAILABLE");
+        let oversized = Value::Array(vec![serde_json::json!({"id": 1}); MAX_ROWS + 1]);
+        let (probe, _) = make_probe(Some(oversized), false);
+        let (status, payload) = planned_with(
+            plan_state(Some(probe)),
+            "acme",
+            post_plan("acme.example.test", body),
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert_eq!(payload["error"]["code"], "LEARNING_PLAN_EXECUTE_UNAVAILABLE");
+    }
+
+    #[test]
+    fn scalar_bounds_count_unicode_scalars_in_plan_binds() {
+        let thai = "ก".repeat(1_000_000);
+        let body = serde_json::to_vec(&serde_json::json!({
+            "kind": "learning_rd_benefit_eligibility_witness",
+            "values": [thai, "election-1"]
+        }))
+        .unwrap();
+        assert!(plan_read_body(&body).is_ok());
+        let too_long = "ก".repeat(1_000_001);
+        let body = serde_json::to_vec(&serde_json::json!({
+            "kind": "learning_rd_benefit_eligibility_witness",
+            "values": [too_long, "election-1"]
+        }))
+        .unwrap();
+        assert!(plan_read_body(&body).is_err());
     }
 }

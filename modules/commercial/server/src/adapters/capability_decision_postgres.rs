@@ -5,6 +5,7 @@
 //! command callers that need one keep using the existing purchase witness /
 //! package command boundary. A read here is an observation, not authority.
 
+use crate::adapters::postgres_purchases::{read_only_transaction, require_purchase_read_locks};
 use crate::application::capability_decision::{
     CapabilityCheck, CapabilityDecisionObservation, CapabilityDecisionPort, CapabilityScope,
     MAX_GRANTS, MAX_HISTORY_RIGHTS, PurchasedAccess, check_purchased_capability,
@@ -136,6 +137,8 @@ impl<'c> PgCapabilityDecisionReader<'c> {
                 now,
             )?);
         }
+        read_only_transaction(self.connection).await?;
+        require_purchase_read_locks(self.connection).await?;
         let facts = self.facts().await?;
         Ok(require_purchased_capability(
             self.catalogue,

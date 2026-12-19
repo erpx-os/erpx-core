@@ -7,7 +7,7 @@ import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {marketingExpenseSourceReadLocks} from "@erpx/finance-server/public/marketing-expenses";
@@ -27,7 +27,7 @@ const handoffKinds:Record<string,string>={"commerce.read":'marketing-scope-hando
 type Source={id:string;company_id:string;branch_id:string|null;department_id:string|null;witness:string};
 export async function marketingPurchaseSourceReadLocks(database:SqlDatabase){return [...marketingExpenseSourceReadLocks(database),...await crmMarketingSourceReadLocks(database),await nativeMarketingLock('marketing-lock-purchase',{},database)];}
 async function assignmentAllowed(database:SqlDatabase,actor:WorkContext,kind:string|undefined){if(!kind)throw new ApiError(403,'MARKETING_ACCESS_CHANGED','The original Marketing assignment is no longer current.');const row=await nativeMarketingReadFirst<{allowed:boolean}>(kind,{assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId},database);return !!row?.allowed;}
-async function source(database:SqlDatabase,actor:WorkContext,target:MarketingPurchaseTarget){const result=await nativeMarketingReadFirst<Source>(sourceKinds[target.kind],{recordId:target.id,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId},database);if(!result)throw new ApiError(404,"MARKETING_SOURCE_NOT_FOUND","The original Marketing source is unavailable in this workspace.");return result;}
+async function source(database:SqlDatabase,actor:WorkContext,target:MarketingPurchaseTarget){const result=await nativeMarketingReadFirst<Source>(sourceKinds[target.kind],{recordId:target.id,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,userId:actor.userId,assignmentId:actor.assignmentId,permissions:actor.iam?.permissions},database);if(!result)throw new ApiError(404,"MARKETING_SOURCE_NOT_FOUND","The original Marketing source is unavailable in this workspace.");return result;}
 export async function requireMarketingCurrentAuthority(database:SqlDatabase,actor:WorkContext,permissions:readonly string[],key:string){
  if(!actor.modules.includes('marketing'))throw new ApiError(403,'MODULE_FORBIDDEN','Your current role cannot access Marketing.');
  for(const permission of new Set(permissions)){

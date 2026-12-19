@@ -233,18 +233,30 @@ async fn lock_money(connection: &mut PgConnection) -> Result<()> {
         .map_err(money_error)
 }
 
-async fn snapshot(
-    connection: &mut PgConnection,
-    company: &CompanyId,
+struct SnapshotArgs<'a> {
+    company: &'a CompanyId,
     now: i64,
-    source_type: &str,
-    source_id: &str,
-    amount_kind: &str,
-    transaction_date: &str,
-    currency: &str,
+    source_type: &'a str,
+    source_id: &'a str,
+    amount_kind: &'a str,
+    transaction_date: &'a str,
+    currency: &'a str,
     amount_units: i64,
     scale_pin: Option<i64>,
-) -> Result<()> {
+}
+
+async fn snapshot(connection: &mut PgConnection, args: SnapshotArgs<'_>) -> Result<()> {
+    let SnapshotArgs {
+        company,
+        now,
+        source_type,
+        source_id,
+        amount_kind,
+        transaction_date,
+        currency,
+        amount_units,
+        scale_pin,
+    } = args;
     let clock = FixedClock(TimestampMillis::new(now));
     let prepared = prepare_money_snapshot(
         connection,
@@ -266,16 +278,29 @@ async fn snapshot(
     Ok(())
 }
 
-async fn persist_posted_journal(
-    connection: &mut PgConnection,
-    holding_id: &str,
-    company_id: &str,
-    actor_user_id: &str,
-    assignment_id: &str,
-    command_id: &str,
+struct PersistJournal<'a> {
+    holding_id: &'a str,
+    company_id: &'a str,
+    actor_user_id: &'a str,
+    assignment_id: &'a str,
+    command_id: &'a str,
     now: i64,
     draft: JournalDraft,
+}
+
+async fn persist_posted_journal(
+    connection: &mut PgConnection,
+    args: PersistJournal<'_>,
 ) -> Result<String> {
+    let PersistJournal {
+        holding_id,
+        company_id,
+        actor_user_id,
+        assignment_id,
+        command_id,
+        now,
+        draft,
+    } = args;
     let holding = HoldingId::new(holding_id).map_err(|_| unavailable())?;
     let company = CompanyId::new(company_id).map_err(|_| unavailable())?;
     let actor = FinanceActor {
@@ -569,13 +594,15 @@ pub async fn post_expense_payable(
     };
     let journal_id = persist_posted_journal(
         connection,
-        request.holding_id,
-        request.company_id,
-        request.actor_user_id,
-        request.assignment_id,
-        request.command_id,
-        request.now,
-        draft,
+        PersistJournal {
+            holding_id: request.holding_id,
+            company_id: request.company_id,
+            actor_user_id: request.actor_user_id,
+            assignment_id: request.assignment_id,
+            command_id: request.command_id,
+            now: request.now,
+            draft,
+        },
     )
     .await?;
     let invoice_id = format!("expense-invoice-{}", request.expense_id);
@@ -618,28 +645,32 @@ pub async fn post_expense_payable(
     lock_money(connection).await?;
     snapshot(
         connection,
-        &company,
-        request.now,
-        "finance_journal",
-        &journal_id,
-        "debit_total",
-        request.entry_date,
-        request.currency,
-        request.total_minor,
-        Some(2),
+        SnapshotArgs {
+            company: &company,
+            now: request.now,
+            source_type: "finance_journal",
+            source_id: &journal_id,
+            amount_kind: "debit_total",
+            transaction_date: request.entry_date,
+            currency: request.currency,
+            amount_units: request.total_minor,
+            scale_pin: Some(2),
+        },
     )
     .await?;
     snapshot(
         connection,
-        &company,
-        request.now,
-        "finance_invoice",
-        &invoice_id,
-        "total",
-        request.entry_date,
-        request.currency,
-        request.total_minor,
-        Some(2),
+        SnapshotArgs {
+            company: &company,
+            now: request.now,
+            source_type: "finance_invoice",
+            source_id: &invoice_id,
+            amount_kind: "total",
+            transaction_date: request.entry_date,
+            currency: request.currency,
+            amount_units: request.total_minor,
+            scale_pin: Some(2),
+        },
     )
     .await?;
     Ok((journal_id, invoice_id))
@@ -800,15 +831,17 @@ pub async fn confirm_expense_payment(
     lock_money(connection).await?;
     snapshot(
         connection,
-        &company,
-        request.now,
-        "finance_payment",
-        &payment_id,
-        "settled",
-        request.payment_date,
-        &invoice.currency,
-        request.amount_minor,
-        None,
+        SnapshotArgs {
+            company: &company,
+            now: request.now,
+            source_type: "finance_payment",
+            source_id: &payment_id,
+            amount_kind: "settled",
+            transaction_date: request.payment_date,
+            currency: &invoice.currency,
+            amount_units: request.amount_minor,
+            scale_pin: None,
+        },
     )
     .await?;
     let journal_draft = JournalDraft {
@@ -840,26 +873,30 @@ pub async fn confirm_expense_payment(
     };
     let journal_id = persist_posted_journal(
         connection,
-        request.holding_id,
-        request.company_id,
-        request.actor_user_id,
-        request.assignment_id,
-        request.command_id,
-        request.now,
-        journal_draft,
+        PersistJournal {
+            holding_id: request.holding_id,
+            company_id: request.company_id,
+            actor_user_id: request.actor_user_id,
+            assignment_id: request.assignment_id,
+            command_id: request.command_id,
+            now: request.now,
+            draft: journal_draft,
+        },
     )
     .await?;
     snapshot(
         connection,
-        &company,
-        request.now,
-        "finance_journal",
-        &journal_id,
-        "debit_total",
-        request.payment_date,
-        &invoice.currency,
-        request.amount_minor,
-        None,
+        SnapshotArgs {
+            company: &company,
+            now: request.now,
+            source_type: "finance_journal",
+            source_id: &journal_id,
+            amount_kind: "debit_total",
+            transaction_date: request.payment_date,
+            currency: &invoice.currency,
+            amount_units: request.amount_minor,
+            scale_pin: None,
+        },
     )
     .await?;
     exec_kind(
@@ -1031,15 +1068,17 @@ async fn reversal_money(
             require_two_scale(connection, request.company_id, &currency).await?;
             snapshot(
                 connection,
-                company,
-                request.now,
-                "finance_journal",
-                reversal_id,
-                "debit_total",
-                request.entry_date,
-                &currency,
-                -request.total_minor,
-                None,
+                SnapshotArgs {
+                    company,
+                    now: request.now,
+                    source_type: "finance_journal",
+                    source_id: reversal_id,
+                    amount_kind: "debit_total",
+                    transaction_date: request.entry_date,
+                    currency: &currency,
+                    amount_units: -request.total_minor,
+                    scale_pin: None,
+                },
             )
             .await?;
         }

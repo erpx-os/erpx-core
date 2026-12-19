@@ -96,7 +96,7 @@ fn error_response(error: BusinessError) -> Response {
 
 fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value
             .chars()
             .any(|c| c.is_control() || matches!(c, '/' | '?' | '#' | '\\'))
@@ -105,7 +105,7 @@ fn valid_identifier(value: &str) -> bool {
 fn valid_boundary(value: &str) -> bool {
     // Mirrors the retained TS client regex /^\d{4}-\d{2}-\d{2}$/ exactly:
     // dashes only at positions 4 and 7, ASCII digits everywhere else.
-    value.len() == 10
+    value.chars().count() == 10
         && value.bytes().enumerate().all(|(index, byte)| {
             if index == 4 || index == 7 {
                 byte == b'-'

@@ -476,7 +476,9 @@ pub async fn lock_purchase_read_sources(
     .map_err(PersistenceError::pre_snapshot_lock_conflict)?;
     Ok(PurchaseReadLockPreparation { connection })
 }
-async fn read_only_transaction(c: &mut PgConnection) -> Result<(String, i32, String), Error> {
+pub(crate) async fn read_only_transaction(
+    c: &mut PgConnection,
+) -> Result<(String, i32, String), Error> {
     if !c.is_in_transaction()
         || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
             .fetch_one(&mut *c)
@@ -491,7 +493,7 @@ async fn read_only_transaction(c: &mut PgConnection) -> Result<(String, i32, Str
             .await?,
     )
 }
-async fn require_purchase_read_locks(c: &mut PgConnection) -> Result<(), Error> {
+pub(crate) async fn require_purchase_read_locks(c: &mut PgConnection) -> Result<(), Error> {
     let held:bool=sqlx::query_scalar("SELECT count(DISTINCT relation)=2 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation' AND granted AND mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock') AND relation IN ('company_package_grants'::regclass,'company_package_history_rights'::regclass)").fetch_one(c).await?;
     if !held {
         return Err(PersistenceError::new("COMMERCIAL_PURCHASE_READ_LOCKS_REQUIRED").into());

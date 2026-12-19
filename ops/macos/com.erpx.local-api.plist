@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>__LABEL__</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/erpx-server</string>
+    <string>local-api</string>
+    <string>--local-config</string>
+    <string>/var/lib/erpx-local/private.json</string>
+  </array>
+  <key>UserName</key><string>fluke</string>
+  <key>GroupName</key><string>staff</string>
+  <key>WorkingDirectory</key><string>/var/lib/erpx-local</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>/Users/fluke</string>
+    <key>LANG</key><string>C</string>
+    <key>LC_ALL</key><string>C</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>KeepAlive</key><true/>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/var/lib/erpx-local/logs/local-api.log</string>
+  <key>StandardErrorPath</key><string>/var/lib/erpx-local/logs/local-api.error.log</string>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>Umask</key><integer>63</integer>
+</dict>
+</plist>

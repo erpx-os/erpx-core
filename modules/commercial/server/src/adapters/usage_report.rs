@@ -1693,6 +1693,7 @@ pub fn holding_report_value(
             None
         };
         let cost_status = if funding == "byok"
+            || funding == "local"
             || funding == "simulation"
             || row.gateway_status.as_deref() == Some("failed")
         {
@@ -1733,6 +1734,7 @@ pub fn holding_report_value(
             ),
             "pricingStatus": match funding {
                 "byok" => "byok",
+                "local" => "local",
                 "simulation" => "simulation",
                 _ => "unpriced",
             },
@@ -1960,12 +1962,12 @@ fn report_query(
     let Some(query) = query.filter(|value| !value.is_empty()) else {
         return Ok((None, None));
     };
-    if query.len() > 256 {
+    if query.chars().count() > 256 {
         return Err(request_invalid());
     }
     for pair in query.split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if value.contains('%') || value.len() > 200 {
+        if value.contains('%') || value.chars().count() > 200 {
             return Err(request_invalid());
         }
         match name {
@@ -2806,6 +2808,16 @@ mod tests {
         assert_eq!((month.as_deref(), holding.as_deref()), (None, None));
         let (_, holding) = report_query(Some("holdingId"), true).expect("bare holding");
         assert_eq!(holding.as_deref(), None);
+        let wide = format!("holdingId={}", "ก".repeat(200));
+        assert!(wide.chars().count() <= 256 && wide.len() > 256);
+        let (_, holding) = report_query(Some(&wide), true).expect("scalar query bound");
+        assert_eq!(holding.as_deref(), Some("ก".repeat(200).as_str()));
+        let over = format!("holdingId={}&month={}", "ก".repeat(200), "ก".repeat(60));
+        assert!(over.chars().count() > 256);
+        assert_eq!(
+            report_query(Some(&over), true).unwrap_err().code,
+            "USAGE_REPORT_REQUEST_INVALID"
+        );
         for bad in [
             "month=2026-10&month=2026-10",
             "month=2026-10&scope=x",

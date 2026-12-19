@@ -1110,6 +1110,14 @@ pub trait PosCommandRepository: Send {
         company: &'a CompanyId,
         refund_id: &'a str,
     ) -> PosFuture<'a, Option<PosRefund>, Self::Error>;
+    fn sale_open_refunds<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, Vec<PosRefundDetail>, Self::Error> {
+        let _ = (company, sale_id);
+        Box::pin(async { Err(source_invalid().into()) })
+    }
     fn reject_refund<'a>(
         &'a mut self,
         refund_id: &'a str,
@@ -2045,7 +2053,7 @@ where
     }
     let identity = command.receipt_identity(actor);
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(source_invalid().into());
     }
     if let Some(receipt) = repository.receipt(command.key.as_str()).await? {
@@ -2965,6 +2973,32 @@ where
     Ok(PosResult::new(sale.id, Some(input.expected_version + 1)))
 }
 
+fn same_refund_intent(
+    kind: &str,
+    stored: &PosRefundDetail,
+    intent: &[(String, i64, bool)],
+    amount_minor: i64,
+) -> Result<bool, BusinessError> {
+    if stored.kind != kind {
+        return Ok(false);
+    }
+    if kind == "advance" {
+        return Ok(stored.amount_minor == amount_minor);
+    }
+    let mut lines: Vec<(String, i64, bool)> = refund_parts(&stored.lines_json)?
+        .iter()
+        .map(|part| {
+            (
+                part.line_id.clone(),
+                part.quantity_milli,
+                part.restock,
+            )
+        })
+        .collect();
+    lines.sort();
+    Ok(lines == intent)
+}
+
 async fn refund_request<R, H>(
     actor: &PosActor,
     input: &RefundRequestInput,
@@ -3090,6 +3124,37 @@ where
             return Err(request_invalid(
                 "POS_REFUND_EMPTY",
                 "Select an item with a refund amount.",
+            )
+            .into());
+        }
+    }
+    let kind = if advance { "advance" } else { "sale" };
+    let mut intent: Vec<(String, i64, bool)> = input
+        .lines
+        .iter()
+        .map(|line| (line.line_id.clone(), line.quantity_milli, line.restock))
+        .collect();
+    intent.sort();
+    for stored in repository
+        .sale_open_refunds(&actor.company_id, &sale.id)
+        .await?
+    {
+        if stored.sale_id != sale.id {
+            continue;
+        }
+        if stored.company_id != actor.company_id.as_str() {
+            return Err(source_invalid().into());
+        }
+        if !matches!(
+            stored.state.as_str(),
+            "requested" | "approved" | "processing" | "exception"
+        ) {
+            continue;
+        }
+        if same_refund_intent(kind, &stored, &intent, amount)? {
+            return Err(conflict(
+                "POS_REFUND_PENDING",
+                "An identical refund request is already pending for this bill.",
             )
             .into());
         }
@@ -3812,7 +3877,7 @@ where
         .accounting_prepared_by
         .as_deref()
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| accounting_review_required().into())?;
+        .ok_or_else(accounting_review_required)?;
     if repository
         .same_person(&actor.company_id, actor.user_id.as_str(), prepared_by)
         .await?
@@ -3982,7 +4047,7 @@ fn payload_attempt_emails(
                     .as_object()
                     .and_then(|object| object.get("email"))
                     .and_then(serde_json::Value::as_str)
-                    .filter(|email| !email.is_empty() && email.len() <= 254)
+                    .filter(|email| !email.is_empty() && email.chars().count() <= 254)
                     .map(str::to_owned)
                     .ok_or_else(source_invalid)
             })
@@ -4048,7 +4113,7 @@ fn exception_payment_id(actor: &PosActor, job: &PosExceptionJob) -> Result<Strin
     payment
         .get("paymentId")
         .and_then(serde_json::Value::as_str)
-        .filter(|id| !id.is_empty() && id.len() <= 200)
+        .filter(|id| !id.is_empty() && id.chars().count() <= 200)
         .map(str::to_owned)
         .ok_or_else(|| {
             request_invalid(
@@ -4173,20 +4238,16 @@ where
     // the create-refund kind can carry them (a check-refund job already
     // has a provider refund, so its email lock below still applies).
     let mut native_attempts: Option<Vec<String>> = None;
-    if native {
-        if let Ok(parsed) =
+    if native
+        && let Ok(parsed) =
             serde_json::from_str::<crate::application::stripe::StripeWorkPayload>(&job.payload_json)
-        {
-            if parsed.validate().is_ok() {
-                if let crate::application::stripe::StripeWork::Refund {
-                    refund_instructions_attempts: attempts,
-                    ..
-                } = &parsed.work
-                {
-                    native_attempts = Some(attempts.clone());
-                }
-            }
-        }
+        && parsed.validate().is_ok()
+        && let crate::application::stripe::StripeWork::Refund {
+            refund_instructions_attempts: attempts,
+            ..
+        } = &parsed.work
+    {
+        native_attempts = Some(attempts.clone());
     }
     let mut native_corrected_payload: Option<String> = None;
     let mut refund_instructions_attempts: Option<Vec<String>> = None;
@@ -6314,7 +6375,7 @@ fn ingredients(
         let id = part
             .get("productId")
             .and_then(serde_json::Value::as_str)
-            .filter(|v| !v.is_empty() && v.len() <= 128)
+            .filter(|v| !v.is_empty() && v.chars().count() <= 128)
             .ok_or_else(invalid)?;
         let base = part
             .get("quantityMilli")
@@ -6536,7 +6597,7 @@ where
         ));
     }
     if operation == PosOperation::KitchenCancel {
-        if input.reason.as_ref().is_none_or(|v| v.trim().len() < 3) {
+        if input.reason.as_ref().is_none_or(|v| v.trim().chars().count() < 3) {
             return Err(
                 request_invalid("POS_REASON_REQUIRED", "Enter the cancellation reason.").into(),
             );
@@ -6570,8 +6631,9 @@ where
         }
         repository.delete_reservations(&f.id).await?;
     }
-    if let Some((source, debit, credit, date)) = journal {
-        if cost > 0 {
+    if let Some((source, debit, credit, date)) = journal
+        && cost > 0
+    {
             let accounts: serde_json::Value =
                 serde_json::from_str(&f.accounts_json).map_err(|_| source_invalid())?;
             let account = |key: &str| {
@@ -6614,7 +6676,6 @@ where
                 })
                 .await
                 .map_err(R::Error::from)?;
-        }
     }
     let reserved = target == "queued";
     if !repository
@@ -7290,10 +7351,10 @@ where
     let mut invoice_lines = repository
         .invoice_menu_lines(&sale.id, &accounts.revenue)
         .await?;
-    if let Some(charge) = &charge {
-        if charge.amounts.total_minor > 0 {
+    if let Some(charge) = &charge
+        && charge.amounts.total_minor > 0
+    {
             invoice_lines.push(PosInvoiceLine{source_line_id:format!("charge:{}",sale.id),description:charge.label.clone(),quantity_milli:1000,unit_price_minor:if charge.policy.tax_inclusive{charge.amounts.total_minor}else{charge.amounts.subtotal_minor},tax_bps:charge.policy.tax_bps,subtotal_minor:charge.amounts.subtotal_minor,tax_minor:charge.amounts.tax_minor,account_id:charge.policy.revenue_account_id.clone().ok_or_else(source_invalid)?,source_snapshot:serde_json::json!({"kind":"pos_service_charge","saleId":sale.id,"policy":charge.policy,"guests":charge.guest_count,"baseMinor":charge.amounts.base_minor})});
-        }
     }
     finance
         .record_invoice(&PosInvoiceRequest {
@@ -7659,7 +7720,7 @@ fn refund_parts(lines_json: &str) -> Result<Vec<RefundPart>, BusinessError> {
             let line_id = part
                 .get("lineId")
                 .and_then(|value| value.as_str())
-                .filter(|value| !value.is_empty() && value.len() <= 200)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                 .ok_or_else(invalid)?
                 .to_owned();
             let quantity_milli = part
@@ -7909,14 +7970,14 @@ where
             credit: 0,
         });
     }
-    if let Some((amounts, account)) = charge {
-        if amounts.subtotal_minor > 0 {
-            refund_lines.push(PosJournalLine {
-                account_id: account,
-                debit: amounts.subtotal_minor,
-                credit: 0,
-            });
-        }
+    if let Some((amounts, account)) = charge
+        && amounts.subtotal_minor > 0
+    {
+        refund_lines.push(PosJournalLine {
+            account_id: account,
+            debit: amounts.subtotal_minor,
+            credit: 0,
+        });
     }
     if refund.tax_minor > 0 {
         refund_lines.push(PosJournalLine {
@@ -8378,6 +8439,7 @@ mod customer_bootstrap_tests {
         inserted_register: Option<(String, String, String, String, String, String)>,
         prepared: Option<(String, String)>,
         receipts: Vec<(String, String, String)>,
+        open_refunds: Vec<PosRefundDetail>,
     }
 
     fn id_queue(count: u64) -> Vec<String> {
@@ -9088,6 +9150,21 @@ mod customer_bootstrap_tests {
     ) -> PosFuture<'a, Option<PosRefundDetail>, Self::Error> {
         Box::pin(async { Err(source_invalid().into()) })
     }
+    fn sale_open_refunds<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        sale_id: &'a str,
+    ) -> PosFuture<'a, Vec<PosRefundDetail>, Self::Error> {
+        Box::pin(async move {
+            let _ = company;
+            Ok(self
+                .open_refunds
+                .iter()
+                .filter(|refund| refund.sale_id == sale_id)
+                .cloned()
+                .collect())
+        })
+    }
     fn sale_succeeded_payments<'a>(
         &'a mut self,
         sale_id: &'a str,
@@ -9393,6 +9470,71 @@ mod customer_bootstrap_tests {
         let err = run(&actor, &mut repo, &cmd).await.unwrap_err();
         assert_eq!(err.code, "POS_CUSTOMER_DUPLICATE");
         assert!(repo.inserted_customer.is_none());
+    }
+
+    fn stored_refund(kind: &str, lines_json: &str, amount_minor: i64) -> PosRefundDetail {
+        PosRefundDetail {
+            id: "r1".to_owned(),
+            sale_id: "s1".to_owned(),
+            company_id: "c1".to_owned(),
+            branch_id: "b1".to_owned(),
+            kind: kind.to_owned(),
+            state: "requested".to_owned(),
+            lines_json: lines_json.to_owned(),
+            amount_minor,
+            tax_minor: 0,
+            accounting_date: "2026-12-17".to_owned(),
+            requested_by: "u1".to_owned(),
+            payout_shift_id: None,
+            version: 1,
+        }
+    }
+
+    #[test]
+    fn same_sale_intent_matches_regardless_of_line_order() {
+        let stored = stored_refund(
+            "sale",
+            "[{\"lineId\":\"l2\",\"quantityMilli\":1000,\"restock\":false,\"subtotalMinor\":10,\"taxMinor\":1,\"previousReturned\":0},{\"lineId\":\"l1\",\"quantityMilli\":2000,\"restock\":true,\"subtotalMinor\":20,\"taxMinor\":2,\"previousReturned\":0}]",
+            33,
+        );
+        let intent = vec![("l1".to_owned(), 2000, true), ("l2".to_owned(), 1000, false)];
+        assert!(same_refund_intent("sale", &stored, &intent, 33).unwrap());
+        assert!(!same_refund_intent(
+            "sale",
+            &stored,
+            &[("l1".to_owned(), 2000, true)],
+            33
+        )
+        .unwrap());
+        assert!(!same_refund_intent(
+            "sale",
+            &stored,
+            &[("l1".to_owned(), 1000, true), ("l2".to_owned(), 1000, false)],
+            33
+        )
+        .unwrap());
+        assert!(!same_refund_intent(
+            "sale",
+            &stored,
+            &[("l1".to_owned(), 2000, false), ("l2".to_owned(), 1000, false)],
+            33
+        )
+        .unwrap());
+    }
+
+    #[test]
+    fn corrupt_sale_intent_fails_closed() {
+        let stored = stored_refund("sale", "not-json", 33);
+        let error = same_refund_intent("sale", &stored, &[], 33).unwrap_err();
+        assert_eq!(error.code, "POS_REFUND_CHANGED");
+    }
+
+    #[test]
+    fn advance_intent_matches_only_same_amount() {
+        let stored = stored_refund("advance", "[]", 500);
+        assert!(same_refund_intent("advance", &stored, &[], 500).unwrap());
+        assert!(!same_refund_intent("advance", &stored, &[], 400).unwrap());
+        assert!(!same_refund_intent("sale", &stored, &[], 500).unwrap());
     }
 
     #[tokio::test]

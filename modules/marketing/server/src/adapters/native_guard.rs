@@ -4,7 +4,10 @@
 //! built. The owner returns only the condition; the caller hands it to the
 //! unchanged Workflow assertion writer and executes it on its own open unit.
 //! No caller SQL, no values and no connection cross this transport.
-use crate::public::native_read::{PLAN_ATTACHMENT_REVIEWER_GUARD, PLAN_FILE_AUTHORITY_GUARD};
+use super::native_read::{ReadScope, bind_fields};
+use crate::public::native_read::{
+    BindField, PLAN_ATTACHMENT_REVIEWER_GUARD, PLAN_FILE_AUTHORITY_GUARD,
+};
 use erpx_platform_shared_server::public::BusinessError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -12,6 +15,7 @@ pub struct NativeGuard {
     pub kind: &'static str,
     pub condition: &'static str,
     pub bind_count: usize,
+    pub binds: &'static [BindField],
 }
 
 pub const GUARD_ATTACHMENT_ASSET_VERSION: &str = "marketing_guard_attachment_asset_version";
@@ -36,31 +40,58 @@ const GUARDS: &[NativeGuard] = &[
         kind: GUARD_ATTACHMENT_ASSET_VERSION,
         condition: GUARD_ATTACHMENT_ASSET_VERSION_CONDITION,
         bind_count: 3,
+        binds: &[BindField::AssetId, BindField::CompanyId, BindField::Version],
     },
     NativeGuard {
         kind: GUARD_ATTACHMENT_CAMPAIGN_VERSION,
         condition: GUARD_ATTACHMENT_CAMPAIGN_VERSION_CONDITION,
         bind_count: 3,
+        binds: &[
+            BindField::CampaignId,
+            BindField::CompanyId,
+            BindField::Version,
+        ],
     },
     NativeGuard {
         kind: GUARD_FORM_CONTENT_EXISTS,
         condition: GUARD_FORM_CONTENT_EXISTS_CONDITION,
         bind_count: 3,
+        binds: &[BindField::AssetId, BindField::CompanyId, BindField::Version],
     },
     NativeGuard {
         kind: GUARD_MODULE_MEMBER_EXISTS,
         condition: GUARD_MODULE_MEMBER_EXISTS_CONDITION,
         bind_count: 1,
+        binds: &[BindField::AssignmentId],
     },
     NativeGuard {
         kind: GUARD_ATTACHMENT_REVIEWER,
         condition: PLAN_ATTACHMENT_REVIEWER_GUARD,
         bind_count: 9,
+        binds: &[
+            BindField::AssignmentId,
+            BindField::UserId,
+            BindField::Role,
+            BindField::AssignmentId,
+            BindField::UserId,
+            BindField::Role,
+            BindField::CompanyId,
+            BindField::BranchId,
+            BindField::DepartmentId,
+        ],
     },
     NativeGuard {
         kind: GUARD_FILE_AUTHORITY,
         condition: PLAN_FILE_AUTHORITY_GUARD,
         bind_count: 6,
+        binds: &[
+            BindField::AssignmentId,
+            BindField::UserId,
+            BindField::Role,
+            BindField::CompanyId,
+            BindField::BranchId,
+            BindField::DepartmentId,
+        ],
     },
 ];
 
@@ -83,6 +114,18 @@ pub fn invalid() -> BusinessError {
     )
 }
 
+pub fn bind_guard(
+    kind: &str,
+    scope: &ReadScope<'_>,
+) -> Result<Vec<Option<String>>, BusinessError> {
+    let entry = plan(kind)?;
+    let binds = bind_fields(entry.binds, scope)?;
+    if binds.len() != entry.bind_count {
+        return Err(invalid());
+    }
+    Ok(binds)
+}
+
 /// One fixed owner-planned caller-unit write statement. Unlike a guard
 /// condition, the statement itself is returned; the caller prepares and runs
 /// it on its own open unit, so execution stays deferred until the caller's
@@ -92,30 +135,42 @@ pub struct NativeStatement {
     pub kind: &'static str,
     pub sql: &'static str,
     pub bind_count: usize,
+    pub binds: &'static [BindField],
 }
 
 pub const STATEMENT_ATTACHMENT_ASSET_VERSION_STEP: &str =
     "marketing_attachment_asset_version_step";
 
 const STATEMENT_ATTACHMENT_ASSET_VERSION_STEP_SQL: &str =
-    "UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND version=?";
+    "UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?";
 
 pub const STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP: &str =
     "marketing_attachment_campaign_version_step";
 
 const STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP_SQL: &str =
-    "UPDATE marketing_campaigns SET version=version+1 WHERE id=? AND version=?";
+    "UPDATE marketing_campaigns SET version=version+1 WHERE id=? AND company_id=? AND version=?";
 
 const STATEMENTS: &[NativeStatement] = &[
     NativeStatement {
         kind: STATEMENT_ATTACHMENT_ASSET_VERSION_STEP,
         sql: STATEMENT_ATTACHMENT_ASSET_VERSION_STEP_SQL,
-        bind_count: 3,
+        bind_count: 4,
+        binds: &[
+            BindField::NowMs,
+            BindField::AssetId,
+            BindField::CompanyId,
+            BindField::Version,
+        ],
     },
     NativeStatement {
         kind: STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP,
         sql: STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP_SQL,
-        bind_count: 2,
+        bind_count: 3,
+        binds: &[
+            BindField::CampaignId,
+            BindField::CompanyId,
+            BindField::Version,
+        ],
     },
 ];
 
@@ -128,12 +183,26 @@ pub fn is_statement(kind: &str) -> bool {
 }
 
 pub fn statement_plan(kind: &str) -> Result<&'static NativeStatement, BusinessError> {
-    statement(kind).ok_or_else(|| {
-        BusinessError::invalid(
-            "MARKETING_STATEMENT_PLAN_INVALID",
-            "Review the Marketing owner statement plan.",
-        )
-    })
+    statement(kind).ok_or_else(statement_invalid)
+}
+
+pub fn statement_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "MARKETING_STATEMENT_PLAN_INVALID",
+        "Review the Marketing owner statement plan.",
+    )
+}
+
+pub fn bind_statement(
+    kind: &str,
+    scope: &ReadScope<'_>,
+) -> Result<Vec<Option<String>>, BusinessError> {
+    let entry = statement_plan(kind)?;
+    let binds = bind_fields(entry.binds, scope)?;
+    if binds.len() != entry.bind_count {
+        return Err(statement_invalid());
+    }
+    Ok(binds)
 }
 
 #[cfg(test)]
@@ -207,13 +276,13 @@ mod tests {
         assert_eq!(entry.kind, "marketing_attachment_asset_version_step");
         assert_eq!(
             entry.sql,
-            "UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND version=?"
+            "UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?"
         );
-        assert_eq!(entry.bind_count, 3);
-        assert_eq!(entry.sql.matches('?').count(), 3);
+        assert_eq!(entry.bind_count, 4);
+        assert_eq!(entry.sql.matches('?').count(), 4);
         assert_eq!(entry.sql.matches('?').count(), entry.bind_count);
         assert!(entry.sql.starts_with("UPDATE marketing_assets SET version=version+1,updated_at=?"));
-        assert!(entry.sql.ends_with(" WHERE id=? AND version=?"));
+        assert!(entry.sql.ends_with(" WHERE id=? AND company_id=? AND version=?"));
         assert_eq!(statement(STATEMENT_ATTACHMENT_ASSET_VERSION_STEP), Some(entry));
         assert!(is_statement(STATEMENT_ATTACHMENT_ASSET_VERSION_STEP));
         assert!(!is_statement(GUARD_ATTACHMENT_ASSET_VERSION));
@@ -231,17 +300,118 @@ mod tests {
         assert_eq!(entry.kind, "marketing_attachment_campaign_version_step");
         assert_eq!(
             entry.sql,
-            "UPDATE marketing_campaigns SET version=version+1 WHERE id=? AND version=?"
+            "UPDATE marketing_campaigns SET version=version+1 WHERE id=? AND company_id=? AND version=?"
         );
-        assert_eq!(entry.bind_count, 2);
-        assert_eq!(entry.sql.matches('?').count(), 2);
+        assert_eq!(entry.bind_count, 3);
+        assert_eq!(entry.sql.matches('?').count(), 3);
         assert_eq!(entry.sql.matches('?').count(), entry.bind_count);
         assert!(entry.sql.starts_with("UPDATE marketing_campaigns SET version=version+1"));
-        assert!(entry.sql.ends_with(" WHERE id=? AND version=?"));
+        assert!(entry.sql.ends_with(" WHERE id=? AND company_id=? AND version=?"));
         assert!(!entry.sql.contains("updated_at=?"));
         assert_eq!(statement(STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP), Some(entry));
         assert!(is_statement(STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP));
         assert!(!is_statement(GUARD_ATTACHMENT_CAMPAIGN_VERSION));
         assert!(!is_guard(STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP));
+    }
+
+    #[test]
+    fn guard_and_statement_binds_follow_full_scope_order() {
+        let scope = ReadScope {
+            asset_id: Some("asset-1"),
+            company_id: Some("company-1"),
+            version: Some(3),
+            campaign_id: Some("campaign-1"),
+            assignment_id: Some("assignment-1"),
+            user_id: Some("user-1"),
+            role: Some("owner"),
+            branch_id: None,
+            department_id: Some("department-1"),
+            now_ms: Some(1_700_000_000_000),
+            ..ReadScope::default()
+        };
+        let some = |value: &str| Some(value.to_owned());
+        assert_eq!(
+            bind_guard(GUARD_ATTACHMENT_ASSET_VERSION, &scope).unwrap(),
+            vec![some("asset-1"), some("company-1"), some("3")]
+        );
+        assert_eq!(
+            bind_guard(GUARD_ATTACHMENT_CAMPAIGN_VERSION, &scope).unwrap(),
+            vec![some("campaign-1"), some("company-1"), some("3")]
+        );
+        assert_eq!(
+            bind_guard(GUARD_FORM_CONTENT_EXISTS, &scope).unwrap(),
+            vec![some("asset-1"), some("company-1"), some("3")]
+        );
+        assert_eq!(
+            bind_guard(GUARD_MODULE_MEMBER_EXISTS, &scope).unwrap(),
+            vec![some("assignment-1")]
+        );
+        assert_eq!(
+            bind_guard(GUARD_ATTACHMENT_REVIEWER, &scope).unwrap(),
+            vec![
+                some("assignment-1"),
+                some("user-1"),
+                some("owner"),
+                some("assignment-1"),
+                some("user-1"),
+                some("owner"),
+                some("company-1"),
+                None,
+                some("department-1"),
+            ]
+        );
+        assert_eq!(
+            bind_guard(GUARD_FILE_AUTHORITY, &scope).unwrap(),
+            vec![
+                some("assignment-1"),
+                some("user-1"),
+                some("owner"),
+                some("company-1"),
+                None,
+                some("department-1"),
+            ]
+        );
+        assert_eq!(
+            bind_statement(STATEMENT_ATTACHMENT_ASSET_VERSION_STEP, &scope).unwrap(),
+            vec![
+                some("1700000000000"),
+                some("asset-1"),
+                some("company-1"),
+                some("3")
+            ]
+        );
+        assert_eq!(
+            bind_statement(STATEMENT_ATTACHMENT_CAMPAIGN_VERSION_STEP, &scope).unwrap(),
+            vec![some("campaign-1"), some("company-1"), some("3")]
+        );
+        for entry in GUARDS {
+            assert_eq!(entry.binds.len(), entry.bind_count, "{}", entry.kind);
+            assert_eq!(
+                entry.condition.matches('?').count(),
+                entry.bind_count,
+                "{}",
+                entry.kind
+            );
+        }
+        for entry in STATEMENTS {
+            assert_eq!(entry.binds.len(), entry.bind_count, "{}", entry.kind);
+        }
+        assert_eq!(
+            bind_guard(GUARD_ATTACHMENT_ASSET_VERSION, &ReadScope::default())
+                .unwrap_err()
+                .code,
+            "MARKETING_READ_SCOPE_REQUIRED"
+        );
+        assert!(bind_statement(STATEMENT_ATTACHMENT_ASSET_VERSION_STEP, &scope).is_ok());
+        let without_now = ReadScope {
+            now_ms: None,
+            ..scope.clone()
+        };
+        assert_eq!(
+            bind_statement(STATEMENT_ATTACHMENT_ASSET_VERSION_STEP, &without_now)
+                .unwrap_err()
+                .code,
+            "MARKETING_READ_SCOPE_REQUIRED"
+        );
     }
 }

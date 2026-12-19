@@ -24,8 +24,10 @@ pub struct AssistantSourcesTarget {
     pub holding_slug: String,
 }
 
+type ReaderMap = BTreeMap<(String, String), Arc<dyn AssistantSourcesRead>>;
+
 struct SourceState {
-    targets: BTreeMap<(String, String), Arc<dyn AssistantSourcesRead>>,
+    targets: ReaderMap,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -63,7 +65,7 @@ fn bounded(value: serde_json::Value) -> Response {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
@@ -90,10 +92,8 @@ fn query_path(query: Option<&str>) -> Result<String, BusinessError> {
     let mut found = None;
     for pair in query.unwrap_or("").split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if key == "path" {
-            if found.replace(value.to_owned()).is_some() {
-                return Err(invalid());
-            }
+        if key == "path" && found.replace(value.to_owned()).is_some() {
+            return Err(invalid());
         }
     }
     found.ok_or_else(invalid)
@@ -101,11 +101,11 @@ fn query_path(query: Option<&str>) -> Result<String, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (AssistantSourcesTarget, Arc<dyn AssistantSourcesRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn AssistantSourcesRead>>, BusinessError> {
+) -> Result<ReaderMap, BusinessError> {
     let mut targets = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
-            || target.host.len() > 255
+            || target.host.chars().count() > 255
             || !valid_slug(&target.holding_slug)
             || targets
                 .insert((target.host.clone(), target.holding_slug.clone()), reader)
@@ -126,7 +126,7 @@ fn configure(
     Ok(targets)
 }
 
-fn finish(targets: BTreeMap<(String, String), Arc<dyn AssistantSourcesRead>>) -> Router {
+fn finish(targets: ReaderMap) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/assistant/sources",

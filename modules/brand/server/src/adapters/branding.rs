@@ -4,7 +4,8 @@
 use crate::adapters::identity::{authorize, authorize_workspace_brand, read_active_brand_identity};
 use crate::adapters::branding_use_cases::{
     BrandRecordKind, BrandingMutation, BrandingMutationAction, BrandingPorts,
-    BrandingPresentationPorts, resolve_record_branch,
+    BrandingPresentationPorts, MediaMutation, ProfileMutation, StorefrontMutation,
+    resolve_record_branch,
 };
 use crate::adapters::identity_use_cases::BrandActor;
 use crate::domain::branding::{
@@ -305,7 +306,10 @@ impl<'c> PgBranding<'c> {
             )
             .into());
         }
-        let result: String = row.try_get("result_json")?;
+        let result: Option<String> = row.try_get("result_json")?;
+        let Some(result) = result else {
+            return Ok(None);
+        };
         let value = serde_json::from_str::<Value>(&result).map_err(|_| {
             BusinessError::new(
                 FailureKind::Unavailable,
@@ -324,10 +328,12 @@ impl<'c> PgBranding<'c> {
         let row = sqlx::query(
             "SELECT scope_kind,scope_id,company_id,primary_attachment_id,inverse_attachment_id,\
              primary_publication_id,inverse_publication_id,document_mode,updated_at \
-             FROM organization_brand_profiles WHERE scope_kind=$1 AND scope_id=$2",
+             FROM organization_brand_profiles WHERE scope_kind=$1 AND scope_id=$2 \
+             AND (scope_kind='holding' OR company_id=$3)",
         )
         .bind(scope_kind.as_str())
         .bind(scope_id)
+        .bind(self.actor.company_id())
         .fetch_optional(&mut *self.connection)
         .await?;
         Ok(row.map(|row| profile_row(&row)))
@@ -386,6 +392,17 @@ impl<'c> PgBranding<'c> {
             logo_publication_id: row.get("logo_publication_id"),
             updated_at: row.get("updated_at"),
         }))
+    }
+
+    async fn holding_name_inner(&mut self) -> Result<Option<String>, BrandingError> {
+        let row = sqlx::query(
+            "SELECT display_name FROM organization_nodes WHERE id=$1 AND kind='holding' \
+             AND status='active'",
+        )
+        .bind(&self.actor.holding_id)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        Ok(row.map(|row| row.get("display_name")))
     }
 
     async fn published_inner(&mut self) -> Result<Option<Value>, BrandingError> {
@@ -560,10 +577,11 @@ impl<'c> PgBranding<'c> {
         };
         let actual: i64 = match (scope_kind, scope_id) {
             (Some(kind), Some(id)) => sqlx::query_scalar(
-                "SELECT COALESCE((SELECT updated_at FROM organization_brand_profiles WHERE scope_kind=$1 AND scope_id=$2),0)",
+                "SELECT COALESCE((SELECT updated_at FROM organization_brand_profiles WHERE scope_kind=$1 AND scope_id=$2 AND (scope_kind='holding' OR company_id=$3)),0)",
             )
             .bind(kind)
             .bind(id)
+            .bind(self.actor.company_id())
             .fetch_one(&mut *self.connection)
             .await?,
             _ => sqlx::query_scalar(
@@ -600,13 +618,9 @@ impl<'c> PgBranding<'c> {
         let record_id = mutation.common.record_id.as_str();
         Self::require_transaction(&mut *self.connection).await?;
         let owner = match &mutation.action {
-            BrandingMutationAction::Profile { input, .. } => {
-                input.scope_kind == BrandScopeKind::Holding
-            }
-            BrandingMutationAction::Media { input, .. } => {
-                input.scope_kind == BrandScopeKind::Holding
-            }
-            BrandingMutationAction::Storefront { .. } => false,
+            BrandingMutationAction::Profile(p) => p.input.scope_kind == BrandScopeKind::Holding,
+            BrandingMutationAction::Media(m) => m.input.scope_kind == BrandScopeKind::Holding,
+            BrandingMutationAction::Storefront(_) => false,
         };
         authorize(&mut *self.connection, &actor, now, true, owner).await?;
         sqlx::query(
@@ -637,13 +651,14 @@ impl<'c> PgBranding<'c> {
         .await
         .map_err(statement_error)?;
         match &mutation.action {
-            BrandingMutationAction::Profile {
-                input,
-                current,
-                previous_attachment_id,
-                previous_publication_id,
-                ..
-            } => {
+            BrandingMutationAction::Profile(p) => {
+                let ProfileMutation {
+                    input,
+                    current,
+                    previous_attachment_id,
+                    previous_publication_id,
+                    ..
+                } = &**p;
                 self.guard_expected(
                     "profile",
                     Some(input.scope_kind.as_str()),
@@ -717,13 +732,14 @@ impl<'c> PgBranding<'c> {
                 )
                 .await?;
             }
-            BrandingMutationAction::Storefront {
-                input,
-                current,
-                previous_attachment_id,
-                previous_publication_id,
-                ..
-            } => {
+            BrandingMutationAction::Storefront(s) => {
+                let StorefrontMutation {
+                    input,
+                    current,
+                    previous_attachment_id,
+                    previous_publication_id,
+                    ..
+                } = &**s;
                 if read_active_brand_identity(&mut *self.connection, &company).await?.is_some() {
                     return Err(BusinessError::new(
                         FailureKind::Conflict,
@@ -775,14 +791,15 @@ impl<'c> PgBranding<'c> {
                     .await?;
                 }
             }
-            BrandingMutationAction::Media {
-                input,
-                current_profile,
-                current_storefront,
-                previous_attachment_id,
-                previous_publication_id,
-                ..
-            } => {
+            BrandingMutationAction::Media(m) => {
+                let MediaMutation {
+                    input,
+                    current_profile,
+                    current_storefront,
+                    previous_attachment_id,
+                    previous_publication_id,
+                    ..
+                } = &**m;
                 let publication_attachment = match input.publication_id.as_deref() {
                     Some(id) => self
                         .publication_inner(id)
@@ -1102,6 +1119,12 @@ impl BrandingPorts for PgBranding<'_> {
         &mut self,
     ) -> impl std::future::Future<Output = Result<Option<Value>, Self::Error>> + Send {
         self.published_inner()
+    }
+
+    fn holding_name(
+        &mut self,
+    ) -> impl std::future::Future<Output = Result<Option<String>, Self::Error>> + Send {
+        self.holding_name_inner()
     }
 
     fn attachment(

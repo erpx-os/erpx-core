@@ -60,7 +60,7 @@ pub fn require_planning_package_scope(
     now: i64,
 ) -> Result<(), BusinessError> {
     if company_id.is_empty()
-        || company_id.len() > 200
+        || company_id.chars().count() > 200
         || module_id != MODULE_ID
         || !valid_package(package_id)
         || package_version != 1
@@ -208,6 +208,8 @@ mod tests {
         assert!(!scope("company", "manufacturing", 1, "manufacturing", 0));
         assert!(!scope("company", "manufacturing", 1, "planning", -1));
         assert!(!scope("company", "manufacturing", 1, "planning", MAX_SAFE_NOW + 1));
+        assert!(scope(&"ก".repeat(200), "manufacturing", 1, "planning", 0));
+        assert!(!scope(&"ก".repeat(201), "manufacturing", 1, "planning", 0));
         let error = require_planning_package_scope("company", "finance", 1, "planning", 0)
             .unwrap_err();
         assert_eq!(error.kind, FailureKind::InvalidInput);

@@ -44,6 +44,8 @@ const HISTORY_CAPABILITIES: &[&str] = &[
     "legal.access",
 ];
 
+type CandidateKey<'a> = (&'a str, u32, Vec<(&'a str, Vec<u32>)>);
+
 /// One commercial package candidate for a capability with its dependency
 /// parent packages (commercial catalog fact; rendered legal-locally).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -123,7 +125,7 @@ impl PgPortalCapabilityCatalog {
         // commercial facts, never silently deduplicated into a probe.
         // The same candidate may still serve several capabilities.
         for list in candidates.values() {
-            let mut seen: BTreeSet<(&str, u32, Vec<(&str, Vec<u32>)>)> = BTreeSet::new();
+            let mut seen: BTreeSet<CandidateKey<'_>> = BTreeSet::new();
             for candidate in list {
                 let key = (
                     candidate.package_id.as_str(),
@@ -204,7 +206,7 @@ pub struct PortalEngineeringAttestation {
 }
 
 fn is_lower_hex(value: &str, len: usize) -> bool {
-    value.len() == len
+    value.chars().count() == len
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -329,15 +331,14 @@ impl PgPortalScheduledShapes {
         {
             return None;
         }
-        if let Some(attestation) = &engineering {
-            if !valid_attestation(attestation)
+        if let Some(attestation) = &engineering
+            && (!valid_attestation(attestation)
                 || built_stamp
                     .as_deref()
-                    .is_some_and(|stamp| stamp != attestation.software_version)
+                    .is_some_and(|stamp| stamp != attestation.software_version))
             {
                 return None;
             }
-        }
         Some(Self {
             built_stamp,
             engineering,
@@ -400,7 +401,7 @@ fn valid_identifier(value: &str) -> bool {
 
 fn valid_package_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 64
+        && value.chars().count() <= 64
         && value.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && value
             .chars()

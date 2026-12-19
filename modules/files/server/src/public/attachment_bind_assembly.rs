@@ -13,6 +13,6 @@
 
 pub use crate::application::attachment_bind_assembly::{
     AttachmentBindInput, AttachmentBindPlan, AttachmentBindPorts, BindGuardStatement,
-    BindManifestItem, BindPreparePlan, BindPrepareQuery, NoAttachmentBindPorts,
+    BindManifestItem, BindPreparePlan, BindPrepareQuery, NoAttachmentBindPorts, StageGuard,
     authorize_attachment_bind, is_brand_publication_target, is_finance_version_target,
 };

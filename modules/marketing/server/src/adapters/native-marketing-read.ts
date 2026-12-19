@@ -41,6 +41,8 @@ export type NativeMarketingReadScope = Readonly<{
   fromMs?: number;
   /** Executive engagement range upper bound (exclusive), epoch milliseconds. */
   toMs?: number;
+  nowMs?: number;
+  permissions?: readonly string[];
 }>;
 
 type NativeMarketingPlan = Readonly<{
@@ -198,6 +200,11 @@ export async function nativeMarketingPlan(
       throw new ApiError(503, 'MARKETING_READ_PLAN_INVALID', 'Review the Marketing owner read plan.');
     }
   }
+  for (const value of scope.permissions ?? []) {
+    if (value.length === 0 || value.length > 200 || /[\s,]/.test(value)) {
+      throw new ApiError(503, 'MARKETING_READ_PLAN_INVALID', 'Review the Marketing owner read plan.');
+    }
+  }
   const config = configuration();
   const holding = config.holdings[0]!;
   const key = 'mkt-read-' + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(scope)).digest('hex').slice(0, 32);
@@ -213,6 +220,14 @@ export async function nativeMarketingPlan(
       'idempotency-key': key,
     });
     if (scope.companyId) headers.set('x-erpx-context-company', scope.companyId);
+    if (kind === 'marketing-evidence-event') {
+      if (scope.actorId) headers.set('x-erpx-context-user', scope.actorId);
+    } else if (scope.userId) headers.set('x-erpx-context-user', scope.userId);
+    if (scope.assignmentId) headers.set('x-erpx-context-assignment', scope.assignmentId);
+    if (scope.role) headers.set('x-erpx-context-role', scope.role);
+    if (scope.branchId) headers.set('x-erpx-workspace-branch', scope.branchId);
+    if (scope.departmentId) headers.set('x-erpx-workspace-department', scope.departmentId);
+    if (scope.permissions?.length) headers.set('x-erpx-context-permissions', scope.permissions.join(','));
     response = await fetch(url, {
       method: 'POST',
       headers,
@@ -273,7 +288,7 @@ const GUARD_KINDS = new Set<string>([
 ]);
 
 /** Ask the owner for one fixed guard condition and validate its shape. */
-export async function nativeMarketingGuardPlan(kind: string): Promise<NativeMarketingGuardPlan> {
+export async function nativeMarketingGuardPlan(kind: string, scope?: NativeMarketingReadScope): Promise<NativeMarketingGuardPlan> {
   if (!GUARD_KINDS.has(kind)) {
     throw new ApiError(503, 'MARKETING_GUARD_PLAN_INVALID', 'Review the Marketing owner guard plan.');
   }
@@ -283,17 +298,22 @@ export async function nativeMarketingGuardPlan(kind: string): Promise<NativeMark
   const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/marketing/read-plan`, config.base);
   let response: Response;
   try {
+    const headers = new Headers({
+      host: new URL(holding.origin).host,
+      origin: holding.origin,
+      'content-type': 'application/json',
+      accept: 'application/json',
+      'cache-control': 'no-cache',
+      'idempotency-key': key,
+    });
+    if (scope?.companyId) headers.set('x-erpx-context-company', scope.companyId);
+    if (scope?.userId) headers.set('x-erpx-context-user', scope.userId);
+    if (scope?.assignmentId) headers.set('x-erpx-context-assignment', scope.assignmentId);
+    if (scope?.role) headers.set('x-erpx-context-role', scope.role);
     response = await fetch(url, {
       method: 'POST',
-      headers: new Headers({
-        host: new URL(holding.origin).host,
-        origin: holding.origin,
-        'content-type': 'application/json',
-        accept: 'application/json',
-        'cache-control': 'no-cache',
-        'idempotency-key': key,
-      }),
-      body: JSON.stringify({ kind }),
+      headers,
+      body: JSON.stringify({ kind, scope }),
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(config.timeoutMs),
@@ -375,7 +395,7 @@ type NativeMarketingStatementPlan = Readonly<{
 }>;
 
 /** Ask the owner for one fixed write statement and validate its shape. */
-async function nativeMarketingStatementPlan(kind: string): Promise<NativeMarketingStatementPlan> {
+async function nativeMarketingStatementPlan(kind: string, scope?: NativeMarketingReadScope): Promise<NativeMarketingStatementPlan> {
   if (!STATEMENT_KINDS.has(kind)) {
     throw new ApiError(503, 'MARKETING_STATEMENT_PLAN_INVALID', 'Review the Marketing owner statement plan.');
   }
@@ -385,17 +405,22 @@ async function nativeMarketingStatementPlan(kind: string): Promise<NativeMarketi
   const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/marketing/read-plan`, config.base);
   let response: Response;
   try {
+    const headers = new Headers({
+      host: new URL(holding.origin).host,
+      origin: holding.origin,
+      'content-type': 'application/json',
+      accept: 'application/json',
+      'cache-control': 'no-cache',
+      'idempotency-key': key,
+    });
+    if (scope?.companyId) headers.set('x-erpx-context-company', scope.companyId);
+    if (scope?.userId) headers.set('x-erpx-context-user', scope.userId);
+    if (scope?.assignmentId) headers.set('x-erpx-context-assignment', scope.assignmentId);
+    if (scope?.role) headers.set('x-erpx-context-role', scope.role);
     response = await fetch(url, {
       method: 'POST',
-      headers: new Headers({
-        host: new URL(holding.origin).host,
-        origin: holding.origin,
-        'content-type': 'application/json',
-        accept: 'application/json',
-        'cache-control': 'no-cache',
-        'idempotency-key': key,
-      }),
-      body: JSON.stringify({ kind }),
+      headers,
+      body: JSON.stringify({ kind, scope }),
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(config.timeoutMs),
@@ -433,6 +458,9 @@ type NativeMarketingStatementContext = Readonly<{
   holdingId?: string;
   db?: SqlDatabase;
   companyId?: string;
+  userId?: string;
+  assignmentId?: string;
+  role?: string;
   key?: string;
   now?: number;
 }>;
@@ -455,7 +483,7 @@ export function nativeMarketingStatement(
   const bound = [...values];
   let context: NativeMarketingStatementContext = {};
   const run = async (): Promise<SqlResult<Record<string, unknown>>> => {
-    const plan = await nativeMarketingStatementPlan(kind);
+    const plan = await nativeMarketingStatementPlan(kind, { companyId: context.companyId, userId: context.userId, assignmentId: context.assignmentId, role: context.role });
     if (plan.binds !== bound.length) {
       throw new ApiError(503, 'MARKETING_NATIVE_STATEMENT_INVALID', 'The native Marketing statement plan is invalid.');
     }

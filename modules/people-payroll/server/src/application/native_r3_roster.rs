@@ -196,6 +196,17 @@ pub async fn require_roster_authority_lock(
 pub type RosterPortFuture<'a, T> =
     std::pin::Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
+pub struct RosterCommitRequest<'a> {
+    pub actor: &'a RosterActor,
+    pub key: &'a str,
+    pub operation: &'a str,
+    pub input: &'a Value,
+    pub record_id: &'a str,
+    pub version: i64,
+    pub result: &'a Value,
+    pub scope: &'a RosterReceiptScope,
+}
+
 /// Workflow receipt replay/commit (`replayCommand` + `nativePpCommit`
 /// parity), composition-supplied. Runs on the caller's transaction
 /// connection; the fingerprint/authority envelope is composition's
@@ -214,14 +225,7 @@ pub trait RosterReceiptPort: Send + Sync {
     fn commit<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        actor: &'a RosterActor,
-        key: &'a str,
-        operation: &'a str,
-        input: &'a Value,
-        record_id: &'a str,
-        version: i64,
-        result: &'a Value,
-        scope: &'a RosterReceiptScope,
+        request: RosterCommitRequest<'a>,
     ) -> RosterPortFuture<'a, ()>;
 }
 
@@ -914,7 +918,7 @@ fn roster_outbox_id(key: &str) -> String {
 async fn roster_receipt_row(
     connection: &mut PgConnection,
     key: &str,
-) -> Result<Option<(String, String)>, BusinessError> {
+) -> Result<Option<(String, Option<String>)>, BusinessError> {
     let row = sqlx::query(SQL_ROSTER_RECEIPT_SELECT)
         .bind(key)
         .fetch_optional(&mut *connection)
@@ -924,7 +928,8 @@ async fn roster_receipt_row(
         None => Ok(None),
         Some(row) => Ok(Some((
             row.try_get("request_hash").map_err(|_| unavailable())?,
-            row.try_get("result_json").map_err(|_| unavailable())?,
+            row.try_get::<Option<String>, _>("result_json")
+                .map_err(|_| unavailable())?,
         ))),
     }
 }
@@ -975,6 +980,7 @@ impl RosterReceiptPort for PgRosterReceiptPort {
             // Retained replay-authority revalidation is a no-op on
             // the thin actor (no authority envelope, no queued IAM
             // version); see module docs.
+            let result_json = result_json.ok_or_else(unavailable)?;
             let result: Value = serde_json::from_str(&result_json).map_err(|_| unavailable())?;
             Ok(Some(result))
         })
@@ -983,16 +989,19 @@ impl RosterReceiptPort for PgRosterReceiptPort {
     fn commit<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        actor: &'a RosterActor,
-        key: &'a str,
-        operation: &'a str,
-        input: &'a Value,
-        record_id: &'a str,
-        version: i64,
-        result: &'a Value,
-        scope: &'a RosterReceiptScope,
+        request: RosterCommitRequest<'a>,
     ) -> RosterPortFuture<'a, ()> {
         Box::pin(async move {
+            let RosterCommitRequest {
+                actor,
+                key,
+                operation,
+                input,
+                record_id,
+                version,
+                result,
+                scope,
+            } = request;
             if !valid_roster_commit_key(key) {
                 return Err(BusinessError::new(
                     FailureKind::InvalidInput,
@@ -1200,12 +1209,13 @@ async fn department_branch(
     actor: &RosterActor,
     department_id: &str,
 ) -> Result<Option<String>, BusinessError> {
-    sqlx::query_scalar(SQL_ROSTER_DEPARTMENT_BRANCH)
+    sqlx::query_scalar::<_, Option<String>>(SQL_ROSTER_DEPARTMENT_BRANCH)
         .bind(department_id)
         .bind(&actor.company_id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(|_| unavailable())
+        .map(|o| o.flatten())
 }
 
 /// Production `rosterCommand` port (TS `adapters/people-roster.ts`
@@ -1316,14 +1326,16 @@ impl RosterCommandPort for PgRosterCommandPort {
                             receipts
                                 .commit(
                                     &mut *connection,
-                                    &actor,
-                                    &key,
-                                    &operation,
-                                    &body,
-                                    &outcome.record_id,
-                                    version,
-                                    &outcome.result,
-                                    &scope,
+                                    RosterCommitRequest {
+                                        actor: &actor,
+                                        key: &key,
+                                        operation: &operation,
+                                        input: &body,
+                                        record_id: &outcome.record_id,
+                                        version,
+                                        result: &outcome.result,
+                                        scope: &scope,
+                                    },
                                 )
                                 .await
                                 .map_err(PgTransactionError::Business)?;
@@ -1641,14 +1653,16 @@ mod tests {
                         receipts
                             .commit(
                                 &mut *connection,
-                                &actor,
-                                key,
-                                "roster.week.publish",
-                                &input,
-                                "week-1",
-                                3,
-                                &result,
-                                &scope,
+                                RosterCommitRequest {
+                                    actor: &actor,
+                                    key,
+                                    operation: "roster.week.publish",
+                                    input: &input,
+                                    record_id: "week-1",
+                                    version: 3,
+                                    result: &result,
+                                    scope: &scope,
+                                },
                             )
                             .await
                             .map_err(PgTransactionError::Business)

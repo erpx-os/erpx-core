@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 pub const MAX_CAPABILITIES: usize = 256;
-pub const MAX_CAPABILITY_BYTES: usize = 128;
+pub const MAX_CAPABILITY_CHARS: usize = 128;
 pub const MAX_GRANTS: usize = 1024;
 pub const MAX_HISTORY_RIGHTS: usize = 4096;
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
@@ -139,7 +139,7 @@ impl CapabilityCheck {
 }
 
 pub fn validate_capability(capability: &str) -> Result<(), BusinessError> {
-    if capability.is_empty() || capability.len() > MAX_CAPABILITY_BYTES {
+    if capability.is_empty() || capability.chars().count() > MAX_CAPABILITY_CHARS {
         return Err(BusinessError::invalid(
             "COMMERCIAL_CAPABILITY_REQUIRED",
             "Choose one bounded owner capability.",
@@ -162,7 +162,7 @@ pub fn validate_purchase_facts(
     for grant in &facts.grants {
         if grant.company_id != company_id
             || grant.package_id.is_empty()
-            || grant.package_id.len() > 200
+            || grant.package_id.chars().count() > 200
             || !(1..=MAX_SAFE).contains(&grant.package_version)
             || !(1..=MAX_SAFE).contains(&grant.version)
             || !matches!(grant.state.as_str(), "active" | "draining" | "inactive")
@@ -179,11 +179,11 @@ pub fn validate_purchase_facts(
     for right in &facts.history {
         if right.company_id != company_id
             || right.package_id.is_empty()
-            || right.package_id.len() > 200
+            || right.package_id.chars().count() > 200
             || !(1..=MAX_SAFE).contains(&right.package_version)
             || !(1..=MAX_SAFE).contains(&right.source_grant_version)
             || right.source_event_id.is_empty()
-            || right.source_event_id.len() > 200
+            || right.source_event_id.chars().count() > 200
             || !(0..=MAX_SAFE).contains(&right.retained_at)
             || !retained.insert((right.package_id.as_str(), right.package_version))
         {
@@ -415,8 +415,69 @@ fn disabled_access() -> PurchasedAccess {
 }
 
 fn invalid_facts() -> BusinessError {
-    BusinessError::invalid(
+    BusinessError::new(
+        FailureKind::Unavailable,
         "COMMERCIAL_PURCHASE_FACTS_INVALID",
         "The current Commercial purchase facts are invalid.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capability_bound_counts_unicode_scalars() {
+        assert!(validate_capability(&"ก".repeat(128)).is_ok());
+        assert!(validate_capability(&"😀".repeat(128)).is_ok());
+        assert!(validate_capability(&"ก".repeat(129)).is_err());
+    }
+
+    #[test]
+    fn invalid_purchase_facts_are_unavailable() {
+        let facts = CompanyPurchaseFacts {
+            grants: vec![crate::domain::packages::CompanyPackageGrant {
+                company_id: "company-2".into(),
+                package_id: "legal".into(),
+                package_version: 1,
+                state: "active".into(),
+                starts_at: 0,
+                ends_at: None,
+                version: 1,
+                reason: "r".into(),
+                evidence: "e".into(),
+            }],
+            history: Vec::new(),
+        };
+        let error = validate_purchase_facts("company-1", &facts).unwrap_err();
+        assert_eq!(error.code, "COMMERCIAL_PURCHASE_FACTS_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn purchase_fact_id_bounds_count_unicode_scalars() {
+        let grant = crate::domain::packages::CompanyPackageGrant {
+            company_id: "company-1".into(),
+            package_id: "ก".repeat(200),
+            package_version: 1,
+            state: "active".into(),
+            starts_at: 0,
+            ends_at: None,
+            version: 1,
+            reason: "r".into(),
+            evidence: "e".into(),
+        };
+        let facts = CompanyPurchaseFacts {
+            grants: vec![grant.clone()],
+            history: Vec::new(),
+        };
+        assert!(validate_purchase_facts("company-1", &facts).is_ok());
+        let mut over = grant;
+        over.package_id = "ก".repeat(201);
+        let facts = CompanyPurchaseFacts {
+            grants: vec![over],
+            history: Vec::new(),
+        };
+        assert!(validate_purchase_facts("company-1", &facts).is_err());
+    }
 }

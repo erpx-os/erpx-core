@@ -22,9 +22,8 @@ use crate::domain::command::{
     readback_invalid, source_invalid, valid_hash, version_conflict,
 };
 use crate::domain::payment_command::{
-    PaymentCommand, StripeCardCandidate, ValidatedPaymentCommand, card_required,
-    parse_result, result_json, stripe_payment_unavailable, validate_consented_card,
-    validate_stripe_url,
+    PaymentCommand, StripeCardCandidate, ValidatedPaymentCommand, card_required, parse_result,
+    result_json, stripe_payment_unavailable, validate_consented_card, validate_stripe_url,
 };
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
 
@@ -33,6 +32,15 @@ use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMil
 pub struct OpenInvoiceSnapshot {
     pub id: String,
     pub stripe_id: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PaymentFacts<'a> {
+    pub actor: &'a BillingActor,
+    pub target: &'a HoldingId,
+    pub command: &'a PaymentCommand,
+    pub return_url: &'a str,
+    pub now: TimestampMillis,
 }
 
 /// Composition-provided Stripe payment operations. The native Billing
@@ -229,14 +237,10 @@ async fn finish<R: BillingPaymentCommandRepository>(
 }
 
 pub async fn execute_payment_command<R, C, P>(
-    actor: &BillingActor,
-    target: &HoldingId,
-    command: &PaymentCommand,
-    return_url: &str,
+    facts: PaymentFacts<'_>,
     repository: &mut R,
     customer_port: &mut C,
     payment_port: &mut P,
-    now: TimestampMillis,
 ) -> Result<CommandReceipt, R::Error>
 where
     R: BillingPaymentCommandRepository,
@@ -244,6 +248,13 @@ where
     P: StripePaymentPort,
     R::Error: From<C::Error> + From<P::Error>,
 {
+    let PaymentFacts {
+        actor,
+        target,
+        command,
+        return_url,
+        now,
+    } = facts;
     actor.require_payment_command(target, now)?;
     let validated = command.validate()?;
     let identity = command.identity(actor, target);
@@ -323,12 +334,7 @@ where
                 .set_default_payment_method(&customer_id, &consented.id, &card_key)
                 .await?;
             repository
-                .retain_consented_card(
-                    target,
-                    &consented.card_json(),
-                    now,
-                    actor.user_id.as_str(),
-                )
+                .retain_consented_card(target, &consented.card_json(), now, actor.user_id.as_str())
                 .await?;
             repository.set_payment_mode(target, "auto").await?;
             None
@@ -336,8 +342,7 @@ where
         ValidatedPaymentCommand::Manual => {
             let invoices = repository.automatic_open_invoices(target).await?;
             for invoice in &invoices {
-                let stop_key =
-                    format!("erpx-stop-auto-{}-{}", command.key().as_str(), invoice.id);
+                let stop_key = format!("erpx-stop-auto-{}-{}", command.key().as_str(), invoice.id);
                 payment_port
                     .pause_invoice_auto_advance(&invoice.stripe_id, &stop_key)
                     .await?;
@@ -351,15 +356,24 @@ where
             None
         }
     };
-    finish(repository, actor, target, command, url.as_deref(), &request_hash, now).await
+    finish(
+        repository,
+        actor,
+        target,
+        command,
+        url.as_deref(),
+        &request_hash,
+        now,
+    )
+    .await
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use super::super::approve_target::UnavailableStripeCustomer;
+    use super::super::approve_target::{NewPeriod, ScheduledChange, UnavailableStripeCustomer};
     use super::super::cost::{AuditEntry, ReceiptSnapshot};
     use super::super::enroll::EnrollAccountSnapshot;
+    use super::*;
     use crate::domain::approve_target::{AdvanceEnrollment, AdvancePlan};
     use crate::domain::payment_command::{
         PaymentMode, Portal, ResolveLegacy, Setup, StripeCardCandidate,
@@ -434,82 +448,161 @@ mod tests {
                 Ok(HASH.into())
             })
         }
-        fn lock_holding<'a>(&'a mut self, _holding: &'a HoldingId) -> BillingFuture<'a, (), Self::Error> {
-            Box::pin(async move { self.calls.push("lock-holding".into()); Ok(()) })
+        fn lock_holding<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.calls.push("lock-holding".into());
+                Ok(())
+            })
         }
         fn lock_command<'a>(&'a mut self, _key: &'a str) -> BillingFuture<'a, (), Self::Error> {
-            Box::pin(async move { self.calls.push("lock-command".into()); Ok(()) })
+            Box::pin(async move {
+                self.calls.push("lock-command".into());
+                Ok(())
+            })
         }
-        fn receipt<'a>(&'a mut self, _key: &'a str) -> BillingFuture<'a, Option<ReceiptSnapshot>, Self::Error> {
+        fn receipt<'a>(
+            &'a mut self,
+            _key: &'a str,
+        ) -> BillingFuture<'a, Option<ReceiptSnapshot>, Self::Error> {
             Box::pin(async move {
                 self.calls.push("receipt".into());
                 Ok(self.preset_receipt.clone())
             })
         }
-        fn holding_exists<'a>(&'a mut self, _holding: &'a HoldingId) -> BillingFuture<'a, bool, Self::Error> {
-            Box::pin(async move { self.calls.push("exists".into()); Ok(true) })
+        fn holding_exists<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, bool, Self::Error> {
+            Box::pin(async move {
+                self.calls.push("exists".into());
+                Ok(true)
+            })
         }
-        fn ensure_account<'a>(&'a mut self, _holding: &'a HoldingId, _now: TimestampMillis) -> BillingFuture<'a, (), Self::Error> {
-            Box::pin(async move { self.calls.push("ensure".into()); Ok(()) })
+        fn ensure_account<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+            _now: TimestampMillis,
+        ) -> BillingFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.calls.push("ensure".into());
+                Ok(())
+            })
         }
-        fn account_for_update<'a>(&'a mut self, _holding: &'a HoldingId) -> BillingFuture<'a, Option<EnrollAccountSnapshot>, Self::Error> {
+        fn account_for_update<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, Option<EnrollAccountSnapshot>, Self::Error> {
             Box::pin(async move {
                 self.calls.push("account".into());
                 Ok(self.account.clone())
             })
         }
-        fn active_enrollment_for_advance<'a>(&'a mut self, _holding: &'a HoldingId) -> BillingFuture<'a, Option<AdvanceEnrollment>, Self::Error> {
+        fn active_enrollment_for_advance<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, Option<AdvanceEnrollment>, Self::Error> {
             Box::pin(async move {
                 self.calls.push("advance".into());
                 Ok(None)
             })
         }
-        fn latest_enrollment_period_end<'a>(&'a mut self, _id: &'a str) -> BillingFuture<'a, Option<i64>, Self::Error> {
+        fn latest_enrollment_period_end<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> BillingFuture<'a, Option<i64>, Self::Error> {
             Box::pin(async move { Ok(None) })
         }
-        fn record_scheduled_change<'a>(&'a mut self, _id: &'a str, _holding: &'a HoldingId, _actor: &'a str, _kind: &'a str, _reason: &'a str, _details: &'a str, _now: TimestampMillis) -> BillingFuture<'a, bool, Self::Error> {
+        fn record_scheduled_change<'a>(
+            &'a mut self,
+            _change: ScheduledChange<'a>,
+        ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move { Ok(true) })
         }
         fn end_enrollment<'a>(&'a mut self, _id: &'a str) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move { Ok(true) })
         }
-        fn activate_pending_plan<'a>(&'a mut self, _id: &'a str, _plan: &'a str) -> BillingFuture<'a, bool, Self::Error> {
+        fn activate_pending_plan<'a>(
+            &'a mut self,
+            _id: &'a str,
+            _plan: &'a str,
+        ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move { Ok(true) })
         }
-        fn effective_plan<'a>(&'a mut self, _plan: &'a str, _month: &'a str) -> BillingFuture<'a, Option<AdvancePlan>, Self::Error> {
+        fn effective_plan<'a>(
+            &'a mut self,
+            _plan: &'a str,
+            _month: &'a str,
+        ) -> BillingFuture<'a, Option<AdvancePlan>, Self::Error> {
             Box::pin(async move { Ok(None) })
         }
-        fn create_billing_period<'a>(&'a mut self, _id: &'a str, _holding: &'a HoldingId, _enrollment: &'a str, _month: &'a str, _start: i64, _end: i64, _plan: &'a str, _revision: i64, _support: i64) -> BillingFuture<'a, bool, Self::Error> {
+        fn create_billing_period<'a>(
+            &'a mut self,
+            _period: NewPeriod<'a>,
+        ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move { Ok(true) })
         }
-        fn close_elapsed_periods<'a>(&'a mut self, _holding: &'a HoldingId, _now: TimestampMillis) -> BillingFuture<'a, bool, Self::Error> {
+        fn close_elapsed_periods<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+            _now: TimestampMillis,
+        ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move { Ok(true) })
         }
-        fn active_enrollment<'a>(&'a mut self, _holding: &'a HoldingId) -> BillingFuture<'a, Option<String>, Self::Error> {
+        fn active_enrollment<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, Option<String>, Self::Error> {
             Box::pin(async move { Ok(None) })
         }
-        fn retain_customer<'a>(&'a mut self, _holding: &'a HoldingId, customer: &'a str) -> BillingFuture<'a, bool, Self::Error> {
+        fn retain_customer<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+            customer: &'a str,
+        ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move {
                 self.calls.push(format!("retain-customer:{customer}"));
                 Ok(true)
             })
         }
-        fn enroll<'a>(&'a mut self, _id: &'a str, _holding: &'a HoldingId, _plan: &'a str, _started: i64) -> BillingFuture<'a, bool, Self::Error> {
+        fn enroll<'a>(
+            &'a mut self,
+            _id: &'a str,
+            _holding: &'a HoldingId,
+            _plan: &'a str,
+            _started: i64,
+        ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move { Ok(true) })
         }
-        fn increment_account_version<'a>(&'a mut self, _holding: &'a HoldingId, expected: i64) -> BillingFuture<'a, Option<i64>, Self::Error> {
+        fn increment_account_version<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+            expected: i64,
+        ) -> BillingFuture<'a, Option<i64>, Self::Error> {
             Box::pin(async move {
                 self.calls.push("increment".into());
                 Ok(Some(expected + 1))
             })
         }
-        fn insert_audit<'a>(&'a mut self, entry: &'a AuditEntry<'a>, _now: TimestampMillis) -> BillingFuture<'a, bool, Self::Error> {
+        fn insert_audit<'a>(
+            &'a mut self,
+            entry: &'a AuditEntry<'a>,
+            _now: TimestampMillis,
+        ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move {
                 self.calls.push(format!("audit:{}", entry.action));
                 Ok(true)
             })
         }
-        fn insert_receipt<'a>(&'a mut self, _key: &'a str, digest: &'a str, result: &'a str, _now: TimestampMillis) -> BillingFuture<'a, bool, Self::Error> {
+        fn insert_receipt<'a>(
+            &'a mut self,
+            _key: &'a str,
+            digest: &'a str,
+            result: &'a str,
+            _now: TimestampMillis,
+        ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move {
                 self.calls.push(format!("receipt-insert:{result}"));
                 self.stored_receipt = Some(ReceiptSnapshot {
@@ -519,34 +612,62 @@ mod tests {
                 Ok(true)
             })
         }
-        fn serialized_receipt<'a>(&'a mut self, _key: &'a str) -> BillingFuture<'a, Option<ReceiptSnapshot>, Self::Error> {
+        fn serialized_receipt<'a>(
+            &'a mut self,
+            _key: &'a str,
+        ) -> BillingFuture<'a, Option<ReceiptSnapshot>, Self::Error> {
             Box::pin(async move { Ok(self.stored_receipt.clone()) })
         }
     }
 
     impl BillingPaymentCommandRepository for FakeRepo {
-        fn retain_consented_card<'a>(&'a mut self, _holding: &'a HoldingId, card_json: &'a str, _now: TimestampMillis, _actor: &'a str) -> BillingFuture<'a, bool, Self::Error> {
+        fn retain_consented_card<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+            card_json: &'a str,
+            _now: TimestampMillis,
+            _actor: &'a str,
+        ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move {
                 self.calls.push(format!("retain-card:{card_json}"));
                 Ok(true)
             })
         }
-        fn automatic_open_invoices<'a>(&'a mut self, _holding: &'a HoldingId) -> BillingFuture<'a, Vec<OpenInvoiceSnapshot>, Self::Error> {
+        fn automatic_open_invoices<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, Vec<OpenInvoiceSnapshot>, Self::Error> {
             Box::pin(async move {
                 self.calls.push("open-invoices".into());
                 Ok(self.open_invoices.clone())
             })
         }
-        fn queue_manual_invoice<'a>(&'a mut self, id: &'a str, _holding: &'a HoldingId, invoice: &'a str, _now: TimestampMillis) -> BillingFuture<'a, bool, Self::Error> {
+        fn queue_manual_invoice<'a>(
+            &'a mut self,
+            id: &'a str,
+            _holding: &'a HoldingId,
+            invoice: &'a str,
+            _now: TimestampMillis,
+        ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move {
                 self.calls.push(format!("queue-manual:{id}:{invoice}"));
                 Ok(true)
             })
         }
-        fn withdraw_consent<'a>(&'a mut self, _holding: &'a HoldingId) -> BillingFuture<'a, bool, Self::Error> {
-            Box::pin(async move { self.calls.push("withdraw".into()); Ok(true) })
+        fn withdraw_consent<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, bool, Self::Error> {
+            Box::pin(async move {
+                self.calls.push("withdraw".into());
+                Ok(true)
+            })
         }
-        fn set_payment_mode<'a>(&'a mut self, _holding: &'a HoldingId, mode: &'a str) -> BillingFuture<'a, bool, Self::Error> {
+        fn set_payment_mode<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+            mode: &'a str,
+        ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move {
                 self.calls.push(format!("set-mode:{mode}"));
                 Ok(true)
@@ -563,7 +684,11 @@ mod tests {
     impl StripeCustomerPort for FakeCustomer {
         type Error = BusinessError;
 
-        fn ensure_customer<'a>(&'a mut self, _holding: &'a HoldingId, _actor: &'a BillingActor) -> BillingFuture<'a, String, Self::Error> {
+        fn ensure_customer<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+            _actor: &'a BillingActor,
+        ) -> BillingFuture<'a, String, Self::Error> {
             Box::pin(async move {
                 self.calls.push("mint".into());
                 Ok(self.minted.clone())
@@ -582,31 +707,57 @@ mod tests {
     impl StripePaymentPort for FakePayment {
         type Error = BusinessError;
 
-        fn create_portal_session<'a>(&'a mut self, customer: &'a str, return_url: &'a str, key: &'a str) -> BillingFuture<'a, Option<String>, Self::Error> {
+        fn create_portal_session<'a>(
+            &'a mut self,
+            customer: &'a str,
+            return_url: &'a str,
+            key: &'a str,
+        ) -> BillingFuture<'a, Option<String>, Self::Error> {
             Box::pin(async move {
-                self.calls.push(format!("portal:{customer}:{return_url}:{key}"));
+                self.calls
+                    .push(format!("portal:{customer}:{return_url}:{key}"));
                 Ok(self.portal_url.clone())
             })
         }
-        fn create_setup_session<'a>(&'a mut self, customer: &'a str, return_url: &'a str, _holding: &'a HoldingId, key: &'a str) -> BillingFuture<'a, Option<String>, Self::Error> {
+        fn create_setup_session<'a>(
+            &'a mut self,
+            customer: &'a str,
+            return_url: &'a str,
+            _holding: &'a HoldingId,
+            key: &'a str,
+        ) -> BillingFuture<'a, Option<String>, Self::Error> {
             Box::pin(async move {
-                self.calls.push(format!("setup:{customer}:{return_url}:{key}"));
+                self.calls
+                    .push(format!("setup:{customer}:{return_url}:{key}"));
                 Ok(self.setup_url.clone())
             })
         }
-        fn first_card_payment_method<'a>(&'a mut self, customer: &'a str) -> BillingFuture<'a, Option<StripeCardCandidate>, Self::Error> {
+        fn first_card_payment_method<'a>(
+            &'a mut self,
+            customer: &'a str,
+        ) -> BillingFuture<'a, Option<StripeCardCandidate>, Self::Error> {
             Box::pin(async move {
                 self.calls.push(format!("first-card:{customer}"));
                 Ok(self.card.clone())
             })
         }
-        fn set_default_payment_method<'a>(&'a mut self, customer: &'a str, card: &'a str, key: &'a str) -> BillingFuture<'a, (), Self::Error> {
+        fn set_default_payment_method<'a>(
+            &'a mut self,
+            customer: &'a str,
+            card: &'a str,
+            key: &'a str,
+        ) -> BillingFuture<'a, (), Self::Error> {
             Box::pin(async move {
-                self.calls.push(format!("set-default:{customer}:{card}:{key}"));
+                self.calls
+                    .push(format!("set-default:{customer}:{card}:{key}"));
                 Ok(())
             })
         }
-        fn pause_invoice_auto_advance<'a>(&'a mut self, invoice: &'a str, key: &'a str) -> BillingFuture<'a, (), Self::Error> {
+        fn pause_invoice_auto_advance<'a>(
+            &'a mut self,
+            invoice: &'a str,
+            key: &'a str,
+        ) -> BillingFuture<'a, (), Self::Error> {
             Box::pin(async move {
                 self.calls.push(format!("pause:{invoice}:{key}"));
                 Ok(())
@@ -641,14 +792,16 @@ mod tests {
         payment: &mut FakePayment,
     ) -> Result<CommandReceipt, BusinessError> {
         block_on(execute_payment_command(
-            actor,
-            &holding(),
-            command,
-            RETURN_URL,
+            PaymentFacts {
+                actor,
+                target: &holding(),
+                command,
+                return_url: RETURN_URL,
+                now: now(),
+            },
             repository,
             customer,
             payment,
-            now(),
         ))
     }
 
@@ -660,7 +813,14 @@ mod tests {
             portal_url: Some("https://billing.stripe.com/p/session/test_1".into()),
             ..FakePayment::default()
         };
-        let receipt = execute(&owner(), &portal_command(), &mut repository, &mut customer, &mut payment).unwrap();
+        let receipt = execute(
+            &owner(),
+            &portal_command(),
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap();
         assert_eq!(
             receipt.result_json,
             r#"{"ok":true,"url":"https://billing.stripe.com/p/session/test_1"}"#
@@ -668,7 +828,9 @@ mod tests {
         assert!(customer.calls.is_empty(), "{:?}", customer.calls);
         assert_eq!(
             payment.calls,
-            [format!("portal:cus_123:{RETURN_URL}:erpx-billing-link-billing:pay:0001")]
+            [format!(
+                "portal:cus_123:{RETURN_URL}:erpx-billing-link-billing:pay:0001"
+            )]
         );
         assert!(repository.calls.contains(&"advance".to_string()));
         assert!(repository.calls.contains(&"audit:portal".to_string()));
@@ -679,14 +841,28 @@ mod tests {
     fn portal_mints_a_missing_customer_once() {
         let mut repository = repo();
         repository.account.as_mut().unwrap().customer_id = None;
-        let mut customer = FakeCustomer { calls: vec![], minted: "cus_new".into() };
+        let mut customer = FakeCustomer {
+            calls: vec![],
+            minted: "cus_new".into(),
+        };
         let mut payment = FakePayment {
             portal_url: Some("https://billing.stripe.com/p/session/test_2".into()),
             ..FakePayment::default()
         };
-        execute(&platform_admin(), &portal_command(), &mut repository, &mut customer, &mut payment).unwrap();
+        execute(
+            &platform_admin(),
+            &portal_command(),
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap();
         assert_eq!(customer.calls, ["mint"]);
-        assert!(repository.calls.contains(&"retain-customer:cus_new".to_string()));
+        assert!(
+            repository
+                .calls
+                .contains(&"retain-customer:cus_new".to_string())
+        );
         assert_eq!(
             payment.calls[0],
             format!("portal:cus_new:{RETURN_URL}:erpx-billing-link-billing:pay:0001")
@@ -706,9 +882,24 @@ mod tests {
             expected_version: 2,
             reason: "Save a test card".into(),
         });
-        let receipt = execute(&owner(), &setup, &mut repository, &mut customer, &mut payment).unwrap();
-        assert!(receipt.result_json.contains("checkout.stripe.com"), "{}", receipt.result_json);
-        assert!(payment.calls[0].starts_with("setup:cus_123:"), "{:?}", payment.calls);
+        let receipt = execute(
+            &owner(),
+            &setup,
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap();
+        assert!(
+            receipt.result_json.contains("checkout.stripe.com"),
+            "{}",
+            receipt.result_json
+        );
+        assert!(
+            payment.calls[0].starts_with("setup:cus_123:"),
+            "{:?}",
+            payment.calls
+        );
 
         let mut repository = repo();
         let mut payment = FakePayment {
@@ -720,16 +911,34 @@ mod tests {
             expected_version: 2,
             reason: "Review the legacy subscription".into(),
         });
-        let receipt = execute(&owner(), &legacy, &mut repository, &mut customer, &mut payment).unwrap();
-        assert!(receipt.result_json.contains("billing.stripe.com"), "{}", receipt.result_json);
-        assert!(repository.calls.contains(&"audit:resolve-legacy".to_string()));
+        let receipt = execute(
+            &owner(),
+            &legacy,
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap();
+        assert!(
+            receipt.result_json.contains("billing.stripe.com"),
+            "{}",
+            receipt.result_json
+        );
+        assert!(
+            repository
+                .calls
+                .contains(&"audit:resolve-legacy".to_string())
+        );
     }
 
     #[test]
     fn payment_mode_auto_retains_the_consented_card() {
         let mut repository = repo();
         let mut customer = FakeCustomer::default();
-        let mut payment = FakePayment { card: Some(card_candidate()), ..FakePayment::default() };
+        let mut payment = FakePayment {
+            card: Some(card_candidate()),
+            ..FakePayment::default()
+        };
         let command = PaymentCommand::PaymentMode(PaymentMode {
             key: key(),
             expected_version: 2,
@@ -737,7 +946,14 @@ mod tests {
             payment_mode: Some("auto".into()),
             consent: Some(true),
         });
-        let receipt = execute(&owner(), &command, &mut repository, &mut customer, &mut payment).unwrap();
+        let receipt = execute(
+            &owner(),
+            &command,
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap();
         assert_eq!(receipt.result_json, r#"{"ok":true}"#);
         assert_eq!(
             payment.calls,
@@ -746,9 +962,14 @@ mod tests {
                 "set-default:cus_123:pm_123:erpx-billing-card-billing:pay:0001",
             ]
         );
-        assert!(repository.calls.iter().any(|call| {
-            call.starts_with(r#"retain-card:{"id":"pm_123""#)
-        }), "{:?}", repository.calls);
+        assert!(
+            repository
+                .calls
+                .iter()
+                .any(|call| { call.starts_with(r#"retain-card:{"id":"pm_123""#) }),
+            "{:?}",
+            repository.calls
+        );
         assert!(repository.calls.contains(&"set-mode:auto".to_string()));
     }
 
@@ -764,7 +985,14 @@ mod tests {
             payment_mode: Some("auto".into()),
             consent: Some(true),
         });
-        let error = execute(&owner(), &command, &mut repository, &mut customer, &mut payment).unwrap_err();
+        let error = execute(
+            &owner(),
+            &command,
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "CARD_REQUIRED");
         assert!(!repository.calls.contains(&"set-mode:auto".to_string()));
         assert!(!repository.calls.contains(&"increment".to_string()));
@@ -774,8 +1002,14 @@ mod tests {
     fn payment_mode_manual_pauses_queues_and_withdraws() {
         let mut repository = repo();
         repository.open_invoices = vec![
-            OpenInvoiceSnapshot { id: "inv_1".into(), stripe_id: "in_1".into() },
-            OpenInvoiceSnapshot { id: "inv_2".into(), stripe_id: "in_2".into() },
+            OpenInvoiceSnapshot {
+                id: "inv_1".into(),
+                stripe_id: "in_1".into(),
+            },
+            OpenInvoiceSnapshot {
+                id: "inv_2".into(),
+                stripe_id: "in_2".into(),
+            },
         ];
         let mut customer = FakeCustomer::default();
         let mut payment = FakePayment::default();
@@ -786,7 +1020,14 @@ mod tests {
             payment_mode: Some("manual".into()),
             consent: None,
         });
-        let receipt = execute(&owner(), &command, &mut repository, &mut customer, &mut payment).unwrap();
+        let receipt = execute(
+            &owner(),
+            &command,
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap();
         assert_eq!(receipt.result_json, r#"{"ok":true}"#);
         assert_eq!(
             payment.calls,
@@ -795,8 +1036,16 @@ mod tests {
                 "pause:in_2:erpx-stop-auto-billing:pay:0001-inv_2",
             ]
         );
-        assert!(repository.calls.contains(&"queue-manual:manual-inv_1-billing:pay:0001:inv_1".to_string()));
-        assert!(repository.calls.contains(&"queue-manual:manual-inv_2-billing:pay:0001:inv_2".to_string()));
+        assert!(
+            repository
+                .calls
+                .contains(&"queue-manual:manual-inv_1-billing:pay:0001:inv_1".to_string())
+        );
+        assert!(
+            repository
+                .calls
+                .contains(&"queue-manual:manual-inv_2-billing:pay:0001:inv_2".to_string())
+        );
         assert!(repository.calls.contains(&"withdraw".to_string()));
         assert!(repository.calls.contains(&"set-mode:manual".to_string()));
     }
@@ -806,12 +1055,24 @@ mod tests {
         let mut repository = repo();
         repository.preset_receipt = Some(ReceiptSnapshot {
             digest: HASH.into(),
-            result_json: r#"{"ok":true,"url":"https://billing.stripe.com/p/session/stored"}"#.into(),
+            result_json: r#"{"ok":true,"url":"https://billing.stripe.com/p/session/stored"}"#
+                .into(),
         });
         let mut customer = FakeCustomer::default();
         let mut payment = FakePayment::default();
-        let receipt = execute(&owner(), &portal_command(), &mut repository, &mut customer, &mut payment).unwrap();
-        assert!(receipt.result_json.contains("stored"), "{}", receipt.result_json);
+        let receipt = execute(
+            &owner(),
+            &portal_command(),
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap();
+        assert!(
+            receipt.result_json.contains("stored"),
+            "{}",
+            receipt.result_json
+        );
         assert!(payment.calls.is_empty(), "{:?}", payment.calls);
         assert!(!repository.calls.contains(&"increment".to_string()));
     }
@@ -825,12 +1086,26 @@ mod tests {
         });
         let mut customer = FakeCustomer::default();
         let mut payment = FakePayment::default();
-        let error = execute(&owner(), &portal_command(), &mut repository, &mut customer, &mut payment).unwrap_err();
+        let error = execute(
+            &owner(),
+            &portal_command(),
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "KEY_CONFLICT");
 
         let mut repository = repo();
         repository.account.as_mut().unwrap().version = 9;
-        let error = execute(&owner(), &portal_command(), &mut repository, &mut customer, &mut payment).unwrap_err();
+        let error = execute(
+            &owner(),
+            &portal_command(),
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "VERSION_CONFLICT");
         assert!(payment.calls.is_empty(), "{:?}", payment.calls);
     }
@@ -843,7 +1118,14 @@ mod tests {
             portal_url: Some("https://evil.example.test/x".into()),
             ..FakePayment::default()
         };
-        let error = execute(&owner(), &portal_command(), &mut repository, &mut customer, &mut payment).unwrap_err();
+        let error = execute(
+            &owner(),
+            &portal_command(),
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "INVALID_STRIPE_URL");
         assert!(!repository.calls.contains(&"increment".to_string()));
     }
@@ -853,15 +1135,32 @@ mod tests {
         let mut repository = repo();
         let mut customer = FakeCustomer::default();
         let mut payment = FakePayment::default();
-        let auditor = BillingActor { role: "platform_auditor".into(), ..platform_admin() };
-        let error = execute(&auditor, &portal_command(), &mut repository, &mut customer, &mut payment).unwrap_err();
+        let auditor = BillingActor {
+            role: "platform_auditor".into(),
+            ..platform_admin()
+        };
+        let error = execute(
+            &auditor,
+            &portal_command(),
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "FORBIDDEN");
 
         let wrong = BillingActor {
             holding_id: Some(HoldingId::new("h002").unwrap()),
             ..owner()
         };
-        let error = execute(&wrong, &portal_command(), &mut repository, &mut customer, &mut payment).unwrap_err();
+        let error = execute(
+            &wrong,
+            &portal_command(),
+            &mut repository,
+            &mut customer,
+            &mut payment,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "FORBIDDEN");
         assert!(repository.calls.is_empty(), "{:?}", repository.calls);
         assert!(payment.calls.is_empty(), "{:?}", payment.calls);
@@ -873,14 +1172,16 @@ mod tests {
         let mut customer = UnavailableStripeCustomer;
         let mut payment = UnavailableStripePayment;
         let error = block_on(execute_payment_command(
-            &owner(),
-            &holding(),
-            &portal_command(),
-            RETURN_URL,
+            PaymentFacts {
+                actor: &owner(),
+                target: &holding(),
+                command: &portal_command(),
+                return_url: RETURN_URL,
+                now: now(),
+            },
             &mut repository,
             &mut customer,
             &mut payment,
-            now(),
         ))
         .unwrap_err();
         assert_eq!(error.code, "STRIPE_PAYMENT_PORT_UNAVAILABLE");
@@ -891,14 +1192,16 @@ mod tests {
             ..FakePayment::default()
         };
         let error = block_on(execute_payment_command(
-            &owner(),
-            &holding(),
-            &portal_command(),
-            RETURN_URL,
+            PaymentFacts {
+                actor: &owner(),
+                target: &holding(),
+                command: &portal_command(),
+                return_url: RETURN_URL,
+                now: now(),
+            },
             &mut repository,
             &mut customer,
             &mut payment,
-            now(),
         ))
         .unwrap_err();
         assert_eq!(error.code, "STRIPE_CUSTOMER_PORT_UNAVAILABLE");

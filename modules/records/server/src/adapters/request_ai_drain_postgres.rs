@@ -93,17 +93,17 @@ const REQUEST_ROW: &str = "SELECT id,company_id,version,state,\
 
 const WRITE_READY: &str = "UPDATE request_ai_proposals \
  SET state='ready',result_json=$1,error=NULL,lease_token=NULL,claim_until=NULL,updated_at=$2 \
- WHERE id=$3 AND lease_token=$4";
+ WHERE id=$3 AND lease_token=$4 AND company_id=$5";
 
 const WRITE_USAGE_SUCCEEDED: &str = "UPDATE request_ai_usage \
- SET state='succeeded',lease_until=0,input_tokens=$1,output_tokens=$2 WHERE id=$3";
+ SET state='succeeded',lease_until=0,input_tokens=$1,output_tokens=$2 WHERE id=$3 AND company_id=$4";
 
 const WRITE_CHANGED: &str = "UPDATE request_ai_proposals \
  SET state=$1,error=$2,lease_token=NULL,claim_until=NULL,updated_at=$3 \
- WHERE id=$4 AND state='running' AND lease_token=$5 RETURNING id";
+ WHERE id=$4 AND state='running' AND lease_token=$5 AND company_id=$6 RETURNING id";
 
 const WRITE_USAGE_FAILED: &str =
-    "UPDATE request_ai_usage SET state='failed',lease_until=0 WHERE id=$1";
+    "UPDATE request_ai_usage SET state='failed',lease_until=0 WHERE id=$1 AND company_id=$2";
 
 const SWEEP_RUNNING: &str = "UPDATE request_ai_proposals \
  SET state='failed',error='Preparation was interrupted. Retry or continue manually.',\
@@ -234,24 +234,27 @@ pub async fn write_ready(
     connection: &mut PgConnection,
     proposal_id: &str,
     lease: &str,
+    company_id: &str,
     result_json: &str,
     now: i64,
-) -> Result<(), BusinessError> {
+) -> Result<bool, BusinessError> {
     require_transaction(connection)?;
-    sqlx::query(WRITE_READY)
+    let result = sqlx::query(WRITE_READY)
         .bind(result_json)
         .bind(now)
         .bind(proposal_id)
         .bind(lease)
+        .bind(company_id)
         .execute(&mut *connection)
         .await
         .map_err(map_error)?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 pub async fn write_usage_succeeded(
     connection: &mut PgConnection,
     proposal_id: &str,
+    company_id: &str,
     input_tokens: i64,
     output_tokens: i64,
 ) -> Result<(), BusinessError> {
@@ -260,6 +263,7 @@ pub async fn write_usage_succeeded(
         .bind(input_tokens)
         .bind(output_tokens)
         .bind(proposal_id)
+        .bind(company_id)
         .execute(&mut *connection)
         .await
         .map_err(map_error)?;
@@ -274,6 +278,7 @@ pub async fn write_changed(
     connection: &mut PgConnection,
     proposal_id: &str,
     lease: &str,
+    company_id: &str,
     state: &str,
     message: &str,
     now: i64,
@@ -285,6 +290,7 @@ pub async fn write_changed(
         .bind(now)
         .bind(proposal_id)
         .bind(lease)
+        .bind(company_id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(map_error)?;
@@ -294,10 +300,12 @@ pub async fn write_changed(
 pub async fn write_usage_failed(
     connection: &mut PgConnection,
     proposal_id: &str,
+    company_id: &str,
 ) -> Result<(), BusinessError> {
     require_transaction(connection)?;
     sqlx::query(WRITE_USAGE_FAILED)
         .bind(proposal_id)
+        .bind(company_id)
         .execute(&mut *connection)
         .await
         .map_err(map_error)?;

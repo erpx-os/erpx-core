@@ -21,7 +21,7 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_year_closing_command::{
-    FinanceYearClosingCommandActor, FinanceYearClosingCommandFacts, decide_year_closing,
+    DecideYearClosing, FinanceYearClosingCommandActor, FinanceYearClosingCommandFacts, decide_year_closing,
     lock_finance_year_closing_command_sources, prepare_year_closing,
 };
 use erpx_identity_access_server::public::{
@@ -229,7 +229,7 @@ impl erpx_finance_server::public::finance_year_closing_command_http::FinanceYear
                                 (facts, Some(witness))
                             };
                             lock_finance_year_closing_command_sources(c).await?;
-                            let actor = year_closing_actor(&current);
+                            let actor = year_closing_actor(current);
                             let result = prepare_year_closing(
                                 c,
                                 &actor,
@@ -377,17 +377,19 @@ impl erpx_finance_server::public::finance_year_closing_command_http::FinanceYear
                                 (facts, Some(witness))
                             };
                             lock_finance_year_closing_command_sources(c).await?;
-                            let actor = year_closing_actor(&current);
+                            let actor = year_closing_actor(current);
                             let now = clock.now().get();
                             let result = decide_year_closing(
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &closing_id,
-                                action,
-                                &input,
-                                now,
+                                &DecideYearClosing {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    command: &command_key,
+                                    closing_id: &closing_id,
+                                    action,
+                                    input: &input,
+                                    now,
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {

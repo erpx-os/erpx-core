@@ -523,11 +523,13 @@ async function verify(env: SeedEnv) {
   console.log(JSON.stringify(output, null, 2));
 }
 
+const seedHoldingFilter = process.env.ERPX_SEED_HOLDING;
+if (seedHoldingFilter !== undefined && seedHoldingFilter !== "h001" && seedHoldingFilter !== "h002") throw new Error("SEED_HOLDING_INVALID");
 const platform = await getLocalProxy({ configPath: "wrangler.jsonc", persist: true, remoteBindings: false });
 try {
-  await seedControl(platform.env.CONTROL_DB);
-  await seedHolding(platform.env, "h001");
-  await seedHolding(platform.env, "h002");
+  if (seedHoldingFilter !== "h002") await seedControl(platform.env.CONTROL_DB);
+  if (seedHoldingFilter === undefined || seedHoldingFilter === "h001") await seedHolding(platform.env, "h001");
+  if (seedHoldingFilter === undefined || seedHoldingFilter === "h002") await seedHolding(platform.env, "h002");
   await verify(platform.env);
   console.log("Local ERPX rich seed reconciled. Existing rows and objects were preserved.");
 } finally {

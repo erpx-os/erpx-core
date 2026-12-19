@@ -41,8 +41,8 @@ impl FeedbackPage {
         if self.items.len() > MAX_FEEDBACK
             || self.items.iter().any(|item| {
                 item.id.is_empty()
-                    || item.id.len() > MAX_ID
-                    || item.body.len() > MAX_BODY
+                    || item.id.chars().count() > MAX_ID
+                    || item.body.chars().count() > MAX_BODY
                     || item.created_at < 0
             })
         {
@@ -94,7 +94,7 @@ pub fn configuration_invalid() -> BusinessError {
 /// Company ids are opaque but bounded identifiers used as a SQL bind only.
 pub fn valid_company_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID
+        && value.chars().count() <= MAX_ID
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -103,7 +103,7 @@ pub fn valid_company_id(value: &str) -> bool {
 /// Registered Holding slugs resolve one exact front origin and host.
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -152,11 +152,11 @@ impl InvitationPage {
         if self.items.len() > MAX_FEEDBACK
             || self.items.iter().any(|item| {
                 item.id.is_empty()
-                    || item.id.len() > MAX_ID
+                    || item.id.chars().count() > MAX_ID
                     || item.email.is_empty()
-                    || item.email.len() > MAX_EMAIL
+                    || item.email.chars().count() > MAX_EMAIL
                     || item.branch_id.is_empty()
-                    || item.branch_id.len() > MAX_ID
+                    || item.branch_id.chars().count() > MAX_ID
                     || item.expires_at < 0
                     || item.accepted_at.is_some_and(|value| value < 0)
                     || item.revoked_at.is_some_and(|value| value < 0)
@@ -213,11 +213,11 @@ impl EmailReceipt {
     pub fn validated(self) -> Result<Self, BusinessError> {
         if !valid_delivery_key(&self.delivery_key)
             || self.recipient.is_empty()
-            || self.recipient.len() > MAX_RECIPIENT
-            || self.subject.len() > MAX_SUBJECT
-            || self.body_text.len() > MAX_EMAIL_BODY
+            || self.recipient.chars().count() > MAX_RECIPIENT
+            || self.subject.chars().count() > MAX_SUBJECT
+            || self.body_text.chars().count() > MAX_EMAIL_BODY
             || self.body_ciphertext.as_ref().is_some_and(|value| {
-                !value.starts_with("v1.") || value.len() > MAX_CIPHERTEXT
+                !value.starts_with("v1.") || value.chars().count() > MAX_CIPHERTEXT
             })
             || !valid_provider_id(&self.provider_id)
         {
@@ -243,14 +243,14 @@ impl From<Option<EmailReceipt>> for EmailReceiptResponse {
 /// Delivery keys are opaque but bounded identifiers used as a SQL bind only.
 pub fn valid_delivery_key(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
 }
 fn valid_provider_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_PROVIDER
+        && value.chars().count() <= MAX_PROVIDER
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
@@ -287,6 +287,21 @@ mod tests {
     }
 
     #[test]
+    fn identifier_bounds_count_unicode_scalars() {
+        assert!(valid_company_id(&"x".repeat(MAX_ID)));
+        assert!(!valid_company_id(&"x".repeat(MAX_ID + 1)));
+        assert!(!valid_company_id(&"ก".repeat(MAX_ID)));
+        assert!(!valid_company_id(&"😀".repeat(MAX_ID)));
+        assert!(valid_slug(&"a".repeat(128)));
+        assert!(!valid_slug(&"a".repeat(129)));
+        assert!(!valid_slug(&"ก".repeat(128)));
+        assert!(valid_delivery_key(&"k".repeat(200)));
+        assert!(!valid_delivery_key(&"k".repeat(201)));
+        assert!(!valid_delivery_key(&"ก".repeat(200)));
+        assert!(!valid_delivery_key(&"😀".repeat(200)));
+    }
+
+    #[test]
     fn validates_the_pinned_page_and_envelope() {
         let row = FeedbackItem {
             id: "fb-1".to_owned(),
@@ -314,6 +329,64 @@ mod tests {
             .unwrap_err(),
             unavailable()
         );
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let row = FeedbackItem {
+            id: "fb-1".to_owned(),
+            body: "ก".repeat(MAX_BODY),
+            created_at: 1,
+        };
+        assert!(FeedbackPage {
+            items: vec![row.clone()]
+        }
+        .validated()
+        .is_ok());
+        assert!(FeedbackPage {
+            items: vec![FeedbackItem {
+                body: "😀".repeat(MAX_BODY),
+                ..row.clone()
+            }],
+        }
+        .validated()
+        .is_ok());
+        assert!(FeedbackPage {
+            items: vec![FeedbackItem {
+                body: "ก".repeat(MAX_BODY + 1),
+                ..row
+            }],
+        }
+        .validated()
+        .is_err());
+        assert!(InvitationPage {
+            items: vec![InvitationItem {
+                email: "ก".repeat(MAX_EMAIL),
+                ..invitation("Invited")
+            }],
+        }
+        .validated()
+        .is_ok());
+        assert!(InvitationPage {
+            items: vec![InvitationItem {
+                email: "ก".repeat(MAX_EMAIL + 1),
+                ..invitation("Invited")
+            }],
+        }
+        .validated()
+        .is_err());
+        assert!(EmailReceipt {
+            subject: "😀".repeat(MAX_SUBJECT),
+            ..receipt()
+        }
+        .validated()
+        .is_ok());
+        assert!(EmailReceipt {
+            subject: "ก".repeat(MAX_SUBJECT + 1),
+            ..receipt()
+        }
+        .validated()
+        .is_err());
     }
 
     #[test]

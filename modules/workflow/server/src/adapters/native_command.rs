@@ -9,6 +9,8 @@
 //! SQL crosses the wire. The caller-owned serializable unit executes the whole
 //! family (business write, receipt, audit and outbox) through
 //! [`execute_native_command`]; nothing here opens or commits a transaction.
+use crate::application::commands::{CommandActor, command_fingerprint};
+use crate::domain::command_json::CommandJson;
 use crate::domain::workflow_wave3;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -18,7 +20,7 @@ use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransac
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{AssertSqlSafe, Connection, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 256 * 1024;
@@ -138,16 +140,15 @@ pub fn admit(command: &NativeCommand) -> Result<(), BusinessError> {
     for statement in &command.statements {
         admit_statement(&statement.kind, &statement.values)?;
     }
-    if let Some(receipt) = &command.receipt {
-        if receipt.operation.is_empty()
-            || receipt.operation.len() > 180
+    if let Some(receipt) = &command.receipt
+        && (receipt.operation.is_empty()
+            || receipt.operation.chars().count() > 180
             || receipt.record_id.is_empty()
-            || receipt.record_id.len() > 200
+            || receipt.record_id.chars().count() > 200
             || !receipt.request_hash.chars().all(|c| c.is_ascii_hexdigit())
-            || receipt.request_hash.len() != 64
-        {
-            return Err(invalid());
-        }
+            || receipt.request_hash.chars().count() != 64)
+    {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -201,7 +202,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 
 fn valid_origin(origin: &str) -> bool {
     origin.starts_with("https://")
-        && origin.len() > 8
+        && origin.chars().count() > 8
         && !origin.ends_with('/')
         && !origin[8..].contains('/')
         && !origin.contains('@')
@@ -209,7 +210,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -351,55 +352,189 @@ fn unavailable() -> Error {
 fn bind(
     query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
     value: Value,
-) -> sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments> {
+) -> Result<sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>, Error> {
     match value {
-        Value::Null => query.bind(Option::<&str>::None),
-        Value::Bool(flag) => query.bind(flag),
-        Value::Number(number) => match number.as_i64() {
-            Some(integer) => query.bind(integer),
-            None => query.bind(number.as_f64().unwrap_or(0.0)),
+        Value::Null => Ok(query.bind(Option::<&str>::None)),
+        Value::Bool(flag) => Ok(query.bind(flag)),
+        Value::Number(number) => match exact_number(&number) {
+            Ok(ExactNumber::Int(integer)) => Ok(query.bind(integer)),
+            Ok(ExactNumber::Float(float)) => Ok(query.bind(float)),
+            Err(error) => Err(error),
         },
-        Value::String(text) => query.bind(text),
-        Value::Array(items) => {
-            if items.iter().all(|item| matches!(item, Value::String(_))) {
-                let values: Vec<String> = items
-                    .into_iter()
-                    .map(|item| item.as_str().unwrap_or_default().to_owned())
-                    .collect();
-                query.bind(values)
-            } else if items.iter().all(|item| matches!(item, Value::Number(_))) {
-                let values: Vec<i64> = items.into_iter().filter_map(|item| item.as_i64()).collect();
-                query.bind(values)
-            } else {
-                query.bind(Value::Array(items).to_string())
-            }
-        }
-        Value::Object(_) => query.bind(value.to_string()),
+        Value::String(text) => Ok(query.bind(text)),
+        Value::Array(items) => match exact_array(&items) {
+            Ok(ExactArray::Texts(values)) => Ok(query.bind(values)),
+            Ok(ExactArray::Ints(values)) => Ok(query.bind(values)),
+            Ok(ExactArray::Floats(values)) => Ok(query.bind(values)),
+            Err(error) => Err(error),
+        },
+        Value::Object(_) => Ok(query.bind(value.to_string())),
     }
 }
 
-/// Execute one native command on the caller's serializable unit and write its
-/// receipt, audit and outbox rows in that same unit. This is the only place in
-/// the migrated path that holds executable SQL text for admitted statements.
-/// It never opens a transaction, never mints authority and never accepts SQL
-/// from the caller.
+pub(crate) enum ExactNumber {
+    Int(i64),
+    Float(f64),
+}
+
+pub(crate) enum ExactArray {
+    Texts(Vec<String>),
+    Ints(Vec<i64>),
+    Floats(Vec<f64>),
+}
+
+pub(crate) fn exact_number(number: &serde_json::Number) -> Result<ExactNumber, Error> {
+    if let Some(integer) = number.as_i64() {
+        return Ok(ExactNumber::Int(integer));
+    }
+    if let Some(unsigned) = number.as_u64() {
+        return i64::try_from(unsigned)
+            .map(ExactNumber::Int)
+            .map_err(|_| Error::Business(invalid()));
+    }
+    match number.as_f64() {
+        Some(float) if float.is_finite() => Ok(ExactNumber::Float(float)),
+        _ => Err(Error::Business(invalid())),
+    }
+}
+
+pub(crate) fn exact_array(items: &[Value]) -> Result<ExactArray, Error> {
+    if items.is_empty() {
+        return Err(Error::Business(invalid()));
+    }
+    if items.iter().all(|item| matches!(item, Value::String(_))) {
+        return Ok(ExactArray::Texts(
+            items
+                .iter()
+                .map(|item| item.as_str().expect("checked string element").to_owned())
+                .collect(),
+        ));
+    }
+    if items.iter().all(|item| matches!(item, Value::Number(_))) {
+        let numbers: Vec<&serde_json::Number> = items
+            .iter()
+            .map(|item| item.as_number().expect("checked number element"))
+            .collect();
+        if numbers
+            .iter()
+            .any(|number| number.as_u64().is_some_and(|unsigned| i64::try_from(unsigned).is_err()))
+        {
+            return Err(Error::Business(invalid()));
+        }
+        if numbers.iter().all(|number| {
+            number.as_i64().is_some()
+                || number.as_u64().is_some_and(|unsigned| i64::try_from(unsigned).is_ok())
+        }) {
+            return Ok(ExactArray::Ints(
+                numbers
+                    .iter()
+                    .map(|number| number.as_i64().or_else(|| number.as_u64().map(|u| u as i64)).expect("checked integer element"))
+                    .collect(),
+            ));
+        }
+        if numbers.iter().any(|number| {
+            number.as_i64().is_some()
+                || number.as_u64().is_some_and(|unsigned| i64::try_from(unsigned).is_ok())
+        }) {
+            return Err(Error::Business(invalid()));
+        }
+        let mut floats = Vec::with_capacity(numbers.len());
+        for number in &numbers {
+            match number.as_f64() {
+                Some(float) if float.is_finite() => floats.push(float),
+                _ => return Err(Error::Business(invalid())),
+            }
+        }
+        return Ok(ExactArray::Floats(floats));
+    }
+    Err(Error::Business(invalid()))
+}
+
+fn tenant_mismatch() -> Error {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORKFLOW_NATIVE_TENANT_MISMATCH",
+        "The command belongs to another Company.",
+    )
+    .into()
+}
+
+fn idempotency_conflict() -> Error {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "IDEMPOTENCY_CONFLICT",
+        "This command key belongs to a different request.",
+    )
+    .into()
+}
+
+pub(crate) fn native_request_fingerprint(
+    actor: &CommandActor,
+    command: &NativeCommand,
+    receipt: &NativeReceipt,
+) -> Result<String, BusinessError> {
+    let input = CommandJson::parse(
+        &serde_json::json!({
+            "kind": command.kind,
+            "values": command.values,
+            "statements": command.statements,
+        })
+        .to_string(),
+    )?;
+    command_fingerprint(actor, &receipt.operation, &receipt.record_id, &input)
+}
+
+fn client_authority_company_mismatch(authority: &Value, company: &str) -> bool {
+    authority
+        .get("companyId")
+        .and_then(Value::as_str)
+        .is_some_and(|client_company| client_company != company)
+}
+
+fn verify_company_binds(
+    statements: &[workflow_wave3::WorkflowWave3Statement],
+    company: &str,
+) -> Result<(), Error> {
+    for statement in statements {
+        for index in workflow_wave3::company_bind_indices(&statement.sql) {
+            let bound = statement
+                .values
+                .get(index - 1)
+                .and_then(Value::as_str)
+                .ok_or_else(tenant_mismatch)?;
+            if bound != company {
+                return Err(tenant_mismatch());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn execute_native_command(
     connection: &mut PgConnection,
     command: &NativeCommand,
     key: &str,
-    actor: &str,
-    assignment: &str,
-    company: &str,
+    actor: &CommandActor,
     now: i64,
 ) -> Result<Value, Error> {
     admit(command).map_err(Error::Business)?;
-    if company.is_empty() || company.len() > 200 {
-        return Err(BusinessError::new(
-            FailureKind::Forbidden,
-            "WORKFLOW_NATIVE_COMPANY_REQUIRED",
-            "The current Company context is unavailable.",
-        )
-        .into());
+    actor.validate()?;
+    crate::adapters::postgres_commands::validate_key(key)?;
+    let receipt = command
+        .receipt
+        .as_ref()
+        .ok_or_else(|| Error::Business(invalid()))?;
+    if !(0..=9_007_199_254_740_991).contains(&receipt.version) {
+        return Err(Error::Business(invalid()));
+    }
+    let company = actor.company_id.as_str();
+    if client_authority_company_mismatch(&receipt.authority, company) {
+        return Err(tenant_mismatch());
+    }
+    let authority = actor.receipt_authority()?;
+    let digest = native_request_fingerprint(actor, command, receipt)?;
+    if digest != receipt.request_hash {
+        return Err(idempotency_conflict());
     }
     if !connection.is_in_transaction()
         || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
@@ -420,38 +555,57 @@ pub async fn execute_native_command(
                 .map_err(Error::Business)?,
         );
     }
+    verify_company_binds(&family, company)?;
+
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(key)
+        .execute(&mut *connection)
+        .await?;
+
+    if let Some(row) = sqlx::query(
+        "SELECT request_hash,result_json,actor_id FROM command_receipts WHERE command_id=$1 FOR SHARE",
+    )
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await?
+    {
+        let stored_hash: String = row.try_get("request_hash")?;
+        let stored_actor: String = row.try_get("actor_id")?;
+        if stored_hash != digest || stored_actor != actor.user_id.as_str() {
+            return Err(idempotency_conflict());
+        }
+        let raw: Option<String> = row.try_get("result_json")?;
+        let raw = raw.ok_or_else(unavailable)?;
+        let result: Value = serde_json::from_str(&raw).map_err(|_| unavailable())?;
+        return Ok(serde_json::json!({"ok": true, "replayed": true, "result": result}));
+    }
+
     let mut rows = 0u64;
     for statement in &family {
         let rendered = render(&statement.sql);
         let mut query = sqlx::query(AssertSqlSafe(rendered.as_str()));
         for value in &statement.values {
-            query = bind(query, value.clone());
+            query = bind(query, value.clone())?;
         }
         rows += query.execute(&mut *connection).await?.rows_affected();
     }
 
-    let receipt = command.receipt.as_ref().ok_or_else(unavailable)?;
     let stored = sqlx::query_scalar::<_, String>(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
          VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO UPDATE SET command_id=excluded.command_id RETURNING request_hash",
     )
     .bind(key)
     .bind(&receipt.operation)
-    .bind(actor)
-    .bind(&receipt.request_hash)
+    .bind(actor.user_id.as_str())
+    .bind(&digest)
     .bind(&receipt.record_id)
     .bind(receipt.result.to_string())
     .bind(now)
-    .bind(receipt.authority.to_string())
+    .bind(authority.as_str())
     .fetch_one(&mut *connection)
     .await?;
-    if stored != receipt.request_hash {
-        return Err(BusinessError::new(
-            FailureKind::Conflict,
-            "IDEMPOTENCY_CONFLICT",
-            "This command key belongs to a different request.",
-        )
-        .into());
+    if stored != digest {
+        return Err(idempotency_conflict());
     }
     sqlx::query(
         "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
@@ -459,8 +613,8 @@ pub async fn execute_native_command(
     )
     .bind(format!("wf-native-audit-{key}"))
     .bind(key)
-    .bind(actor)
-    .bind(assignment)
+    .bind(actor.user_id.as_str())
+    .bind(actor.assignment_id.as_str())
     .bind(&receipt.operation)
     .bind(receipt.operation.split('.').next().unwrap_or(&receipt.operation))
     .bind(&receipt.record_id)
@@ -539,6 +693,125 @@ mod tests {
             statements: vec![bad],
         };
         assert!(admit(&cmd).is_err());
+    }
+
+    #[test]
+    fn receipt_text_bounds_count_unicode_scalars() {
+        let receipt = |operation: String, record_id: String| NativeCommand {
+            kind: statement().kind,
+            values: statement().values,
+            now: 0,
+            receipt: Some(NativeReceipt {
+                operation,
+                record_id,
+                request_hash: "f".repeat(64),
+                result: json!({}),
+                authority: json!({}),
+                version: 1,
+            }),
+            statements: vec![],
+        };
+        assert!(admit(&receipt("é".repeat(180), "record-1".into())).is_ok());
+        assert!(admit(&receipt("é".repeat(181), "record-1".into())).is_err());
+        assert!(admit(&receipt("flow.assign".into(), "é".repeat(200))).is_ok());
+        assert!(admit(&receipt("flow.assign".into(), "é".repeat(201))).is_err());
+    }
+
+    fn actor() -> CommandActor {
+        use crate::application::commands::CommandField;
+        use erpx_platform_shared_server::public::{AssignmentId, CompanyId, UserId};
+        CommandActor {
+            user_id: UserId::new("user-1").unwrap(),
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            role: "owner".into(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: CommandField::Omitted,
+            department_id: CommandField::Omitted,
+            authority: CommandField::Omitted,
+            iam: CommandField::Omitted,
+            assignment_scope_kind: "holding".into(),
+            assignment_scope_node_id: None,
+        }
+    }
+
+    fn receipt_with(hash: String, authority: Value) -> NativeReceipt {
+        NativeReceipt {
+            operation: "flow.assign".into(),
+            record_id: "record-1".into(),
+            request_hash: hash,
+            result: json!({}),
+            authority,
+            version: 1,
+        }
+    }
+
+    #[test]
+    fn fingerprint_recompute_matches_only_the_admitted_command() {
+        let s = statement();
+        let cmd = NativeCommand {
+            kind: s.kind.clone(),
+            values: s.values.clone(),
+            now: 0,
+            receipt: None,
+            statements: vec![],
+        };
+        let digest =
+            native_request_fingerprint(&actor(), &cmd, &receipt_with("0".repeat(64), json!({})))
+                .unwrap();
+        assert_eq!(digest.len(), 64);
+        let tampered = NativeCommand {
+            values: vec![json!("other-key")],
+            ..cmd.clone()
+        };
+        let other =
+            native_request_fingerprint(&actor(), &tampered, &receipt_with("0".repeat(64), json!({})))
+                .unwrap();
+        assert_ne!(digest, other);
+        let other_actor = {
+            let mut next = actor();
+            next.user_id = erpx_platform_shared_server::public::UserId::new("user-2").unwrap();
+            next
+        };
+        let other =
+            native_request_fingerprint(&other_actor, &cmd, &receipt_with("0".repeat(64), json!({})))
+                .unwrap();
+        assert_ne!(digest, other);
+    }
+
+    #[test]
+    fn client_authority_company_mismatch_is_detected() {
+        assert!(client_authority_company_mismatch(
+            &json!({"companyId": "company-2"}),
+            "company-1"
+        ));
+        assert!(!client_authority_company_mismatch(
+            &json!({"companyId": "company-1"}),
+            "company-1"
+        ));
+        assert!(!client_authority_company_mismatch(&json!({}), "company-1"));
+        assert!(!client_authority_company_mismatch(&Value::Null, "company-1"));
+    }
+
+    #[test]
+    fn exact_number_and_array_refuse_lossy_values() {
+        assert!(exact_number(&serde_json::Number::from(u64::MAX)).is_err());
+        assert!(matches!(
+            exact_number(&serde_json::Number::from(42)).unwrap(),
+            ExactNumber::Int(42)
+        ));
+        assert!(exact_array(&[]).is_err());
+        assert!(exact_array(&[json!(1), json!(u64::MAX)]).is_err());
+        assert!(exact_array(&[json!("a"), json!(1)]).is_err());
+        assert!(matches!(
+            exact_array(&[json!(1), json!(2)]).unwrap(),
+            ExactArray::Ints(_)
+        ));
+        assert!(matches!(
+            exact_array(&[json!(1.5)]).unwrap(),
+            ExactArray::Floats(_)
+        ));
+        assert!(exact_array(&[json!(9007199254740993u64), json!(1.5)]).is_err());
+        assert!(exact_array(&[json!(1.5), json!(2)]).is_err());
     }
 
     #[test]

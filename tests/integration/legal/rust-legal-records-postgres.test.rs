@@ -145,14 +145,6 @@ impl LegalHttpBackend for HttpBackend {
                         context,
                     })))
                 }
-                LegalHttpRead::Export { id, format } => {
-                    Ok(LegalHttpReadReply::Export(Box::new(LegalExportReply {
-                        data: read_legal_export(&self.pool, &self.actor, &id, format.as_deref())
-                            .await
-                            .map_err(legal_records_business_error)?,
-                        context,
-                    })))
-                }
             }
         })
     }
@@ -1133,6 +1125,22 @@ async fn native_legal_http_reads_and_commands_through_postgres() {
 
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, "acme.example.test".parse().unwrap());
+        headers.insert(
+            header::HeaderName::from_static("x-erpx-context-company"),
+            "company".parse().unwrap(),
+        );
+        headers.insert(
+            header::HeaderName::from_static("x-erpx-context-assignment"),
+            "assignment".parse().unwrap(),
+        );
+        headers.insert(
+            header::HeaderName::from_static("x-erpx-context-revision"),
+            "1".parse().unwrap(),
+        );
+        headers.insert(
+            header::HeaderName::from_static("x-erpx-context-assignment-version"),
+            "1".parse().unwrap(),
+        );
         let response = service
             .register(
                 "acme.example.test",
@@ -1148,15 +1156,17 @@ async fn native_legal_http_reads_and_commands_through_postgres() {
         assert_eq!(body["context"]["companyId"], "company");
         assert_eq!(body["context"]["assignmentId"], "assignment");
 
-        let response = service
-            .export("acme.example.test", "acme", &headers, "contract-1-v1", None)
-            .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["data"]["id"], "contract-1-v1");
-        assert_eq!(body["data"]["body"], "First text");
-        assert_eq!(body["data"]["requires_provider"], false);
+        let exported = read_legal_export(
+            &pool,
+            &actor("legal_counsel", &["legal.read", "legal.export"]),
+            "contract-1-v1",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(exported.id, "contract-1-v1");
+        assert_eq!(exported.body, "First text");
+        assert!(!exported.requires_provider);
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT count(*) FROM legal_access_events WHERE document_id='contract-1-v1' AND action='document.export.original'"

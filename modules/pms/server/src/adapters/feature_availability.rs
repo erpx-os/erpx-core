@@ -94,6 +94,7 @@ const MODULE_REGISTRY_IDS: &[&str] = &[
     "collaboration",
     "pms",
     "manage_erpx",
+    "catalogue",
 ];
 
 /// `isPilotModule(moduleId)` from the TS hospitality-rollout helper.
@@ -125,11 +126,10 @@ fn capability_section_ids() -> &'static [String] {
             for module in modules {
                 if let Some(sections) = module.get("sections").and_then(Value::as_array) {
                     for section in sections {
-                        if section.get("capability").and_then(Value::as_bool) == Some(true) {
-                            if let Some(id) = section.get("id").and_then(Value::as_str) {
+                        if section.get("capability").and_then(Value::as_bool) == Some(true)
+                            && let Some(id) = section.get("id").and_then(Value::as_str) {
                                 ids.push(id.to_owned());
                             }
-                        }
                     }
                 }
             }

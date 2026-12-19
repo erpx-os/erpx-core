@@ -1,7 +1,7 @@
 import 'server-only';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import type {StaffActor} from '@erpx/operations-server/public/staff-policy';
-import {projectsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {projectsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {projectPurchaseControls} from '@erpx/projects-server/adapters/purchases';
 import {listProjects} from '@erpx/projects-server/adapters/staff-projects';
 import {betaAccess} from '@erpx/identity-access-server/public/beta-access';

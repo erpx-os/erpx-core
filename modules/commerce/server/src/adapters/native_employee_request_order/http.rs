@@ -52,7 +52,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -104,7 +104,7 @@ fn state_with_readers(entries: Vec<(LaneTarget, Reader)>) -> Result<Arc<LaneStat
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
-            || target.host.len() > 253
+            || target.host.chars().count() > 253
             || !valid_slug(&target.holding_slug)
             || configured
                 .insert((target.host.clone(), target.holding_slug.clone()), reader)
@@ -162,7 +162,7 @@ async fn process(
     lane: &LaneState,
 ) -> Result<serde_json::Value, BusinessError> {
     let host = unique_header(headers, header::HOST)?
-        .filter(|host| !host.is_empty() && host.len() <= 253)
+        .filter(|host| !host.is_empty() && host.chars().count() <= 253)
         .ok_or_else(missing)?;
     let company = unique_header(headers, CONTEXT_COMPANY)?
         .filter(|value| valid_id(value))

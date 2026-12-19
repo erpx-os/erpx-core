@@ -71,20 +71,19 @@
 //      withPosProductImageRead lock set is NOT replicated (REPORT S1).
 
 use crate::business_http::BusinessScopeSlugs;
-use crate::pos::{PosConfiguration, PosService};
+use crate::pos::PosConfiguration;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PgCompanyPurchaseReader, PurchaseRequest, current_package_catalogue,
 };
 use erpx_files_server::public::attachment_create_set::{
-    AttachmentIntakeReadinessPort, PostgresAttachmentCreateSet, create_attachment_set,
+    AttachmentIntakeReadinessPort, CreateSetCall, create_attachment_set,
     create_set_environment,
 };
 use erpx_files_server::public::attachment_reserve::{
-    PostgresAttachmentReserve, ReserveFileInput, reserve_attachment_file,
+    ReserveFileInput, reserve_attachment_file,
 };
 use erpx_files_server::public::attachment_upload::{
-    CompleteGenericUploadOutcome, GenericUploadAuthority, GenericUploadEnvironment,
-    GenericUploadQuarantineWriter, GenericUploadReservation, GenericUploadScanner,
+    CompleteGenericUploadOutcome, GenericUploadAuthority, GenericUploadEnvironment, GenericUploadReservation, GenericUploadScanner,
     complete_generic_upload_in_unit,
 };
 use erpx_files_server::public::canonical_original::{
@@ -116,7 +115,7 @@ use erpx_pos_server::public::images::{
     StoreUploadRequest, StoredImageFacts, pos_product_image, upload_pos_product_image,
 };
 use erpx_pos_server::public::images_http::{
-    PosImagesHttpBackend, PosImagesHttpFuture, PosImagesHttpTarget, PosImagesServeRequest,
+    PosImagesHttpBackend, PosImagesHttpFuture, PosImagesServeRequest,
     PosImagesUploadRequest,
 };
 use serde_json::Value;
@@ -233,6 +232,7 @@ fn read_changed() -> BusinessError {
 pub struct PosImageByteReader {
     local: Option<Arc<LocalOriginalStore>>,
     local_root: Option<std::path::PathBuf>,
+    #[cfg(feature = "private-field-api")]
     minio: Option<Arc<crate::files_object_store::MinioOriginalStore>>,
 }
 
@@ -256,6 +256,7 @@ impl PosImageByteReader {
                 // Not written by the local quarantine writer. A MinIO-era
                 // object (written by the TS handler before cutover) may
                 // still exist remotely — fall through instead of None.
+                #[cfg(feature = "private-field-api")]
                 if let Some(minio) = &self.minio {
                     return minio
                         .read_verified(key, size, checksum, LIMIT)
@@ -276,6 +277,7 @@ impl PosImageByteReader {
                 .await
                 .map(Some);
         }
+        #[cfg(feature = "private-field-api")]
         if let Some(minio) = &self.minio {
             return minio
                 .read_verified(key, size, checksum, LIMIT)
@@ -468,7 +470,6 @@ pub struct PgPosImageStore<'c> {
     reader_expires_at: i64,
     now: i64,
     intake: Arc<dyn AttachmentIntakeReadinessPort>,
-    dispatch: crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts,
     dispatch_actor: erpx_files_server::public::attachment_dispatcher::AttachmentDispatchActor,
     catalogue: Vec<String>,
     modules: Vec<String>,
@@ -522,7 +523,6 @@ impl<'c> PgPosImageStore<'c> {
             reader_expires_at: current.expires_at(),
             now: now.get(),
             intake,
-            dispatch: crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts::new(),
             // generic_attachment_bind.rs:854-889 dispatch_actor(current)
             dispatch_actor: crate::generic_attachment_bind::dispatch_actor(current),
             catalogue: crate::media_publication_manage::permission_ids().clone(),
@@ -673,14 +673,15 @@ impl PosImageStorePort for PgPosImageStore<'_> {
     ) -> PosFuture<'a, Option<String>> {
         Box::pin(async move {
             self.ready().await?;
-            pg(sqlx::query_scalar::<_, String>(
+            pg(sqlx::query_scalar::<_, Option<String>>(
                 "SELECT attachment_source_id FROM pos_product_images WHERE id=$1 AND company_id=$2 AND product_id=$3",
             )
             .bind(image_id)
             .bind(company.as_str())
             .bind(product_id)
             .fetch_optional(&mut *self.connection)
-            .await)
+            .await
+            .map(|row| row.flatten()))
         })
     }
 
@@ -762,10 +763,12 @@ impl PosImageStorePort for PgPosImageStore<'_> {
                     purpose_key: "product_image".to_owned(),
                     expected_target_version: request.product_version,
                 },
-                &request.set_key,
-                &create_set_environment(),
-                true,
-                now,
+                CreateSetCall {
+                    idempotency_key: &request.set_key,
+                    environment: &create_set_environment(),
+                    compatibility_adapter: true,
+                    now,
+                },
             )
             .await
             .map_err(business)?;
@@ -1220,6 +1223,8 @@ impl PosImageStorePort for PgPosImageStore<'_> {
                 || row.facts.attachment_source_id != source.attachment_source_id
                 || row.set_state != witness.set_state
                 || row.link_state != witness.link_state
+                || row.expected_target_version != witness.expected_target_version
+                || row.component_ref != witness.component_ref
                 || product_image.unwrap_or_default() != witness.product_image
             {
                 return Err(read_changed());
@@ -1389,7 +1394,6 @@ impl PosCatalogImageBinder {
     }
 
     /// TS requirePosImageSource bind mode (pos-image-source.ts:67-84)
-    /// + prepareAttachmentBinding checks/guards/steps
     /// (service.ts:613-659), inline form. Bound/bound answers Ok;
     /// draft/draft executes the bind; anything else is the TS 404.
     pub async fn bind_draft(
@@ -1693,6 +1697,16 @@ impl erpx_identity_access_server::public::effective_authority::HoldingWorkSource
     }
 }
 
+pub struct UploadArgs<'a> {
+    pub host: &'a str,
+    pub proof: DeviceProof,
+    pub selection: HoldingWorkspaceRequest,
+    pub holding_slug: String,
+    pub facts: erpx_pos_server::public::images::UploadFacts,
+    pub content_length: Option<String>,
+    pub body: Vec<u8>,
+}
+
 pub struct PosImagesService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: PosConfiguration,
@@ -1803,16 +1817,16 @@ impl<C: Clock + Send + Sync + 'static> PosImagesService<C> {
     // execute_with_sources + require_permission), then the TS adapter
     // purchase fence (pos.sales/new-work, adapters/pos-images.ts:92)
     // inside the same unit, then the owner application over the store.
-    pub async fn upload_image(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        selection: HoldingWorkspaceRequest,
-        holding_slug: String,
-        facts: erpx_pos_server::public::images::UploadFacts,
-        content_length: Option<String>,
-        body: Vec<u8>,
-    ) -> Result<Value, Error> {
+    pub async fn upload_image(&self, a: UploadArgs<'_>) -> Result<Value, Error> {
+        let UploadArgs {
+            host,
+            proof,
+            selection,
+            holding_slug,
+            facts,
+            content_length,
+            body,
+        } = a;
         // LANDING: add `pub fn holding()` beside company() (pos.rs:594-596);
         // PosConfiguration fields are module-private to crate::pos.
         let holding = self.configuration.holding().clone();
@@ -2086,15 +2100,15 @@ impl<C: Clock + Send + Sync + 'static> PosImagesHttpBackend for PosImagesBackend
         Box::pin(async move {
             let (proof, selection) = self.command_context(request.headers)?;
             self.service
-                .upload_image(
-                    request.host,
+                .upload_image(UploadArgs {
+                    host: request.host,
                     proof,
                     selection,
-                    request.holding_slug.to_owned(),
-                    request.facts.clone(),
-                    request.content_length.map(str::to_owned),
-                    request.body.to_vec(),
-                )
+                    holding_slug: request.holding_slug.to_owned(),
+                    facts: request.facts.clone(),
+                    content_length: request.content_length.map(str::to_owned),
+                    body: request.body.to_vec(),
+                })
                 .await
                 .map_err(business)
         })

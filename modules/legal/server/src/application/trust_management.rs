@@ -113,7 +113,7 @@ pub async fn prepare_legal_trust_command<Ports: LegalTrustCommandPorts>(
     if actor.branch_id.is_some() || actor.department_id.is_some() {
         return Err(invalid("LEGAL_INVALID", "Manage trust at Company scope.").into());
     }
-    if authority_witness.is_empty() || authority_witness.len() > 200 {
+    if authority_witness.is_empty() || authority_witness.chars().count() > 200 {
         return Err(BusinessError::new(
             FailureKind::Unavailable,
             "LEGAL_AUTHORITY_WITNESS_REQUIRED",
@@ -168,7 +168,7 @@ pub async fn prepare_legal_trust_command<Ports: LegalTrustCommandPorts>(
                 .inspect(*kind, content, now)
                 .map_err(Ports::Error::from)?;
             if material.content.len() > 2_000_000
-                || material.checksum_sha256.len() != 64
+                || material.checksum_sha256.chars().count() != 64
                 || !material
                     .checksum_sha256
                     .bytes()

@@ -176,10 +176,9 @@ impl ProfileRepository for PgProfileCommand<'_> {
             let Some(row) = row else {
                 return Ok(None);
             };
-            let result = match row.try_get::<Option<String>, _>("result_json")? {
-                Some(text) => Some(serde_json::from_str(&text).unwrap_or(Value::Null)),
-                None => None,
-            };
+            let result = row
+                .try_get::<Option<String>, _>("result_json")?
+                .map(|text| serde_json::from_str(&text).unwrap_or(Value::Null));
             Ok(Some(StoredProfileReceipt {
                 request_hash: row.try_get("request_hash")?,
                 result,
@@ -204,7 +203,7 @@ impl ProfileRepository for PgProfileCommand<'_> {
             .await?;
             Ok(row.map(|row| ProfileRow {
                 status: row.try_get("status").unwrap_or_default(),
-                version: row.try_get::<i32, _>("version").unwrap_or_default() as i64,
+                version: row.try_get::<i64, _>("version").unwrap_or_default(),
                 created_by: row.try_get("created_by").unwrap_or_default(),
             }))
         })

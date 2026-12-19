@@ -9,8 +9,7 @@ use erpx_platform_shared_server::public::BusinessError;
 
 /// Maximum identifier length of the retired owner guard.
 pub const MAX_ID_LEN: usize = 200;
-/// Maximum UTF-8 bytes in a Branch display name.
-pub const MAX_NAME_BYTES: usize = 2048;
+pub const MAX_NAME_LEN: usize = 2048;
 
 /// One active Branch guard row. Field names mirror the retired owner shape.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -28,7 +27,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 /// before binding a value. No caller text ever becomes SQL.
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID_LEN
+        && value.chars().count() <= MAX_ID_LEN
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
@@ -51,7 +50,7 @@ pub fn validate_target(id: &str, company_id: Option<&str>) -> Result<(), Busines
 pub fn project_branch(id: &str, display_name: &str) -> Result<ActiveBranch, BusinessError> {
     if !valid_id(id)
         || display_name.is_empty()
-        || display_name.as_bytes().len() > MAX_NAME_BYTES
+        || display_name.chars().count() > MAX_NAME_LEN
     {
         return Err(invalid(
             "BRAND_MANAGEMENT_RESPONSE_INVALID",
@@ -104,7 +103,19 @@ mod tests {
             "BRAND_MANAGEMENT_RESPONSE_INVALID"
         );
         assert_eq!(
-            project_branch("br-1", &"x".repeat(MAX_NAME_BYTES + 1))
+            project_branch("br-1", &"x".repeat(MAX_NAME_LEN + 1))
+                .unwrap_err()
+                .code,
+            "BRAND_MANAGEMENT_RESPONSE_INVALID"
+        );
+    }
+
+    #[test]
+    fn display_name_bound_counts_unicode_scalars() {
+        assert!(project_branch("br-1", &"ก".repeat(MAX_NAME_LEN)).is_ok());
+        assert!(project_branch("br-1", &"😀".repeat(MAX_NAME_LEN)).is_ok());
+        assert_eq!(
+            project_branch("br-1", &"ก".repeat(MAX_NAME_LEN + 1))
                 .unwrap_err()
                 .code,
             "BRAND_MANAGEMENT_RESPONSE_INVALID"

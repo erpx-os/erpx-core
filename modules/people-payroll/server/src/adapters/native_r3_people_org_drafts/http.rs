@@ -42,8 +42,10 @@ pub struct DraftTarget {
     pub origin: String,
 }
 
+type Targets = BTreeMap<(String, String), (DraftTarget, Arc<DraftPorts>)>;
+
 struct DraftState {
-    targets: BTreeMap<(String, String), (DraftTarget, Arc<DraftPorts>)>,
+    targets: Targets,
 }
 
 fn missing() -> BusinessError {
@@ -150,7 +152,7 @@ fn actor(headers: &HeaderMap) -> Result<DraftActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (DraftTarget, Arc<DraftPorts>)>,
-) -> Result<BTreeMap<(String, String), (DraftTarget, Arc<DraftPorts>)>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -338,8 +340,9 @@ async fn action_h(
 #[cfg(test)]
 mod tests {
     use super::super::application::{
-        DraftFuture, DraftStore, GpoPort, GpoRule, OrgDataPort, RecommendationPort, RelocationPort,
-        RelocationPreview, RequestRow, RuleFacts, StoredDraft,
+        DeptRow, DraftFuture, DraftStore, GpoPort, GpoRule, GroupRow, OrgDataPort,
+        RecommendationPort, RelocationPort, RelocationPreview, RequestRow, RuleFacts, SaveRow,
+        StoredDraft,
     };
     use super::super::domain::AccessData;
     use super::*;
@@ -389,16 +392,14 @@ mod tests {
             }
             Box::pin(async move { Ok(()) })
         }
-        fn save_draft<'a>(
-            &'a self,
-            _company_id: &'a str,
-            _id: &'a str,
-            version: i64,
-            definition_json: &'a str,
-            base_json: &'a str,
-            _discard: bool,
-            now_ms: i64,
-        ) -> DraftFuture<'a, Option<StoredDraft>> {
+        fn save_draft<'a>(&'a self, row: SaveRow<'a>) -> DraftFuture<'a, Option<StoredDraft>> {
+            let SaveRow {
+                version,
+                definition_json,
+                base_json,
+                now_ms,
+                ..
+            } = row;
             let definition: Value = serde_json::from_str(definition_json).unwrap();
             let base_snapshot: Value = serde_json::from_str(base_json).unwrap();
             let mut slot = self.draft.lock().unwrap();
@@ -437,34 +438,10 @@ mod tests {
         ) -> DraftFuture<'a, bool> {
             Box::pin(async move { Ok(false) })
         }
-        fn insert_department_request<'a>(
-            &'a self,
-            _actor: &'a DraftActor,
-            _d: &'a str,
-            _r: &'a str,
-            _k: &'a str,
-            _def: &'a str,
-            _c: &'a str,
-            _a: &'a str,
-            _e: i64,
-            _n: i64,
-        ) -> DraftFuture<'a, ()> {
+        fn insert_department_request<'a>(&'a self, _row: DeptRow<'a>) -> DraftFuture<'a, ()> {
             Box::pin(async move { Ok(()) })
         }
-        fn insert_group_request<'a>(
-            &'a self,
-            _actor: &'a DraftActor,
-            _d: &'a str,
-            _r: &'a str,
-            _k: &'a str,
-            _def: &'a str,
-            _b: &'a str,
-            _dep: &'a str,
-            _s: &'a str,
-            _a: &'a str,
-            _e: i64,
-            _n: i64,
-        ) -> DraftFuture<'a, ()> {
+        fn insert_group_request<'a>(&'a self, _row: GroupRow<'a>) -> DraftFuture<'a, ()> {
             Box::pin(async move { Ok(()) })
         }
         fn reserve_entity<'a>(

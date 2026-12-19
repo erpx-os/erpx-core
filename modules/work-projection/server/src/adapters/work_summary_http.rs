@@ -125,7 +125,7 @@ fn valid_origin(origin: &str) -> bool {
     let Some((scheme, authority)) = origin.split_once("://") else {
         return false;
     };
-    if !matches!(scheme, "https" | "http") || authority.is_empty() || authority.len() > 255 {
+    if !matches!(scheme, "https" | "http") || authority.is_empty() || authority.chars().count() > 255 {
         return false;
     }
     let (host, port) = match authority.rsplit_once(':') {
@@ -133,12 +133,12 @@ fn valid_origin(origin: &str) -> bool {
         None => (authority, None),
     };
     if host.is_empty()
-        || host.len() > 253
+        || host.chars().count() > 253
         || host.starts_with('.')
         || host.ends_with('.')
         || !host.split('.').all(|label| {
             !label.is_empty()
-                && label.len() <= 63
+                && label.chars().count() <= 63
                 && label
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
@@ -152,7 +152,7 @@ fn valid_origin(origin: &str) -> bool {
         None => true,
         Some(port) => {
             !port.is_empty()
-                && port.len() <= 5
+                && port.chars().count() <= 5
                 && port.bytes().all(|byte| byte.is_ascii_digit())
                 && port.parse::<u16>().is_ok_and(|value| value > 0)
         }
@@ -205,7 +205,7 @@ impl WorkSummaryHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()

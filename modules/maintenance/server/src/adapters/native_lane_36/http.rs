@@ -3,6 +3,7 @@
 use super::application;
 use super::domain::{self, DescriptorScope};
 use super::postgres::PgDescriptorRead;
+use crate::adapters::actor::{ActorResolver, DenyActorResolver};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
@@ -19,10 +20,8 @@ pub struct LaneTarget {
 }
 
 struct LaneState {
-    /// One reader per registered (host, holding_slug). `router_for_holdings`
-    /// gives each Holding its own DatabasePool; `router_with_reader` shares a
-    /// single injected reader for tests and single-pool deployments.
     readers: BTreeMap<(String, String), Arc<dyn application::DescriptorRead>>,
+    actors: Arc<dyn ActorResolver>,
 }
 
 fn missing() -> BusinessError {
@@ -36,6 +35,14 @@ fn invalid() -> BusinessError {
     )
 }
 
+fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MAINTENANCE_LANE36_CONTEXT_MISMATCH",
+        "The request context does not match the current actor.",
+    )
+}
+
 fn configuration_invalid() -> BusinessError {
     BusinessError::invalid(
         "MAINTENANCE_LANE36_CONFIG_INVALID",
@@ -45,7 +52,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -137,19 +144,22 @@ impl LaneState {
             .readers
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
+        let actor = self.actors.actor(headers).await?;
         let company = unique_header(headers, CONTEXT_COMPANY)?
             .filter(|value| domain::valid_id(value))
             .ok_or_else(invalid)?;
+        if company != actor.company_id {
+            return Err(forbidden());
+        }
         let id = target_id(query)?;
-        let scope = DescriptorScope::new(domain::TARGET_MAINTENANCE_WORK, &id, company)?;
+        let scope = DescriptorScope::new(domain::TARGET_MAINTENANCE_WORK, &id, &actor.company_id)?;
         application::handle(reader.as_ref(), scope).await
     }
 }
 
-/// Insert one reader per exact registered Holding target. Duplicate host/slug
-/// pairs and empty configurations are rejected before any state is built.
 fn state_with_readers(
     targets: Vec<(LaneTarget, Arc<dyn application::DescriptorRead>)>,
+    actors: Arc<dyn ActorResolver>,
 ) -> Result<LaneState, BusinessError> {
     let mut readers = BTreeMap::new();
     for (target, reader) in targets {
@@ -165,7 +175,7 @@ fn state_with_readers(
     if readers.is_empty() {
         return Err(configuration_invalid());
     }
-    Ok(LaneState { readers })
+    Ok(LaneState { readers, actors })
 }
 
 fn new_router(state: LaneState) -> Router {
@@ -177,32 +187,41 @@ fn new_router(state: LaneState) -> Router {
         .with_state(Arc::new(state))
 }
 
-/// Build the descriptor router with one injected reader shared by every
-/// target. Retained for tests and single-pool deployments.
 pub fn router_with_reader(
     reader: Arc<dyn application::DescriptorRead>,
     targets: Vec<LaneTarget>,
+) -> Result<Router, BusinessError> {
+    router_with_reader_and_actor(reader, targets, Arc::new(DenyActorResolver))
+}
+
+pub fn router_with_reader_and_actor(
+    reader: Arc<dyn application::DescriptorRead>,
+    targets: Vec<LaneTarget>,
+    actors: Arc<dyn ActorResolver>,
 ) -> Result<Router, BusinessError> {
     let state = state_with_readers(
         targets
             .into_iter()
             .map(|target| (target, reader.clone()))
             .collect(),
+        actors,
     )?;
     Ok(new_router(state))
 }
 
-/// Build the descriptor router with a single pool shared by all targets.
 pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, BusinessError> {
     router_with_reader(Arc::new(PgDescriptorRead::new(pool)), targets)
 }
 
-/// Build the descriptor router with one distinct `PgDescriptorRead`, and
-/// therefore one distinct `DatabasePool`, per registered Holding. Composition
-/// pairs each entry of `config.holdings` with its own pool; no cross-Holding
-/// pool reuse is possible because the map is keyed by `(host, holding_slug)`.
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings_with_actor(targets, Arc::new(DenyActorResolver))
+}
+
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+    actors: Arc<dyn ActorResolver>,
 ) -> Result<Router, BusinessError> {
     let state = state_with_readers(
         targets
@@ -214,6 +233,7 @@ pub fn router_for_holdings(
                 )
             })
             .collect(),
+        actors,
     )?;
     Ok(new_router(state))
 }
@@ -252,14 +272,38 @@ mod tests {
         }
     }
 
+    struct AllowActor;
+
+    impl ActorResolver for AllowActor {
+        fn actor<'a>(
+            &'a self,
+            _headers: &'a HeaderMap,
+        ) -> crate::adapters::actor::ActorFuture<'a> {
+            Box::pin(async {
+                Ok(crate::adapters::actor::ValidatedActor {
+                    holding_id: "holding-1".to_owned(),
+                    company_id: "company-1".to_owned(),
+                    branch_id: None,
+                    department_id: None,
+                    user_id: "user-1".to_owned(),
+                    assignment_id: "assignment-1".to_owned(),
+                    role: "maintainer".to_owned(),
+                })
+            })
+        }
+    }
+
     fn state() -> LaneState {
-        state_with_readers(vec![(
-            LaneTarget {
-                host: "acme.example.com".to_owned(),
-                holding_slug: "acme".to_owned(),
-            },
-            Arc::new(Fake) as Arc<dyn application::DescriptorRead>,
-        )])
+        state_with_readers(
+            vec![(
+                LaneTarget {
+                    host: "acme.example.com".to_owned(),
+                    holding_slug: "acme".to_owned(),
+                },
+                Arc::new(Fake) as Arc<dyn application::DescriptorRead>,
+            )],
+            Arc::new(AllowActor),
+        )
         .unwrap()
     }
 
@@ -289,6 +333,38 @@ mod tests {
         assert_eq!(
             state.read(&headers(), "acme", None).await.status(),
             StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_company_header_mismatch_against_actor() {
+        let mut headers = headers();
+        headers.insert(CONTEXT_COMPANY, HeaderValue::from_static("company-foreign"));
+        assert_eq!(
+            state()
+                .read(&headers, "acme", Some("id=work-1"))
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn default_state_fails_closed_without_validated_actor() {
+        let denied = state_with_readers(
+            vec![(
+                LaneTarget {
+                    host: "acme.example.com".to_owned(),
+                    holding_slug: "acme".to_owned(),
+                },
+                Arc::new(Fake) as Arc<dyn application::DescriptorRead>,
+            )],
+            Arc::new(DenyActorResolver),
+        )
+        .unwrap();
+        assert_eq!(
+            denied.read(&headers(), "acme", Some("id=work-1")).await.status(),
+            StatusCode::UNAUTHORIZED
         );
     }
 
@@ -341,22 +417,25 @@ mod tests {
 
     #[tokio::test]
     async fn two_holdings_route_to_two_distinct_readers() {
-        let state = state_with_readers(vec![
-            (
-                LaneTarget {
-                    host: "acme.example.com".to_owned(),
-                    holding_slug: "acme".to_owned(),
-                },
-                Arc::new(Marked("acme-pool")) as Arc<dyn application::DescriptorRead>,
-            ),
-            (
-                LaneTarget {
-                    host: "north.example.com".to_owned(),
-                    holding_slug: "north".to_owned(),
-                },
-                Arc::new(Marked("north-pool")) as Arc<dyn application::DescriptorRead>,
-            ),
-        ])
+        let state = state_with_readers(
+            vec![
+                (
+                    LaneTarget {
+                        host: "acme.example.com".to_owned(),
+                        holding_slug: "acme".to_owned(),
+                    },
+                    Arc::new(Marked("acme-pool")) as Arc<dyn application::DescriptorRead>,
+                ),
+                (
+                    LaneTarget {
+                        host: "north.example.com".to_owned(),
+                        holding_slug: "north".to_owned(),
+                    },
+                    Arc::new(Marked("north-pool")) as Arc<dyn application::DescriptorRead>,
+                ),
+            ],
+            Arc::new(AllowActor),
+        )
         .unwrap();
         assert_eq!(state.readers.len(), 2);
 

@@ -24,7 +24,8 @@ pub use crate::adapters::document_derivative_postgres::{
     ExpenseDerivativeAuthority, PgDocumentDerivativePorts,
 };
 pub use crate::application::document_derivative::{
-    DocumentDerivativeByteStore, DocumentDerivativePorts, SaveDocumentPage, StoreFuture,
+    CommitDerivative, DocumentDerivativeByteStore, DocumentDerivativePorts, SaveDocumentPage,
+    StoreFuture,
     save_document_page,
 };
 pub use crate::domain::document_derivative::{

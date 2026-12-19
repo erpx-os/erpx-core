@@ -6,7 +6,7 @@
 //! in the same unit. No other owner's rows are written by this use case.
 pub use crate::domain::wave2::WarehouseSaveInput;
 use crate::domain::wave2::{
-    WAREHOUSE_RECORD_TYPE, WAREHOUSE_SAVE_OPERATION, WarehouseSavePlan, invalid,
+    WAREHOUSE_RECORD_TYPE, WAREHOUSE_SAVE_OPERATION, WarehouseSavePlan,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
 use serde_json::Value;

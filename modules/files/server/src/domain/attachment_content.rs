@@ -97,7 +97,7 @@ pub fn valid_hash(value: &str) -> bool {
 
 pub fn validate_identifier(id: &str, code: &'static str) -> Result<(), BusinessError> {
     if id.is_empty()
-        || id.len() > 200
+        || id.chars().count() > 200
         || id.chars().any(char::is_control)
         || id.contains('/')
         || id.contains('\\')
@@ -265,6 +265,19 @@ mod tests {
             preview_checksum_sha256: Some("b".repeat(64)),
             preview_media_type: Some("image/webp".into()),
         }
+    }
+
+    #[test]
+    fn identifier_bound_counts_unicode_scalars() {
+        assert!(validate_identifier(&"ก".repeat(200), "NOT_FOUND").is_ok());
+        assert_eq!(
+            validate_identifier(&"ก".repeat(201), "NOT_FOUND")
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        assert!(validate_identifier(&"\u{1F600}".repeat(200), "NOT_FOUND").is_ok());
+        assert!(validate_identifier(&"\u{1F600}".repeat(201), "NOT_FOUND").is_err());
     }
 
     #[test]

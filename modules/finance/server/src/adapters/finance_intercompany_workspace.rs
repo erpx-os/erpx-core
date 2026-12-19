@@ -94,14 +94,14 @@ pub async fn lock_finance_intercompany_workspace_sources(
 }
 
 fn valid_holding(holding: &str) -> Result<(), Error> {
-    if holding.is_empty() || holding.len() > 200 {
+    if holding.is_empty() || holding.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())
 }
 
 fn valid_company(company: &str) -> Result<(), Error> {
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())

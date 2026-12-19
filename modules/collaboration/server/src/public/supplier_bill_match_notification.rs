@@ -1,1 +1,3 @@
-pub use crate::adapters::supplier_bill_match_notification::stage_supplier_bill_match_notification;
+pub use crate::adapters::supplier_bill_match_notification::{
+    BillMatchNotification, stage_supplier_bill_match_notification,
+};

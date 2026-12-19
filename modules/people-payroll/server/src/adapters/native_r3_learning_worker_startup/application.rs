@@ -256,6 +256,16 @@ pub struct WsState {
     pub marked: bool,
 }
 
+pub struct WsDirectoryRequest<'a> {
+    pub actor: &'a LearningWorkerStartupActor,
+    pub consumer: WsConsumer,
+    pub key: &'a str,
+    pub operation: &'a str,
+    pub input: &'a Value,
+    pub proof: &'a Value,
+    pub person_id: Option<&'a str>,
+}
+
 /// The retained unit primitives behind the shared engine
 /// (`worker-startup.ts` over `project-worker-startup-unit.ts`,
 /// `project-worker-startup-state.ts`, `people-directory.ts:128-129`
@@ -339,13 +349,7 @@ pub trait WsBackend: Send + Sync {
     /// the link/`update` arm): `{id, version}`.
     fn directory<'a>(
         &'a self,
-        actor: &'a LearningWorkerStartupActor,
-        consumer: WsConsumer,
-        key: &'a str,
-        operation: &'a str,
-        input: &'a Value,
-        proof: &'a Value,
-        person_id: Option<&'a str>,
+        request: &'a WsDirectoryRequest<'a>,
     ) -> LearningWorkerStartupFuture<'a, Value>;
 
     /// `readProjectWorkerDirectoryOwned`: the existing directory row

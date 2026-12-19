@@ -2,8 +2,7 @@
 //! These assert target behavior and intentionally fail until command integration.
 #[path = "rust-quality-count-origin-postgres.test.rs"]
 mod origin;
-#[path = "../../support/finance/review-composition.rs"]
-mod review;
+use origin::review;
 
 use axum::{
     body::{Body, to_bytes},
@@ -58,6 +57,8 @@ async fn setup(
         company: CompanyId::new("company").unwrap(),
         catalogue: Arc::new(current_package_catalogue().unwrap()),
         clock: p.system.scenario.clock.clone(),
+        environment: None,
+        files_features: None,
     };
     let router = inventory_count_http_router(
         Arc::new(review::account::fixture::account::policy()),

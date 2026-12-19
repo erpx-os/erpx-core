@@ -64,26 +64,19 @@ impl<C: Clock + Send + Sync + 'static> OwnerWriteBackend for CommerceOwnerWriteB
         request: OwnerWriteRequest<'a>,
     ) -> OwnerWriteFuture<'a, OwnerWriteResponse> {
         Box::pin(async move {
-            let actor = Self::caller(request.headers)?;
+            let actor = request.actor;
             let body = request.body.clone();
             let key = request.key.cloned();
             let holding = self.holding.clone();
             let clock = self.clock.clone();
-            let scope = body
-                .get("companyId")
-                .and_then(|v| v.as_str())
-                .filter(|v| !v.is_empty() && v.len() <= 200)
-                .ok_or_else(unavailable)?
-                .to_owned();
             let data = PgUnitOfWork::new(holding)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let actor = actor.clone();
                     let body = body.clone();
                     let key = key.clone();
-                    let scope = scope.clone();
                     let clock = clock.clone();
                     Box::pin(async move {
-                        let mut repository = PgOwnerWrite::new(&mut *connection, &scope);
+                        let mut repository = PgOwnerWrite::new(&mut *connection, &actor)?;
                         let receipt = execute_owner_write(
                             &actor,
                             &body,

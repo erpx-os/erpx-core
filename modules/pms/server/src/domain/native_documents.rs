@@ -30,7 +30,7 @@ pub struct RelatedPosting {
 /// Holding slugs are exact lowercase registrations, never caller SQL.
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -41,7 +41,7 @@ pub fn valid_slug(value: &str) -> bool {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric()
                 || byte == b'-'

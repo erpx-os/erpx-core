@@ -51,9 +51,9 @@ jobs:
       - name: Install explicit native build prerequisites
         shell: bash
         run: |
-          rustup toolchain install 1.99.1 --profile minimal --component clippy
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
           sudo apt-get update
-          sudo apt-get install -y build-essential binutils pkg-config python3-venv libglib2.0-dev libexpat1-dev libjpeg-dev libpng-dev libwebp-dev libheif-dev libexif-dev liblcms2-dev zlib1g-dev
+          sudo apt-get install -y sccache libssl-dev build-essential binutils pkg-config python3-venv libglib2.0-dev libexpat1-dev libjpeg-dev libpng-dev libwebp-dev libheif-dev libexif-dev liblcms2-dev zlib1g-dev
       - name: Build the hash-pinned private libvips development prefix
         shell: bash
         run: bun scripts/testing/provision-native-worker.ts --prefix="$ERPX_NATIVE_VIPS_PREFIX"
@@ -104,11 +104,6 @@ jobs:
       - uses: ./.github/actions/test-runtime
         with:
           browser: 'true'
-      - name: Install the pinned Rust verification toolchain
-        shell: bash
-        run: |
-          rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
-          sudo apt-get install -y libssl-dev pkg-config
       - name: Resolve the exact event candidate
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -134,31 +129,6 @@ jobs:
         id: selected-native
         shell: bash
         run: bun scripts/testing/native-worker-plan.ts --base="$ERPX_CI_BASE" --head="$ERPX_CI_HEAD"
-      - name: Install selected native development packages
-        if: steps.selected-native.outputs.required == 'true'
-        shell: bash
-        run: sudo apt-get install -y build-essential binutils pkg-config python3-venv libglib2.0-dev libexpat1-dev libjpeg-dev libpng-dev libwebp-dev libheif-dev libexif-dev liblcms2-dev zlib1g-dev
-      - name: Select actual affected-job native paths
-        if: steps.selected-native.outputs.required == 'true'
-        shell: bash
-        run: |
-          printf 'ERPX_NATIVE_VIPS_PREFIX=%s/erpx-selected-vips-8.18.7\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          printf 'PKG_CONFIG_PATH=%s/erpx-selected-vips-8.18.7/lib/pkgconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          printf 'ERPX_FILES_PREVIEW_BIN=%s/target/debug/erpx-render-preview\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-          printf 'CARGO_TARGET_DIR=%s/target\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-      - name: Provision the selected hash-pinned native prefix
-        if: steps.selected-native.outputs.required == 'true'
-        shell: bash
-        run: bun scripts/testing/provision-native-worker.ts --prefix="$ERPX_NATIVE_VIPS_PREFIX"
-      - name: Persist selected compiler link configuration for quality and provider rebuilds
-        if: steps.selected-native.outputs.required == 'true'
-        run: bun scripts/testing/native-worker-toolchain.ts export-env
-      - name: Preflight and link the selected actual preview executable
-        if: steps.selected-native.outputs.required == 'true'
-        run: bun scripts/testing/native-worker-toolchain.ts build
-      - name: Inspect selected actual ELF RUNPATH and isolated startup
-        if: steps.selected-native.outputs.required == 'true'
-        run: bun scripts/testing/native-worker-toolchain.ts inspect-linked
       - name: Run affected checks and development smoke
         shell: bash
         env:
@@ -203,11 +173,6 @@ jobs:
       - uses: ./.github/actions/test-runtime
         with:
           browser: 'true'
-      - name: Install the pinned Rust acceptance toolchain
-        shell: bash
-        run: |
-          rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
-          sudo apt-get install -y libssl-dev pkg-config
       - name: Accept the explicitly selected clean candidate
         env:
           CANDIDATE: ${{ inputs.candidate }}

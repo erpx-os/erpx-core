@@ -2,7 +2,7 @@ import "server-only";
 import {planIdentityControlRead, planIdentityStatement} from "./native-control-read-plan";
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
-import type { PeopleAccessSnapshot, AccessSubject, PeopleRelationshipsSnapshot } from "@erpx/identity-access-ui/lib/people-access";
+import type { PeopleAccessSnapshot, AccessSubject, AccessOrganization, ExternalTeam, PeopleRelationshipsSnapshot } from "@erpx/identity-access-ui/lib/people-access";
 import { permissionCatalog, hasPermission } from "@erpx/platform-contracts/permissions";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { transactionDatabase, type PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
@@ -32,18 +32,24 @@ function authorize(actor: IamActor, write = false, relationships = false) {
   assertCompanyScope(actor);
   requirePermission(actor, relationships ? write ? "people.relationships.manage" : "people.relationships.read" : write ? "iam.access.apply" : "iam.read");
 }
+type ExternalSubjectRow = Omit<AccessSubject, "expiresAt"> & { expiresAt: number | string | null };
+type RoleRow = { id: string; name: string; builtIn: boolean; revision: number; permissions: string | string[]; grantable: string | string[]; scopes: string | string[] };
+type AssignmentRow = { id: string; userId: string; roleId: string; scopeKind: string; scopeNodeId: string | null; validUntil: number | string; version: number; active: boolean };
+type ParentAssignmentRow = { valid_until: number | string | null };
+type MemberRow = { person_id: string | null; user_id: string; login_policy: string | null };
+type InternalSubjectRow = { id: string; status: string; user_id: string; name: string; email: string; person_id: string | null; version: number };
 async function snapshot(client: PoolClient, actor: IamActor): Promise<PeopleAccessSnapshot> {
   const db = transactionDatabase(client), company = actor.companyId;
   const [internal, units, organizations, teams, external, roles, assignments, parent, members, internalSubjects] = await Promise.all([
     internalAccessPeople(db, company), accessUnitFacts(db, company),
-    planIdentityStatement(db,'pc_people_access_external_orgs',[company]).all<any>().then(r=>({rows:r.results})),
-    planIdentityStatement(db,'pc_people_access_external_teams',[company]).all<any>().then(r=>({rows:r.results})),
-    planIdentityStatement(db,'pc_people_access_external_subjects',[company]).all<any>().then(r=>({rows:r.results})),
-    planIdentityStatement(db,'pc_people_access_roles',[company]).all<any>().then(r=>({rows:r.results})),
-    planIdentityStatement(db,'pc_people_access_assignments',[Date.now(), company]).all<any>().then(r=>({rows:r.results})),
-    planIdentityStatement(db,'pc_people_access_parent_assignment',[actor.assignmentId, company]).all<any>().then(r=>({rows:r.results})),
-    planIdentityStatement(db,'pc_people_access_members',[company]).all<any>().then(r=>({rows:r.results})),
-    planIdentityStatement(db,'pc_people_access_internal_subjects',[company]).all<any>().then(r=>({rows:r.results})),
+    planIdentityStatement(db,'pc_people_access_external_orgs',[company]).all<AccessOrganization>().then(r=>({rows:r.results})),
+    planIdentityStatement(db,'pc_people_access_external_teams',[company]).all<ExternalTeam>().then(r=>({rows:r.results})),
+    planIdentityStatement(db,'pc_people_access_external_subjects',[company]).all<ExternalSubjectRow>().then(r=>({rows:r.results})),
+    planIdentityStatement(db,'pc_people_access_roles',[company]).all<RoleRow>().then(r=>({rows:r.results})),
+    planIdentityStatement(db,'pc_people_access_assignments',[Date.now(), company]).all<AssignmentRow>().then(r=>({rows:r.results})),
+    planIdentityStatement(db,'pc_people_access_parent_assignment',[actor.assignmentId, company]).all<ParentAssignmentRow>().then(r=>({rows:r.results})),
+    planIdentityStatement(db,'pc_people_access_members',[company]).all<MemberRow>().then(r=>({rows:r.results})),
+    planIdentityStatement(db,'pc_people_access_internal_subjects',[company]).all<InternalSubjectRow>().then(r=>({rows:r.results})),
   ]);
   const ceiling = actor.iam?.grantablePermissions ?? [];
   const availableRoles = roles.rows.map(r => ({ ...r, permissions:json<string[]>(r.permissions),grantable:json<string[]>(r.grantable),scopes:json<string[]>(r.scopes) }));

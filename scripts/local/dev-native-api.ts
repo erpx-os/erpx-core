@@ -61,6 +61,62 @@ delete env.ERPX_BROWSER_SIMULATION_RUN_ID;
 
 const directory = resolve(root, ".scratch/dev");
 mkdirSync(directory, { recursive: true, mode: 0o700 });
+let accountSso = false;
+{
+  let document: unknown;
+  try {
+    document = JSON.parse(readFileSync(config, "utf8")) as unknown;
+  } catch {
+    throw new Error(`DEV_NATIVE_API_CONFIG_INVALID:${config}`);
+  }
+  if (!document || typeof document !== "object" || Array.isArray(document))
+    throw new Error(`DEV_NATIVE_API_CONFIG_INVALID:${config}`);
+  const fields = document as Record<string, unknown>;
+  accountSso = fields.accountBootstrap === true;
+  const hasOpsCompanies =
+    Array.isArray(fields.operationsCompanies) && fields.operationsCompanies.length > 0;
+  if (!accountSso || !hasOpsCompanies) {
+    const hasReadTarget = ["financeJournalReads", "fieldServiceReads"].some(
+      (name) => Array.isArray(fields[name]) && (fields[name] as unknown[]).length > 0,
+    );
+    if (!accountSso && !hasReadTarget)
+      throw new Error(
+        "DEV_NATIVE_API_ACCOUNT_SSO_CONFIG_REQUIRED:set accountBootstrap:true with financeJournalReads or fieldServiceReads in the development config",
+      );
+    const opsCompanies = hasOpsCompanies
+      ? fields.operationsCompanies
+      : Array.isArray(fields.financeJournalReads)
+        ? fields.financeJournalReads
+        : [];
+    const financeJournalReads: unknown[] = Array.isArray(fields.financeJournalReads)
+      ? [...fields.financeJournalReads]
+      : [];
+    const beaconRead = { holdingId: "h001", companyId: "beacon-co" };
+    if (
+      !financeJournalReads.some(
+        (target) =>
+          typeof target === "object" &&
+          target !== null &&
+          (target as Record<string, unknown>).holdingId === beaconRead.holdingId &&
+          (target as Record<string, unknown>).companyId === beaconRead.companyId,
+      )
+    )
+      financeJournalReads.push(beaconRead);
+    const derived = resolve(directory, "pda-config.sso.json");
+    writeFileSync(
+      derived,
+      JSON.stringify({
+        ...fields,
+        accountBootstrap: true,
+        operationsCompanies: opsCompanies,
+        financeJournalReads,
+      }),
+      { mode: 0o600 },
+    );
+    config = derived;
+    accountSso = true;
+  }
+}
 const pidPath = resolve(directory, "pda.pid");
 if (existsSync(pidPath)) {
   const pid = Number(readFileSync(pidPath, "utf8").trim());
@@ -87,6 +143,7 @@ try {
     fd,
     `AI_ENV_${missing.length ? "PARTIAL" : "CONFIGURED"}:${AI_ENV_NAMES.filter((name) => name in picked).join(",")}\n`,
   );
+  writeFileSync(fd, `ACCOUNT_SSO_${accountSso ? "ENABLED" : "DISABLED"}:${config}\n`);
   child.unref();
   console.log(`DEV_NATIVE_API_STARTED:${child.pid}`);
 } finally {

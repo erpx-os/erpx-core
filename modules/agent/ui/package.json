@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./components/agent-governance-console": "./src/components/agent-governance-console.tsx"
+    "./components/agent-governance-console": "./src/components/agent-governance-console.tsx",
+    "./components/menu-permission-impact": "./src/components/menu-permission-impact.tsx"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

@@ -99,8 +99,9 @@ pub mod read_tail_sql {
 /// Native Collaboration published-post source policy port.
 pub mod social_source_policy {
     pub use crate::adapters::social_source_policy::{
-        PublishedPost, SnapshotSource, SourceItem, SourceSnapshot, into_business,
-        read_published_post, source_guard, source_hash, source_snapshot,
+        PostRead, PublishedPost, SnapshotSource, SourceGuard, SourceItem, SourceRead,
+        SourceSnapshot, into_business, read_published_post, source_guard, source_hash,
+        source_snapshot,
     };
 }
 
@@ -301,7 +302,8 @@ pub mod notification_statement {
 /// Native notification statement HTTP ingress.
 pub mod notification_statement_http {
     pub use crate::adapters::notification_statement_http::{
-        StatementBackend, StatementFuture, StatementRequest, StatementTarget,
+        StatementBackend, StatementExecuteFuture, StatementFuture, StatementRequest,
+        StatementTarget,
         holding_notification_statement_router, notification_statement_router,
         system_notification_statement_router,
     };
@@ -311,7 +313,8 @@ pub mod notification_statement_http {
 pub mod wf1a7_http {
     pub use crate::adapters::wf1a7::supported as owner_write_kind_supported;
     pub use crate::adapters::wf1a7_http::{
-        OwnerWriteBackend, OwnerWriteCommand, OwnerWriteFuture, OwnerWriteRequest,
+        OwnerWriteBackend, OwnerWriteCommand, OwnerWriteExecuteFuture, OwnerWriteFuture,
+        OwnerWriteRequest,
         OwnerWriteTarget, owner_write_company_router, owner_write_company_router_with_default,
         owner_write_router, owner_write_system_router,
     };
@@ -326,7 +329,8 @@ pub mod wf1a7 {
 /// receipt/audit/outbox ledger on one caller-owned serializable unit.
 pub mod native_command {
     pub use crate::adapters::native_command_http::{
-        NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
+        NativeCommandHttpBackend, NativeCommandHttpExecuteFuture, NativeCommandHttpFuture,
+        NativeCommandHttpRequest,
         NativeCommandHttpResponse, NativeCommandHttpTarget, collaboration_native_command_router,
         native_command_company_router, native_command_router,
     };
@@ -336,9 +340,12 @@ pub mod native_command {
         admit, admit_statement, execute_native_command,
     };
     pub use crate::domain::native_command::{
-        MAX_STATEMENTS, MAX_VALUES, NativeCommand, NativeFollowup,
+        MAX_STATEMENTS, MAX_VALUE_SCALARS, MAX_VALUES, NativeCommand, NativeFollowup,
         invalid as native_command_invalid, unavailable as native_command_unavailable,
     };
+}
+pub mod collaboration_plan_execute {
+    pub use crate::adapters::collaboration_plan_execute::PgCollaborationPlanExecutor;
 }
 pub mod guided_intake_quota;
 pub mod inbox_post_http;
@@ -385,3 +392,4 @@ pub mod social_text_suggestions;
 pub mod daily_plan_http;
 
 pub mod executive_report_http;
+#[path = "../adapters/pair_outcome_inbox.rs"] pub mod pair_outcome_inbox;

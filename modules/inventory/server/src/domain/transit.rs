@@ -341,11 +341,11 @@ fn positive_quantity(value: &str) -> Result<i64, BusinessError> {
     let whole = parts.next().unwrap_or_default();
     let fraction = parts.next();
     if whole.is_empty()
-        || whole.len() > 12
+        || whole.chars().count() > 12
         || !whole.bytes().all(|b| b.is_ascii_digit())
         || parts.next().is_some()
         || fraction
-            .is_some_and(|f| f.is_empty() || f.len() > 3 || !f.bytes().all(|b| b.is_ascii_digit()))
+            .is_some_and(|f| f.is_empty() || f.chars().count() > 3 || !f.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err(invalid_quantity());
     }
@@ -355,7 +355,7 @@ fn positive_quantity(value: &str) -> Result<i64, BusinessError> {
         0
     } else {
         fraction.parse::<i64>().map_err(|_| invalid_quantity())?
-            * 10_i64.pow(3 - fraction.len() as u32)
+            * 10_i64.pow(3 - fraction.chars().count() as u32)
     };
     let quantity = safe(whole * 1_000 + fraction)?;
     if quantity <= 0 || quantity > super::valuation::MAX_SAFE_UNITS {
@@ -398,9 +398,9 @@ fn require_version(expected: i64, current: i64) -> Result<(), BusinessError> {
     Ok(())
 }
 
-fn select_lots<'a>(
+fn select_lots(
     line: &TransitLine,
-    lots: Vec<&'a TransitLot>,
+    lots: Vec<&TransitLot>,
     quantity_milli: i64,
     allocations: &[TransitLotAllocationInput],
     kind: &'static str,

@@ -125,7 +125,7 @@ fn valid_email(value: &str) -> bool {
         return false;
     };
     if local.is_empty()
-        || local.len() > 64
+        || chars_len(local) > 64
         || local.starts_with('.')
         || local.ends_with('.')
         || local.contains("..")
@@ -139,7 +139,7 @@ fn valid_email(value: &str) -> bool {
     labels.len() >= 2
         && labels.iter().all(|label| {
             !label.is_empty()
-                && label.len() <= 63
+                && chars_len(label) <= 63
                 && label
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
@@ -147,7 +147,7 @@ fn valid_email(value: &str) -> bool {
                 && !label.ends_with('-')
         })
         && labels.last().is_some_and(|label| {
-            label.len() >= 2 && label.bytes().all(|byte| byte.is_ascii_alphabetic())
+            chars_len(label) >= 2 && label.bytes().all(|byte| byte.is_ascii_alphabetic())
         })
 }
 

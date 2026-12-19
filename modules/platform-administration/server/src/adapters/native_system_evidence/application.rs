@@ -19,6 +19,18 @@ use std::{future::Future, pin::Pin};
 pub type SystemEvidenceFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
+pub struct EvidencePrepare<'a> {
+    pub actor: &'a SystemEvidenceActor,
+    pub target: SystemEvidenceTarget,
+    pub id: &'a str,
+    pub input: &'a SystemEvidenceInput,
+    pub version: i64,
+    pub purpose: &'a str,
+    pub binding_id: &'a str,
+    pub key: &'a str,
+    pub now: i64,
+}
+
 /// One owner transaction's ports. `&mut self` keeps lock, prepare/commit and
 /// advance on the same connection/unit, as in the retained transaction.
 pub trait SystemEvidencePorts {
@@ -51,14 +63,7 @@ pub trait SystemEvidencePorts {
     ) -> SystemEvidenceFuture<'a, Option<(i64, String)>>;
     fn prepare<'a>(
         &'a mut self,
-        actor: &'a SystemEvidenceActor,
-        target: SystemEvidenceTarget,
-        id: &'a str,
-        input: &'a SystemEvidenceInput,
-        version: i64,
-        purpose: &'a str,
-        binding_id: &'a str,
-        key: &'a str,
+        request: EvidencePrepare<'a>,
     ) -> SystemEvidenceFuture<'a, Value>;
     fn commit_prepared<'a>(&'a mut self, binding_id: &'a str) -> SystemEvidenceFuture<'a, ()>;
     fn advance_target<'a>(
@@ -159,16 +164,17 @@ pub async fn bind_system_evidence<P: SystemEvidencePorts + ?Sized>(
     let next = input.expected_version + 1;
     let binding_id = format!("{id}:evidence:{next}");
     let manifest = ports
-        .prepare(
+        .prepare(EvidencePrepare {
             actor,
             target,
             id,
-            &input,
-            next,
-            target.purpose(),
-            &binding_id,
+            input: &input,
+            version: next,
+            purpose: target.purpose(),
+            binding_id: &binding_id,
             key,
-        )
+            now,
+        })
         .await?;
     ports.commit_prepared(&binding_id).await?;
     let advance_now = target.advance_takes_now().then_some(now);

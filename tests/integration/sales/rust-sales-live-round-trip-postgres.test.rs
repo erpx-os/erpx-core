@@ -1,0 +1,568 @@
+#![allow(dead_code)]
+#[path = "../../support/finance/review-composition.rs"]
+mod review;
+use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
+use erpx_platform_composition::sales::{SalesBackend, SalesConfiguration, SalesService};
+use erpx_sales_server::public::sales_price_lists_http::{
+    PriceListHttpTarget, sales_price_lists_router,
+};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::time::Duration;
+
+fn hdrs(
+    token: &str,
+    assignment: &str,
+    assignment_version: &str,
+    key: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut headers = vec![
+        ("origin".to_owned(), "https://acme.example.test".to_owned()),
+        (
+            "cookie".to_owned(),
+            format!("__Host-erpx-product={token}"),
+        ),
+        ("x-erpx-context-company".to_owned(), "company".to_owned()),
+        (
+            "x-erpx-context-assignment".to_owned(),
+            assignment.to_owned(),
+        ),
+        ("x-erpx-context-revision".to_owned(), "7".to_owned()),
+        (
+            "x-erpx-context-assignment-version".to_owned(),
+            assignment_version.to_owned(),
+        ),
+    ];
+    if let Some(key) = key {
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+    }
+    headers
+}
+
+fn jhdrs(
+    token: &str,
+    assignment: &str,
+    assignment_version: &str,
+    key: &str,
+) -> Vec<(String, String)> {
+    let mut headers = hdrs(token, assignment, assignment_version, Some(key));
+    headers.push((
+        "content-type".to_owned(),
+        "application/json".to_owned(),
+    ));
+    headers
+}
+
+fn exchange(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+) -> (u16, serde_json::Value) {
+    let mut stream = TcpStream::connect(addr).expect("connect test server");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(120)))
+        .expect("read timeout");
+    stream
+        .set_write_timeout(Some(Duration::from_secs(120)))
+        .expect("write timeout");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nhost: acme.example.test\r\n");
+    for (name, value) in &headers {
+        if !name.eq_ignore_ascii_case("host") {
+            req.push_str(&format!("{name}: {value}\r\n"));
+        }
+    }
+    if let Some(body) = &body {
+        req.push_str(&format!("content-length: {}\r\n", body.len()));
+    }
+    req.push_str("connection: close\r\n\r\n");
+    if let Some(body) = &body {
+        req.push_str(body);
+    }
+    stream.write_all(req.as_bytes()).expect("write request");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read response");
+    let text = String::from_utf8(raw).expect("response utf8");
+    let (head, reply) = text.split_once("\r\n\r\n").expect("response head");
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|token| token.parse().ok())
+        .expect("response status");
+    let value: serde_json::Value =
+        serde_json::from_str(reply).unwrap_or_else(|_| panic!("response json: {reply}"));
+    (status, value)
+}
+
+async fn call(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+) -> (u16, serde_json::Value) {
+    let method = method.to_owned();
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || exchange(addr, &method, &path, headers, body))
+        .await
+        .expect("http exchange task")
+}
+
+async fn serve(app: axum::Router) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test server");
+    let addr = listener.local_addr().expect("test server addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    addr
+}
+
+fn router(p: &review::Prepared) -> axum::Router {
+    let service = SalesService::new(
+        p.authorizer.clone(),
+        SalesConfiguration::new(
+            erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
+            erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
+        ),
+        p.system.scenario.clock.clone(),
+    );
+    let backend = Arc::new(SalesBackend::new(
+        Arc::new(review::account::fixture::account::policy()),
+        Arc::new(FinanceJournalReadScopeHeaders),
+        Arc::new(service),
+    ));
+    sales_price_lists_router(vec![PriceListHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        origin: "https://acme.example.test".into(),
+        backend,
+    }])
+    .unwrap()
+}
+
+async fn grant(p: &review::Prepared, revision: i64, permissions: &[&str], version: i64) {
+    let pool = p.system.holdings[0].raw();
+    sqlx::query(
+        "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_finance_review',$2,$1::jsonb,'[]','[\"holding\",\"branch\"]','fixture',0)",
+    )
+    .bind(serde_json::to_string(&permissions).unwrap())
+    .bind(revision)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE iam_roles SET published_revision=$1 WHERE company_id='*' AND id='custom_finance_review'",
+    )
+    .bind(revision)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE assignments SET modules_json='[\"finance\",\"sales\"]',version=$1 WHERE id='finance-fixture-a'",
+    )
+    .bind(version)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "UPDATE assignments SET modules_json='[\"finance\",\"sales\"]' WHERE id='finance-fixture-b'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE active_work_contexts SET assignment_version=$1 WHERE assignment_id='finance-fixture-a'",
+    )
+    .bind(version)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn seed(p: &review::Prepared) {
+    sqlx::raw_sql(
+        "INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) \
+         VALUES('company','chart','THB','cash','cash','sales','cash','cash','cash','cash','cash','cash') ON CONFLICT DO NOTHING;\
+         INSERT INTO finance_parties(id,company_id,kind,code,name,currency,payment_terms_days,credit_limit_minor,status,version,created_at,updated_at) \
+         VALUES('customer','company','customer','C1','Live Customer','THB',30,0,'active',1,1,1) ON CONFLICT DO NOTHING;\
+         INSERT INTO commerce_products(id,company_id,sku,name,unit,price_minor,tax_bps,status,version) \
+         VALUES('product-1','company','P1','Live product one','each',10000,700,'active',3),\
+         ('product-2','company','P2','Live product two','each',20000,700,'active',3) ON CONFLICT DO NOTHING",
+    )
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+}
+
+fn pricing(name: &str, first: &str, second: &str, expected_version: Option<i64>) -> String {
+    let mut value = serde_json::json!({
+        "name": name,
+        "currency": "THB",
+        "customerId": "customer",
+        "validFrom": "2026-11-01",
+        "validUntil": "2026-11-30",
+        "maxAutoDiscountBps": 500,
+        "items": [
+            {"productId": "product-1", "price": first, "taxBps": 700},
+            {"productId": "product-2", "price": second, "taxBps": 700}
+        ]
+    });
+    if let Some(expected_version) = expected_version {
+        value["expectedVersion"] = serde_json::json!(expected_version);
+    }
+    value.to_string()
+}
+
+fn decide(expected_version: i64) -> String {
+    serde_json::json!({
+        "expectedVersion": expected_version,
+        "action": "activate",
+        "reason": "Independent pricing review"
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn sales_live_price_list_round_trip_and_denied_role() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "finance.read",
+                "finance.approve",
+                "records.read",
+                "commerce.read",
+                "commerce.sales",
+                "commerce.approve",
+                "module.sales.read",
+                "module.finance.read",
+            ],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let addr = serve(router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+        let maker = p.maker_token.expose();
+        let reviewer = p.reviewer_token.expose();
+
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/sales/pricing",
+            jhdrs(maker, "finance-fixture-a", "4", "sales-live-create-1"),
+            Some(pricing("Live pricing", "100.00", "200.00", None)),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let id = created["data"]["id"].as_str().expect("price list id").to_owned();
+        assert_eq!(id, "price-list-sales-live-create-1", "{created}");
+        assert_eq!(created["data"]["status"], "draft", "{created}");
+        assert_eq!(created["data"]["version"], 1, "{created}");
+        assert_eq!(created["context"]["userId"], "fixture-a", "{created}");
+        assert_eq!(created["context"]["companyId"], "company", "{created}");
+        assert_eq!(
+            created["context"]["assignmentId"], "finance-fixture-a",
+            "{created}"
+        );
+        assert_eq!(
+            created["context"]["assignmentScopeKind"], "holding",
+            "{created}"
+        );
+
+        let row: (String, String, Option<String>, String, i64, String, String) = sqlx::query_as(
+            "SELECT name,currency,customer_id,status,version,created_by,prepared_by \
+             FROM sales_price_lists WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "Live pricing".into(),
+                "THB".into(),
+                Some("customer".into()),
+                "draft".into(),
+                1,
+                "fixture-a".into(),
+                "fixture-a".into(),
+            )
+        );
+        let items: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+            "SELECT product_id,price_minor,tax_bps,ordinal FROM sales_price_list_items \
+             WHERE price_list_id=$1 ORDER BY ordinal",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            items,
+            vec![
+                ("product-1".into(), 10_000, 700, 0),
+                ("product-2".into(), 20_000, 700, 1)
+            ]
+        );
+
+        let (status, replayed) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/sales/pricing",
+            jhdrs(maker, "finance-fixture-a", "4", "sales-live-create-1"),
+            Some(pricing("Live pricing", "100.00", "200.00", None)),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"]["id"], id, "{replayed}");
+        assert_eq!(replayed["data"]["status"], "draft", "{replayed}");
+        assert_eq!(replayed["data"]["version"], 1, "{replayed}");
+        let retained: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id='sales-live-create-1'),\
+             (SELECT count(*) FROM audit_events WHERE command_id='sales-live-create-1'),\
+             (SELECT count(*) FROM outbox_events WHERE command_id='sales-live-create-1')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(retained, (1, 1, 1));
+
+        let (status, updated) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/sales/pricing/{id}/edit"),
+            jhdrs(maker, "finance-fixture-a", "4", "sales-live-update-1"),
+            Some(pricing(
+                "Updated live pricing",
+                "110.00",
+                "210.00",
+                Some(1),
+            )),
+        )
+        .await;
+        assert_eq!(status, 200, "{updated}");
+        assert_eq!(updated["data"]["id"], id, "{updated}");
+        assert_eq!(updated["data"]["status"], "draft", "{updated}");
+        assert_eq!(updated["data"]["version"], 2, "{updated}");
+
+        let row: (String, i64, String) = sqlx::query_as(
+            "SELECT name,version,prepared_by FROM sales_price_lists WHERE id=$1",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(row, ("Updated live pricing".into(), 2, "fixture-a".into()));
+        let items: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+            "SELECT product_id,price_minor,tax_bps,ordinal FROM sales_price_list_items \
+             WHERE price_list_id=$1 ORDER BY ordinal",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            items,
+            vec![
+                ("product-1".into(), 11_000, 700, 0),
+                ("product-2".into(), 21_000, 700, 1)
+            ]
+        );
+        let item_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM sales_price_list_items WHERE price_list_id=$1 ORDER BY ordinal",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            item_ids,
+            vec![format!("{id}-v2-item-0"), format!("{id}-v2-item-1")]
+        );
+
+        let (status, stale) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/sales/pricing/{id}/edit"),
+            jhdrs(maker, "finance-fixture-a", "4", "sales-live-stale-1"),
+            Some(pricing("Stale live pricing", "120.00", "220.00", Some(1))),
+        )
+        .await;
+        assert_eq!(status, 409, "{stale}");
+        assert_eq!(stale["error"]["code"], "PRICE_LIST_CHANGED", "{stale}");
+
+        let (status, self_decided) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/sales/pricing/{id}"),
+            jhdrs(maker, "finance-fixture-a", "4", "sales-live-self-activate-1"),
+            Some(decide(2)),
+        )
+        .await;
+        assert_eq!(status, 403, "{self_decided}");
+        assert_eq!(
+            self_decided["error"]["code"], "INDEPENDENT_PRICING_APPROVER_REQUIRED",
+            "{self_decided}"
+        );
+
+        let (status, activated) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/sales/pricing/{id}"),
+            jhdrs(reviewer, "finance-fixture-b", "3", "sales-live-activate-1"),
+            Some(decide(2)),
+        )
+        .await;
+        assert_eq!(status, 200, "{activated}");
+        assert_eq!(activated["data"]["id"], id, "{activated}");
+        assert_eq!(activated["data"]["status"], "active", "{activated}");
+        assert_eq!(activated["data"]["version"], 3, "{activated}");
+        assert_eq!(activated["context"]["userId"], "fixture-b", "{activated}");
+        assert_eq!(
+            activated["context"]["assignmentId"], "finance-fixture-b",
+            "{activated}"
+        );
+
+        let row: (String, i64, Option<String>, Option<String>, String) = sqlx::query_as(
+            "SELECT status,version,approved_by,approval_reason,prepared_by \
+             FROM sales_price_lists WHERE id=$1",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "active".into(),
+                3,
+                Some("fixture-b".into()),
+                Some("Independent pricing review".into()),
+                "fixture-a".into(),
+            )
+        );
+        let activated_at: Option<i64> = sqlx::query_scalar(
+            "SELECT activated_at FROM sales_price_lists WHERE id=$1",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(activated_at.is_some(), "{activated_at:?}");
+
+        let (status, replayed) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/sales/pricing/{id}"),
+            jhdrs(reviewer, "finance-fixture-b", "3", "sales-live-activate-1"),
+            Some(decide(2)),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"]["status"], "active", "{replayed}");
+        assert_eq!(replayed["data"]["version"], 3, "{replayed}");
+
+        let (status, locked) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/sales/pricing/{id}/edit"),
+            jhdrs(maker, "finance-fixture-a", "4", "sales-live-locked-1"),
+            Some(pricing("Locked live pricing", "130.00", "230.00", Some(3))),
+        )
+        .await;
+        assert_eq!(status, 409, "{locked}");
+        assert_eq!(locked["error"]["code"], "PRICE_LIST_LOCKED", "{locked}");
+
+        let retained: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id IN ('sales-live-create-1','sales-live-update-1','sales-live-activate-1')),\
+             (SELECT count(*) FROM audit_events WHERE command_id IN ('sales-live-create-1','sales-live-update-1','sales-live-activate-1')),\
+             (SELECT count(*) FROM outbox_events WHERE command_id IN ('sales-live-create-1','sales-live-update-1','sales-live-activate-1'))",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(retained, (3, 3, 3));
+        let retained: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id IN ('sales-live-stale-1','sales-live-self-activate-1','sales-live-locked-1')),\
+             (SELECT count(*) FROM audit_events WHERE command_id IN ('sales-live-stale-1','sales-live-self-activate-1','sales-live-locked-1')),\
+             (SELECT count(*) FROM outbox_events WHERE command_id IN ('sales-live-stale-1','sales-live-self-activate-1','sales-live-locked-1'))",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(retained, (0, 0, 0));
+
+        grant(
+            &p,
+            3,
+            &[
+                "finance.read",
+                "finance.approve",
+                "records.read",
+                "commerce.read",
+                "module.sales.read",
+                "module.finance.read",
+            ],
+            5,
+        )
+        .await;
+
+        let (status, denied) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/sales/pricing",
+            jhdrs(maker, "finance-fixture-a", "5", "sales-live-denied-create"),
+            Some(pricing("Denied live pricing", "100.00", "200.00", None)),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied}");
+
+        let (status, denied_update) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/sales/pricing/{id}/edit"),
+            jhdrs(maker, "finance-fixture-a", "5", "sales-live-denied-update"),
+            Some(pricing("Denied live pricing", "100.00", "200.00", Some(3))),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_update}");
+
+        let (status, denied_decide) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/sales/pricing/{id}"),
+            jhdrs(
+                reviewer,
+                "finance-fixture-b",
+                "3",
+                "sales-live-denied-activate",
+            ),
+            Some(decide(3)),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_decide}");
+
+        let after: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT \
+             (SELECT count(*)::bigint FROM sales_price_lists WHERE company_id='company'),\
+             (SELECT version::bigint FROM sales_price_lists WHERE id=$1),\
+             (SELECT count(*)::bigint FROM sales_price_list_items WHERE price_list_id=$1),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('sales-live-denied-create','sales-live-denied-update','sales-live-denied-activate')),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id IN ('sales-live-denied-create','sales-live-denied-update','sales-live-denied-activate')),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id IN ('sales-live-denied-create','sales-live-denied-update','sales-live-denied-activate'))",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(after, (1, 3, 2, 0, 0, 0));
+    })
+    .await;
+}

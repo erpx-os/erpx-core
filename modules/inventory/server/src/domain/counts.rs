@@ -198,11 +198,11 @@ fn decimal(value: &str, scale: usize, code: &'static str) -> Result<i64, Busines
     let whole = parts.next().unwrap_or_default();
     let fraction = parts.next();
     if whole.is_empty()
-        || whole.len() > 12
+        || whole.chars().count() > 12
         || !whole.bytes().all(|b| b.is_ascii_digit())
         || parts.next().is_some()
         || fraction.is_some_and(|f| {
-            f.is_empty() || f.len() > scale || !f.bytes().all(|b| b.is_ascii_digit())
+            f.is_empty() || f.chars().count() > scale || !f.bytes().all(|b| b.is_ascii_digit())
         })
     {
         return Err(failed());
@@ -212,7 +212,7 @@ fn decimal(value: &str, scale: usize, code: &'static str) -> Result<i64, Busines
     let fraction: i64 = if fraction.is_empty() {
         0
     } else {
-        fraction.parse::<i64>().map_err(|_| failed())? * 10_i64.pow((scale - fraction.len()) as u32)
+        fraction.parse::<i64>().map_err(|_| failed())? * 10_i64.pow((scale - fraction.chars().count()) as u32)
     };
     safe(whole * 10_i64.pow(scale as u32) + fraction)
 }
@@ -247,18 +247,31 @@ fn found_lot_id(company_id: &str, product_id: &str, identity: &str) -> String {
     format!("lot-{suffix}")
 }
 
-fn plan_lot(
-    company_id: &str,
-    product: &CountProduct,
-    warehouse_id: &str,
-    record_id: &str,
+struct LotCtx<'a> {
+    company_id: &'a str,
+    product: &'a CountProduct,
+    warehouse_id: &'a str,
+    record_id: &'a str,
     line_index: usize,
     lot_index: usize,
-    current: &[CountLot],
+    current: &'a [CountLot],
+}
+
+fn plan_lot(
+    ctx: LotCtx<'_>,
     seen: &mut BTreeSet<String>,
     identities: &mut BTreeSet<String>,
     allocation: &CountAllocationInput,
 ) -> Result<CountSaveLotPlan, BusinessError> {
+    let LotCtx {
+        company_id,
+        product,
+        warehouse_id,
+        record_id,
+        line_index,
+        lot_index,
+        current,
+    } = ctx;
     let counted = decimal(&allocation.counted_quantity, 3, "INVALID_COUNT_QUANTITY")?;
     let source = match allocation.lot_id.as_deref() {
         Some(id) => Some(current.iter().find(|lot| lot.id == id).ok_or_else(|| {
@@ -533,13 +546,15 @@ pub fn plan_count_save(
                 let mut lots = Vec::with_capacity(item.allocations.len());
                 for (lot_index, allocation) in item.allocations.iter().enumerate() {
                     lots.push(plan_lot(
-                        company_id,
-                        product,
-                        &warehouse.id,
-                        record_id,
-                        index,
-                        lot_index,
-                        &current,
+                        LotCtx {
+                            company_id,
+                            product,
+                            warehouse_id: &warehouse.id,
+                            record_id,
+                            line_index: index,
+                            lot_index,
+                            current: &current,
+                        },
                         &mut seen,
                         &mut identities,
                         allocation,

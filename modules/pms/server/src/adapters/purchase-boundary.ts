@@ -6,7 +6,7 @@ import { iamMutationGuards } from "@erpx/identity-access-server/public/iam-store
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import type { SqlDatabase, TransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {pmsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { pmsCommandPurchases } from "@erpx/pms-server/domain/package-commands";
 import { nativePmsReadFirst } from "./native-pms-read";
 

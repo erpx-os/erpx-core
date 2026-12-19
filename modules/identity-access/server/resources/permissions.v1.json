@@ -3406,5 +3406,156 @@
     "permittedScopes": [
       "platform"
     ]
+  },
+  {
+    "id": "agent.menu.publish",
+    "label": "Publish supplementary menus",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.visible:*",
+    "label": "View granted supplementary menus",
+    "module": "agent",
+    "roles": [],
+    "conditions": [],
+    "risk": "normal",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.records.read_all",
+    "label": "Read all supplementary menu records",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.records.write_all",
+    "label": "Write all supplementary menu records",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.money.read",
+    "label": "Read supplementary menu money fields",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.money.export",
+    "label": "Export supplementary menu money fields",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.money.write",
+    "label": "Write supplementary menu money fields",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "catalogue.read",
+    "label": "View catalogue",
+    "module": "catalogue",
+    "roles": [],
+    "conditions": [],
+    "risk": "normal",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "pair.manage",
+    "label": "Manage installation pairings",
+    "module": "identity_access",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "pair.app_grant.manage",
+    "label": "Manage per-app pair grants",
+    "module": "identity_access",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "pair.field_sharing.manage",
+    "label": "Manage pair field sharing policies",
+    "module": "identity_access",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "automation.cross_company.manage",
+    "label": "Manage automatic cross-company actions",
+    "module": "identity_access",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer",
+    "edition": "enterprise"
   }
 ]

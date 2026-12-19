@@ -55,7 +55,7 @@ fn positive_int(raw: &Value, field: &str, err: &BusinessError) -> Result<i64, Bu
 fn opt_id(raw: &Value, field: &str, err: &BusinessError) -> Result<Option<String>, BusinessError> {
     match raw.get(field) {
         None => Ok(None),
-        Some(Value::String(s)) if !s.is_empty() && s.len() <= 180 => Ok(Some(s.clone())),
+        Some(Value::String(s)) if !s.is_empty() && s.chars().count() <= 180 => Ok(Some(s.clone())),
         _ => Err(err.clone()),
     }
 }
@@ -159,7 +159,7 @@ pub fn parse_settlement(raw: &Value) -> Result<SettlementInput, BusinessError> {
         .and_then(Value::as_str)
         .ok_or_else(|| err.clone())?;
     let reference = reference.trim();
-    if !(2..=100).contains(&reference.len()) {
+    if !(2..=100).contains(&reference.chars().count()) {
         return Err(err.clone());
     }
     let mut attachment_set_ids = Vec::new();
@@ -274,5 +274,23 @@ mod tests {
         .unwrap();
         assert_eq!(s.reference, "PAY-1");
         assert_eq!(s.amount_minor, 0); // bounds enforced later by settleable()
+    }
+
+    #[test]
+    fn settlement_reference_counts_unicode_scalars() {
+        let reference = "é".repeat(100);
+        let parsed = parse_settlement(
+            &json!({"expectedVersion":1,"date":"2026-12-02","amount":"0","reference":reference}),
+        )
+        .expect("100 scalars");
+        assert_eq!(parsed.reference.chars().count(), 100);
+        assert!(parsed.reference.len() > 100);
+        let too_long = "é".repeat(101);
+        assert!(
+            parse_settlement(
+                &json!({"expectedVersion":1,"date":"2026-12-02","amount":"0","reference":too_long}),
+            )
+            .is_err()
+        );
     }
 }

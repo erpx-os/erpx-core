@@ -599,7 +599,7 @@ impl<'c> PgLegalRecords<'c> {
                 if metadata
                     .get("signedDate")
                     .and_then(Value::as_str)
-                    .is_none_or(|value| value.len() != 10)
+                    .is_none_or(|value| value.chars().count() != 10)
                     || metadata
                         .get("parties")
                         .and_then(Value::as_array)
@@ -626,7 +626,7 @@ impl<'c> PgLegalRecords<'c> {
                     attachment_link_id,
                 )
                 .await?;
-                if evidence.checksum_sha256.len() != 64
+                if evidence.checksum_sha256.chars().count() != 64
                     || evidence.bytes < 1
                     || evidence.bytes > 10 * 1024 * 1024
                     || !matches!(
@@ -721,11 +721,13 @@ impl<'c> PgLegalRecords<'c> {
                     .bind(
                         &mut *self.connection,
                         &actor.company_id,
-                        actor.user_id.as_str(),
-                        command_id,
-                        "legal_executed_copy",
-                        executed_copy_id,
-                        self.now,
+                        erpx_files_server::public::legal_import_evidence::LegalImportBind {
+                            actor: actor.user_id.as_str(),
+                            command_key: command_id,
+                            binding_type: "legal_executed_copy",
+                            binding_id: executed_copy_id,
+                            now: self.now,
+                        },
                     )
                     .await?;
             }
@@ -758,7 +760,7 @@ impl<'c> PgLegalRecords<'c> {
                     attachment_link_id,
                 )
                 .await?;
-                if evidence.checksum_sha256.len() != 64
+                if evidence.checksum_sha256.chars().count() != 64
                     || evidence.bytes < 1
                     || evidence.bytes > 10 * 1024 * 1024
                     || !matches!(
@@ -802,11 +804,13 @@ impl<'c> PgLegalRecords<'c> {
                     .bind(
                         &mut *self.connection,
                         &actor.company_id,
-                        actor.user_id.as_str(),
-                        command_id,
-                        "legal_document",
-                        document_id,
-                        self.now,
+                        erpx_files_server::public::legal_import_evidence::LegalImportBind {
+                            actor: actor.user_id.as_str(),
+                            command_key: command_id,
+                            binding_type: "legal_document",
+                            binding_id: document_id,
+                            now: self.now,
+                        },
                     )
                     .await?;
             }
@@ -939,8 +943,8 @@ impl<'c> PgLegalRecords<'c> {
                             .into());
                         }
                     }
-                    if let Some(last) = last_author.as_deref() {
-                        if self.same_person(approver, last, &actor.company_id).await? {
+                    if let Some(last) = last_author.as_deref()
+                        && self.same_person(approver, last, &actor.company_id).await? {
                             return Err(BusinessError::new(
                                 FailureKind::Forbidden,
                                 "LEGAL_INDEPENDENT_REVIEW",
@@ -948,7 +952,6 @@ impl<'c> PgLegalRecords<'c> {
                             )
                             .into());
                         }
-                    }
                 }
                 for signer in signer_ids {
                     let access: bool = sqlx::query_scalar(

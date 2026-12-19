@@ -110,14 +110,13 @@ fn unique<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, Bus
 }
 
 fn content_type_json(headers: &HeaderMap) -> Result<(), BusinessError> {
-    if unique(headers, "content-type")?
+    if !unique(headers, "content-type")?
         .ok_or_else(invalid)?
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
-        .to_ascii_lowercase()
-        != "application/json"
+        .eq_ignore_ascii_case("application/json")
     {
         return Err(invalid());
     }
@@ -152,7 +151,7 @@ fn nullable_id(value: &Value) -> bool {
     value.is_null()
         || value
             .as_str()
-            .is_some_and(|value| !value.is_empty() && value.len() <= 200)
+            .is_some_and(|value| !value.is_empty() && value.chars().count() <= 200)
 }
 
 fn valid_scope(value: &Value) -> bool {
@@ -221,7 +220,7 @@ fn valid_proof(value: &Value) -> bool {
             .all(|key| {
                 object[*key]
                     .as_str()
-                    .is_some_and(|v| !v.is_empty() && v.len() <= 500)
+                    .is_some_and(|v| !v.is_empty() && v.chars().count() <= 500)
             })
     })
 }
@@ -408,7 +407,7 @@ pub fn portal_binding_router(targets: Vec<PortalBindingTarget>) -> Result<Router
     for target in targets {
         if target.host.is_empty()
             || target.holding_slug.is_empty()
-            || target.holding_slug.len() > 128
+            || target.holding_slug.chars().count() > 128
             || !target.holding_slug.bytes().all(|byte| {
                 byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
             })

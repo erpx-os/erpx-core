@@ -45,7 +45,7 @@ impl SessionFields {
             || self
                 .user_agent
                 .as_deref()
-                .is_some_and(|value| value.len() > 1024 || value.chars().any(char::is_control))
+                .is_some_and(|value| value.chars().count() > 1024 || value.chars().any(char::is_control))
         {
             return Err(invalid_result());
         }
@@ -62,6 +62,14 @@ pub fn invalid() -> BusinessError {
     BusinessError::invalid(
         "IAM_SESSION_READ_REQUEST_INVALID",
         "Use one bounded IAM session read.",
+    )
+}
+
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "IAM_SESSION_READ_ACTOR_FORBIDDEN",
+        "The session does not belong to this account.",
     )
 }
 
@@ -85,7 +93,7 @@ pub fn unavailable() -> BusinessError {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -94,7 +102,7 @@ pub fn valid_id(value: &str) -> bool {
 /// Control stores `createdAt`/`expiresAt` as bounded textual timestamps. This
 /// owner only pins their shape; it never parses or rewrites their value.
 pub fn valid_timestamp(value: &str) -> bool {
-    (10..=64).contains(&value.len()) && value.contains('T') && !value.chars().any(char::is_control)
+    (10..=64).contains(&value.chars().count()) && value.contains('T') && !value.chars().any(char::is_control)
 }
 
 #[cfg(test)]

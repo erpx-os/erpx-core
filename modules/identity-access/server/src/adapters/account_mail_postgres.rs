@@ -327,7 +327,7 @@ impl AccountMailRepository for PostgresAccountMail {
        // Preserve cancellation and record only the observed transport fact.
        if row.try_get::<Option<String>,_>("dispatch_lease_digest")?.as_deref()==Some(&lease_digest(&job)) && state=="cancelled"
            && let AccountMailDispatch::Completed(AccountMailSendOutcome::Accepted{provider_id})=outcome.as_ref()
-           && !provider_id.trim().is_empty() && provider_id.len()<=512 && !provider_id.chars().any(|c|c.is_control()) {
+           && !provider_id.trim().is_empty() && provider_id.chars().count()<=512 && !provider_id.chars().any(|c|c.is_control()) {
            sqlx::query("UPDATE native_account_mail_outbox SET provider_id=$2,sent_at=$3 WHERE id=$1 AND state='cancelled'").bind(&job.id).bind(provider_id).bind(now).execute(&mut *c).await?;
            event(c,&job.id,job.attempts,"accepted",Some("PROOF_CANCELLED_AFTER_DISPATCH"),now).await?;
        }
@@ -335,7 +335,7 @@ impl AccountMailRepository for PostgresAccountMail {
    }
    match outcome.as_ref() {
     AccountMailDispatch::Cancelled=>status(c,(&job.id,job.attempts),"cancelled","cancelled",Some(AccountMailFailure::ProofUnavailable.code()),now,now).await?,
-    AccountMailDispatch::Completed(AccountMailSendOutcome::Accepted{provider_id}) if !provider_id.trim().is_empty()&&provider_id.len()<=512&&!provider_id.chars().any(|c|c.is_control())=>{
+    AccountMailDispatch::Completed(AccountMailSendOutcome::Accepted{provider_id}) if !provider_id.trim().is_empty()&&provider_id.chars().count()<=512&&!provider_id.chars().any(|c|c.is_control())=>{
      sqlx::query("UPDATE native_account_mail_outbox SET state='sent',provider_id=$2,sent_at=$3,lease_token=NULL,lease_until=NULL,failure_code=NULL,updated_at=$3 WHERE id=$1").bind(&job.id).bind(provider_id).bind(now).execute(&mut *c).await?;
      event(c,&job.id,job.attempts,"accepted",None,now).await?;
     },

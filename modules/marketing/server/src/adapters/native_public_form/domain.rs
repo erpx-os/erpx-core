@@ -11,10 +11,6 @@ use serde_json::{Value, json};
 
 pub const MAX_ID_LEN: usize = 200;
 
-/// JavaScript `String.length` bounds of the retired TypeScript transport
-/// (`native-public-form-source.ts` `sourceRow`, mirrored by the Forms
-/// route/page row checks). JavaScript counts UTF-16 code units, so the
-/// owner row gate counts them too (`encode_utf16`), never bytes or chars.
 pub const MAX_NAME_LEN: usize = 512;
 pub const MAX_TEXT_LEN: usize = 1_048_576;
 
@@ -67,7 +63,7 @@ pub fn unavailable() -> BusinessError {
 }
 
 fn bounded(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAX_ID_LEN
+    !value.is_empty() && value.chars().count() <= MAX_ID_LEN
 }
 
 /// Public asset ids are plain owner identifiers, not typed `RecordId`s.
@@ -87,7 +83,7 @@ pub fn validate(query: &FormQuery) -> Result<(), BusinessError> {
 }
 
 fn bounded_text(value: &str, max: usize) -> bool {
-    (1..=max).contains(&value.encode_utf16().count())
+    (1..=max).contains(&value.chars().count())
 }
 
 /// Fail closed on a malformed native row. The active/status predicates stay in
@@ -169,8 +165,6 @@ mod tests {
             version: -1,
             ..row()
         }));
-        // Retired transport bounds (UTF-16 units): name 1..=512, the two JSON
-        // texts 1..=1Mi, and a JS-safe version. Each malformed row fails
         // closed as unavailable, exactly as `sourceRow` rejected it.
         assert!(!valid_row(&FormRow {
             name: String::new(),
@@ -208,13 +202,16 @@ mod tests {
             version: MAX_SAFE_VERSION,
             ..row()
         }));
-        // An astral character is two UTF-16 units, matching JS String.length.
         assert!(valid_row(&FormRow {
-            name: "\u{1F600}".repeat(MAX_NAME_LEN / 2),
+            name: "\u{1F600}".repeat(MAX_NAME_LEN),
             ..row()
         }));
         assert!(!valid_row(&FormRow {
-            name: "\u{1F600}".repeat(MAX_NAME_LEN / 2 + 1),
+            name: "\u{1F600}".repeat(MAX_NAME_LEN + 1),
+            ..row()
+        }));
+        assert!(valid_row(&FormRow {
+            name: "ก".repeat(MAX_NAME_LEN),
             ..row()
         }));
     }

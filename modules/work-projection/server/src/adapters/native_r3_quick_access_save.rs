@@ -83,7 +83,7 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
 
 /// `serviceCommandBody` accepts exactly `[A-Za-z0-9:_.-]`, 8..=180 characters.
 pub fn valid_command_key(key: &str) -> bool {
-    (8..=180).contains(&key.len())
+    (8..=180).contains(&key.chars().count())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
@@ -267,7 +267,6 @@ pub struct QuickAccessSaveTarget {
 }
 
 struct StateData {
-    hosts: BTreeSet<String>,
     origins: std::collections::BTreeMap<String, String>,
     authority: Arc<dyn QuickAccessSaveAuthority>,
     writer: Arc<dyn QuickAccessSaveWriter>,
@@ -388,7 +387,6 @@ pub fn quick_access_save_router(
     Ok(Router::new()
         .route("/api/v1/account/quick-access/{area}", post(save))
         .with_state(Arc::new(StateData {
-            hosts,
             origins,
             authority,
             writer,

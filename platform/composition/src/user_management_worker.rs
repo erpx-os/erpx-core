@@ -23,7 +23,6 @@ struct DatabaseManifest {
 
 #[derive(Deserialize)]
 struct DatabaseManifestSlot {
-    id: String,
     write: String,
 }
 

@@ -9,6 +9,9 @@ type LegalReferenceRepository=Parameters<typeof import("@erpx/legal-server/appli
 type LegalDocumentRepository=Parameters<typeof import("@erpx/legal-server/application/documents").createLegalDocumentApplication>[0]["repository"];
 type DocumentIntake=Parameters<typeof import("@erpx/legal-server/application/documents").createLegalDocumentApplication>[0]["fileIntake"];
 type LegalRegisterRepository=Parameters<typeof import("@erpx/legal-server/application/service").createLegalRegisterApplication>[0]["repository"];
+type LegalKnowledgeRepository=Parameters<typeof import("@erpx/legal-server/application/knowledge").createLegalKnowledgeApplication>[0]["repository"];
+type LegalTrustRepository=Parameters<typeof import("@erpx/legal-server/application/trust").createLegalTrustApplication>[0]["repository"];
+type ExecutedCopyRepository=Parameters<typeof import("@erpx/legal-server/application/executed-copies").createExecutedCopyApplication>[0]["repository"];
 import { expect, it } from "vitest";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { createLegalAccessApplication } from "@erpx/legal-server/application/access";
@@ -110,13 +113,13 @@ it("a requester cannot change a submitted question despite current edit permissi
 
 it("a trust manager cannot approve their own proposed CA material", async () => {
   const { createLegalTrustApplication } = await import("@erpx/legal-server/application/trust");
-  const application = createLegalTrustApplication({ companyScope: true, require: () => {}, samePerson: id => id === "person", certificate: () => { throw new Error("unexpected certificate"); }, decodeBase64: () => new Uint8Array(), encodeBase64: () => "encoded", hash: () => "digest", clock: { now: () => 100 }, error, repository: repository<import("@erpx/legal-server/application/trust").LegalTrustRepository>({ replay: async () => null, lock: () => ({ owner: "legal" }), material: async () => ({ id: "material", state: "proposed", version: 1, created_by: "person" }) }) });
+  const application = createLegalTrustApplication({ companyScope: true, require: () => {}, samePerson: id => id === "person", certificate: () => { throw new Error("unexpected certificate"); }, decodeBase64: () => new Uint8Array(), encodeBase64: () => "encoded", hash: () => "digest", clock: { now: () => 100 }, error, repository: repository<LegalTrustRepository>({ replay: async () => null, lock: () => ({ owner: "legal" }), material: async () => ({ id: "material", state: "proposed", version: 1, created_by: "person" }) }) });
   await expect(application.trustCommand({ action: "trust.approve", materialId: "material", materialVersion: 1 }, "key")).rejects.toThrow("LEGAL_INDEPENDENT_REVIEW");
 });
 it("an expired or non-CA certificate cannot stage proposed trust material", async () => {
   const { createLegalTrustApplication } = await import("@erpx/legal-server/application/trust");
   for (const certificate of [{ ca: false, validTo: "2027-01-01", raw: new Uint8Array() }, { ca: true, validTo: "2000-01-01", raw: new Uint8Array() }]) {
-    const application = createLegalTrustApplication({ companyScope: true, require: () => {}, samePerson: () => false, certificate: () => certificate, decodeBase64: () => new Uint8Array(), encodeBase64: () => "encoded", hash: () => "digest", clock: { now: () => 1800000000000 }, error, repository: repository<import("@erpx/legal-server/application/trust").LegalTrustRepository>({ replay: async () => null, lock: () => ({ owner: "legal" }) }) });
+    const application = createLegalTrustApplication({ companyScope: true, require: () => {}, samePerson: () => false, certificate: () => certificate, decodeBase64: () => new Uint8Array(), encodeBase64: () => "encoded", hash: () => "digest", clock: { now: () => 1800000000000 }, error, repository: repository<LegalTrustRepository>({ replay: async () => null, lock: () => ({ owner: "legal" }) }) });
     await expect(application.trustCommand({ action: "trust.add", kind: "root", name: "Root CA", source: "https://official.example.test", content: "Declared fake certificate input" }, "key")).rejects.toThrow("LEGAL_INVALID");
   }
 });
@@ -191,7 +194,7 @@ async function portalApplication(overrides:Partial<PortalPorts>={}){
 }
 async function portalAttachmentApplication(overrides:Partial<PortalAttachmentPorts>={}){
  const {createPortalAttachmentApplication}=await import("@erpx/legal-server/application/portal-attachments");
- return createPortalAttachmentApplication({repository:repository<PortalAttachmentPorts["repository"]>({}),storage:repository<PortalAttachmentPorts["storage"]>({}),clock:{now:()=>100},identifiers:{next:()=>"identifier"},hash:()=>"digest",reservationMs:300000,readOnly:()=>false,uploadsFrozen:()=>false,readiness:async()=>[{enabled:true,ready:true},{ready:true}],policy:()=>({version:1,classification:"restricted",retentionPolicyKey:"legal-managed",requiredCount:0,maxFiles:10}),assertMedia:()=>{},detectMedia:()=>"application/pdf",scan:async()=>{throw new Error("unexpected scanner");},error,errorCode:value=>value instanceof Error&&"code"in value?String(value.code):null,...overrides});
+ return createPortalAttachmentApplication({repository:repository<PortalAttachmentPorts["repository"]>({}),storage:repository<PortalAttachmentPorts["storage"]>({}),clock:{now:()=>100},identifiers:{next:()=>"identifier"},hash:()=>"digest",reservationMs:300000,readOnly:()=>false,uploadsFrozen:()=>false,readiness:async()=>[{enabled:true,ready:true},{ready:true}],policy:()=>({version:1,classification:"restricted",retentionPolicyKey:"legal-managed",requiredCount:0,maxFiles:10}),assertMedia:()=>{},detectMedia:()=>"application/pdf",scan:async()=>{throw new Error("unexpected scanner");},error,...overrides});
 }
 async function operationsApplication(overrides:Partial<OperationsPorts>={}){
  const {createLegalOperationsApplication}=await import("@erpx/legal-server/application/operations");

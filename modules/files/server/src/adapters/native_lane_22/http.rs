@@ -79,7 +79,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -361,7 +361,7 @@ async fn read(
         let raw_kind = query_value(&request, "kind").ok_or_else(invalid)?;
         let kind = WorkEvidenceKind::parse(&raw_kind).ok_or_else(invalid)?;
         let read_only =
-            parse_read_only(unique_header(request.headers(), READ_ONLY)?).map_err(|_| invalid())?;
+            parse_read_only(unique_header(request.headers(), READ_ONLY)?).ok_or_else(invalid)?;
         let response = reader.read(company, record, kind, read_only).await?;
         let body = serde_json::to_value(response).map_err(|_| unavailable())?;
         Ok::<_, BusinessError>(body)

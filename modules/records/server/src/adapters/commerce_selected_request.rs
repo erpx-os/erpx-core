@@ -82,7 +82,7 @@ pub async fn observe_commerce_selected_request(
     company: &CompanyId,
     id: &str,
 ) -> Result<CurrentCommerceSelectedRequest, Error> {
-    if id.len() > 8192 {
+    if id.chars().count() > 8192 {
         return Err(limited());
     }
     let identity = unit(&mut *c).await?;

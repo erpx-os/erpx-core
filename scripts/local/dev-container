@@ -21,7 +21,7 @@ if [ -f /.dockerenv ]; then
   cd /workspace/erpx
   case "$command" in
     restart-native) exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root ERPX_DEV_WORKSPACE_KEY="$ERPX_DEV_WORKSPACE_KEY" bun --no-env-file scripts/local/dev-container-start.ts --restart-native ;;
-    bootstrap) exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root ERPX_DEV_WORKSPACE_KEY="$ERPX_DEV_WORKSPACE_KEY" bun --no-env-file scripts/local/dev-container-bootstrap.ts ;;
+    bootstrap) exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root ERPX_DEV_WORKSPACE_KEY="$ERPX_DEV_WORKSPACE_KEY" bun --no-env-file --conditions=react-server scripts/local/dev-container-bootstrap.ts ;;
     start) if [ "$app_seen" = true ]; then exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root ERPX_DEV_WORKSPACE_KEY="$ERPX_DEV_WORKSPACE_KEY" bun --no-env-file scripts/local/dev-container-start.ts "--app=$app"; else exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root ERPX_DEV_WORKSPACE_KEY="$ERPX_DEV_WORKSPACE_KEY" bun --no-env-file scripts/local/dev-container-start.ts; fi ;;
     *) echo 'Run service lifecycle commands on the host.' >&2; exit 2 ;;
   esac

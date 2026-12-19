@@ -567,17 +567,31 @@ async fn module_allows(
 /// Retained `assignmentReadSql` proof: the exact assignment is current with
 /// the caller, allows the retained permission, and covers the given scope.
 /// Static permission names only; this never interpolates caller input.
+struct ScopeAuthority<'a> {
+    company_id: &'a str,
+    user_id: &'a str,
+    assignment_id: &'a str,
+    role: &'a str,
+    permission: &'a str,
+    scope_branch_id: Option<&'a str>,
+    scope_department_id: Option<&'a str>,
+    now: i64,
+}
+
 async fn scope_authority(
     c: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    permission: &str,
-    scope_branch_id: Option<&str>,
-    scope_department_id: Option<&str>,
-    now: i64,
+    scope: ScopeAuthority<'_>,
 ) -> Result<bool, BusinessError> {
+    let ScopeAuthority {
+        company_id,
+        user_id,
+        assignment_id,
+        role,
+        permission,
+        scope_branch_id,
+        scope_department_id,
+        now,
+    } = scope;
     let permission_check = match permission {
         "records.read" => "AND iam_role_allows(g.role,g.company_id,'records.read')",
         _ => "AND FALSE",
@@ -608,16 +622,29 @@ async fn scope_authority(
 /// Retained assignment currency proof without a permission check. The
 /// queued-command session and IAM-version pins are not re-proven; the
 /// currency, principal and scope proof stands in for them.
+struct AssignmentCurrent<'a> {
+    company_id: &'a str,
+    user_id: &'a str,
+    assignment_id: &'a str,
+    role: &'a str,
+    scope_branch_id: Option<&'a str>,
+    scope_department_id: Option<&'a str>,
+    now: i64,
+}
+
 async fn assignment_current(
     c: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    scope_branch_id: Option<&str>,
-    scope_department_id: Option<&str>,
-    now: i64,
+    current: AssignmentCurrent<'_>,
 ) -> Result<bool, BusinessError> {
+    let AssignmentCurrent {
+        company_id,
+        user_id,
+        assignment_id,
+        role,
+        scope_branch_id,
+        scope_department_id,
+        now,
+    } = current;
     let hit: Option<String> = sqlx::query_scalar(
         "SELECT g.id FROM assignments g \
           WHERE g.id=$1 AND g.user_id=$2 AND g.role=$3 AND g.company_id=$4 \
@@ -734,14 +761,16 @@ async fn project_handoff_target(
         };
         if !scope_authority(
             c,
-            gate.company.as_str(),
-            &gate.user_id,
-            &assignment_id,
-            &role,
-            "records.read",
-            gate.branch_id.as_deref(),
-            gate.department_id.as_deref(),
-            gate.now,
+            ScopeAuthority {
+                company_id: gate.company.as_str(),
+                user_id: &gate.user_id,
+                assignment_id: &assignment_id,
+                role: &role,
+                permission: "records.read",
+                scope_branch_id: gate.branch_id.as_deref(),
+                scope_department_id: gate.department_id.as_deref(),
+                now: gate.now,
+            },
         )
         .await?
         {
@@ -790,13 +819,15 @@ async fn project_handoff_target(
         Some((id, role)) => {
             assignment_current(
                 c,
-                gate.company.as_str(),
-                &gate.user_id,
-                id,
-                role,
-                gate.branch_id.as_deref(),
-                gate.department_id.as_deref(),
-                gate.now,
+                AssignmentCurrent {
+                    company_id: gate.company.as_str(),
+                    user_id: &gate.user_id,
+                    assignment_id: id,
+                    role,
+                    scope_branch_id: gate.branch_id.as_deref(),
+                    scope_department_id: gate.department_id.as_deref(),
+                    now: gate.now,
+                },
             )
             .await?
         }
@@ -847,14 +878,16 @@ async fn maintenance_target(
             Some((id, role)) => {
                 scope_authority(
                     c,
-                    gate.company.as_str(),
-                    &gate.user_id,
-                    id,
-                    role,
-                    "records.read",
-                    gate.branch_id.as_deref(),
-                    gate.department_id.as_deref(),
-                    gate.now,
+                    ScopeAuthority {
+                        company_id: gate.company.as_str(),
+                        user_id: &gate.user_id,
+                        assignment_id: id,
+                        role,
+                        permission: "records.read",
+                        scope_branch_id: gate.branch_id.as_deref(),
+                        scope_department_id: gate.department_id.as_deref(),
+                        now: gate.now,
+                    },
                 )
                 .await?
             }

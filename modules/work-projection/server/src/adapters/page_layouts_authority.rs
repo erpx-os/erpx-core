@@ -134,7 +134,7 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     let raw = headers.get("cookie")?.to_str().ok()?;
     raw.split(';').find_map(|part| {
         let (key, value) = part.trim().split_once('=')?;
-        (key == name && !value.is_empty() && value.len() <= 128).then(|| value.to_owned())
+        (key == name && !value.is_empty() && value.chars().count() <= 128).then(|| value.to_owned())
     })
 }
 
@@ -146,7 +146,7 @@ fn slug_header(
     for name in names {
         if let Some(value) = unique_request_header(headers, name)? {
             if value.is_empty()
-                || value.len() > 128
+                || value.chars().count() > 128
                 || !value.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()

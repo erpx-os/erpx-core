@@ -120,6 +120,14 @@ const src = (f: string) => readFileSync(resolve(root, 'adapters', f), 'utf8');
 const purchases = src('work-social-purchases.ts');
 const planner = src('notification_statement.rs');
 
+const plannerSql = (kind: string): string => {
+  const start = planner.indexOf(`"${kind}" =>`);
+  if (start < 0) throw new Error(`MISSING_KIND:${kind}`);
+  const m = /=>\s*\{\s*("(?:[^"\\]|\\.)*")\s*\}/.exec(planner.slice(start, start + 8192));
+  if (!m) throw new Error(`MISSING_BLOCK:${kind}`);
+  return JSON.parse(m[1]) as string;
+};
+
 const READS = [
   [
     'work_social_receipts_witness',
@@ -134,13 +142,14 @@ const READS = [
 describe('Work Social guard reads on the native planner', () => {
   it('planner owns the remaining guard SQL literals byte for byte', () => {
     for (const [kind, sql] of READS) {
-      expect(planner).toContain(`"${kind}" => "${sql}"`);
+      expect(plannerSql(kind)).toBe(sql);
       expect((sql.match(/SELECT /g) ?? []).length).toBeGreaterThanOrEqual(1);
     }
   });
 
   it('adapter sends only kind + ordered values for the live guard reads', () => {
-    for (const [kind] of READS) expect(purchases).toContain(`ownerRead(database,actor.companyId,'${kind}'`);
+    expect(purchases).toContain(`ownerRead(database,actor.companyId,'work_social_ai_phase_row'`);
+    expect(purchases).not.toContain('work_social_receipts_witness');
     expect(purchases).not.toContain('SELECT jsonb_agg(to_jsonb(receipt) ORDER BY receipt.command_id)');
     expect(purchases).not.toContain('work_social_draft_read');
     expect(purchases).not.toContain('SELECT d.actor_id,d.post_id,d.source_hash');
@@ -210,15 +219,17 @@ describe('Collaboration native owner-read family 2', () => {
       privateBaseUrl: 'http://127.0.0.1:44991',
       timeoutMs: 1000,
     });
+    process.env.ERPX_NATIVE_WORKFLOW_WAVE3_CONFIG = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:44991', timeoutMs: 1000 });
   });
   afterEach(() => {
     delete process.env.ERPX_NATIVE_COLLABORATION_CONFIG;
+    delete process.env.ERPX_NATIVE_WORKFLOW_WAVE3_CONFIG;
     vi.unstubAllGlobals();
   });
 
   it('registers every retired read and guard byte for byte', () => {
     for (const [kind, sql] of [...OWNER_READS, ...OWNER_GUARDS]) {
-      expect(planner).toContain(`"${kind}" => "${sql.replaceAll('\n', '\\n')}"`);
+      expect(plannerSql(kind)).toBe(sql);
       expect(sql).not.toMatch(/INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|FOR\s+UPDATE|LOCK\s+TABLE|pg_advisory/i);
     }
   });
@@ -276,7 +287,7 @@ describe('Collaboration native owner-read family 2', () => {
     } as unknown as SqlDatabase;
     const guard = nativeCollaborationGuard(db, 'system', 'social_home_draft_version_guard', 'key-1', 'draft-version', ['draft-1', 'user-1', 3]);
     expect((guard as unknown as { __nativeGuard: boolean }).__nativeGuard).toBe(true);
-    await guard.withContext({ db, companyId: 'company-1', key: 'key-1', now: 1 }).run();
+    await guard.withContext({ db, companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', key: 'key-1', now: 1 }).run();
     expect(urls[0]).toContain('/companies/company-1/collaboration/notification-statement');
     expect(bodies[0]).toMatchObject({ kind: 'social_home_draft_version_guard', valuesJson: '["draft-1","user-1",3]' });
     expect(urls[1]).toContain('/companies/company-1/workflow/wave3-command');
@@ -352,9 +363,9 @@ describe('Collaboration native read family 4', () => {
 
   it('registers every retired read and guard on the native planner', () => {
     for (const kind of kinds) expect(planner).toContain(`"${kind}" =>`);
-    expect(planner).toContain('"work_social_target_post" => "SELECT to_jsonb(row)::text image FROM social_posts row WHERE id=? AND company_id=?"');
-    expect(planner).toContain('"work_social_agent_reply_lease_state_guard" => "SELECT 1 FROM social_agent_replies WHERE id=? AND company_id=?');
-    expect(planner).toContain('"operations_handover_draft_read" => "SELECT body,participants_json,sources_json,published_post_id FROM social_post_drafts\\n    WHERE id=? AND company_id=? AND author_id=?"');
+    expect(plannerSql('work_social_target_post')).toBe('SELECT to_jsonb(row)::text image FROM social_posts row WHERE id=? AND company_id=?');
+    expect(plannerSql('work_social_agent_reply_lease_state_guard')).toBe("SELECT 1 FROM social_agent_replies WHERE id=? AND company_id=? AND actor_id=? AND post_id=? AND lease_token=? AND actor_json=? AND owner_type=? AND owner_id=? AND state=? AND (? IN ('reserve','images') OR lease_until=0) AND (?='failure' OR state='completed' OR lease_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)");
+    expect(plannerSql('operations_handover_draft_read')).toBe('SELECT body,participants_json,sources_json,published_post_id FROM social_post_drafts\n    WHERE id=? AND company_id=? AND author_id=?');
   });
 
   it('executes reads and guards through the caller-unit platform helpers', () => {
@@ -373,7 +384,7 @@ describe('Collaboration native read family 4', () => {
     expect(src('attachments-portal-facts.ts')).toContain("nativeCollaborationGuard(db,'system','attachment_social_post_version_guard'");
     expect(src('attachments-service-facts.ts')).toContain('"social_draft": "attachment_social_draft_version_guard"');
     expect(src('attachments-service-facts.ts')).toContain('"messaging_room": "attachment_messaging_room_version_guard"');
-    expect(src('operations-handover-facts.ts')).toContain("'operations_handover_draft_read', [value, companyId, userId]");
+    expect(src('operations-handover-facts.ts')).not.toContain('operations_handover_draft_read');
   });
 
   it('deletes the retired statements from the prioritized adapters', () => {

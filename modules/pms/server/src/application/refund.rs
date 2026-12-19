@@ -1117,21 +1117,32 @@ where
 /// failed or was cancelled. `person_ids` is the actor's retained IAM
 /// linked-person snapshot for the `samePerson` independence gate (see
 /// [`same_person`]).
+pub struct RetryRefund<'a> {
+    pub actor: &'a PmsBoardActor,
+    pub person_ids: &'a [String],
+    pub id: &'a str,
+    pub reason: &'a str,
+    pub now: i64,
+}
+
 pub async fn retry_refund<R, P, G>(
     repository: &mut R,
     provider: &P,
     purchase: &G,
-    actor: &PmsBoardActor,
-    person_ids: &[String],
-    id: &str,
-    reason: &str,
-    now: i64,
+    retry: RetryRefund<'_>,
 ) -> Result<PmsRefundResult, R::Error>
 where
     R: PmsRefundRepository,
     P: PmsRefundProvider,
     G: PmsRefundPurchaseGuard,
 {
+    let RetryRefund {
+        actor,
+        person_ids,
+        id,
+        reason,
+        now,
+    } = retry;
     actor.require_action("pms.approve", now)?;
     if actor.department_id.is_some() || !recovery_reason(reason) {
         return Err(R::Error::from(invalid(

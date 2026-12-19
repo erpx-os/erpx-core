@@ -20,7 +20,7 @@ pub struct ValidatedMarkHomeRead {
 
 fn bounded(value: &str, max: usize) -> bool {
     !value.trim().is_empty()
-        && value.len() <= max
+        && value.chars().count() <= max
         && !value.chars().any(char::is_control)
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/' | b'*')

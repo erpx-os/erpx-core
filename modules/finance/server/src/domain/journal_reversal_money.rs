@@ -203,7 +203,7 @@ fn expected_sign(length: usize, index: usize) -> i8 {
 fn integer(text: &str) -> Result<BigInt, JournalError> {
     // Source numerics arrive as canonical PostgreSQL integer text; keep parsing
     // bounded independently of the HTTP body and reject fractional provenance.
-    if text.len() > 128 {
+    if text.chars().count() > 128 {
         return Err(changed());
     }
     text.parse().map_err(|_| changed())

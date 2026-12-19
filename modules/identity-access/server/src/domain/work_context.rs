@@ -18,7 +18,7 @@ impl WorkScopeKind {
             Self::Department => "department",
         }
     }
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "holding" => Some(Self::Holding),
             "branch" => Some(Self::Branch),
@@ -193,10 +193,10 @@ mod tests {
             (WorkScopeKind::Department, "department"),
         ] {
             assert_eq!(kind.as_str(), wire);
-            assert_eq!(WorkScopeKind::from_str(wire), Some(kind));
+            assert_eq!(WorkScopeKind::parse(wire), Some(kind));
         }
-        assert_eq!(WorkScopeKind::from_str("platform"), None);
-        assert_eq!(WorkScopeKind::from_str(""), None);
+        assert_eq!(WorkScopeKind::parse("platform"), None);
+        assert_eq!(WorkScopeKind::parse(""), None);
     }
 
     #[test]
@@ -221,5 +221,102 @@ mod tests {
         assert_eq!(probe_fresh_until(false, now, now + 3_600_000), None);
         assert_eq!(probe_fresh_until(true, now, now), None);
         assert_eq!(probe_fresh_until(true, now, now - 1), None);
+    }
+
+    fn assignment(
+        scope_kind: WorkScopeKind,
+        scope_node_id: Option<&str>,
+        company_id: &str,
+    ) -> WorkAssignmentFact {
+        WorkAssignmentFact {
+            id: AssignmentId::new("grant").unwrap(),
+            user_id: UserId::new("user").unwrap(),
+            company_id: CompanyId::new(company_id).unwrap(),
+            role: "finance_preparer".into(),
+            modules: vec!["finance".into()],
+            scope_kind,
+            scope_node_id: scope_node_id.map(|id| RecordId::new(id).unwrap()),
+            version: 3,
+            valid_from: 0,
+            valid_until: 2_000,
+            revoked: false,
+        }
+    }
+
+    fn workspace(
+        company_id: &str,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
+    ) -> WorkspaceLineageFact {
+        WorkspaceLineageFact {
+            company_id: CompanyId::new(company_id).unwrap(),
+            branch_id: branch_id.map(|id| RecordId::new(id).unwrap()),
+            department_id: department_id.map(|id| RecordId::new(id).unwrap()),
+            branch_slug: None,
+            department_slug: None,
+        }
+    }
+
+    #[test]
+    fn branch_assignment_applies_only_to_its_branch_in_its_company() {
+        let lineage = workspace("company", Some("branch"), Some("department"));
+        assert!(assignment_applies(
+            &assignment(WorkScopeKind::Branch, Some("branch"), "company"),
+            &lineage
+        ));
+        assert!(!assignment_applies(
+            &assignment(WorkScopeKind::Branch, Some("other-branch"), "company"),
+            &lineage
+        ));
+        assert!(!assignment_applies(
+            &assignment(WorkScopeKind::Branch, None, "company"),
+            &lineage
+        ));
+        assert!(!assignment_applies(
+            &assignment(WorkScopeKind::Branch, Some("branch"), "foreign"),
+            &lineage
+        ));
+        assert!(!assignment_applies(
+            &assignment(WorkScopeKind::Branch, Some("branch"), "company"),
+            &workspace("company", None, None)
+        ));
+    }
+
+    #[test]
+    fn holding_assignment_applies_across_the_organization() {
+        let branch_workspace = workspace("company", Some("branch"), Some("department"));
+        let company_workspace = workspace("company", None, None);
+        let holding = assignment(WorkScopeKind::Holding, None, "company");
+        assert!(assignment_applies(&holding, &branch_workspace));
+        assert!(assignment_applies(&holding, &company_workspace));
+        assert!(assignment_applies(
+            &assignment(WorkScopeKind::Holding, Some("branch"), "company"),
+            &branch_workspace
+        ));
+        assert!(!assignment_applies(
+            &assignment(WorkScopeKind::Holding, None, "foreign"),
+            &branch_workspace
+        ));
+    }
+
+    #[test]
+    fn department_assignment_applies_only_to_its_department() {
+        let lineage = workspace("company", Some("branch"), Some("department"));
+        assert!(assignment_applies(
+            &assignment(WorkScopeKind::Department, Some("department"), "company"),
+            &lineage
+        ));
+        assert!(!assignment_applies(
+            &assignment(
+                WorkScopeKind::Department,
+                Some("other-department"),
+                "company"
+            ),
+            &lineage
+        ));
+        assert!(!assignment_applies(
+            &assignment(WorkScopeKind::Department, None, "company"),
+            &lineage
+        ));
     }
 }

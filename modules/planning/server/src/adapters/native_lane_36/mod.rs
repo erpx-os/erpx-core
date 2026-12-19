@@ -10,7 +10,7 @@ pub mod domain;
 pub mod http;
 pub mod postgres;
 
-pub use application::{LaneRead, MAX_ROWS};
+pub use application::{LanePlanRequest, LaneRead, MAX_PLAN_ROWS, MAX_ROWS};
 pub use domain::{
     ComparisonRow, ExecutiveRow, KINDS, LaneData, LaneScope, RecommendationListItem,
     ScenarioListItem, ScenarioRow, ScopedRecommendationRow, is_row_kind, valid_eligibility,

@@ -344,24 +344,24 @@ pub struct CashFlowTraceRow {
 }
 
 struct PlanRow {
-    id: String,
+    _id: String,
     chart_id: String,
-    kind: String,
+    _kind: String,
     name: String,
-    parent_id: Option<String>,
+    _parent_id: Option<String>,
     edition: i64,
     status: String,
     version: i64,
     content_json: String,
-    content_hash: String,
+    _content_hash: String,
     prepared_by: String,
 }
 
 struct PlanAccountRow {
     id: String,
     code: String,
-    name: String,
-    category: String,
+    _name: String,
+    _category: String,
 }
 
 struct LedgerLineRow {
@@ -473,7 +473,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -484,7 +484,7 @@ fn valid_date(value: &str) -> bool {
 }
 
 fn valid_month(value: &str) -> bool {
-    value.len() == 7
+    value.chars().count() == 7
         && value.as_bytes().get(4) == Some(&b'-')
         && value.get(0..4).is_some_and(|year| {
             year.bytes().all(|byte| byte.is_ascii_digit())
@@ -699,20 +699,27 @@ async fn replay_decide(
     Ok(Some(receipt.result_json))
 }
 
+struct ReceiptCommit<'a, T> {
+    actor: &'a FinancePlanCommandActor,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    command: &'a CommandKey,
+    now: i64,
+    result: &'a T,
+}
+
 async fn commit_receipt<T>(
     c: &mut PgConnection,
-    actor: &FinancePlanCommandActor,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    command: &CommandKey,
-    now: i64,
-    result: &T,
+    req: ReceiptCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        actor, operation, record_id, version, request_hash, command, now, result,
+    } = req;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -878,16 +885,14 @@ fn check_base(
         return Err(base_fail());
     }
     let name = trimmed_in_range(name, 1, 160).ok_or_else(base_fail)?;
-    if let Some(parent) = parent_id {
-        if utf16_len(parent) < 1 {
+    if let Some(parent) = parent_id
+        && utf16_len(parent) < 1 {
             return Err(base_fail());
         }
-    }
-    if let Some(version) = expected_version {
-        if *version < 1 {
+    if let Some(version) = expected_version
+        && *version < 1 {
             return Err(base_fail());
         }
-    }
     Ok(name)
 }
 
@@ -932,16 +937,14 @@ pub fn validate_csv_import_input(input: &BudgetCsvImportInput) -> Result<(), Err
     {
         return Err(base_fail());
     }
-    if let Some(parent) = &input.parent_id {
-        if utf16_len(parent) < 1 {
+    if let Some(parent) = &input.parent_id
+        && utf16_len(parent) < 1 {
             return Err(base_fail());
         }
-    }
-    if let Some(version) = input.expected_version {
-        if version < 1 {
+    if let Some(version) = input.expected_version
+        && version < 1 {
             return Err(base_fail());
         }
-    }
     Ok(())
 }
 
@@ -973,7 +976,7 @@ fn valid_report_key(key: &str) -> bool {
         Some(first) if first.is_ascii_lowercase() => {}
         _ => return false,
     }
-    key.len() <= 40
+    key.chars().count() <= 40
         && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
         && !key.is_empty()
 }
@@ -1004,16 +1007,14 @@ pub fn validate_report_input(input: &FinancialReportInput) -> Result<String, Err
                 {
                     return Err(base_fail());
                 }
-                if let Some(sign) = &row.sign {
-                    if sign.as_str() != "debit" && sign.as_str() != "credit" {
+                if let Some(sign) = &row.sign
+                    && sign.as_str() != "debit" && sign.as_str() != "credit" {
                         return Err(base_fail());
                     }
-                }
-                if let Some(basis) = &row.basis {
-                    if basis.as_str() != "cumulative" && basis.as_str() != "period" {
+                if let Some(basis) = &row.basis
+                    && basis.as_str() != "cumulative" && basis.as_str() != "period" {
                         return Err(base_fail());
                     }
-                }
                 if row.references.is_some() {
                     // The accounts union arm carries no
                     // `references` (unknown keys are stripped by
@@ -1354,16 +1355,16 @@ fn snapshot_input_json(input: &ReportSnapshotInput) -> String {
 
 fn plan_row(row: &sqlx::postgres::PgRow) -> Result<PlanRow, Error> {
     Ok(PlanRow {
-        id: row.try_get("id")?,
+        _id: row.try_get("id")?,
         chart_id: row.try_get("chart_id")?,
-        kind: row.try_get("kind")?,
+        _kind: row.try_get("kind")?,
         name: row.try_get("name")?,
-        parent_id: row.try_get("parent_id")?,
+        _parent_id: row.try_get("parent_id")?,
         edition: row.try_get("edition")?,
         status: row.try_get("status")?,
         version: row.try_get("version")?,
         content_json: row.try_get("content_json")?,
-        content_hash: row.try_get("content_hash")?,
+        _content_hash: row.try_get("content_hash")?,
         prepared_by: row.try_get("prepared_by")?,
     })
 }
@@ -1448,8 +1449,8 @@ async fn require_accounts(
         accounts.push(PlanAccountRow {
             id: row.try_get("id")?,
             code: row.try_get("code")?,
-            name: row.try_get("name")?,
-            category: row.try_get("category")?,
+            _name: row.try_get("name")?,
+            _category: row.try_get("category")?,
         });
     }
     if ids.iter().any(|id| !accounts.iter().any(|account| &account.id == id)) {
@@ -1508,23 +1509,30 @@ fn parse_prepared(raw: &str) -> Result<PreparedPlanResult, Error> {
     })
 }
 
+struct SavePrepare<'a> {
+    actor: &'a FinancePlanCommandActor,
+    command: &'a CommandKey,
+    operation: &'a str,
+    kind: &'a str,
+    chart_id: &'a str,
+    name: &'a str,
+    parent_id: &'a Option<String>,
+    expected_version: &'a Option<u64>,
+    content_json: &'a str,
+    input_json: &'a str,
+    now: i64,
+}
+
 /// Shared TS `save()` tail: replay, `planning` tool gate,
 /// approved-parent version/name guard, edition insert with
 /// the exact admitted SQL, receipt commit.
 async fn save_prepare(
     c: &mut PgConnection,
-    actor: &FinancePlanCommandActor,
-    command: &CommandKey,
-    operation: &str,
-    kind: &str,
-    chart_id: &str,
-    name: &str,
-    parent_id: &Option<String>,
-    expected_version: &Option<u64>,
-    content_json: &str,
-    input_json: &str,
-    now: i64,
+    req: SavePrepare<'_>,
 ) -> Result<PreparedPlanResult, Error> {
+    let SavePrepare {
+        actor, command, operation, kind, chart_id, name, parent_id, expected_version, content_json, input_json, now,
+    } = req;
     if let Some(raw) = replay_stored(c, actor, command, operation, input_json).await? {
         return parse_prepared(&raw);
     }
@@ -1574,7 +1582,19 @@ async fn save_prepare(
         content_hash: hash,
     };
     let request_hash = fingerprint(actor, operation, &id, input_json);
-    commit_receipt(c, actor, operation, &id, 1, &request_hash, command, now, &result).await?;
+    commit_receipt(
+        c,
+        ReceiptCommit {
+            actor,
+            operation,
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
+    ).await?;
     Ok(result)
 }
 
@@ -1625,17 +1645,19 @@ async fn prepare_budget_inner(
     let input_json = with_content(&budget_base_json(input, name), &content);
     save_prepare(
         c,
-        actor,
-        command,
-        BUDGET_PREPARE_OPERATION,
-        "budget",
-        &input.chart_id,
-        name,
-        &input.parent_id,
-        &input.expected_version,
-        &content,
-        &input_json,
-        now,
+        SavePrepare {
+            actor,
+            command,
+            operation: BUDGET_PREPARE_OPERATION,
+            kind: "budget",
+            chart_id: &input.chart_id,
+            name,
+            parent_id: &input.parent_id,
+            expected_version: &input.expected_version,
+            content_json: &content,
+            input_json: &input_json,
+            now,
+        },
     )
     .await
 }
@@ -1783,11 +1805,10 @@ pub async fn import_budget_csv(
             .map_or_else(String::new, |account| account.id.clone());
         let mut dimensions = BTreeMap::new();
         for (key, value) in record {
-            if let Some(dim) = key.strip_prefix("dimension:") {
-                if !value.is_empty() {
+            if let Some(dim) = key.strip_prefix("dimension:")
+                && !value.is_empty() {
                     dimensions.insert(dim.to_owned(), value.clone());
                 }
-            }
         }
         lines.push(BudgetLineInput {
             account_id,
@@ -1849,17 +1870,19 @@ pub async fn prepare_forecast_edition(
     let input_json = with_content(&forecast_base_json(input, &name), &content);
     save_prepare(
         c,
-        actor,
-        command,
-        FORECAST_PREPARE_OPERATION,
-        "forecast",
-        &input.chart_id,
-        &name,
-        &input.parent_id,
-        &input.expected_version,
-        &content,
-        &input_json,
-        now,
+        SavePrepare {
+            actor,
+            command,
+            operation: FORECAST_PREPARE_OPERATION,
+            kind: "forecast",
+            chart_id: &input.chart_id,
+            name: &name,
+            parent_id: &input.parent_id,
+            expected_version: &input.expected_version,
+            content_json: &content,
+            input_json: &input_json,
+            now,
+        },
     )
     .await
 }
@@ -1901,20 +1924,24 @@ pub async fn prepare_financial_report(
     let input_json = with_content(&report_base_json(input, &name), &content);
     save_prepare(
         c,
-        actor,
-        command,
-        REPORT_PREPARE_OPERATION,
-        "report",
-        &input.chart_id,
-        &name,
-        &input.parent_id,
-        &input.expected_version,
-        &content,
-        &input_json,
-        now,
+        SavePrepare {
+            actor,
+            command,
+            operation: REPORT_PREPARE_OPERATION,
+            kind: "report",
+            chart_id: &input.chart_id,
+            name: &name,
+            parent_id: &input.parent_id,
+            expected_version: &input.expected_version,
+            content_json: &content,
+            input_json: &input_json,
+            now,
+        },
     )
     .await
 }
+
+type RevalidationIds = (Vec<String>, Vec<BTreeMap<String, String>>);
 
 /// Retained-content account/dimension ids for the decide
 /// approve revalidation (TS parses `lines`/`months`/`rows`/
@@ -1922,7 +1949,7 @@ pub async fn prepare_financial_report(
 /// fails closed 503, REPORT D13).
 fn decide_revalidation_ids(
     content_json: &str,
-) -> Result<(Vec<String>, Vec<BTreeMap<String, String>>), Error> {
+) -> Result<RevalidationIds, Error> {
     let value: Value = serde_json::from_str(content_json).map_err(|_| unavailable())?;
     let object = value.as_object().ok_or_else(unavailable)?;
     let mut ids: Vec<String> = Vec::new();
@@ -2003,16 +2030,23 @@ fn decide_revalidation_ids(
     Ok((ids, dims))
 }
 
+pub struct DecidePlan<'a> {
+    pub actor: &'a FinancePlanCommandActor,
+    pub facts: &'a FinancePlanCommandFacts,
+    pub command: &'a CommandKey,
+    pub edition_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a PlanDecisionInput,
+    pub now: i64,
+}
+
 pub async fn decide_finance_plan(
     c: &mut PgConnection,
-    actor: &FinancePlanCommandActor,
-    facts: &FinancePlanCommandFacts,
-    command: &CommandKey,
-    edition_id: &str,
-    action: &str,
-    input: &PlanDecisionInput,
-    now: i64,
+    req: DecidePlan<'_>,
 ) -> Result<DecidedPlanResult, Error> {
+    let DecidePlan {
+        actor, facts, command, edition_id, action, input, now,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -2072,7 +2106,19 @@ pub async fn decide_finance_plan(
         version,
     };
     let hash = fingerprint(actor, &operation, edition_id, &input_json);
-    commit_receipt(c, actor, &operation, edition_id, version, &hash, command, now, &result).await?;
+    commit_receipt(
+        c,
+        ReceiptCommit {
+            actor,
+            operation: &operation,
+            record_id: edition_id,
+            version,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
+    ).await?;
     Ok(result)
 }
 
@@ -2473,7 +2519,8 @@ fn finance_csv(headers: &[&str], rows: &[Vec<String>]) -> String {
             || (trimmed.starts_with('-')
                 && !{
                     let body = trimmed.strip_prefix('-').unwrap_or(trimmed);
-                    let number_ok = {
+
+                    {
                         let mut parts = body.splitn(2, '.');
                         let whole = parts.next().unwrap_or("");
                         let fraction = parts.next();
@@ -2483,8 +2530,7 @@ fn finance_csv(headers: &[&str], rows: &[Vec<String>]) -> String {
                             && fraction.is_none_or(|frac| {
                                 !frac.is_empty() && frac.bytes().all(|byte| byte.is_ascii_digit())
                             })
-                    };
-                    number_ok
+                    }
                 })
         {
             text = format!("'{text}");
@@ -2766,14 +2812,16 @@ pub async fn snapshot_financial_report(
     let hash = fingerprint(actor, SNAPSHOT_OPERATION, definition_id, &input_json);
     commit_receipt(
         c,
-        actor,
-        SNAPSHOT_OPERATION,
-        definition_id,
-        row.version,
-        &hash,
-        command,
-        now,
-        &result,
+        ReceiptCommit {
+            actor,
+            operation: SNAPSHOT_OPERATION,
+            record_id: definition_id,
+            version: row.version,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await?;
     Ok(result)

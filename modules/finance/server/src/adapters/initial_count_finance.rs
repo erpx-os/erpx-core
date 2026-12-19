@@ -98,7 +98,7 @@ pub async fn read_initial_count_finance(
 ) -> Result<CurrentInitialCountFinance, Error> {
     require_unit(c).await?;
     let fmt = time::macros::format_description!("[year]-[month]-[day]");
-    if date.len() != 10 || time::Date::parse(date, fmt).is_err() {
+    if date.chars().count() != 10 || time::Date::parse(date, fmt).is_err() {
         return Err(BusinessError::invalid("INVALID_COUNT_DATE", "Use a valid Count date.").into());
     }
     let transaction = transaction(c).await?;

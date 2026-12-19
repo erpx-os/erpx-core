@@ -62,8 +62,10 @@ impl HirePayGroupPorts {
     }
 }
 
+type Targets = BTreeMap<(String, String), (HirePayGroupTarget, Arc<HirePayGroupPorts>)>;
+
 struct AppState {
-    targets: BTreeMap<(String, String), (HirePayGroupTarget, Arc<HirePayGroupPorts>)>,
+    targets: Targets,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -135,8 +137,7 @@ fn actor(headers: &HeaderMap) -> Result<HirePayGroupActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (HirePayGroupTarget, Arc<HirePayGroupPorts>)>,
-) -> Result<BTreeMap<(String, String), (HirePayGroupTarget, Arc<HirePayGroupPorts>)>, BusinessError>
-{
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -159,9 +160,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(
-    targets: BTreeMap<(String, String), (HirePayGroupTarget, Arc<HirePayGroupPorts>)>,
-) -> Router {
+fn finish(targets: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/hire-handoffs/{id}/pay-groups",
@@ -215,10 +214,10 @@ fn respond(code: StatusCode, data: Value) -> Response {
 }
 
 fn check_origin(headers: &HeaderMap, expected: &str) -> Result<(), BusinessError> {
-    if let Some(origin) = unique(headers, ORIGIN_HEADER)? {
-        if origin != expected {
-            return Err(origin_forbidden());
-        }
+    if let Some(origin) = unique(headers, ORIGIN_HEADER)?
+        && origin != expected
+    {
+        return Err(origin_forbidden());
     }
     Ok(())
 }

@@ -42,9 +42,6 @@ use std::collections::BTreeMap;
 
 type Error = PgTransactionError<BusinessError>;
 
-/// The actor facts both retained owner reads bind (assignment triplet
-/// + scope + permissions), projected by the binding from its
-/// authorized work context.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PeopleWorkSourceActor {
     pub user_id: String,
@@ -216,10 +213,10 @@ fn authority(
     department: &str,
     permission: Option<&str>,
 ) -> (String, Vec<Value>) {
-    if let Some(permission) = permission {
-        if !actor.has_permission(permission) {
-            return ("FALSE".to_owned(), Vec::new());
-        }
+    if let Some(permission) = permission
+        && !actor.has_permission(permission)
+    {
+        return ("FALSE".to_owned(), Vec::new());
     }
     let assignment = match permission {
         Some(permission) => format!(

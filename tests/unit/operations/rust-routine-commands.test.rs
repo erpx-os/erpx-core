@@ -1,11 +1,11 @@
 //! Native routine template/schedule application use cases over in-memory owner
 //! ports. The PostgreSQL adapter has its own companion test.
 use erpx_operations_server::public::routine_commands::{
-    RoutineCommandRepository, RoutineCommandSources, RoutineFuture, RoutineReceipt,
-    RoutineScheduleRow, RoutineTemplateRow, SaveRoutineScheduleCommand,
-    SaveRoutineTemplateCommand, SaveSchedulePlan, SaveTemplatePlan, ScheduleStateCommand,
-    ScheduleStatePlan, StoredRoutineReceipt, change_schedule_state, end_schedule,
-    next_occurrence, save_schedule, save_template,
+    ChangeScheduleStateRequest, RoutineCommandRepository, RoutineCommandSources, RoutineFuture,
+    RoutineReceipt, RoutineScheduleRow, RoutineTemplateRow, SaveRoutineScheduleCommand,
+    SaveRoutineTemplateCommand, SaveSchedulePlan, SaveTemplatePlan, SaveTemplateRequest,
+    ScheduleStateCommand, ScheduleStatePlan, StoredRoutineReceipt, change_schedule_state,
+    end_schedule, next_occurrence, save_schedule, save_template,
 };
 use erpx_operations_server::public::staff_tasks::{
     ProjectFact, RouteFact, StaffFact, StaffTaskActor, TaskScope,
@@ -362,11 +362,13 @@ async fn create_template(repo: &mut Repo, sources: &mut Sources, key: &str) -> R
         &actor(),
         repo,
         sources,
-        None,
-        &template_command(),
-        None,
-        key,
-        NOW,
+        SaveTemplateRequest {
+            id: None,
+            input: &template_command(),
+            clone_id: None,
+            key,
+            now: NOW,
+        },
     )
     .await
     .unwrap()
@@ -416,11 +418,13 @@ async fn creates_a_trimmed_published_template_once() {
         &actor(),
         &mut repo,
         &mut sources,
-        None,
-        &template_command(),
-        None,
-        key,
-        NOW,
+        SaveTemplateRequest {
+            id: None,
+            input: &template_command(),
+            clone_id: None,
+            key,
+            now: NOW,
+        },
     )
     .await
     .unwrap();
@@ -437,14 +441,16 @@ async fn rejects_a_reused_key_with_a_different_request() {
         &actor(),
         &mut repo,
         &mut sources,
-        None,
-        &SaveRoutineTemplateCommand {
-            title: "Different routine".into(),
-            ..template_command()
+        SaveTemplateRequest {
+            id: None,
+            input: &SaveRoutineTemplateCommand {
+                title: "Different routine".into(),
+                ..template_command()
+            },
+            clone_id: None,
+            key: "routine-key-one",
+            now: NOW,
         },
-        None,
-        "routine-key-one",
-        NOW,
     )
     .await
     .unwrap_err();
@@ -460,15 +466,17 @@ async fn updates_only_with_the_current_version() {
         &actor(),
         &mut repo,
         &mut sources,
-        Some(&created.id),
-        &SaveRoutineTemplateCommand {
-            title: "Revised delivery check".into(),
-            expected_version: 1,
-            ..template_command()
+        SaveTemplateRequest {
+            id: Some(&created.id),
+            input: &SaveRoutineTemplateCommand {
+                title: "Revised delivery check".into(),
+                expected_version: 1,
+                ..template_command()
+            },
+            clone_id: None,
+            key: "routine-update-one",
+            now: NOW,
         },
-        None,
-        "routine-update-one",
-        NOW,
     )
     .await
     .unwrap();
@@ -477,15 +485,17 @@ async fn updates_only_with_the_current_version() {
         &actor(),
         &mut repo,
         &mut sources,
-        Some(&created.id),
-        &SaveRoutineTemplateCommand {
-            title: "Stale delivery check".into(),
-            expected_version: 1,
-            ..template_command()
+        SaveTemplateRequest {
+            id: Some(&created.id),
+            input: &SaveRoutineTemplateCommand {
+                title: "Stale delivery check".into(),
+                expected_version: 1,
+                ..template_command()
+            },
+            clone_id: None,
+            key: "routine-update-two",
+            now: NOW,
         },
-        None,
-        "routine-update-two",
-        NOW,
     )
     .await
     .unwrap_err();
@@ -515,15 +525,17 @@ async fn keeps_template_editing_with_the_creator_or_company_owner() {
         &stranger,
         &mut repo,
         &mut sources,
-        Some(&created.id),
-        &SaveRoutineTemplateCommand {
-            title: "Not mine".into(),
-            expected_version: 1,
-            ..template_command()
+        SaveTemplateRequest {
+            id: Some(&created.id),
+            input: &SaveRoutineTemplateCommand {
+                title: "Not mine".into(),
+                expected_version: 1,
+                ..template_command()
+            },
+            clone_id: None,
+            key: "routine-update-three",
+            now: NOW,
         },
-        None,
-        "routine-update-three",
-        NOW,
     )
     .await
     .unwrap_err();
@@ -533,15 +545,17 @@ async fn keeps_template_editing_with_the_creator_or_company_owner() {
         &stranger,
         &mut repo,
         &mut sources,
-        Some(&created.id),
-        &SaveRoutineTemplateCommand {
-            title: "Owner revised".into(),
-            expected_version: 1,
-            ..template_command()
+        SaveTemplateRequest {
+            id: Some(&created.id),
+            input: &SaveRoutineTemplateCommand {
+                title: "Owner revised".into(),
+                expected_version: 1,
+                ..template_command()
+            },
+            clone_id: None,
+            key: "routine-update-four",
+            now: NOW,
         },
-        None,
-        "routine-update-four",
-        NOW,
     )
     .await
     .unwrap();
@@ -600,14 +614,16 @@ async fn updates_only_paused_schedules_and_resumes_a_published_source() {
         &actor(),
         &mut repo,
         &mut sources,
-        &schedule.id,
-        &ScheduleStateCommand {
-            expected_version: 2,
+        ChangeScheduleStateRequest {
+            id: &schedule.id,
+            input: &ScheduleStateCommand {
+                expected_version: 2,
+            },
+            resume: true,
+            key: "schedule-resume-one",
+            capture: None,
+            now: NOW,
         },
-        true,
-        "schedule-resume-one",
-        None,
-        NOW,
     )
     .await
     .unwrap();
@@ -633,14 +649,16 @@ async fn updates_only_paused_schedules_and_resumes_a_published_source() {
         &actor(),
         &mut repo,
         &mut sources,
-        &schedule.id,
-        &ScheduleStateCommand {
-            expected_version: 3,
+        ChangeScheduleStateRequest {
+            id: &schedule.id,
+            input: &ScheduleStateCommand {
+                expected_version: 3,
+            },
+            resume: false,
+            key: "schedule-pause-one",
+            capture: None,
+            now: NOW,
         },
-        false,
-        "schedule-pause-one",
-        None,
-        NOW,
     )
     .await
     .unwrap();
@@ -661,15 +679,17 @@ async fn refuses_to_resume_an_unpublished_source() {
         &actor(),
         &mut repo,
         &mut sources,
-        Some(&created.id),
-        &SaveRoutineTemplateCommand {
-            published: false,
-            expected_version: 1,
-            ..template_command()
+        SaveTemplateRequest {
+            id: Some(&created.id),
+            input: &SaveRoutineTemplateCommand {
+                published: false,
+                expected_version: 1,
+                ..template_command()
+            },
+            clone_id: None,
+            key: "routine-unpublish-one",
+            now: NOW,
         },
-        None,
-        "routine-unpublish-one",
-        NOW,
     )
     .await
     .unwrap();
@@ -677,14 +697,16 @@ async fn refuses_to_resume_an_unpublished_source() {
         &actor(),
         &mut repo,
         &mut sources,
-        &schedule.id,
-        &ScheduleStateCommand {
-            expected_version: 1,
+        ChangeScheduleStateRequest {
+            id: &schedule.id,
+            input: &ScheduleStateCommand {
+                expected_version: 1,
+            },
+            resume: true,
+            key: "schedule-resume-two",
+            capture: None,
+            now: NOW,
         },
-        true,
-        "schedule-resume-two",
-        None,
-        NOW,
     )
     .await
     .unwrap_err();
@@ -770,11 +792,13 @@ async fn requires_the_selected_operations_write_scope() {
         &read_only,
         &mut repo,
         &mut sources,
-        None,
-        &template_command(),
-        None,
-        "routine-create-seven",
-        NOW,
+        SaveTemplateRequest {
+            id: None,
+            input: &template_command(),
+            clone_id: None,
+            key: "routine-create-seven",
+            now: NOW,
+        },
     )
     .await
     .unwrap_err();
@@ -787,11 +811,13 @@ async fn requires_the_selected_operations_write_scope() {
         &expired,
         &mut repo,
         &mut sources,
-        None,
-        &template_command(),
-        None,
-        "routine-create-eight",
-        NOW,
+        SaveTemplateRequest {
+            id: None,
+            input: &template_command(),
+            clone_id: None,
+            key: "routine-create-eight",
+            now: NOW,
+        },
     )
     .await
     .unwrap_err();
@@ -804,11 +830,13 @@ async fn requires_the_selected_operations_write_scope() {
         &no_module,
         &mut repo,
         &mut sources,
-        None,
-        &template_command(),
-        None,
-        "routine-create-nine",
-        NOW,
+        SaveTemplateRequest {
+            id: None,
+            input: &template_command(),
+            clone_id: None,
+            key: "routine-create-nine",
+            now: NOW,
+        },
     )
     .await
     .unwrap_err();
@@ -826,11 +854,13 @@ async fn validates_fields_timezone_dates_and_routes() {
         &actor(),
         &mut repo,
         &mut sources,
-        None,
-        &input,
-        None,
-        "routine-create-ten",
-        NOW,
+        SaveTemplateRequest {
+            id: None,
+            input: &input,
+            clone_id: None,
+            key: "routine-create-ten",
+            now: NOW,
+        },
     )
     .await
     .unwrap_err();
@@ -877,15 +907,17 @@ async fn validates_fields_timezone_dates_and_routes() {
         &actor(),
         &mut repo,
         &mut sources,
-        Some(&created.id),
-        &SaveRoutineTemplateCommand {
-            title: "Blocked route".into(),
-            expected_version: 1,
-            ..template_command()
+        SaveTemplateRequest {
+            id: Some(&created.id),
+            input: &SaveRoutineTemplateCommand {
+                title: "Blocked route".into(),
+                expected_version: 1,
+                ..template_command()
+            },
+            clone_id: None,
+            key: "routine-update-five",
+            now: NOW,
         },
-        None,
-        "routine-update-five",
-        NOW,
     )
     .await
     .unwrap_err();

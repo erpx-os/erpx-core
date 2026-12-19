@@ -157,7 +157,7 @@ impl WarehouseSaveRepository for PgWarehouseSave<'_> {
             };
             Ok(Some(StoredWarehouseReceipt {
                 request_hash: row.try_get("request_hash")?,
-                result: Some(row.try_get("result_json")?),
+                result: row.try_get("result_json")?,
             }))
         })
     }

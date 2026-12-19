@@ -9,14 +9,19 @@ vi.mock('@erpx/commercial-server/public/purchase-boundary-client', async importO
   const actual = await importOriginal<Record<string, unknown>>();
   return { ...actual, commercePackageEnforcementMode: async () => 'enforced' };
 });
+vi.mock('@erpx/commercial-server/public/development-package-enforcement', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, commercePackageEnforcementMode: async () => 'enforced' };
+});
 import { purchasedCapabilityPredicate } from '@erpx/commercial-server/public/purchased-capability-sql';
 import { assignmentReadSql } from '@erpx/identity-access-server/public/record-source-authority';
+import { setIdentityControlReadForTest } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 import { commercialOwnerProjectionSources as identity_accessProjectionSources } from "@erpx/identity-access-server/public/commercial-owner-projection-sources";
 import { commercialOwnerProjectionSources as people_payrollProjectionSources } from "@erpx/people-payroll-server/public/commercial-owner-projection-sources";
 // Lane 264: prod salesRecipientEligibility retired; local copy is the byte
 // oracle for the native eligibility statements.
-const salesRecipientEligibility = (scopeAlias: 'o' | 'c' | 'l' = 'o', ownerColumn: 'c.owner_id' | 'l.owner_id' | 'a.user_id' = 'c.owner_id') =>
-  `EXISTS(SELECT 1 FROM (${identity_accessProjectionSources.assignments}) a JOIN (${people_payrollProjectionSources.hr_people}) p ON p.user_id=a.user_id AND p.company_id=a.company_id JOIN (${people_payrollProjectionSources.hr_engagements}) e ON e.person_id=p.id AND e.company_id=p.company_id WHERE a.company_id=o.company_id AND a.user_id=c.owner_id AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(a.role,a.company_id,'commerce.sales') AND iam_role_allows(a.role,a.company_id,'commerce.read') AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=o.branch_id) OR (a.scope_kind='department' AND a.scope_node_id=o.department_id)) AND p.status='active' AND p.merged_into_id IS NULL AND e.status='active' AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))`.replaceAll('o.', `${scopeAlias}.`).replaceAll('c.owner_id', ownerColumn);
+const salesRecipientEligibility = async (scopeAlias: 'o' | 'c' | 'l' = 'o', ownerColumn: 'c.owner_id' | 'l.owner_id' | 'a.user_id' = 'c.owner_id') =>
+  `EXISTS(SELECT 1 FROM (${await identity_accessProjectionSources.assignments()}) a JOIN (${people_payrollProjectionSources.hr_people}) p ON p.user_id=a.user_id AND p.company_id=a.company_id JOIN (${people_payrollProjectionSources.hr_engagements}) e ON e.person_id=p.id AND e.company_id=p.company_id WHERE a.company_id=o.company_id AND a.user_id=c.owner_id AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(a.role,a.company_id,'commerce.sales') AND iam_role_allows(a.role,a.company_id,'commerce.read') AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=o.branch_id) OR (a.scope_kind='department' AND a.scope_node_id=o.department_id)) AND p.status='active' AND p.merged_into_id IS NULL AND e.status='active' AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))`.replaceAll('o.', `${scopeAlias}.`).replaceAll('c.owner_id', ownerColumn);
 import {
   nativeCrmReadAll,
   nativeCrmReadFirst,
@@ -80,7 +85,10 @@ const oppLeadHead = rustRow('crm_opportunity_lead_head');
 const oppExistsHead = `SELECT 1 FROM (${opportunityRows}) opportunity WHERE `;
 const clockCteText = src('record_source_scope.rs').match(/macro_rules! crm_clock_cte \{ \(\) => \{ r#"([\s\S]*?)"# \}; \}/)?.[1] ?? '';
 const moduleExistsText = `EXISTS(${HEAD}1 FROM assignments selected WHERE selected.id=? AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array(`;
-const assignmentScopeExistsText = (columns: string, alias: string, permission: string) => `EXISTS(${HEAD}1 FROM (${HEAD}${columns}) ${alias} WHERE ${assignmentReadSql(alias, permission)})`;
+const assignmentScopeExistsText = async (columns: string, alias: string, permission: string) => `EXISTS(${HEAD}1 FROM (${HEAD}${columns}) ${alias} WHERE ${await assignmentReadSql(alias, permission)})`;
+const identityOracle: Record<string, string> = {};
+for (const m of readFileSync(resolve(__dirname, '../../../modules/identity-access/server/src/adapters/control_read_plan.rs'), 'utf8').matchAll(/pub const SQL_([A-Z0-9_]+): &str =\s*"((?:[^"\\]|\\.)*)";/g))
+  identityOracle[`pc_${m[1]!.toLowerCase()}`] = m[2]!.replace(/\\"/g, '"');
 
 /** Every kind in the lead and purchase-witness read family, with the exact
  *  positional bind count registered by the Rust owner. */
@@ -119,6 +127,7 @@ const stubFetch = (payload: unknown, status = 200) => {
 };
 
 beforeEach(() => {
+  setIdentityControlReadForTest(async kind => ({ sql: identityOracle[kind] ?? '', values: [] }));
   process.env[envKey] = JSON.stringify({
     privateBaseUrl: 'http://127.0.0.1:44994',
     timeoutMs: 1000,
@@ -126,6 +135,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  setIdentityControlReadForTest(undefined);
   if (original === undefined) delete process.env[envKey];
   else process.env[envKey] = original;
   vi.unstubAllGlobals();
@@ -206,7 +216,7 @@ describe('native CRM caller-unit read plan', () => {
   it('registers every lead and purchase-witness kind in the Rust owner registry', () => {
     const rust = src('native_read_lead_sql.rs');
     for (const [kind] of family) expect(rust).toContain(`"${kind}"`);
-    expect(rust.match(/bind_count: \d+ };/g)).toHaveLength(family.length);
+    expect(rust.match(/bind_count: \d+,/g)).toHaveLength(family.length);
     expect(rust).toContain('pub const READS: &[NativeReadStatement]');
   });
 
@@ -259,8 +269,7 @@ describe('native CRM caller-unit read plan', () => {
     for (const [kind, binds] of family) {
       const name = rust.split('\n').find(line => line.includes(`"${kind}"`))?.match(/CRM_RD_[A-Z_]+/)?.[0];
       expect(name, kind).toBeTruthy();
-      const declaration = rust.split('\n').find(line => line.includes(`kind: ${name},`));
-      expect(declaration, kind).toContain(`bind_count: ${binds} }`);
+      expect(rust, kind).toMatch(new RegExp(`kind: ${name},\\s*sql: SQL_[A-Z_]+,\\s*bind_count: ${binds},`));
     }
   });
 });
@@ -295,28 +304,28 @@ const opportunitySource = crmOpportunitySourceAnchorSql(
 );
 const accountSource = crmAccountAttachmentSourceSql(accountRows, `${crmAccountCreatedByScopeSql}`);
 const clock = `report_clock${clockCteText}`;
-const propertyOptions = (access: boolean) => crmClockedReadSql(clock, `property.id,property.name FROM pms_properties property CROSS JOIN report_clock WHERE property.company_id=? AND (?::text IS NULL OR property.branch_id=?) ${access ? `AND ${purchasedCapabilityPredicate('property.company_id', 'pms.reservations', 'history', 'report_clock.now_ms')} AND ${assignmentScopeExistsText('property.company_id,property.branch_id,?::text department_id', 'hotel_scope', 'pms.read')}` : ''} ORDER BY property.name`);
+const propertyOptions = async (access: boolean) => crmClockedReadSql(clock, `property.id,property.name FROM pms_properties property CROSS JOIN report_clock WHERE property.company_id=? AND (?::text IS NULL OR property.branch_id=?) ${access ? `AND ${purchasedCapabilityPredicate('property.company_id', 'pms.reservations', 'history', 'report_clock.now_ms')} AND ${await assignmentScopeExistsText('property.company_id,property.branch_id,?::text department_id', 'hotel_scope', 'pms.read')}` : ''} ORDER BY property.name`);
 const nativeIdentity = 'SELECT 1 FROM (SELECT id FROM crm_leads UNION ALL SELECT id FROM crm_lead_activities UNION ALL SELECT id FROM crm_opportunities UNION ALL SELECT id FROM crm_accounts UNION ALL SELECT id FROM crm_contacts UNION ALL SELECT id FROM crm_guest_links) actual WHERE id=?';
-const opportunityGuard = crmOpportunityOwnerGuardSql(salesRecipientEligibility('l', 'l.owner_id'));
+const opportunityGuard = async () => crmOpportunityOwnerGuardSql(await salesRecipientEligibility('l', 'l.owner_id'));
 const accountGuard = crmAccountVersionGuardSql(`${crmAccountCreatedByScopeSql}`);
-const authorityGuard = `(${crmSelectBodySql(`${assignmentReadSql('crm_file_scope', 'commerce.sales')} FROM ${actorScopeSql} crm_file_scope`)})`;
+const authorityGuard = async () => `(${crmSelectBodySql(`${await assignmentReadSql('crm_file_scope', 'commerce.sales')} FROM ${actorScopeSql} crm_file_scope`)})`;
 
-const workspaceReads = [
+const workspaceReads = async () => ([
   ['ATTACHMENT_ACCOUNT_IMAGE', 'crm_rd_attachment_account_image', accountImage, 2],
   ['ATTACHMENT_OPPORTUNITY_IMAGE', 'crm_rd_attachment_opportunity_image', opportunityImage, 2],
   ['ATTACHMENT_ACCOUNT_SOURCE', 'crm_rd_attachment_account_source', crmSelectExprSql(`${accountSource}) witness`), 7],
   ['ATTACHMENT_OPPORTUNITY_SOURCE', 'crm_rd_attachment_opportunity_source', crmSelectExprSql(`${opportunitySource}) witness`), 6],
-  ['ANALYTICS_PROPERTY_OPTIONS', 'crm_rd_analytics_property_options', propertyOptions(false), 3],
-  ['ANALYTICS_PROPERTY_OPTIONS_SCOPED', 'crm_rd_analytics_property_options_scoped', propertyOptions(true), 7],
+  ['ANALYTICS_PROPERTY_OPTIONS', 'crm_rd_analytics_property_options', await propertyOptions(false), 3],
+  ['ANALYTICS_PROPERTY_OPTIONS_SCOPED', 'crm_rd_analytics_property_options_scoped', await propertyOptions(true), 7],
   ['NATIVE_IDENTITY_EXISTS', 'crm_rd_native_identity_exists', nativeIdentity, 1],
-] as const;
-const workspaceGuards = [
+] as const);
+const workspaceGuards = async () => ([
   ['ATTACHMENT_ACCOUNT_VERSION', 'crm_guard_attachment_account_version', accountGuard, 8],
-  ['ATTACHMENT_OPPORTUNITY_VERSION', 'crm_guard_attachment_opportunity_version', opportunityGuard, 8],
-  ['ATTACHMENT_FILE_AUTHORITY', 'crm_guard_attachment_file_authority', authorityGuard, 6],
+  ['ATTACHMENT_OPPORTUNITY_VERSION', 'crm_guard_attachment_opportunity_version', await opportunityGuard(), 8],
+  ['ATTACHMENT_FILE_AUTHORITY', 'crm_guard_attachment_file_authority', await authorityGuard(), 6],
   ['ATTACHMENT_FILE_ACCOUNT_SOURCE', 'crm_guard_attachment_file_account_source', `(${accountSource})::jsonb=?::jsonb`, 8],
   ['ATTACHMENT_FILE_OPPORTUNITY_SOURCE', 'crm_guard_attachment_file_opportunity_source', `(${opportunitySource})::jsonb=?::jsonb`, 7],
-] as const;
+] as const);
 
 const readLiteral = (suffix: string) =>
   src('native_read_workspace_sql.rs').match(new RegExp(`const SQL_${suffix}: &str = r#"([\\s\\S]*?)"#;`))?.[1] ?? '';
@@ -332,19 +341,19 @@ describe('native CRM workspace read registry', () => {
     });
   });
 
-  it('registers every workspace read kind with its exact bind count', () => {
+  it('registers every workspace read kind with its exact bind count', async () => {
     const registry = src('native_read_workspace_sql.rs');
-    for (const [suffix, kind, , binds] of workspaceReads) {
+    for (const [suffix, kind, , binds] of await workspaceReads()) {
       expect(kind).toBe(`crm_rd_${suffix.toLowerCase()}`);
-      expect(registry).toContain(`pub const CRM_RD_${suffix}: &str = "${kind}";`);
-      expect(registry).toMatch(new RegExp(`kind: CRM_RD_${suffix}, sql: SQL_${suffix}, bind_count: ${binds} \\};`));
+      expect(registry).toMatch(new RegExp(`pub const CRM_RD_${suffix}: &str\\s*=\\s*"${kind}";`));
+      expect(registry).toMatch(new RegExp(`kind: CRM_RD_${suffix},\\s*sql: SQL_${suffix},\\s*bind_count: ${binds},`));
       expect(readLiteral(suffix).split('?').length - 1).toBe(binds);
     }
   });
 
-  it('registers every workspace guard kind with its exact bind count', () => {
+  it('registers every workspace guard kind with its exact bind count', async () => {
     const registry = src('native_guard_sql.rs');
-    for (const [suffix, kind, , binds] of workspaceGuards) {
+    for (const [suffix, kind, , binds] of await workspaceGuards()) {
       expect(kind).toBe(`crm_guard_${suffix.toLowerCase()}`);
       expect(registry).toContain(`pub const CRM_GUARD_${suffix}: &str = "${kind}";`);
       expect(registry).toMatch(new RegExp(`kind: CRM_GUARD_${suffix},[\\s\\S]*?bind_count: ${binds},`));
@@ -352,12 +361,12 @@ describe('native CRM workspace read registry', () => {
     }
   });
 
-  it('keeps every retired literal byte-identical to the TypeScript renderer', () => {
-    for (const [suffix, , sql, binds] of workspaceReads) {
+  it('keeps every retired literal byte-identical to the TypeScript renderer', async () => {
+    for (const [suffix, , sql, binds] of await workspaceReads()) {
       expect(readLiteral(suffix), suffix).toBe(sql);
       expect(readLiteral(suffix).split('?').length - 1).toBe(binds);
     }
-    for (const [suffix, , sql, binds] of workspaceGuards) {
+    for (const [suffix, , sql, binds] of await workspaceGuards()) {
       expect(guardLiteral(suffix), suffix).toBe(sql);
       expect(guardLiteral(suffix).split('?').length - 1).toBe(binds);
     }
@@ -538,9 +547,9 @@ const purchaseSourceLiteral = (kind: string) => {
     : crmCreatorLeadScopeSql('actual', 'l', `${identity}=${kind === 'guest-link' ? `(${crmSelectBodySql('contact_id FROM crm_guest_links WHERE id=actual.id')})` : 'actual.id'}`, 'l.company_id=actual.company_id');
   return crmOwnedSourceRowSql('id,company_id,branch_id,department_id,witness::text witness', purchaseSourceRows[kind]!, 'actual', ` AND ${scope}`);
 };
-const purchaseLiterals: Record<string, string> = {
+const purchaseLiterals = async (): Promise<Record<string, string>> => ({
   ATTACHMENT_ACCOUNT_POLICY: crmAccountPolicyReadSql(crmAccountCreatedByScopeSql),
-  ATTACHMENT_OPPORTUNITY_POLICY: crmOpportunityOwnerReadSql(salesRecipientEligibility('l', 'l.owner_id')),
+  ATTACHMENT_OPPORTUNITY_POLICY: crmOpportunityOwnerReadSql(await salesRecipientEligibility('l', 'l.owner_id')),
   COMMAND_RECEIPT_EXISTS: "SELECT 1 FROM command_receipts WHERE command_id=? AND operation=? AND record_id=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?",
   OPPORTUNITY_LEAD_EXISTS: crmOpportunityProbeSql('1', 'lead_id=?'),
   PURCHASE_SOURCE_LEAD: purchaseSourceLiteral('lead'),
@@ -548,8 +557,8 @@ const purchaseLiterals: Record<string, string> = {
   PURCHASE_SOURCE_ACCOUNT: purchaseSourceLiteral('account'),
   PURCHASE_SOURCE_CONTACT: purchaseSourceLiteral('contact'),
   PURCHASE_SOURCE_GUEST_LINK: purchaseSourceLiteral('guest-link'),
-  LEAD_ELIGIBLE_OWNER: `SELECT 1 FROM crm_leads l WHERE l.id=? AND l.company_id=? AND ${salesRecipientEligibility('l', 'l.owner_id')}`,
-  LEAD_ACTIVITY_ELIGIBLE_OWNER: `SELECT 1 FROM crm_lead_activities c JOIN crm_leads l ON l.id=c.lead_id AND l.company_id=c.company_id WHERE c.id=? AND c.company_id=? AND ${salesRecipientEligibility('l', 'c.owner_id')}`,
+  LEAD_ELIGIBLE_OWNER: `SELECT 1 FROM crm_leads l WHERE l.id=? AND l.company_id=? AND ${await salesRecipientEligibility('l', 'l.owner_id')}`,
+  LEAD_ACTIVITY_ELIGIBLE_OWNER: `SELECT 1 FROM crm_lead_activities c JOIN crm_leads l ON l.id=c.lead_id AND l.company_id=c.company_id WHERE c.id=? AND c.company_id=? AND ${await salesRecipientEligibility('l', 'c.owner_id')}`,
   HOTEL_RESERVATION_EXISTS: `${crmHotelReservationProbeSql} WHERE id=? AND company_id=? AND branch_id=?`,
   OPPORTUNITY_SALES_SOURCE: crmOwnedSourceRowSql('id', crmCommerceOrderSources, 'actual', ' AND (?::text IS NULL OR branch_id=?) AND kind=? AND (?::text IS NULL OR department_id=?)'),
   OPPORTUNITY_RESERVATION_SOURCE: crmOwnedSourceRowSql('id', crmHotelReservationSources, 'actual', ' AND (?::text IS NULL OR branch_id=?) '),
@@ -567,21 +576,22 @@ const purchaseLiterals: Record<string, string> = {
  UNION ALL ${crmSelectBodySql(`link.id,'guest-link',link.id,link.company_id,link.branch_id,NULL,link.created_by,NULL,native.contact_id FROM (${guestLinkRows}) link JOIN crm_guest_links native ON native.id=link.id`)}`;
     return crmOwnedSourceRowSql('kind,target_id', recordRows, 'actual');
   })(),
-};
+});
 
 describe('native CRM purchase and policy read registry', () => {
   it('registers every retired purchase and policy kind with its exact bind count', () => {
     const registry = src('native_read_workspace_sql.rs');
     for (const [suffix, kind, binds] of purchaseReads) {
       expect(kind).toBe(`crm_rd_${suffix.toLowerCase()}`);
-      expect(registry).toContain(`pub const CRM_RD_${suffix}: &str = "${kind}";`);
-      expect(registry).toMatch(new RegExp(`kind: CRM_RD_${suffix}, sql: SQL_${suffix}, bind_count: ${binds} \\};`));
+      expect(registry).toMatch(new RegExp(`pub const CRM_RD_${suffix}: &str\\s*=\\s*"${kind}";`));
+      expect(registry).toMatch(new RegExp(`kind: CRM_RD_${suffix},\\s*sql: SQL_${suffix},\\s*bind_count: ${binds},`));
     }
   });
 
-  it('keeps every retired purchase and policy literal byte-identical', () => {
+  it('keeps every retired purchase and policy literal byte-identical', async () => {
+    const literals = await purchaseLiterals();
     for (const [suffix] of purchaseReads) {
-      expect(readLiteral(suffix), suffix).toBe(purchaseLiterals[suffix]);
+      expect(readLiteral(suffix), suffix).toBe(literals[suffix]);
     }
   });
 
@@ -618,39 +628,39 @@ describe('native CRM purchase and policy read registry', () => {
 
 const accessLiteral = (suffix: string) =>
   src('native_read_access_sql.rs').match(new RegExp(`const SQL_${suffix}: &str = r#"([\\s\\S]*?)"#;`))?.[1] ?? '';
-const scopeRead = (alias: string, permission: string, tail = '') =>
-  crmCurrentScopeAllowedSql(assignmentReadSql(alias, permission), actorScopeSql, alias, tail);
-const accessReads = [
-  ['METRIC_SCOPE_ALLOWED', 'crm_rd_metric_scope_allowed', 7, scopeRead('crm_metric_scope', 'commerce.read', ` AND EXISTS(${crmSelectBodySql(`1 FROM assignments WHERE id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('crm'::text)))`)}`)],
-  ['ANALYTICS_CURRENT_COMMERCE_READ', 'crm_rd_analytics_current_commerce_read', 6, scopeRead('report_scope', 'commerce.read')],
-  ['ANALYTICS_CURRENT_RECORDS_MARKETING', 'crm_rd_analytics_current_records_marketing', 8, scopeRead('report_scope', 'records.read', ` AND ${moduleExistsText}?::text)))`)],
-  ['ANALYTICS_CURRENT_PMS_READ', 'crm_rd_analytics_current_pms_read', 6, scopeRead('report_scope', 'pms.read')],
-  ['ANALYTICS_CURRENT_FINANCE_READ', 'crm_rd_analytics_current_finance_read', 6, scopeRead('report_scope', 'finance.read')],
-  ['ASSIGNMENT_ALLOWED_COMMERCE_READ', 'crm_rd_assignment_allowed_commerce_read', 6, scopeRead('crm_scope', 'commerce.read')],
-  ['ASSIGNMENT_ALLOWED_COMMERCE_SALES', 'crm_rd_assignment_allowed_commerce_sales', 6, scopeRead('crm_scope', 'commerce.sales')],
-  ['ASSIGNMENT_ALLOWED_RECORDS_READ', 'crm_rd_assignment_allowed_records_read', 6, scopeRead('crm_scope', 'records.read')],
-  ['ASSIGNMENT_ALLOWED_RECORDS_WRITE', 'crm_rd_assignment_allowed_records_write', 6, scopeRead('crm_scope', 'records.write')],
-  ['ASSIGNMENT_ALLOWED_COMMERCE_APPROVE', 'crm_rd_assignment_allowed_commerce_approve', 6, scopeRead('crm_scope', 'commerce.approve')],
-  ['ASSIGNMENT_ALLOWED_PMS_READ', 'crm_rd_assignment_allowed_pms_read', 6, scopeRead('crm_scope', 'pms.read')],
-  ['REFERENCE_ALLOWED_COMMERCE_READ', 'crm_rd_reference_allowed_commerce_read', 6, scopeRead('crm_reference', 'commerce.read')],
-  ['REFERENCE_ALLOWED_RECORDS_READ', 'crm_rd_reference_allowed_records_read', 6, scopeRead('crm_reference', 'records.read')],
-  ['REFERENCE_ALLOWED_PMS_READ', 'crm_rd_reference_allowed_pms_read', 6, scopeRead('crm_reference', 'pms.read')],
+const scopeRead = async (alias: string, permission: string, tail = '') =>
+  crmCurrentScopeAllowedSql(await assignmentReadSql(alias, permission), actorScopeSql, alias, tail);
+const accessReads = async () => ([
+  ['METRIC_SCOPE_ALLOWED', 'crm_rd_metric_scope_allowed', 7, await scopeRead('crm_metric_scope', 'commerce.read', ` AND EXISTS(${crmSelectBodySql(`1 FROM assignments WHERE id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('crm'::text)))`)}`)],
+  ['ANALYTICS_CURRENT_COMMERCE_READ', 'crm_rd_analytics_current_commerce_read', 6, await scopeRead('report_scope', 'commerce.read')],
+  ['ANALYTICS_CURRENT_RECORDS_MARKETING', 'crm_rd_analytics_current_records_marketing', 8, await scopeRead('report_scope', 'records.read', ` AND ${moduleExistsText}?::text)))`)],
+  ['ANALYTICS_CURRENT_PMS_READ', 'crm_rd_analytics_current_pms_read', 6, await scopeRead('report_scope', 'pms.read')],
+  ['ANALYTICS_CURRENT_FINANCE_READ', 'crm_rd_analytics_current_finance_read', 6, await scopeRead('report_scope', 'finance.read')],
+  ['ASSIGNMENT_ALLOWED_COMMERCE_READ', 'crm_rd_assignment_allowed_commerce_read', 6, await scopeRead('crm_scope', 'commerce.read')],
+  ['ASSIGNMENT_ALLOWED_COMMERCE_SALES', 'crm_rd_assignment_allowed_commerce_sales', 6, await scopeRead('crm_scope', 'commerce.sales')],
+  ['ASSIGNMENT_ALLOWED_RECORDS_READ', 'crm_rd_assignment_allowed_records_read', 6, await scopeRead('crm_scope', 'records.read')],
+  ['ASSIGNMENT_ALLOWED_RECORDS_WRITE', 'crm_rd_assignment_allowed_records_write', 6, await scopeRead('crm_scope', 'records.write')],
+  ['ASSIGNMENT_ALLOWED_COMMERCE_APPROVE', 'crm_rd_assignment_allowed_commerce_approve', 6, await scopeRead('crm_scope', 'commerce.approve')],
+  ['ASSIGNMENT_ALLOWED_PMS_READ', 'crm_rd_assignment_allowed_pms_read', 6, await scopeRead('crm_scope', 'pms.read')],
+  ['REFERENCE_ALLOWED_COMMERCE_READ', 'crm_rd_reference_allowed_commerce_read', 6, await scopeRead('crm_reference', 'commerce.read')],
+  ['REFERENCE_ALLOWED_RECORDS_READ', 'crm_rd_reference_allowed_records_read', 6, await scopeRead('crm_reference', 'records.read')],
+  ['REFERENCE_ALLOWED_PMS_READ', 'crm_rd_reference_allowed_pms_read', 6, await scopeRead('crm_reference', 'pms.read')],
   ['MARKETING_CANDIDATE_EXISTS', 'crm_rd_marketing_candidate_exists', 5, crmOwnedSourceRowSql('1', crmMarketingCandidateSources, 'candidate', ' AND branch_id=? AND (?::text IS NULL OR department_id=?)')],
-] as const;
+] as const);
 
 describe('native CRM access-guard read registry', () => {
-  it('registers every access kind with its exact Rust declaration and bind count', () => {
+  it('registers every access kind with its exact Rust declaration and bind count', async () => {
     const registry = src('native_read_access_sql.rs');
-    for (const [suffix, kind, binds] of accessReads) {
+    for (const [suffix, kind, binds] of await accessReads()) {
       expect(kind).toBe(`crm_rd_${suffix.toLowerCase()}`);
-      expect(registry).toContain(`pub const CRM_RD_${suffix}: &str = "${kind}";`);
-      expect(registry).toMatch(new RegExp(`kind: CRM_RD_${suffix}, sql: SQL_${suffix}, bind_count: ${binds} \\};`));
+      expect(registry).toMatch(new RegExp(`pub const CRM_RD_${suffix}: &str\\s*=\\s*"${kind}";`));
+      expect(registry).toMatch(new RegExp(`kind: CRM_RD_${suffix},\\s*sql: SQL_${suffix},\\s*bind_count: ${binds},`));
       expect(accessLiteral(suffix).split('?').length - 1).toBe(binds);
     }
   });
 
-  it('keeps every retired access literal byte-identical to the TypeScript renderer', () => {
-    for (const [suffix, , , sql] of accessReads) expect(accessLiteral(suffix), suffix).toBe(sql);
+  it('keeps every retired access literal byte-identical to the TypeScript renderer', async () => {
+    for (const [suffix, , , sql] of await accessReads()) expect(accessLiteral(suffix), suffix).toBe(sql);
   });
 
   it('hands the retired access guards to native reads', () => {

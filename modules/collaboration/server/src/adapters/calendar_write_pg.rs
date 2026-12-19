@@ -122,17 +122,31 @@ pub(crate) async fn announcement_status(
 /// retried transaction attempt cannot mint a second row for one
 /// command (the table key is TEXT and unique per company/source/
 /// record/version, and the receipt replay returns before this write).
+pub(crate) struct HistoryInsert<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) company_id: &'a str,
+    pub(crate) source: &'a str,
+    pub(crate) record_id: &'a str,
+    pub(crate) action: &'a str,
+    pub(crate) actor_id: &'a str,
+    pub(crate) version: i64,
+    pub(crate) now: i64,
+}
+
 pub(crate) async fn history_insert(
     connection: &mut PgConnection,
-    key: &str,
-    company_id: &str,
-    source: &str,
-    record_id: &str,
-    action: &str,
-    actor_id: &str,
-    version: i64,
-    now: i64,
+    insert: HistoryInsert<'_>,
 ) -> Result<(), WriteError> {
+    let HistoryInsert {
+        key,
+        company_id,
+        source,
+        record_id,
+        action,
+        actor_id,
+        version,
+        now,
+    } = insert;
     let digest =
         Sha256::digest(format!("{key}|calendar.{action}|{record_id}|{version}").as_bytes());
     let id = format!(

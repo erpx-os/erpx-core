@@ -333,16 +333,26 @@ fn key_guard(key: &str) -> Result<(), BusinessError> {
     }
 }
 
-fn finish_request(
-    actor: &TailActor,
-    key: &str,
-    operation: &str,
-    record_id: &str,
+struct FinishArgs<'a> {
+    key: &'a str,
+    operation: &'a str,
+    record_id: &'a str,
     hash: String,
-    result: &serde_json::Value,
+    result: &'a serde_json::Value,
     version: i64,
     now: i64,
-) -> FinishRequest {
+}
+
+fn finish_request(actor: &TailActor, args: FinishArgs<'_>) -> FinishRequest {
+    let FinishArgs {
+        key,
+        operation,
+        record_id,
+        hash,
+        result,
+        version,
+        now,
+    } = args;
     FinishRequest {
         key: key.to_owned(),
         operation: operation.to_owned(),
@@ -378,7 +388,8 @@ async fn replay<S: ThaiProfileWriteStore>(
             "This command key belongs to a different request.",
         ));
     }
-    serde_json::from_str(&row.result_json)
+    let result_json = row.result_json.ok_or_else(unavailable)?;
+    serde_json::from_str(&result_json)
         .map(Some)
         .map_err(|_| unavailable())
 }
@@ -467,13 +478,15 @@ pub async fn create_thai_profile<S: ThaiProfileWriteStore>(
     store
         .finish(&finish_request(
             actor,
-            key,
-            operation,
-            &profile_id,
-            hash,
-            &result_value,
-            1,
-            now,
+            FinishArgs {
+                key,
+                operation,
+                record_id: &profile_id,
+                hash,
+                result: &result_value,
+                version: 1,
+                now,
+            },
         ))
         .await?;
     Ok(result_value)
@@ -576,13 +589,15 @@ pub async fn decide_thai_profile<S: ThaiProfileWriteStore>(
     store
         .finish(&finish_request(
             actor,
-            key,
-            &operation,
-            profile_id,
-            hash,
-            &result_value,
-            result.version,
-            now,
+            FinishArgs {
+                key,
+                operation: &operation,
+                record_id: profile_id,
+                hash,
+                result: &result_value,
+                version: result.version,
+                now,
+            },
         ))
         .await?;
     Ok(result_value)
@@ -797,7 +812,7 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: record_id.into(),
                 request_hash: hash,
-                result_json: r#"{"id":"thai-payroll-profile-command-key-1","status":"draft","version":1}"#.into(),
+                result_json: Some(r#"{"id":"thai-payroll-profile-command-key-1","status":"draft","version":1}"#.into()),
             }),
             ..Default::default()
         };
@@ -811,7 +826,7 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: record_id.into(),
                 request_hash: "00".repeat(32),
-                result_json: "{}".into(),
+                result_json: Some("{}".into()),
             }),
             ..Default::default()
         };

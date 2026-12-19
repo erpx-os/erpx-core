@@ -6,12 +6,14 @@
 //! re-reads inside the unit, each closing with the workflow
 //! ledger like the landed lifecycle slice.
 
-use super::application::{RemitFuture, RemitReads, RemitUnit, StatBankTxRow, key_invalid};
+use super::application::{
+    CommitIgnore, CommitImport, CommitOther, CommitStatutory, RemitFuture, RemitReads, RemitUnit,
+    StatBankTxRow, key_invalid,
+};
 use super::domain::{
-    BankIgnoreInput, BankIgnoreResult, BankImportInput, BankImportPlan, BankImportPublic, Bind,
-    EvidenceRow, FinanceState, JournalPlan, MoneyPlan, OP_BANK_IGNORE, OP_BANK_IMPORT,
-    OP_REMIT_OTHER, OP_REMIT_STATUTORY, PostedRunRow, References, RemitActor, RemitOtherInput,
-    RemitOtherResult, RemitStatutoryInput, RemitStatutoryResult, SourceImage, Stmt,
+    BankIgnoreResult, BankImportPublic, Bind, EvidenceRow, FinanceState, JournalPlan, MoneyPlan,
+    OP_BANK_IGNORE, OP_BANK_IMPORT, OP_REMIT_OTHER, OP_REMIT_STATUTORY, PostedRunRow, References,
+    RemitActor, RemitOtherInput, RemitOtherResult, RemitStatutoryResult, SourceImage, Stmt,
     bank_command_input_json, bank_ignore_input_json, changed_bank, changed_remit, js_stringify,
     num_field, references_unchanged, remit_other_input_json, remit_statutory_input_json,
     request_hash, retained_evidence, statutory_description, text_field, unavailable,
@@ -689,15 +691,18 @@ impl RemitUnit for PgOtherRemittances {
 
     fn commit_remit_other<'a>(
         &'a self,
-        actor: &'a RemitActor,
-        input: &'a RemitOtherInput,
-        source: &'a SourceImage,
-        before: &'a FinanceState,
-        journal: &'a JournalPlan,
-        money: &'a MoneyPlan,
-        key: &'a str,
-        now_ms: i64,
+        req: &'a CommitOther<'a>,
     ) -> RemitFuture<'a, RemitOtherResult> {
+        let CommitOther {
+            actor,
+            input,
+            source,
+            before,
+            journal,
+            money,
+            key,
+            now_ms,
+        } = *req;
         let actor = actor.clone();
         let input = input.clone();
         let source = source.clone();
@@ -812,17 +817,19 @@ impl RemitUnit for PgOtherRemittances {
                         .map_err(|_| biz(unavailable()))?;
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_REMIT_OTHER,
-                        "hr_payroll_other_remittances",
-                        "people-payroll-remittance",
-                        &result.id,
-                        1,
-                        &result,
-                        &result.kind.clone(),
-                        &hash,
-                        now_ms,
+                        LedgerInsert {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_REMIT_OTHER,
+                            record_type: "hr_payroll_other_remittances",
+                            audit_stem: "people-payroll-remittance",
+                            record_id: &result.id,
+                            version: 1,
+                            result: &result,
+                            state: &result.kind.clone(),
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     retain_remit_in_tx(
@@ -846,15 +853,18 @@ impl RemitUnit for PgOtherRemittances {
 
     fn commit_bank_import<'a>(
         &'a self,
-        actor: &'a RemitActor,
-        input: &'a BankImportInput,
-        source: &'a SourceImage,
-        before: &'a FinanceState,
-        plan: &'a BankImportPlan,
-        stored: &'a Value,
-        key: &'a str,
-        now_ms: i64,
+        req: &'a CommitImport<'a>,
     ) -> RemitFuture<'a, BankImportPublic> {
+        let CommitImport {
+            actor,
+            input,
+            source,
+            before,
+            plan,
+            stored_result: stored,
+            key,
+            now_ms,
+        } = *req;
         let actor = actor.clone();
         let input = input.clone();
         let source = source.clone();
@@ -904,17 +914,19 @@ impl RemitUnit for PgOtherRemittances {
                     }
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_BANK_IMPORT,
-                        "finance_bank_statements",
-                        "people-payroll-bank-evidence",
-                        &plan.statement_id,
-                        1,
-                        &stored,
-                        "imported",
-                        &hash,
-                        now_ms,
+                        LedgerInsert {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_BANK_IMPORT,
+                            record_type: "finance_bank_statements",
+                            audit_stem: "people-payroll-bank-evidence",
+                            record_id: &plan.statement_id,
+                            version: 1,
+                            result: &stored,
+                            state: "imported",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     let after = read_state_conn(&mut *connection, &actor.company_id, &source)
@@ -951,15 +963,18 @@ impl RemitUnit for PgOtherRemittances {
 
     fn commit_bank_ignore<'a>(
         &'a self,
-        actor: &'a RemitActor,
-        input: &'a BankIgnoreInput,
-        source: &'a SourceImage,
-        before: &'a FinanceState,
-        import_key: &'a str,
-        stored_json: &'a str,
-        key: &'a str,
-        now_ms: i64,
+        req: &'a CommitIgnore<'a>,
     ) -> RemitFuture<'a, BankIgnoreResult> {
+        let CommitIgnore {
+            actor,
+            input,
+            source,
+            before,
+            import_key,
+            stored_result_json: stored_json,
+            key,
+            now_ms,
+        } = *req;
         let actor = actor.clone();
         let input = input.clone();
         let source = source.clone();
@@ -1012,17 +1027,19 @@ impl RemitUnit for PgOtherRemittances {
                         serde_json::from_str(&stored_json).map_err(|_| biz(unavailable()))?;
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_BANK_IGNORE,
-                        "finance_bank_transactions",
-                        "people-payroll-bank-ignore",
-                        &input.bank_transaction_id,
-                        input.bank_version + 1,
-                        &stored_value,
-                        "ignored",
-                        &hash,
-                        now_ms,
+                        LedgerInsert {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_BANK_IGNORE,
+                            record_type: "finance_bank_transactions",
+                            audit_stem: "people-payroll-bank-ignore",
+                            record_id: &input.bank_transaction_id,
+                            version: input.bank_version + 1,
+                            result: &stored_value,
+                            state: "ignored",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     let _ = &import_key;
@@ -1065,16 +1082,19 @@ impl RemitUnit for PgOtherRemittances {
 
     fn commit_remit_statutory<'a>(
         &'a self,
-        actor: &'a RemitActor,
-        input: &'a RemitStatutoryInput,
-        run: &'a PostedRunRow,
-        due_account_id: &'a str,
-        remittance_id: &'a str,
-        journal: &'a JournalPlan,
-        remaining_minor: i64,
-        key: &'a str,
-        now_ms: i64,
+        req: &'a CommitStatutory<'a>,
     ) -> RemitFuture<'a, RemitStatutoryResult> {
+        let CommitStatutory {
+            actor,
+            input,
+            run,
+            due_account_id,
+            remittance_id,
+            journal,
+            remaining_minor,
+            key,
+            now_ms,
+        } = *req;
         let actor = actor.clone();
         let input = input.clone();
         let run = run.clone();
@@ -1207,17 +1227,19 @@ impl RemitUnit for PgOtherRemittances {
                         .map_err(|_| biz(unavailable()))?;
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_REMIT_STATUTORY,
-                        "hr_payroll_statutory_remittances",
-                        "people-payroll-remittance",
-                        &result.id,
-                        run.version,
-                        &result,
-                        &input.kind.clone(),
-                        &hash,
-                        now_ms,
+                        LedgerInsert {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_REMIT_STATUTORY,
+                            record_type: "hr_payroll_statutory_remittances",
+                            audit_stem: "people-payroll-remittance",
+                            record_id: &result.id,
+                            version: run.version,
+                            result: &result,
+                            state: &input.kind.clone(),
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -1341,20 +1363,37 @@ async fn retain_remit_in_tx(
     Ok(())
 }
 
+struct LedgerInsert<'a, T> {
+    actor: &'a RemitActor,
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    audit_stem: &'a str,
+    record_id: &'a str,
+    version: i64,
+    result: &'a T,
+    state: &'a str,
+    hash: &'a str,
+    now_ms: i64,
+}
+
 async fn insert_ledger<T: serde::Serialize>(
     connection: &mut sqlx::PgConnection,
-    actor: &RemitActor,
-    key: &str,
-    operation: &str,
-    record_type: &str,
-    audit_stem: &str,
-    record_id: &str,
-    version: i64,
-    result: &T,
-    state: &str,
-    hash: &str,
-    now_ms: i64,
+    insert: LedgerInsert<'_, T>,
 ) -> Result<(), TxError> {
+    let LedgerInsert {
+        actor,
+        key,
+        operation,
+        record_type,
+        audit_stem,
+        record_id,
+        version,
+        result,
+        state,
+        hash,
+        now_ms,
+    } = insert;
     let authority = serde_json::json!({
         "role": actor.role,
         "assignmentId": actor.assignment_id,

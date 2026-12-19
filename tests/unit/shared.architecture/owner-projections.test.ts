@@ -123,7 +123,7 @@ function crmFixture(overrides:Partial<Parameters<typeof createCRMApplication>[0]
   async evidence(){return null;},
   async replay(){calls.push("replay");return null;},async commit(mutation,result){mutations.push(mutation);return result;},...repositoryOverrides,
  };
- const app=createCRMApplication({actorId:"salesperson",canRead:true,canSales:true,canApprove:false,clock:{now:()=>42},authorize(permission){calls.push(permission);},async repository(){return repository;},async activityWork(){return [];},...overrides});
+ const app=createCRMApplication({actorId:"salesperson",canApprove:false,clock:{now:()=>42},authorize(permission){calls.push(permission);},async repository(){return repository;},...overrides});
  return {app,mutations,calls};
 }
 describe("CRM owner application",()=>{

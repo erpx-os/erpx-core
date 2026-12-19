@@ -109,7 +109,7 @@ impl BenefitsCommandActor {
         if !valid_identifier(self.user_id.as_str())
             || !valid_identifier(self.assignment_id.as_str())
             || !valid_text(&self.role, 120)
-            || self.work_context.len() != 64
+            || self.work_context.chars().count() != 64
             || !self
                 .work_context
                 .bytes()
@@ -214,7 +214,7 @@ pub fn parse_money_minor(value: &str) -> Result<i64, BusinessError> {
         || whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || fraction.is_some_and(|value| {
-            value.is_empty() || value.len() > 2 || !value.bytes().all(|byte| byte.is_ascii_digit())
+            value.is_empty() || value.chars().count() > 2 || !value.bytes().all(|byte| byte.is_ascii_digit())
         })
     {
         return Err(invalid(
@@ -225,7 +225,7 @@ pub fn parse_money_minor(value: &str) -> Result<i64, BusinessError> {
         .parse::<i64>()
         .map_err(|_| invalid("Enter a nonnegative money amount."))?;
     let fraction = fraction.unwrap_or("0");
-    let fraction = if fraction.len() == 1 {
+    let fraction = if fraction.chars().count() == 1 {
         format!("{fraction}0")
     } else {
         fraction.to_owned()
@@ -566,7 +566,7 @@ impl BenefitTransitionInput {
             .ok_or_else(|| invalid("Reload the current Benefits record."))?;
         let reason = required(raw, "reason", "Explain this Benefits action.")?;
         let reason = js_trim(reason);
-        if !(3..=REASON_LIMIT).contains(&reason.encode_utf16().count())
+        if !(3..=REASON_LIMIT).contains(&reason.chars().count())
             || !valid_text(reason, REASON_LIMIT)
         {
             return Err(invalid("Enter a reason between 3 and 3000 characters."));
@@ -574,7 +574,7 @@ impl BenefitTransitionInput {
         let provider_reference = optional(raw, "providerReference")?;
         if provider_reference.is_some_and(|value| {
             let value = js_trim(value);
-            !(2..=160).contains(&value.encode_utf16().count()) || !valid_text(value, PROVIDER_LIMIT)
+            !(2..=160).contains(&value.chars().count()) || !valid_text(value, PROVIDER_LIMIT)
         }) {
             return Err(invalid("Record the provider acknowledgement reference."));
         }
@@ -948,7 +948,7 @@ pub struct StoredBenefitReceipt {
 }
 
 pub fn validate_hash(value: &str) -> Result<(), BusinessError> {
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if value.chars().count() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(unavailable());
     }
     Ok(())
@@ -1045,6 +1045,9 @@ mod tests {
         for value in ["", "-1", "1.234", ".5", "1.", " 1", "1 ", "1e2", "01."] {
             assert!(parse_money_minor(value).is_err(), "{value}");
         }
+        assert!(parse_money_minor("1.é").is_err());
+        assert!(parse_money_minor(&format!("1.{}", "é".repeat(2))).is_err());
+        assert_eq!(parse_money_minor("7.5").unwrap(), 750);
     }
 
     #[test]
@@ -1211,5 +1214,34 @@ mod tests {
                 .code,
             "WORK_CONTEXT_CHANGED"
         );
+    }
+
+    #[test]
+    fn transition_and_plan_bounds_count_unicode_scalars() {
+        let transition = |reason: String, reference: Option<String>| {
+            BenefitTransitionInput::parse(&serde_json::json!({
+                "action": "publish",
+                "expectedVersion": 1,
+                "reason": reason,
+                "providerReference": reference,
+            }))
+        };
+        assert!(transition("😀".repeat(3_000), Some("😀".repeat(160))).is_ok());
+        assert!(transition("😀".repeat(3_001), None).is_err());
+        assert!(transition("Valid reason".into(), Some("😀".repeat(161))).is_err());
+        assert!(transition("Valid reason".into(), Some("ก".repeat(160))).is_ok());
+        let plan = |name: String| {
+            BenefitPlanInput::parse(&serde_json::json!({
+                "name": name,
+                "provider": "ก".repeat(160),
+                "coverageType": "family",
+                "currency": "THB",
+                "employeeDeduction": "125.50",
+                "employerCost": "300",
+                "effectiveFrom": "2026-01-01",
+            }))
+        };
+        assert!(plan("😀".repeat(160)).is_ok());
+        assert!(plan("😀".repeat(161)).is_err());
     }
 }

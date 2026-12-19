@@ -348,7 +348,7 @@ fn validate_line(line: &PmsReservationLine) -> Result<(), BusinessError> {
 
 /// Retained `dateField`: one strict `YYYY-MM-DD` calendar date.
 fn valid_date(value: &str) -> bool {
-    value.len() == 10 && parse_date(value).is_some()
+    value.chars().count() == 10 && parse_date(value).is_some()
 }
 
 /// Retained `idField`: one to 128 Unicode scalars, never trimmed.
@@ -834,8 +834,8 @@ fn rate_facts(record: &PmsRecord) -> Result<RateFacts, BusinessError> {
     let from = text(&record.data, "from")?;
     let to = text(&record.data, "to")?;
     if type_id.is_empty()
-        || from.len() != 10
-        || to.len() != 10
+        || from.chars().count() != 10
+        || to.chars().count() != 10
         || parse_date(&from).is_none()
         || parse_date(&to).is_none()
     {
@@ -880,7 +880,7 @@ fn rate_facts(record: &PmsRecord) -> Result<RateFacts, BusinessError> {
             .iter()
             .map(|value| {
                 let date = text(value, "date")?;
-                if date.len() != 10 || parse_date(&date).is_none() {
+                if date.chars().count() != 10 || parse_date(&date).is_none() {
                     return Err(record_invalid());
                 }
                 let price = match value.get("price") {
@@ -973,8 +973,8 @@ fn capacity_stay(record: &PmsRecord) -> Result<CapacityStay, BusinessError> {
     let arrival = text(&record.data, "arrival")?;
     let departure = text(&record.data, "departure")?;
     if type_id.is_empty()
-        || arrival.len() != 10
-        || departure.len() != 10
+        || arrival.chars().count() != 10
+        || departure.chars().count() != 10
         || parse_date(&arrival).is_none()
         || parse_date(&departure).is_none()
     {
@@ -989,8 +989,8 @@ fn capacity_stay(record: &PmsRecord) -> Result<CapacityStay, BusinessError> {
                 let from = text(value, "from")?;
                 let to = text(value, "to")?;
                 if type_id.is_empty()
-                    || from.len() != 10
-                    || to.len() != 10
+                    || from.chars().count() != 10
+                    || to.chars().count() != 10
                     || parse_date(&from).is_none()
                     || parse_date(&to).is_none()
                 {
@@ -1047,8 +1047,8 @@ fn capacity_block(record: &PmsRecord) -> Result<CapacityBlock, BusinessError> {
     }
     let from = text(&record.data, "from")?;
     let to = text(&record.data, "to")?;
-    if from.len() != 10
-        || to.len() != 10
+    if from.chars().count() != 10
+        || to.chars().count() != 10
         || parse_date(&from).is_none()
         || parse_date(&to).is_none()
     {
@@ -1813,7 +1813,7 @@ pub fn plan_reservation_command(
             .branch_id
             .as_ref()
             .is_some_and(|branch| branch != &facts.property.branch_id)
-        || facts.property.business_date.len() != 10
+        || facts.property.business_date.chars().count() != 10
         || parse_date(&facts.property.business_date).is_none()
         || facts.property.version < 1
     {

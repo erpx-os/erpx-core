@@ -58,7 +58,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID_LEN
+        && value.chars().count() <= MAX_ID_LEN
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -90,11 +90,11 @@ pub fn project(row: &Value, scope: &ReviewRecordScope) -> Result<ReviewRow, Busi
         || !object
             .get("status")
             .is_some_and(|value| value.as_str().is_some_and(valid_id))
-        || object.keys().any(|key| key.len() > MAX_KEY_LEN)
+        || object.keys().any(|key| key.chars().count() > MAX_KEY_LEN)
         || object
             .values()
             .any(|item| !matches!(item, Value::String(_) | Value::Number(_) | Value::Null))
-        || serde_json::to_string(object).is_ok_and(|text| text.len() > MAX_JSON_LEN)
+        || serde_json::to_string(object).is_ok_and(|text| text.chars().count() > MAX_JSON_LEN)
     {
         return Err(bad());
     }

@@ -85,22 +85,20 @@ fn manage_actor(current: &AuthorizedWorkContext) -> OnboardingActor {
     }
 }
 
-pub struct ManageErpxService<C> {
+pub struct ManageErpxService {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: ManageErpxConfiguration,
-    clock: Arc<C>,
 }
 
-impl<C: Clock + Send + Sync + 'static> ManageErpxService<C> {
-    pub fn new(
+impl ManageErpxService {
+    pub fn new<C: Clock + Send + Sync + 'static>(
         authorizer: Arc<HoldingWorkAuthorizer>,
         configuration: ManageErpxConfiguration,
-        clock: Arc<C>,
+        _clock: Arc<C>,
     ) -> Self {
         Self {
             authorizer,
             configuration,
-            clock,
         }
     }
 
@@ -180,17 +178,17 @@ impl<C: Clock + Send + Sync + 'static> ManageErpxService<C> {
     }
 }
 
-pub struct ManageErpxBackend<C> {
+pub struct ManageErpxBackend {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
-    service: Arc<ManageErpxService<C>>,
+    service: Arc<ManageErpxService>,
 }
 
-impl<C: Clock + Send + Sync + 'static> ManageErpxBackend<C> {
+impl ManageErpxBackend {
     pub fn new(
         policy: Arc<AccountPolicy>,
         scopes: Arc<dyn BusinessScopeSlugs>,
-        service: Arc<ManageErpxService<C>>,
+        service: Arc<ManageErpxService>,
     ) -> Self {
         Self {
             policy,
@@ -221,7 +219,7 @@ impl<C: Clock + Send + Sync + 'static> ManageErpxBackend<C> {
     }
 }
 
-impl<C: Clock + Send + Sync + 'static> ManageErpxHttpBackend for ManageErpxBackend<C> {
+impl ManageErpxHttpBackend for ManageErpxBackend {
     fn onboarding_view<'a>(
         &'a self,
         request: ManageErpxOnboardingRequest<'a>,

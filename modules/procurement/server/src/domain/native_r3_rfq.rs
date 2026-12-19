@@ -63,6 +63,14 @@ impl RfqActor {
         Ok(())
     }
 
+    pub fn can_purchase(&self) -> bool {
+        self.has("commerce.purchase")
+    }
+
+    pub fn can_approve(&self) -> bool {
+        self.has("commerce.approve")
+    }
+
     /// Retained `commerce.read` gate for the workspace/detail reads.
     pub fn require_read(&self, now: TimestampMillis) -> Result<(), BusinessError> {
         self.require("commerce.read", now)
@@ -151,7 +159,7 @@ pub fn today(now: TimestampMillis) -> String {
 fn text(value: &Value) -> Result<String, BusinessError> {
     let raw = value.as_str().ok_or_else(invalid_input)?;
     let trimmed = raw.trim();
-    if !(3..=2000).contains(&trimmed.len()) {
+    if !(3..=2000).contains(&trimmed.chars().count()) {
         return Err(invalid_input());
     }
     Ok(trimmed.to_owned())
@@ -172,11 +180,11 @@ fn valid_quantity_shape(value: &str) -> bool {
         None => (value, None),
     };
     !head.is_empty()
-        && head.len() <= 12
+        && head.chars().count() <= 12
         && head.bytes().all(|b| b.is_ascii_digit())
         && tail.is_none_or(|fraction| {
             !fraction.is_empty()
-                && fraction.len() <= 3
+                && fraction.chars().count() <= 3
                 && fraction.bytes().all(|b| b.is_ascii_digit())
         })
 }
@@ -188,11 +196,11 @@ fn valid_amount_shape(value: &str) -> bool {
         None => (value, None),
     };
     !head.is_empty()
-        && head.len() <= 12
+        && head.chars().count() <= 12
         && head.bytes().all(|b| b.is_ascii_digit())
         && tail.is_none_or(|fraction| {
             !fraction.is_empty()
-                && fraction.len() <= 2
+                && fraction.chars().count() <= 2
                 && fraction.bytes().all(|b| b.is_ascii_digit())
         })
 }
@@ -280,7 +288,7 @@ impl RfqCreateCommand {
                 None | Some(Value::Null) => None,
                 Some(item) => {
                     let unit = item.as_str().ok_or_else(invalid_input)?.trim();
-                    if unit.is_empty() || unit.len() > 30 {
+                    if unit.is_empty() || unit.chars().count() > 30 {
                         return Err(invalid_input());
                     }
                     Some(unit.to_owned())
@@ -577,16 +585,14 @@ pub fn map_rfq_demand(
     let mut ordinals: Vec<Option<i64>> =
         input.lines.iter().map(|line| line.request_item_ordinal).collect();
     let mut seen: Vec<i64> = Vec::new();
-    for ordinal in ordinals.drain(..) {
-        if let Some(ordinal) = ordinal {
-            if seen.contains(&ordinal) {
-                return Err(invalid(
-                    "RFQ_REQUEST_MAPPING_REQUIRED",
-                    "Map each selected requisition item at most once in this quotation request.",
-                ));
-            }
-            seen.push(ordinal);
+    for ordinal in ordinals.drain(..).flatten() {
+        if seen.contains(&ordinal) {
+            return Err(invalid(
+                "RFQ_REQUEST_MAPPING_REQUIRED",
+                "Map each selected requisition item at most once in this quotation request.",
+            ));
         }
+        seen.push(ordinal);
     }
     let mut mappings = Vec::with_capacity(input.lines.len());
     for line in &input.lines {
@@ -599,12 +605,12 @@ pub fn map_rfq_demand(
         let request_milli = quantity_milli(
             line.request_quantity.as_deref().unwrap_or(&line.quantity),
         )
-        .map_err(|_| mapping_required())?;
-        let product_milli = quantity_milli(&line.quantity).map_err(|_| mapping_required())?;
+        .ok_or_else(mapping_required)?;
+        let product_milli = quantity_milli(&line.quantity).ok_or_else(mapping_required)?;
         let factor_milli = quantity_milli(
             line.request_units_per_product_unit.as_deref().unwrap_or("1"),
         )
-        .map_err(|_| mapping_required())?;
+        .ok_or_else(mapping_required)?;
         // Retained TS compares against `item.unit || "each"`.
         let effective_unit = if item.unit.is_empty() { "each" } else { item.unit.as_str() };
         if item.quantity.is_empty()
@@ -653,17 +659,16 @@ pub fn assert_rfq_setup(
     if config.is_none() {
         return Err(setup_required());
     }
-    if let Some(source) = source {
-        if warehouse.branch_id != source.request.branch_id
+    if let Some(source) = source
+        && (warehouse.branch_id != source.request.branch_id
             || source
                 .request
                 .needed_date
                 .as_deref()
-                .is_some_and(|needed| needed != input.needed_date)
+                .is_some_and(|needed| needed != input.needed_date))
         {
             return Err(setup_required());
         }
-    }
     let mut products: Vec<&str> = input.lines.iter().map(|line| line.product_id.as_str()).collect();
     products.sort_unstable();
     if products.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -773,7 +778,7 @@ pub fn prepare_rfq_offer(
         else {
             return Err(invalid("RFQ_FOREIGN_LINE", "Use this RFQ demand only."));
         };
-        let price = decimal_to_minor(&line.price, 2).map_err(|_| {
+        let price = decimal_to_minor(&line.price, 2).ok_or_else(|| {
             invalid(
                 "RFQ_OFFER_INVALID",
                 "Choose an active supplier in the RFQ currency and an unexpired quote.",
@@ -781,7 +786,7 @@ pub fn prepare_rfq_offer(
         })?;
         let (line_subtotal, line_tax) =
             line_amounts(row_number(demand, "quantity_milli") as i64, price, line.tax_bps)
-                .map_err(|_| {
+                .ok_or_else(|| {
                     invalid(
                         "RFQ_AMOUNT_RANGE",
                         "The combined amount exceeds supported precision.",
@@ -948,6 +953,32 @@ pub fn source_blocked(rfq: &Value, source: Option<&Value>) -> bool {
     !approved
 }
 
+pub fn current_request_version(rfq: &Value, source: Option<&Value>, can_purchase: bool) -> Option<i64> {
+    if !can_purchase
+        || rfq.get("status").and_then(Value::as_str) != Some("approved")
+        || rfq
+            .get("request_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .is_none()
+    {
+        return None;
+    }
+    let source = source.filter(|value| value.is_object())?;
+    let same_evidence = matches!(
+        (number_value(source.get("evidence_version")), number_value(rfq.get("request_evidence_version"))),
+        (Some(left), Some(right)) if left == right
+    );
+    if !same_evidence {
+        return None;
+    }
+    let items = rfq.get("request_items_json").and_then(Value::as_str)?;
+    if source.get("items_json").and_then(Value::as_str) != Some(items) {
+        return None;
+    }
+    i64::try_from(number_value(source.get("version"))?).ok()
+}
+
 /// Retained `currentRfqOffers`: one offer per supplier, keeping the first after
 /// the adapter's `rfq_version DESC` ordering. A missing `supplier_id` forms
 /// its own single bucket, exactly like the retained `undefined` comparison.
@@ -1058,6 +1089,51 @@ mod tests {
                 "PROCUREMENT_RFQ_INPUT_INVALID"
             );
         }
+    }
+
+    #[test]
+    fn create_text_bounds_count_unicode_scalars() {
+        let wide = json!({
+            "title": "é".repeat(2000), "warehouseId": "w1", "neededDate": "2027-02-01",
+            "demandEvidence": "é".repeat(2000),
+            "lines": [{"productId": "p1", "quantity": "1", "requestUnit": "é".repeat(30)}]
+        });
+        assert!(RfqCreateCommand::parse(&wide).is_ok());
+        let over_title = json!({
+            "title": "é".repeat(2001), "warehouseId": "w1", "neededDate": "2027-02-01",
+            "demandEvidence": "evidence text",
+            "lines": [{"productId": "p1", "quantity": "1"}]
+        });
+        assert_eq!(
+            RfqCreateCommand::parse(&over_title).unwrap_err().code,
+            "PROCUREMENT_RFQ_INPUT_INVALID"
+        );
+        let over_unit = json!({
+            "title": "Valid title", "warehouseId": "w1", "neededDate": "2027-02-01",
+            "demandEvidence": "evidence text",
+            "lines": [{"productId": "p1", "quantity": "1", "requestUnit": "é".repeat(31)}]
+        });
+        assert_eq!(
+            RfqCreateCommand::parse(&over_unit).unwrap_err().code,
+            "PROCUREMENT_RFQ_INPUT_INVALID"
+        );
+    }
+
+    #[test]
+    fn current_request_version_requires_approved_matching_source() {
+        let rfq = json!({"status": "approved", "request_id": "r1", "request_evidence_version": 2, "request_items_json": "[]"});
+        let source = json!({"evidence_version": 2, "items_json": "[]", "version": 7});
+        assert_eq!(current_request_version(&rfq, Some(&source), true), Some(7));
+        assert_eq!(current_request_version(&rfq, Some(&source), false), None);
+        assert_eq!(current_request_version(&rfq, None, true), None);
+        let stale = json!({"evidence_version": 3, "items_json": "[]", "version": 7});
+        assert_eq!(current_request_version(&rfq, Some(&stale), true), None);
+        let drifted = json!({"evidence_version": 2, "items_json": "[1]", "version": 7});
+        assert_eq!(current_request_version(&rfq, Some(&drifted), true), None);
+        let collecting = json!({"status": "collecting", "request_id": "r1", "request_evidence_version": 2, "request_items_json": "[]"});
+        assert_eq!(current_request_version(&collecting, Some(&source), true), None);
+        let no_request = json!({"status": "approved", "request_evidence_version": 2, "request_items_json": "[]"});
+        assert_eq!(current_request_version(&no_request, Some(&source), true), None);
     }
 
     #[test]

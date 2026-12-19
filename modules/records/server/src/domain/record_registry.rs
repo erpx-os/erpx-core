@@ -73,7 +73,7 @@ impl RegistryQuery {
         };
         let cursor = match cursor {
             Some("") => return Err(invalid_cursor()),
-            Some(value) if value.len() <= MAX_CURSOR => Some(value.to_owned()),
+            Some(value) if value.chars().count() <= MAX_CURSOR => Some(value.to_owned()),
             Some(_) => return Err(invalid_cursor()),
             None => None,
         };
@@ -121,13 +121,13 @@ fn validate_module_and_section(module_id: &str, section_id: &str) -> Result<(), 
 
 fn valid_section(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_SECTION_ID
+        && value.chars().count() <= MAX_SECTION_ID
         && value.trim() == value
         && !value.bytes().any(|byte| byte.is_ascii_control())
 }
 
 fn valid_search(value: &str) -> bool {
-    value.len() <= MAX_SEARCH_BYTES
+    value.chars().count() <= MAX_SEARCH_BYTES
         && value.chars().count() <= MAX_SEARCH_CHARS
         && !value
             .chars()
@@ -164,7 +164,7 @@ pub fn registry_scope(actor: &RecordContextActor, query: &RegistryQuery) -> Stri
 }
 
 pub fn decode_cursor(raw: &str, scope: &str) -> Result<RegistryCursor, BusinessError> {
-    if raw.is_empty() || raw.len() > MAX_CURSOR {
+    if raw.is_empty() || raw.chars().count() > MAX_CURSOR {
         return Err(invalid_cursor());
     }
     let bytes = b64url_decode(raw).ok_or_else(invalid_cursor)?;
@@ -340,5 +340,32 @@ mod tests {
         assert!(
             RegistryQuery::page("operations", "overview", None, Some(&"x".repeat(4_097))).is_err()
         );
+        assert!(RegistryQuery::page("operations", &"ก".repeat(128), None, None).is_ok());
+        assert!(RegistryQuery::page("operations", &"😀".repeat(129), None, None).is_err());
+    }
+
+    #[test]
+    fn search_bounds_count_unicode_scalars() {
+        assert!(RegistryQuery::page(
+            "operations",
+            "overview",
+            Some(&"\u{00e9}".repeat(MAX_SEARCH_CHARS)),
+            None
+        )
+        .is_ok());
+        assert!(RegistryQuery::page(
+            "operations",
+            "overview",
+            Some(&"\u{1f600}".repeat(MAX_SEARCH_CHARS)),
+            None
+        )
+        .is_ok());
+        assert!(RegistryQuery::page(
+            "operations",
+            "overview",
+            Some(&"\u{00e9}".repeat(MAX_SEARCH_CHARS + 1)),
+            None
+        )
+        .is_err());
     }
 }

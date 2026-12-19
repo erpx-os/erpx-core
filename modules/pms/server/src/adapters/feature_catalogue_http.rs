@@ -178,7 +178,7 @@ fn company(headers: &HeaderMap) -> Result<String, BusinessError> {
     let value = unique_header(headers, CONTEXT_COMPANY)?
         .filter(|value| !value.is_empty())
         .ok_or_else(malformed)?;
-    if value.len() > 200 || value.chars().any(char::is_control) {
+    if value.chars().count() > 200 || value.chars().any(char::is_control) {
         return Err(malformed());
     }
     Ok(value.to_owned())

@@ -8,7 +8,8 @@
 mod fixture;
 
 use erpx_benefits_server::public::executive_evidence::{
-    BenefitEvidenceAction, BenefitEvidenceFilters, BenefitEvidenceRequest, read_benefit_evidence,
+    BenefitEvidenceAction, BenefitEvidenceFilters, BenefitEvidenceRequest, BenefitEvidenceScope,
+    read_benefit_evidence,
 };
 use erpx_benefits_server::public::payroll_source::{
     BenefitsPayrollQuery, BenefitsPayrollScope, BenefitsPayrollSourceRepository,
@@ -65,7 +66,8 @@ fn owner_worker() -> BenefitsWorker {
 }
 
 async fn setup(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -766,13 +768,16 @@ async fn native_executive_evidence_is_source_bound_and_audited_on_one_owner_unit
                     let open = open.clone();
                     let evidence_actor = evidence_actor.clone();
                     Box::pin(async move {
+                        let scope = BenefitEvidenceScope {
+                            assignment_id: "evidence-assignment",
+                            person_id: Some("person-owner"),
+                            reviewer: false,
+                            history_allowed: true,
+                        };
                         let found = read_benefit_evidence(
                             connection,
                             &evidence_actor,
-                            "evidence-assignment",
-                            Some("person-owner"),
-                            false,
-                            true,
+                            scope,
                             BenefitEvidenceAction::Search,
                             search,
                         )
@@ -780,10 +785,7 @@ async fn native_executive_evidence_is_source_bound_and_audited_on_one_owner_unit
                         let detail = read_benefit_evidence(
                             connection,
                             &evidence_actor,
-                            "evidence-assignment",
-                            Some("person-owner"),
-                            false,
-                            true,
+                            scope,
                             BenefitEvidenceAction::Open,
                             open,
                         )
@@ -852,7 +854,7 @@ async fn native_executive_evidence_is_source_bound_and_audited_on_one_owner_unit
 // Benefits election work-queue port over real PostgreSQL: the shared
 // workspace elections read with per-election acknowledged_by, the
 // released/cancelled pre-filter, reviewer/self scope and deny-to-empty.
-use erpx_benefits_server::public::benefit_work::{benefit_work, BenefitWorkRows};
+use erpx_benefits_server::public::benefit_work::{BenefitWorkRows, benefit_work};
 
 async fn run_benefit_work(
     pool: &DatabasePool,
@@ -947,7 +949,7 @@ async fn benefit_work_reads_active_company_elections_with_acknowledgement() {
 // workspace dependents read, always self-scoped (reviewers included),
 // every status retained, deny-to-empty.
 use erpx_benefits_server::public::benefit_work::{
-    benefit_dependents_work, dependent_actor_person_id, BenefitDependentWorkRows,
+    BenefitDependentWorkRows, benefit_dependents_work, dependent_actor_person_id,
 };
 
 async fn run_benefit_dependent_work(

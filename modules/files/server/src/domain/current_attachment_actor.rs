@@ -55,7 +55,6 @@ pub struct CurrentAssignmentFacts {
 }
 
 /// Retained synthetic-actor exception predicate: external customer
-/// + `customer_access_binding` + exact `customer-portal:{id}`
 /// assignment. Checked before any assignment read.
 pub fn is_synthetic_customer_actor(
     actor: &AttachmentActorView,

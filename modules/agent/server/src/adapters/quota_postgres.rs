@@ -2,10 +2,10 @@
 //! transaction advisory lock to serialize every AI reservation for a Company;
 //! this adapter keeps the same lock key and the bounded request facts.
 use crate::application::quota::CompanyQuotaPorts;
-use crate::domain::quota::{FundingSource, QuotaFinish, QuotaReservation};
+use crate::domain::quota::{QuotaFinish, QuotaReservation, reservation_unavailable};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::{Connection, PgConnection};
+use sqlx::{Connection, PgConnection, Row};
 
 pub type QuotaError = PgTransactionError<BusinessError>;
 
@@ -24,6 +24,48 @@ impl<'c> PgCompanyQuota<'c> {
         }
         Ok(())
     }
+
+    async fn replay_decision(
+        connection: &mut PgConnection,
+        reservation: &QuotaReservation,
+        reservation_satang: i64,
+    ) -> Result<Option<bool>, QuotaError> {
+        let row = sqlx::query(
+            "SELECT company_id,usage_id,holding_id,branch_id,connection_id,funding_source,provider,model,feature,reservation_satang,status FROM ai_gateway_requests WHERE id=$1",
+        )
+        .bind(&reservation.request_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let matches = row.try_get::<String, _>("company_id")? == reservation.company_id
+            && row.try_get::<String, _>("usage_id")? == reservation.usage_id
+            && row.try_get::<String, _>("holding_id")? == reservation.holding_id
+            && row.try_get::<Option<String>, _>("branch_id")?.as_deref()
+                == reservation.branch_id.as_deref()
+            && row
+                .try_get::<Option<String>, _>("connection_id")?
+                .as_deref()
+                == reservation.connection_id.as_deref()
+            && row.try_get::<String, _>("funding_source")? == reservation.funding_source.as_str()
+            && row.try_get::<String, _>("provider")? == reservation.provider
+            && row.try_get::<String, _>("model")? == reservation.model
+            && row.try_get::<String, _>("feature")? == reservation.feature
+            && row.try_get::<i64, _>("reservation_satang")? == reservation_satang;
+        if !matches {
+            return Err(BusinessError::new(
+                erpx_platform_shared_server::public::FailureKind::Conflict,
+                "AI_QUOTA_REQUEST_CONFLICT",
+                "This AI request id already exists with different quota facts.",
+            )
+            .into());
+        }
+        if row.try_get::<String, _>("status")? != "reserved" {
+            return Err(reservation_unavailable().into());
+        }
+        Ok(Some(true))
+    }
 }
 
 impl CompanyQuotaPorts for PgCompanyQuota<'_> {
@@ -31,6 +73,11 @@ impl CompanyQuotaPorts for PgCompanyQuota<'_> {
 
     async fn reserve(&mut self, reservation: &QuotaReservation) -> Result<bool, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
+        let request_key = format!("ai-request-id:{}", reservation.request_id);
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(request_key)
+            .execute(&mut *self.connection)
+            .await?;
         let key = format!("ai-request-budget:{}", reservation.company_id);
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(key)
@@ -50,25 +97,16 @@ impl CompanyQuotaPorts for PgCompanyQuota<'_> {
             )
             .into());
         }
-        let existing = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT company_id FROM ai_gateway_requests WHERE id=$1",
-        )
-        .bind(&reservation.request_id)
-        .fetch_optional(&mut *self.connection)
-        .await?;
-        if let Some(existing_company) = existing
-            && existing_company == Some(reservation.company_id.clone())
+        let reservation_satang = reservation.effective_reservation_satang();
+        if let Some(true) =
+            Self::replay_decision(&mut *self.connection, reservation, reservation_satang).await?
         {
             return Ok(true);
         }
-        let reservation_satang = match reservation.funding_source {
-            FundingSource::Erpx => reservation.reservation_satang,
-            FundingSource::Byok => 0,
-        };
         let inserted = sqlx::query(
             "INSERT INTO ai_gateway_requests(id,usage_id,holding_id,company_id,branch_id,connection_id,funding_source,provider,model,feature,status,reservation_satang,created_at) \
              SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'reserved',$11,$12 \
-             WHERE (SELECT count(*) FROM ai_gateway_requests r WHERE r.company_id=$4 AND r.created_at>=$13 AND r.created_at<$14)<$15 \
+             WHERE NOT $16 OR (SELECT count(*) FROM ai_gateway_requests r WHERE r.company_id=$4 AND r.funding_source=$7 AND r.created_at>=$13 AND r.created_at<$14)<$15 \
              ON CONFLICT(id) DO NOTHING",
         )
         .bind(&reservation.request_id)
@@ -86,14 +124,28 @@ impl CompanyQuotaPorts for PgCompanyQuota<'_> {
         .bind(reservation.window_start)
         .bind(reservation.window_end)
         .bind(reservation.monthly_request_limit)
+        .bind(reservation.funding_source.is_erpx_funded())
         .execute(&mut *self.connection)
         .await
         .map_err(|error| PgTransactionError::Persistence(PersistenceError::from(error)))?;
-        Ok(inserted.rows_affected() == 1)
+        if inserted.rows_affected() == 1 {
+            return Ok(true);
+        }
+        if let Some(true) =
+            Self::replay_decision(&mut *self.connection, reservation, reservation_satang).await?
+        {
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     async fn finish(&mut self, finish: &QuotaFinish) -> Result<bool, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
+        let request_key = format!("ai-request-id:{}", finish.request_id);
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(request_key)
+            .execute(&mut *self.connection)
+            .await?;
         let units_json = serde_json::to_string(&finish.units).map_err(|_| {
             BusinessError::invalid("AI_QUOTA_INPUT_INVALID", "Provide valid AI quota units.")
         })?;

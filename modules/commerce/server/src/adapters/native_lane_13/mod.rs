@@ -14,4 +14,6 @@ pub use domain::{
     EntrypointFacts, EntrypointKind, EntrypointQuery, invalid as request_invalid, valid_id, validate,
 };
 pub use http::{LaneTarget, router, router_for_holdings, router_with_reader};
-pub use postgres::{PgCommerceEntrypointRead, statement_for};
+pub use postgres::{
+    PgCommerceBillingTestRead, PgCommerceEntrypointRead, billing_statement_for, statement_for,
+};

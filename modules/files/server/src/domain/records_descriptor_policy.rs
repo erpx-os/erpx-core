@@ -173,7 +173,7 @@ pub fn records_descriptor_scope(
     operation: Operation,
     row: Option<&RecordsDescriptorFacts>,
 ) -> Result<RecordsDescriptorScope, BusinessError> {
-    if !actor.has_permission(&records_descriptor_required_permission(
+    if !actor.has_permission(records_descriptor_required_permission(
         kind,
         operation.is_read(),
     )) {

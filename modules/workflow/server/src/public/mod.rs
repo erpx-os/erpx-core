@@ -1,4 +1,5 @@
 pub mod agent_bootstrap_assertions;
+pub mod branch_offline;
 pub mod approval_planning;
 pub mod command_guards;
 pub mod commands;

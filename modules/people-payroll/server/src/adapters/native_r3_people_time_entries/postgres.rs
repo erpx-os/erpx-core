@@ -381,16 +381,18 @@ impl TimeUnit for PgTimeEntries {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_CREATE,
-                        "hr_time_entries",
-                        "people-time-entry",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "submitted",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            key: &key,
+                            operation: OP_CREATE,
+                            record_type: "hr_time_entries",
+                            audit_stem: "people-time-entry",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "submitted",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -471,16 +473,18 @@ impl TimeUnit for PgTimeEntries {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_UPDATE,
-                        "hr_time_entries",
-                        "people-time-entry",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "submitted",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            key: &key,
+                            operation: OP_UPDATE,
+                            record_type: "hr_time_entries",
+                            audit_stem: "people-time-entry",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "submitted",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -550,16 +554,18 @@ impl TimeUnit for PgTimeEntries {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_REJECT,
-                        "hr_time_entries",
-                        "people-time-entry",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "rejected",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            key: &key,
+                            operation: OP_REJECT,
+                            record_type: "hr_time_entries",
+                            audit_stem: "people-time-entry",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "rejected",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -626,16 +632,18 @@ impl TimeUnit for PgTimeEntries {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_APPROVE,
-                        "hr_time_entries",
-                        "people-time-entry",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "approved",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            key: &key,
+                            operation: OP_APPROVE,
+                            record_type: "hr_time_entries",
+                            audit_stem: "people-time-entry",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "approved",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -674,20 +682,36 @@ async fn reviewable_guard(
     Ok(())
 }
 
+struct Ledger<'a, T> {
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    audit_stem: &'a str,
+    record_id: &'a str,
+    version: i64,
+    result: &'a T,
+    state: &'a str,
+    hash: &'a str,
+    now_ms: i64,
+}
+
 async fn insert_ledger<T: serde::Serialize>(
     connection: &mut sqlx::PgConnection,
     actor: &TimeActor,
-    key: &str,
-    operation: &str,
-    record_type: &str,
-    audit_stem: &str,
-    record_id: &str,
-    version: i64,
-    result: &T,
-    state: &str,
-    hash: &str,
-    now_ms: i64,
+    ledger: Ledger<'_, T>,
 ) -> Result<(), TxError> {
+    let Ledger {
+        key,
+        operation,
+        record_type,
+        audit_stem,
+        record_id,
+        version,
+        result,
+        state,
+        hash,
+        now_ms,
+    } = ledger;
     let authority = serde_json::json!({
         "role": "",
         "assignmentId": actor.assignment_id,

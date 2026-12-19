@@ -7,6 +7,6 @@ type TargetRow={company_id:string;branch_id:string|null;department_id:string|nul
  * Company and executes on the caller's open unit. */
 export function policyAssetsFacts(db:SqlDatabase){
  return {
-  readDescriptor:(facts:{targetId:string;companyId:string;targetType:string})=>facts.targetType!=="asset"?Promise.resolve(null):nativeAssetsReadFirst<TargetRow>("asset-attachment-descriptor",{targetId:facts.targetId,companyId:facts.companyId},db),
+  readDescriptor:(facts:{targetId:string;companyId:string;targetType:string})=>facts.targetType!=="asset"?Promise.resolve(null):nativeAssetsReadFirst<TargetRow>("asset-attachment-descriptor",{targetId:facts.targetId},db),
  };
 }

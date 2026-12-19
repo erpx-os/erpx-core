@@ -275,7 +275,7 @@ fn invalid_actor() -> BusinessError {
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 128
+        && id.chars().count() <= 128
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
@@ -288,7 +288,7 @@ fn valid_date(value: &str) -> bool {
     }
     let digits = |from: usize, to: usize| -> Option<u32> {
         let part = value.get(from..to)?;
-        if part.len() != to - from || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        if part.chars().count() != to - from || !part.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
         part.parse::<u32>().ok()
@@ -296,7 +296,7 @@ fn valid_date(value: &str) -> bool {
     let (Some(year), Some(month), Some(day)) = (digits(0, 4), digits(5, 7), digits(8, 10)) else {
         return false;
     };
-    if month < 1 || month > 12 || day < 1 {
+    if !(1..=12).contains(&month) || day < 1 {
         return false;
     }
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);

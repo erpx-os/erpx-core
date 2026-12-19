@@ -21,7 +21,7 @@ pub fn provider_mismatch() -> BusinessError {
 fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, BusinessError> {
     v.get(key)
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= if key == "url" { 4096 } else { 512 })
+        .filter(|s| !s.is_empty() && s.chars().count() <= if key == "url" { 4096 } else { 512 })
         .ok_or_else(provider_mismatch)
 }
 fn integer(v: &Value, key: &str) -> Result<i64, BusinessError> {
@@ -37,8 +37,8 @@ fn boolean(v: &Value, key: &str) -> Result<bool, BusinessError> {
 }
 pub fn stripe_id(value: &str, prefix: &str) -> bool {
     value.starts_with(prefix)
-        && value.len() > prefix.len()
-        && value.len() <= 200
+        && value.chars().count() > prefix.chars().count()
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_')
@@ -84,7 +84,7 @@ impl StripeAccountProfile {
             return Err(provider_mismatch());
         }
         let country = text(account, "country")?;
-        if country.len() != 2
+        if country.chars().count() != 2
             || !country.bytes().all(|b| b.is_ascii_uppercase())
             || text(spec, "id")? != country
             || text(spec, "object")? != "country_spec"
@@ -92,7 +92,7 @@ impl StripeAccountProfile {
             return Err(provider_mismatch());
         }
         let currency = text(account, "default_currency")?;
-        if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_lowercase()) {
+        if currency.chars().count() != 3 || !currency.bytes().all(|b| b.is_ascii_lowercase()) {
             return Err(provider_mismatch());
         }
         let currencies = spec
@@ -104,7 +104,7 @@ impl StripeAccountProfile {
         for v in currencies {
             let c = v
                 .as_str()
-                .filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_lowercase()))
+                .filter(|c| c.chars().count() == 3 && c.bytes().all(|b| b.is_ascii_lowercase()))
                 .ok_or_else(provider_mismatch)?;
             supported.push(c.to_ascii_uppercase());
         }
@@ -122,7 +122,7 @@ impl StripeAccountProfile {
             .iter()
             .map(|v| {
                 v.as_str()
-                    .filter(|s| !s.is_empty() && s.len() <= 200)
+                    .filter(|s| !s.is_empty() && s.chars().count() <= 200)
                     .map(str::to_owned)
                     .ok_or_else(provider_mismatch)
             })
@@ -208,7 +208,7 @@ impl StripePaymentSnapshot {
             &self.branch_id,
         ] {
             if id.is_empty()
-                || id.len() > 200
+                || id.chars().count() > 200
                 || !id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
@@ -217,14 +217,14 @@ impl StripePaymentSnapshot {
             }
         }
         if !stripe_id(&self.account_id, "acct_")
-            || self.currency.len() != 3
+            || self.currency.chars().count() != 3
             || !self.currency.bytes().all(|b| b.is_ascii_uppercase())
             || self.amount_minor <= 0
             || self.amount_minor > 99_999_999_999
             || self.created_at <= 0
             || self.created_at > 9_007_199_168_340_991
             || self.sale_number.is_empty()
-            || self.sale_number.len() > 200
+            || self.sale_number.chars().count() > 200
         {
             return Err(provider_mismatch());
         }
@@ -236,7 +236,7 @@ impl StripePaymentSnapshot {
                     && self
                         .payer_email
                         .as_deref()
-                        .is_some_and(|e| !e.is_empty() && e.len() <= 254) => {}
+                        .is_some_and(|e| !e.is_empty() && e.chars().count() <= 254) => {}
             _ => return Err(provider_mismatch()),
         }
         Ok(())
@@ -507,7 +507,7 @@ pub fn verify_promptpay_intent(
                 .and_then(|action| action.get("promptpay_display_qr_code"))
                 .and_then(|qr| qr.get("data"))
                 .and_then(Value::as_str)
-                .filter(|qr| !qr.is_empty() && qr.len() <= 4096)
+                .filter(|qr| !qr.is_empty() && qr.chars().count() <= 4096)
                 .ok_or_else(|| {
                     stripe_invalid(
                         "POS_PROMPTPAY_QR_UNAVAILABLE",
@@ -582,7 +582,7 @@ pub fn verify_refund(
 
 /// Provider-hosted links are data, not arbitrary redirect authority.
 pub fn stripe_hosted_url(value: &str, host: &str) -> bool {
-    value.len() <= 4096
+    value.chars().count() <= 4096
         && value.starts_with(&format!("https://{host}/"))
         && !value.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b'\\')
 }
@@ -608,7 +608,7 @@ impl StripeRealm {
             &self.company_slug,
         ] {
             if id.is_empty()
-                || id.len() > 128
+                || id.chars().count() > 128
                 || !id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -621,13 +621,13 @@ impl StripeRealm {
             .strip_prefix("https://")
             .ok_or_else(provider_mismatch)?;
         if host.is_empty()
-            || host.len() > 253
+            || host.chars().count() > 253
             || !host
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
-            || self.account_country.len() != 2
+            || self.account_country.chars().count() != 2
             || !self.account_country.bytes().all(|b| b.is_ascii_uppercase())
-            || self.settlement_currency.len() != 3
+            || self.settlement_currency.chars().count() != 3
             || !self
                 .settlement_currency
                 .bytes()
@@ -640,7 +640,7 @@ impl StripeRealm {
     pub fn sale_return(&self, sale_id: &str) -> Result<String, BusinessError> {
         self.validate()?;
         if sale_id.is_empty()
-            || sale_id.len() > 200
+            || sale_id.chars().count() > 200
             || !sale_id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -732,7 +732,7 @@ pub fn oauth_authorize_url(
     state: &str,
 ) -> Result<String, BusinessError> {
     if client_id.is_empty()
-        || client_id.len() > 200
+        || client_id.chars().count() > 200
         || !client_id.bytes().all(|byte| byte > 0x20 && byte < 0x7f)
     {
         return Err(stripe_invalid(
@@ -742,7 +742,7 @@ pub fn oauth_authorize_url(
     }
     if !valid_oauth_state(state)
         || callback_url.is_empty()
-        || callback_url.len() > 2048
+        || callback_url.chars().count() > 2048
         || !callback_url.starts_with("https://")
         || callback_url
             .bytes()
@@ -766,7 +766,7 @@ pub fn valid_oauth_authorize_url(url: &str, state: &str) -> bool {
     let Some(query) = url.strip_prefix(&format!("{OAUTH_AUTHORIZE_BASE}?")) else {
         return false;
     };
-    if query.is_empty() || query.len() > 4096 {
+    if query.is_empty() || query.chars().count() > 4096 {
         return false;
     }
     let mut seen: Vec<&str> = Vec::new();
@@ -804,7 +804,7 @@ pub fn valid_oauth_authorize_url(url: &str, state: &str) -> bool {
             }
         } else if key == "client_id"
             && (value.is_empty()
-                || value.len() > 200
+                || value.chars().count() > 200
                 || !value.bytes().all(|byte| byte > 0x20 && byte < 0x7f))
         {
             return false;
@@ -814,7 +814,7 @@ pub fn valid_oauth_authorize_url(url: &str, state: &str) -> bool {
                 && value
                     .bytes()
                     .all(|byte| byte > 0x20 && byte < 0x7f);
-            if !path_ok || value.len() > 2048 {
+            if !path_ok || value.chars().count() > 2048 {
                 return false;
             }
         }
@@ -856,7 +856,7 @@ pub fn parse_connect_callback(query: Option<&str>) -> Result<ConnectCallback, Bu
     let code = code
         .filter(|value| {
             !value.is_empty()
-                && value.len() <= MAX_OAUTH_CODE_LEN
+                && value.chars().count() <= MAX_OAUTH_CODE_LEN
                 && value.bytes().all(|byte| byte > 0x20 && byte < 0x7f)
         })
         .ok_or_else(invalid)?;

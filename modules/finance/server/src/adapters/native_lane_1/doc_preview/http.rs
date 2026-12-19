@@ -1,5 +1,8 @@
 //! Owner-local axum ingress for the lane 1 document preview reads.
 
+use crate::adapters::finance_actor_context::{
+    FinanceActorContextPort, deny_actor, require_company_header, resolve_actor, scope_mismatch,
+};
 use super::application::{DocPreviewReader, DocPreviewService};
 use super::domain::DocPreviewKind;
 use super::postgres::PgDocPreviewReader;
@@ -15,7 +18,6 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const MAX_BODY: usize = 16 * 1024;
 type PreviewReader = Arc<dyn DocPreviewReader>;
 
@@ -34,6 +36,7 @@ struct PreviewBinding {
 
 struct PreviewState {
     targets: BTreeMap<(String, String), PreviewBinding>,
+    actor: Arc<dyn FinanceActorContextPort>,
 }
 
 fn missing() -> BusinessError {
@@ -56,7 +59,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -112,6 +115,7 @@ fn bounded(body: serde_json::Value) -> Response {
 
 fn state_with_readers(
     entries: Vec<(LaneTarget, PreviewReader)>,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Arc<PreviewState>, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
@@ -136,18 +140,21 @@ fn state_with_readers(
     }
     Ok(Arc::new(PreviewState {
         targets: configured,
+        actor,
     }))
 }
 
 fn state(
     targets: Vec<LaneTarget>,
     reader: PreviewReader,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Arc<PreviewState>, BusinessError> {
     state_with_readers(
         targets
             .into_iter()
             .map(|target| (target, reader.clone()))
             .collect(),
+        actor,
     )
 }
 
@@ -161,12 +168,27 @@ fn mount(state: Arc<PreviewState>) -> Router {
 }
 
 pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, BusinessError> {
-    router_with_reader(Arc::new(PgDocPreviewReader::new(pool)), targets)
+    router_with_actor(pool, targets, deny_actor())
+}
+
+pub fn router_with_actor(
+    pool: DatabasePool,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    router_with_reader_and_actor(Arc::new(PgDocPreviewReader::new(pool)), targets, actor)
 }
 
 /// One Pg-backed preview reader per registered Holding pool.
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings_with_actor(targets, deny_actor())
+}
+
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Router, BusinessError> {
     let entries = targets
         .into_iter()
@@ -175,7 +197,7 @@ pub fn router_for_holdings(
             (target, reader)
         })
         .collect();
-    Ok(mount(state_with_readers(entries)?))
+    Ok(mount(state_with_readers(entries, actor)?))
 }
 
 /// Injectable variant retained for owner tests.
@@ -183,7 +205,15 @@ pub fn router_with_reader(
     reader: PreviewReader,
     targets: Vec<LaneTarget>,
 ) -> Result<Router, BusinessError> {
-    Ok(mount(state(targets, reader)?))
+    router_with_reader_and_actor(reader, targets, deny_actor())
+}
+
+pub fn router_with_reader_and_actor(
+    reader: PreviewReader,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    Ok(mount(state(targets, reader, actor)?))
 }
 
 async fn preview(
@@ -196,17 +226,18 @@ async fn preview(
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?
             .to_owned();
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(invalid)?
-            .to_owned();
         let binding = state
             .targets
-            .get(&(host, slug.clone()))
+            .get(&(host.clone(), slug.clone()))
             .ok_or_else(missing)?;
-        if company != binding.company_id {
-            return Err(invalid());
+        let headers = request.headers().clone();
+        let actor = resolve_actor(state.actor.as_ref(), &host, &slug, &headers, "finance.read")
+            .await?;
+        require_company_header(&actor, &headers)?;
+        if actor.company_id != binding.company_id {
+            return Err(scope_mismatch());
         }
+        let company = actor.company_id.clone();
         let bytes = to_bytes(request.into_body(), MAX_BODY)
             .await
             .map_err(|_| invalid())?;
@@ -271,24 +302,32 @@ mod tests {
     fn two_holdings_bind_to_distinct_preview_readers() {
         let acme: PreviewReader = Arc::new(Probe);
         let northstar: PreviewReader = Arc::new(Probe);
-        let state = state_with_readers(vec![
-            (
-                LaneTarget {
-                    host: "acme.example.test".into(),
-                    holding_slug: "acme".into(),
-                    company_id: "acme-co".into(),
-                },
-                acme.clone(),
+        let state = state_with_readers(
+            vec![
+                (
+                    LaneTarget {
+                        host: "acme.example.test".into(),
+                        holding_slug: "acme".into(),
+                        company_id: "acme-co".into(),
+                    },
+                    acme.clone(),
+                ),
+                (
+                    LaneTarget {
+                        host: "northstar.example.test".into(),
+                        holding_slug: "northstar".into(),
+                        company_id: "northstar-co".into(),
+                    },
+                    northstar.clone(),
+                ),
+            ],
+            crate::adapters::finance_actor_context::static_actor(
+                "acme-co",
+                None,
+                None,
+                &["finance.read"],
             ),
-            (
-                LaneTarget {
-                    host: "northstar.example.test".into(),
-                    holding_slug: "northstar".into(),
-                    company_id: "northstar-co".into(),
-                },
-                northstar.clone(),
-            ),
-        ])
+        )
         .expect("state");
         assert_eq!(state.targets.len(), 2);
         let a = &state.targets[&("acme.example.test".to_owned(), "acme".to_owned())].reader;

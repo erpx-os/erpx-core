@@ -3,7 +3,7 @@
 //! retired `handoverAcknowledgement` SQL.
 
 pub use crate::adapters::native_r3_handover_ack::{
-    configured, router, router_for_holdings, AckTarget, PgHandoverAckSource,
+    AckConfiguredTarget, AckTarget, PgHandoverAckSource, configured, router, router_for_holdings,
 };
 pub use crate::application::native_r3_handover_ack::{
     AckFuture, HandoverAckHandler, HandoverAckRead, HandoverPostSource,

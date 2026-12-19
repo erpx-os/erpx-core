@@ -12,7 +12,7 @@ import {projectWorkerReferenceSourceReadLocks,projectWorkerReferenceWitness} fro
 import {projectTaskSourceReadLocks} from "@erpx/operations-server/public/project-source-locks";
 import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, purchaseCommandFailure, runPurchaseBoundary} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {projectsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {projectsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
@@ -49,7 +49,7 @@ async function current(database:SqlDatabase,actor:StaffActor,key:string,permissi
   if(!found?.allowed)throw new ApiError(403,"PROJECT_ACCESS_CHANGED","Choose a current Project assignment.");
   const guards=[...workContextGuards(unit,actor,key),...iamMutationGuards(unit,actor,key)];
   for(const guard of guards){
-   if(isNativeWorkflowWrite(guard))await guard.withContext({db:unit,companyId:actor.companyId,key,now:Date.now()}).run();
+   if(isNativeWorkflowWrite(guard))await guard.withContext({db:unit,companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId,key,now:Date.now()}).run();
    else await guard.run();
   }
   await clearWorkflowCommandAssertions(unit,key).run();

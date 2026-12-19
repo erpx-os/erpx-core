@@ -32,6 +32,9 @@ erpx-benefits-server.workspace = true
 erpx-customer-authority-server.workspace = true
 erpx-identity-access-server.workspace = true
 erpx-records-server.workspace = true
+erpx-people-payroll-server.workspace = true
+erpx-files-server.workspace = true
+erpx-commercial-server.workspace = true
 sqlx.workspace=true
 sha2.workspace=true
 [dev-dependencies]

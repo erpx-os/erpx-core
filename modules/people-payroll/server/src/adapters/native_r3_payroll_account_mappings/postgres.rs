@@ -433,16 +433,18 @@ impl MappingUnit for PgAccountMappings {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_SAVE,
-                        "hr_payroll_account_mappings",
-                        "people-payroll-mapping",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "draft",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            key: &key,
+                            operation: OP_SAVE,
+                            record_type: "hr_payroll_account_mappings",
+                            audit_stem: "people-payroll-mapping",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "draft",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -542,16 +544,18 @@ impl MappingUnit for PgAccountMappings {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_VERIFY,
-                        "hr_payroll_cost_assignments",
-                        "people-cost-assignment",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "verified",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            key: &key,
+                            operation: OP_VERIFY,
+                            record_type: "hr_payroll_cost_assignments",
+                            audit_stem: "people-cost-assignment",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "verified",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -636,16 +640,18 @@ impl MappingUnit for PgAccountMappings {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_APPROVE,
-                        "hr_payroll_account_mappings",
-                        "people-payroll-mapping",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "approved",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            key: &key,
+                            operation: OP_APPROVE,
+                            record_type: "hr_payroll_account_mappings",
+                            audit_stem: "people-payroll-mapping",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "approved",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -657,20 +663,36 @@ impl MappingUnit for PgAccountMappings {
     }
 }
 
+struct Ledger<'a, T> {
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    audit_stem: &'a str,
+    record_id: &'a str,
+    version: i64,
+    result: &'a T,
+    state: &'a str,
+    hash: &'a str,
+    now_ms: i64,
+}
+
 async fn insert_ledger<T: serde::Serialize>(
     connection: &mut sqlx::PgConnection,
     actor: &MappingActor,
-    key: &str,
-    operation: &str,
-    record_type: &str,
-    audit_stem: &str,
-    record_id: &str,
-    version: i64,
-    result: &T,
-    state: &str,
-    hash: &str,
-    now_ms: i64,
+    ledger: Ledger<'_, T>,
 ) -> Result<(), TxError> {
+    let Ledger {
+        key,
+        operation,
+        record_type,
+        audit_stem,
+        record_id,
+        version,
+        result,
+        state,
+        hash,
+        now_ms,
+    } = ledger;
     let authority = serde_json::json!({
         "role": actor.role,
         "assignmentId": actor.assignment_id,

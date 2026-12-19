@@ -10,6 +10,8 @@ use erpx_billing_server::public::forecast_read::{
     billing_month, next_billing_month, read_seat_forecast_baseline, target_holding,
 };
 use erpx_billing_server::public::target_assignment::read_target_assignment;
+use erpx_billing_server::public::target::PgTargetBillingRepository;
+use erpx_billing_server::public::target_rate_command::execute_rate_target_with;
 use erpx_billing_server::public::workspace::{BillingActor, PgBillingWorkspace, billing_workspace};
 use erpx_platform_runtime_server::public::postgres::{
     DatabaseConfig, DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, PoolLimits,
@@ -177,6 +179,39 @@ async fn run_rate(
         .await
 }
 
+async fn run_rate_administrator(
+    pool: &DatabasePool,
+    actor: &BillingActor,
+    target: &HoldingId,
+    command: &erpx_billing_server::public::target_rate_command::RateTarget,
+    now: TimestampMillis,
+) -> Result<erpx_billing_server::public::cost::CommandReceipt, PgTransactionError<BusinessError>> {
+    let pool = pool.clone();
+    let actor = actor.clone();
+    let target = target.clone();
+    let command = command.clone();
+    PgUnitOfWork::new(pool)
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
+            let target = target.clone();
+            let command = command.clone();
+            Box::pin(async move {
+                let entitled = !actor.platform
+                    && actor.role == "holding_owner"
+                    && actor.holding_id.as_ref() == Some(&target);
+                let proof = PgTargetBillingRepository::license_proof(
+                    actor.user_id.clone(),
+                    target.clone(),
+                    entitled,
+                );
+                let mut repository =
+                    PgTargetBillingRepository::new_with_license_proof(connection, proof);
+                execute_rate_target_with(&actor, &target, &command, &mut repository, now).await
+            })
+        })
+        .await
+}
+
 fn record(key_value: &str, version: i64) -> BillingCostCommand {
     BillingCostCommand::Record(RecordCost {
         key: key(key_value),
@@ -196,7 +231,8 @@ fn record(key_value: &str, version: i64) -> BillingCostCommand {
 }
 
 async fn migrate(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::Control)
         .await
         .unwrap();
@@ -263,14 +299,14 @@ async fn count(pool: &DatabasePool, table: &str, filter: &str) -> i64 {
 fn with_database<F, Fut>(test: F)
 where
     F: FnOnce(DatabasePool) -> Fut,
-    Fut: std::future::Future<Output = ()>,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
 {
     sqlx::test_block_on(async move {
         let admin_url = std::env::var("ERPX_TEST_ADMIN_URL")
             .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
         let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
         assert_eq!(admin_options.get_host(), "127.0.0.1");
-        assert_eq!(admin_options.get_port(), 5432);
+        assert!(matches!(admin_options.get_port(), 5432 | 49152));
         assert_eq!(admin_options.get_database(), Some("postgres"));
         assert_eq!(admin_options.get_username(), "erpx_test_admin");
         let mut admin = PgConnection::connect_with(&admin_options)
@@ -309,7 +345,7 @@ where
         )
         .await
         .unwrap();
-        test(pool.clone()).await;
+        let outcome = tokio::spawn(test(pool.clone())).await;
         pool.close().await;
         let ownership = sqlx::query(
             "SELECT pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=$1",
@@ -338,6 +374,12 @@ where
                     error.as_database_error().and_then(|e| e.code())
                 ),
             }
+        }
+        if let Err(error) = outcome {
+            if error.is_panic() {
+                std::panic::resume_unwind(error.into_panic());
+            }
+            panic!("billing database test cancelled");
         }
     });
 }
@@ -2324,7 +2366,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
             target_month: month.into(),
         };
         let h001 = HoldingId::new("h001").unwrap();
-        let first = run_rate(
+        let first = run_rate_administrator(
             &pool,
             &owner("h001"),
             &h001,
@@ -2364,7 +2406,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
                 .await
                 .unwrap();
         assert_eq!(version, 3);
-        let replay = run_rate(
+        let replay = run_rate_administrator(
             &pool,
             &owner("h001"),
             &h001,
@@ -2380,7 +2422,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
             .unwrap();
         assert_eq!(runs, 1);
 
-        let held = run_rate(
+        let held = run_rate_administrator(
             &pool,
             &owner("h001"),
             &h001,
@@ -2425,7 +2467,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
         .err()
         .expect("rate-target is a Holding-owner command");
         assert_eq!(business(denied).code, "FORBIDDEN");
-        let stale = run_rate(
+        let stale = run_rate_administrator(
             &pool,
             &owner("h001"),
             &h001,
@@ -2436,7 +2478,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
         .err()
         .expect("stale account version conflicts");
         assert_eq!(business(stale).code, "VERSION_CONFLICT");
-        let cross = run_rate(
+        let cross = run_rate_administrator(
             &pool,
             &owner("h002"),
             &HoldingId::new("h002").unwrap(),
@@ -2457,6 +2499,74 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
             .await
             .unwrap();
         assert_eq!(receipts, 2);
+    });
+}
+
+#[test]
+fn rate_target_without_license_entitlement_is_denied_without_run_or_receipt() {
+    with_database(|pool| async move {
+        migrate(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES \
+             ('h001','acme','Acme','write-h001','read-h001','files-h001','active');\
+             INSERT INTO billing_accounts(holding_id,version,customer_id,payment_mode,created_at) VALUES \
+             ('h001',2,'customer-1','manual',100);\
+             INSERT INTO billing_target_prices\
+             (id,effective_month,base_monthly_satang,included_original_bytes,storage_satang_per_gb_month,ai_markup_percent,created_at,created_by,seat_terms_status,included_seats,seat_monthly_satang,storage_allowance_mode,rating_enabled) VALUES \
+             ('price-1','2026-12',149000,20000000000,500,10,0,'fixture','defined',0,49900,'per_paid_seat_time',TRUE);\
+             INSERT INTO billing_target_assignments\
+             (holding_id,effective_month,price_id,mode,service_started_at,assigned_by,reason,created_at) VALUES \
+             ('h001','2027-01','price-1','shadow',1798736400000,'fixture','fixture',0);\
+             INSERT INTO billing_usage_snapshots\
+             (holding_id,month,snapshot_id,refreshed_at,source_count,ai_coverage,storage_coverage,unreconciled_originals,seat_coverage,seat_source_count) VALUES \
+             ('h001','2027-01','snap-1',100,0,'measured','measured',0,'measured',0);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        use erpx_billing_server::public::target_rate_command::RateTarget;
+        let owner = BillingActor {
+            user_id: UserId::new("owner").unwrap(),
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            holding_id: Some(HoldingId::new("h001").unwrap()),
+            platform: false,
+            role: "holding_owner".into(),
+            expires_at: None,
+        };
+        let command = RateTarget {
+            key: key("target:rate:unentitled"),
+            expected_version: 2,
+            reason: "Rated from reviewed target evidence".into(),
+            target_month: "2027-01".into(),
+        };
+        let denied = run_rate(
+            &pool,
+            &owner,
+            &HoldingId::new("h001").unwrap(),
+            &command,
+            TimestampMillis::new(1_802_667_600_000),
+        )
+        .await
+        .err()
+        .expect("rate-target without a license entitlement is denied");
+        assert_eq!(business(denied).code, "LICENSE_REQUIRED");
+        assert_eq!(
+            count(
+                &pool,
+                "billing_target_rating_runs",
+                "id='rating-target:rate:unentitled'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_receipts", "id='target:rate:unentitled'").await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=2").await,
+            1
+        );
     });
 }
 
@@ -2810,5 +2920,341 @@ fn retry_requeues_exactly_one_owned_job_or_legacy_event_and_replays_receipt() {
         .err()
         .expect("foreign inbox event is not owned by h001");
         assert_eq!(business(foreign_event).code, "JOB_MISSING");
+    });
+}
+
+async fn migrate_holding(pool: &DatabasePool) {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let files = load_migrations(root, MigrationTrack::HoldingWrite)
+        .await
+        .unwrap();
+    migrate_database(pool, MigrationTrack::HoldingWrite, &files)
+        .await
+        .unwrap();
+}
+
+async fn rejected(pool: &DatabasePool, sql: &'static str) -> String {
+    let error = sqlx::raw_sql(sql).execute(pool.raw()).await.unwrap_err();
+    let database = error.as_database_error().expect("database rejection");
+    assert_eq!(database.code().as_deref(), Some("23514"));
+    database.constraint().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn control_local_meter_persists_and_rejects_bogus_funding_pricing_cost() {
+    with_database(|pool| async move {
+        migrate(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO holding_bindings\
+             (holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES \
+             ('h001','acme','Acme','write-h001','read-h001','files-h001','active');\
+             INSERT INTO billing_usage_snapshots(holding_id,month,snapshot_id,refreshed_at) VALUES \
+             ('h001','2026-10','snap-local',1);\
+             INSERT INTO billing_usage_meters\
+             (holding_id,month,source_key,company_id,company_name,meter_kind,funding_source,pricing_status,quantity,cost_status,snapshot_id) VALUES \
+             ('h001','2026-10',repeat('a',64),'company','Acme','ai','local','local',0,'not_applicable','snap-local');",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let row = sqlx::query(
+            "SELECT funding_source,pricing_status,cost_status,quantity FROM billing_usage_meters WHERE holding_id='h001' AND month='2026-10'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(row.get::<String, _>("funding_source"), "local");
+        assert_eq!(row.get::<String, _>("pricing_status"), "local");
+        assert_eq!(row.get::<String, _>("cost_status"), "not_applicable");
+        assert_eq!(row.get::<i64, _>("quantity"), 0);
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO billing_usage_meters\
+                 (holding_id,month,source_key,company_id,company_name,meter_kind,funding_source,pricing_status,quantity,cost_status,snapshot_id) VALUES \
+                 ('h001','2026-10',repeat('b',64),'company','Acme','ai','bogus','local',0,'not_applicable','snap-local')",
+            )
+            .await,
+            "billing_usage_meters_funding_source_check"
+        );
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO billing_usage_meters\
+                 (holding_id,month,source_key,company_id,company_name,meter_kind,funding_source,pricing_status,quantity,cost_status,snapshot_id) VALUES \
+                 ('h001','2026-10',repeat('c',64),'company','Acme','ai','local','bogus',0,'not_applicable','snap-local')",
+            )
+            .await,
+            "billing_usage_meters_pricing_status_check"
+        );
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO billing_usage_meters\
+                 (holding_id,month,source_key,company_id,company_name,meter_kind,funding_source,pricing_status,quantity,cost_status,snapshot_id) VALUES \
+                 ('h001','2026-10',repeat('d',64),'company','Acme','ai','local','local',0,'bogus','snap-local')",
+            )
+            .await,
+            "billing_usage_meters_cost_status_check"
+        );
+        assert_eq!(
+            count(&pool, "billing_usage_meters", "holding_id='h001'").await,
+            1
+        );
+    });
+}
+
+#[test]
+fn holding_local_funding_preset_and_draft_persist_and_reject_bogus() {
+    with_database(|pool| async move {
+        migrate_holding(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,company_id) VALUES \
+             ('company','company','company','Test Company','company');\
+             INSERT INTO ai_provider_usage\
+             (id,company_id,connection_id,model,feature,status,created_at,branch_id,funding_source) VALUES \
+             ('usage-local','company',NULL,'local-model','menu-generation','succeeded',1,NULL,'local');\
+             INSERT INTO ai_gateway_requests\
+             (id,usage_id,holding_id,company_id,branch_id,connection_id,funding_source,provider,model,feature,status,created_at,completed_at) VALUES \
+             ('request-local','usage-local','h001','company',NULL,NULL,'local','local','local-model','menu-generation','succeeded',1,2);\
+             INSERT INTO ai_connections(id,company_id,name,created_by,created_at,updated_at) VALUES \
+             ('connection-local','company','Local','tester',1,1);\
+             INSERT INTO ai_connection_revisions\
+             (connection_id,revision,base_url,auth_mode,text_model,created_by,created_at,provider_preset) VALUES \
+             ('connection-local',1,'local.invalid','none','local-model','tester',1,'local');\
+             INSERT INTO supplementary_menu_generation_drafts\
+             (company_id,menu_id,draft_version,definition_json,provenance_json,snapshot_id,funding,provider,model,created_at) VALUES \
+             ('company','menu-1',1,'{}'::jsonb,'{}'::jsonb,'snap-local','local','local','local-model',1);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let usage: String = sqlx::query_scalar(
+            "SELECT funding_source FROM ai_provider_usage WHERE id='usage-local'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(usage, "local");
+        let request: String = sqlx::query_scalar(
+            "SELECT funding_source FROM ai_gateway_requests WHERE id='request-local'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(request, "local");
+        let preset: String = sqlx::query_scalar(
+            "SELECT provider_preset FROM ai_connection_revisions WHERE connection_id='connection-local' AND revision=1",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(preset, "local");
+        let draft: String = sqlx::query_scalar(
+            "SELECT funding FROM supplementary_menu_generation_drafts WHERE company_id='company' AND menu_id='menu-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(draft, "local");
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO ai_provider_usage\
+                 (id,company_id,connection_id,model,feature,status,created_at,branch_id,funding_source) VALUES \
+                 ('usage-bogus','company',NULL,'local-model','menu-generation','succeeded',1,NULL,'bogus')",
+            )
+            .await,
+            "ai_provider_usage_funding_source_check"
+        );
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO ai_gateway_requests\
+                 (id,usage_id,holding_id,company_id,branch_id,connection_id,funding_source,provider,model,feature,status,created_at,completed_at) VALUES \
+                 ('request-bogus','usage-local','h001','company',NULL,NULL,'bogus','local','local-model','menu-generation','succeeded',1,2)",
+            )
+            .await,
+            "ai_gateway_requests_funding_source_check"
+        );
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO ai_connection_revisions\
+                 (connection_id,revision,base_url,auth_mode,text_model,created_by,created_at,provider_preset) VALUES \
+                 ('connection-local',2,'local.invalid','none','local-model','tester',1,'bogus')",
+            )
+            .await,
+            "ai_connection_revisions_provider_preset_check"
+        );
+        assert_eq!(
+            rejected(
+                &pool,
+                "INSERT INTO supplementary_menu_generation_drafts\
+                 (company_id,menu_id,draft_version,definition_json,provenance_json,snapshot_id,funding,provider,model,created_at) VALUES \
+                 ('company','menu-1',2,'{}'::jsonb,'{}'::jsonb,'snap-local','bogus','local','local-model',1)",
+            )
+            .await,
+            "supplementary_menu_generation_drafts_funding_check"
+        );
+    });
+}
+
+#[test]
+fn sandbox_simulated_charge_persists_and_audit_roundtrips_without_invoice() {
+    with_database(|pool| async move {
+        setup(&pool).await;
+        let mut command = record("billing-sandbox-0001", 4);
+        if let BillingCostCommand::Record(record) = &mut command {
+            record.reason = "Record the sandbox fixture charge".into();
+            record.category = "provider_ai".into();
+            record.amount_satang = 7_500;
+            record.note = "  Sandbox fixture charge  ".into();
+            record.simulated = true;
+            record.evidence_id = None;
+        }
+        let receipt = PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                let command = command.clone();
+                Box::pin(async move {
+                    let mut repository = PgBillingCostCommand::new(connection);
+                    execute_cost_command(&actor(), &target(), &command, &mut repository, NOW).await
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(receipt.result_json, "{\"ok\":true}");
+        let cost = sqlx::query(
+            "SELECT period_id,category,amount_satang,service_start,service_end,note,simulated,evidence_id,invoice_id,original_invoice_id,created_at FROM billing_costs WHERE id='billing-cost-billing-sandbox-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(cost.get::<String, _>("period_id"), "period-10");
+        assert_eq!(cost.get::<String, _>("category"), "provider_ai");
+        assert_eq!(cost.get::<i64, _>("amount_satang"), 7_500);
+        assert_eq!(cost.get::<i64, _>("service_start"), PERIOD_START);
+        assert_eq!(cost.get::<i64, _>("service_end"), PERIOD_END);
+        assert_eq!(cost.get::<String, _>("note"), "Sandbox fixture charge");
+        assert!(cost.get::<bool, _>("simulated"));
+        assert_eq!(cost.get::<Option<String>, _>("evidence_id"), None);
+        assert_eq!(cost.get::<Option<String>, _>("invoice_id"), None);
+        assert_eq!(cost.get::<Option<String>, _>("original_invoice_id"), None);
+        assert_eq!(cost.get::<i64, _>("created_at"), NOW.get());
+        let audit = sqlx::query(
+            "SELECT holding_id,actor,action,reason,details_json,created_at FROM billing_audit WHERE id='billing-audit-billing-sandbox-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(audit.get::<String, _>("holding_id"), "h001");
+        assert_eq!(audit.get::<String, _>("actor"), "admin");
+        assert_eq!(audit.get::<String, _>("action"), "cost");
+        assert_eq!(
+            audit.get::<String, _>("reason"),
+            "Record the sandbox fixture charge"
+        );
+        assert_eq!(audit.get::<i64, _>("created_at"), NOW.get());
+        let details: serde_json::Value =
+            serde_json::from_str(&audit.get::<String, _>("details_json")).unwrap();
+        assert_eq!(details["version"], 4);
+        assert_eq!(details["reason"], "Record the sandbox fixture charge");
+        assert_eq!(details["periodId"], "period-10");
+        assert_eq!(details["costId"], serde_json::Value::Null);
+        assert_eq!(details["category"], "provider_ai");
+        assert_eq!(details["amountSatang"], 7_500);
+        assert_eq!(details["serviceStart"], PERIOD_START);
+        assert_eq!(details["serviceEnd"], PERIOD_END);
+        assert_eq!(details["note"], "Sandbox fixture charge");
+        assert_eq!(details["simulated"], true);
+        assert_eq!(details["evidenceId"], serde_json::Value::Null);
+        assert_eq!(details["originalInvoiceId"], serde_json::Value::Null);
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=5").await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_receipts", "id='billing-sandbox-0001'").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_periods",
+                "id='period-10' AND costs_complete=FALSE"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_invoices", "holding_id='h001'").await,
+            1
+        );
+        assert_eq!(count(&pool, "billing_jobs", "holding_id='h001'").await, 1);
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                Box::pin(async move {
+                    let mut repository = PgBillingWorkspace::new(connection);
+                    let workspace = billing_workspace(&actor(), &target(), &mut repository, NOW)
+                        .await
+                        .unwrap();
+                    assert!(workspace.sandbox);
+                    let cost = workspace
+                        .costs
+                        .iter()
+                        .find(|cost| cost.id == "billing-cost-billing-sandbox-0001")
+                        .expect("sandbox cost reads back in the workspace");
+                    assert_eq!(cost.period_id, "period-10");
+                    assert_eq!(cost.category, "provider_ai");
+                    assert_eq!(cost.amount_satang, 7_500);
+                    assert_eq!(cost.service_start, PERIOD_START);
+                    assert_eq!(cost.service_end, PERIOD_END);
+                    assert_eq!(cost.note, "Sandbox fixture charge");
+                    assert!(cost.simulated);
+                    assert_eq!(cost.evidence_id, None);
+                    assert_eq!(cost.invoice_id, None);
+                    assert_eq!(cost.original_invoice_id, None);
+                    let audit = workspace
+                        .audit
+                        .iter()
+                        .find(|audit| audit.id == "billing-audit-billing-sandbox-0001")
+                        .expect("sandbox audit reads back in the workspace");
+                    assert_eq!(audit.actor, "admin");
+                    assert_eq!(audit.action, "cost");
+                    assert_eq!(audit.reason, "Record the sandbox fixture charge");
+                    assert_eq!(audit.created_at, NOW.get());
+                    assert_eq!(workspace.invoices.len(), 1);
+                    assert_eq!(workspace.invoices[0].id, "invoice-1");
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+        let replay = PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                let command = command.clone();
+                Box::pin(async move {
+                    let mut repository = PgBillingCostCommand::new(connection);
+                    execute_cost_command(&actor(), &target(), &command, &mut repository, NOW).await
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(replay.result_json, receipt.result_json);
+        assert_eq!(count(&pool, "billing_costs", "holding_id='h001'").await, 2);
+        assert_eq!(
+            count(
+                &pool,
+                "billing_audit",
+                "id='billing-audit-billing-sandbox-0001'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=5").await,
+            1
+        );
     });
 }

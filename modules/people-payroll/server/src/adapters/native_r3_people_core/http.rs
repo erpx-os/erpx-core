@@ -2,12 +2,10 @@
 //! targets, bounded context headers and the exact `{data: ...}` envelope are
 //! owned here; every statement is executed by the Postgres adapter.
 
-use super::application::{
-    HrInput, PeopleCorePorts, PeopleCoreRead, hire_pay_group_workspace, hr_settings_data_with_ports,
-};
+use super::application::{HrInput, PeopleCorePorts, PeopleCoreRead, hr_settings_data_with_ports};
 use super::domain::{
-    HR_SETTINGS_PATH, PAY_GROUPS_PATH, command_key_required, configuration_invalid, invalid,
-    missing, origin_forbidden, valid_id, valid_impact, valid_slug, valid_topic,
+    HR_SETTINGS_PATH, configuration_invalid, invalid, missing, origin_forbidden, valid_id,
+    valid_impact, valid_slug, valid_topic,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -98,10 +96,7 @@ fn bounded(body: serde_json::Value) -> Response {
     response
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
-    name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -169,18 +164,18 @@ fn query_pairs(query: Option<&str>) -> Result<BTreeMap<String, String>, Business
     Ok(values)
 }
 
-/// The HR settings zod schema: at most one selector, with bounded values.
-fn hr_input(
-    query: Option<&str>,
-    company: &str,
-    user: &str,
+struct RequestContext {
+    company: String,
+    user: String,
+    permissions: Vec<String>,
     branch: Option<String>,
     department: Option<String>,
-    permissions: Vec<String>,
     assignment: Option<String>,
     role: Option<String>,
     holding: Option<String>,
-) -> Result<HrInput, BusinessError> {
+}
+
+fn hr_input(query: Option<&str>, ctx: &RequestContext) -> Result<HrInput, BusinessError> {
     let pairs = query_pairs(query)?;
     let topic = pairs.get("topic").cloned();
     if topic.as_deref().is_some_and(|value| !valid_topic(value)) {
@@ -219,14 +214,14 @@ fn hr_input(
         return Err(invalid());
     }
     Ok(HrInput {
-        company: company.to_owned(),
-        user: user.to_owned(),
-        assignment,
-        role,
-        holding,
-        branch,
-        department,
-        permissions,
+        company: ctx.company.clone(),
+        user: ctx.user.clone(),
+        assignment: ctx.assignment.clone(),
+        role: ctx.role.clone(),
+        holding: ctx.holding.clone(),
+        branch: ctx.branch.clone(),
+        department: ctx.department.clone(),
+        permissions: ctx.permissions.clone(),
         topic,
         editor: pairs.contains_key("editor"),
         engagement,
@@ -235,21 +230,7 @@ fn hr_input(
     })
 }
 
-fn context(
-    headers: &HeaderMap,
-) -> Result<
-    (
-        String,
-        String,
-        Vec<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ),
-    BusinessError,
-> {
+fn context(headers: &HeaderMap) -> Result<RequestContext, BusinessError> {
     let company = unique_header(headers, CONTEXT_COMPANY)?
         .filter(|value| valid_id(value))
         .ok_or_else(invalid)?
@@ -280,7 +261,7 @@ fn context(
     let holding = unique_header(headers, CONTEXT_HOLDING)?
         .filter(|value| valid_id(value))
         .map(str::to_owned);
-    Ok((
+    Ok(RequestContext {
         company,
         user,
         permissions,
@@ -289,7 +270,7 @@ fn context(
         assignment,
         role,
         holding,
-    ))
+    })
 }
 
 /// Register one exact target per Holding. Composition owns this constructor.
@@ -342,52 +323,10 @@ async fn hr_settings(
     let result = async move {
         let headers = request.headers().clone();
         let target = resolve(&state, &headers, &slug)?;
-        let (company, user, permissions, branch, department, assignment, role, holding) =
-            context(&headers)?;
-        let input = hr_input(
-            request.uri().query(),
-            &company,
-            &user,
-            branch,
-            department,
-            permissions,
-            assignment,
-            role,
-            holding,
-        )?;
+        let ctx = context(&headers)?;
+        let input = hr_input(request.uri().query(), &ctx)?;
         let data =
             hr_settings_data_with_ports(target.store.as_ref(), &target.ports, &input).await?;
-        Ok::<_, BusinessError>(serde_json::json!({ "data": data }))
-    }
-    .await;
-    result.map_or_else(error_response, bounded)
-}
-
-async fn pay_groups(
-    State(state): State<Arc<CoreState>>,
-    Path((slug, id)): Path<(String, String)>,
-    request: Request,
-) -> Response {
-    let result = async move {
-        if !valid_id(&id) {
-            return Err(invalid());
-        }
-        let headers = request.headers().clone();
-        let target = resolve(&state, &headers, &slug)?;
-        let (company, _user, permissions, branch, department, _assignment, _role, _holding) =
-            context(&headers)?;
-        // The retired POST requires this header; the GET does not. Keeping the
-        // check here would change GET parity, so it is deliberately not read.
-        let _ = command_key_required("COMMAND_KEY_REQUIRED");
-        let data = hire_pay_group_workspace(
-            target.store.as_ref(),
-            &company,
-            &id,
-            branch.as_deref(),
-            department.as_deref(),
-            &permissions,
-        )
-        .await?;
         Ok::<_, BusinessError>(serde_json::json!({ "data": data }))
     }
     .await;
@@ -398,7 +337,9 @@ async fn pay_groups(
 mod tests {
     use super::*;
     use crate::adapters::native_r3_people_core::application::{CoreFuture, PeopleCoreRead};
-    use crate::adapters::native_r3_people_core::domain::{PayGroupOption, unavailable};
+    use crate::adapters::native_r3_people_core::domain::{
+        PAY_GROUPS_PATH, PayGroupOption, unavailable,
+    };
     use serde_json::json;
 
     struct Probe;
@@ -554,61 +495,37 @@ mod tests {
         assert!(router(vec![target("acme.test", "Acme")]).is_err());
     }
 
+    fn ctx() -> RequestContext {
+        RequestContext {
+            company: "acme-co".into(),
+            user: "usr-1".into(),
+            permissions: vec![],
+            branch: None,
+            department: None,
+            assignment: None,
+            role: None,
+            holding: None,
+        }
+    }
+
     #[test]
     fn hr_query_rejects_multiple_selectors_and_bad_values() {
-        let mut input = hr_input(
-            Some("topic=pay-groups&engagement=e-1"),
-            "acme-co",
-            "usr-1",
-            None,
-            None,
-            vec![],
-            None,
-            None,
-            None,
-        );
+        let mut input = hr_input(Some("topic=pay-groups&engagement=e-1"), &ctx());
         assert!(input.is_err());
-        input = hr_input(
-            Some("topic=unknown"),
-            "acme-co",
-            "usr-1",
-            None,
-            None,
-            vec![],
-            None,
-            None,
-            None,
-        );
+        input = hr_input(Some("topic=unknown"), &ctx());
         assert!(input.is_err());
-        input = hr_input(
-            Some("impact=e-1"),
-            "acme-co",
-            "usr-1",
-            None,
-            None,
-            vec![],
-            None,
-            None,
-            None,
-        );
+        input = hr_input(Some("impact=e-1"), &ctx());
         assert!(input.is_ok());
         assert_eq!(input.unwrap().impact, vec!["e-1".to_owned()]);
     }
 
     #[test]
     fn hr_input_threads_actor_headers() {
-        let input = hr_input(
-            Some("topic=pay-groups"),
-            "acme-co",
-            "usr-1",
-            None,
-            None,
-            vec![],
-            Some("asg-1".to_owned()),
-            Some("hr_admin".to_owned()),
-            Some("hold-1".to_owned()),
-        )
-        .unwrap();
+        let mut ctx = ctx();
+        ctx.assignment = Some("asg-1".to_owned());
+        ctx.role = Some("hr_admin".to_owned());
+        ctx.holding = Some("hold-1".to_owned());
+        let input = hr_input(Some("topic=pay-groups"), &ctx).unwrap();
         assert_eq!(input.assignment.as_deref(), Some("asg-1"));
         assert_eq!(input.role.as_deref(), Some("hr_admin"));
         assert_eq!(input.holding.as_deref(), Some("hold-1"));
@@ -628,9 +545,9 @@ mod tests {
         headers.insert(CONTEXT_ROLE, HeaderValue::from_static("hr_admin"));
         headers.insert(CONTEXT_HOLDING, HeaderValue::from_static("hold-1"));
         let parsed = context(&headers).unwrap();
-        assert_eq!(parsed.5.as_deref(), Some("asg-1"));
-        assert_eq!(parsed.6.as_deref(), Some("hr_admin"));
-        assert_eq!(parsed.7.as_deref(), Some("hold-1"));
+        assert_eq!(parsed.assignment.as_deref(), Some("asg-1"));
+        assert_eq!(parsed.role.as_deref(), Some("hr_admin"));
+        assert_eq!(parsed.holding.as_deref(), Some("hold-1"));
 
         let mut headers = HeaderMap::new();
         headers.insert(CONTEXT_COMPANY, HeaderValue::from_static("acme-co"));
@@ -640,9 +557,9 @@ mod tests {
             HeaderValue::from_static("not a valid id!"),
         );
         let parsed = context(&headers).unwrap();
-        assert_eq!(parsed.5, None);
-        assert_eq!(parsed.6, None);
-        assert_eq!(parsed.7, None);
+        assert_eq!(parsed.assignment, None);
+        assert_eq!(parsed.role, None);
+        assert_eq!(parsed.holding, None);
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, String, serde_json::Value) {

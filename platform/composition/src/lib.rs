@@ -193,6 +193,10 @@ pub mod finance_owner_write;
 pub mod financial_asset_ports;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod finance_payments_list;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod finance_supplier_batch_read;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod iam_console_read;
 #[cfg(feature = "existing-business")]
 pub mod commerce;
 #[cfg(feature = "existing-business")]
@@ -315,6 +319,8 @@ pub mod manufacturing_wave3;
 pub mod marketing;
 #[cfg(feature = "existing-business")]
 pub mod marketing_read;
+#[cfg(feature = "module-example")]
+pub mod forms;
 #[cfg(feature = "existing-business")]
 pub mod member_profile_http;
 #[cfg(feature = "existing-business")]
@@ -375,8 +381,24 @@ pub mod crm_wave2_native;
 pub mod inventory_wave2;
 pub mod commerce_wave2;
 pub mod agent_wave2;
+pub mod agent_supplementary_menu;
+pub mod agent_menu_generation;
 #[cfg(feature = "existing-business")]
 pub mod agent_ai_transport;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_command_transport;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_field_masking;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_pms_owner;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_pos_verify;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_pos_submit;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_inbox_bridge;
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+pub mod pair_pos_inbox;
 pub mod commercial_wave2;
 pub mod manage_erpx_wave2;
 pub mod platform_administration_wave2;
@@ -396,30 +418,16 @@ pub mod supplier_bill_workspace_bind;
 pub mod cust360_bind;
 #[cfg(feature = "existing-business")]
 pub mod posting_prereq_bind;
-#[cfg(feature = "existing-business")]
+#[cfg(any(feature = "private-field-api", all(test, feature = "existing-business")))]
 pub mod manufacturing_posting_prereq;
-#[cfg(feature = "existing-business")]
+#[cfg(any(feature = "private-field-api", all(test, feature = "existing-business")))]
 pub mod manufacturing_posting_setup;
 #[cfg(feature = "existing-business")]
 mod procurement_rfq_access;
 #[cfg(feature = "existing-business")]
 mod procurement_rfq_approval;
-mod procurement_rfq_assertions;
-#[cfg(feature = "existing-business")]
-mod procurement_rfq_decision;
-#[cfg(feature = "existing-business")]
-mod procurement_rfq_detail;
-mod procurement_rfq_materialization;
 #[cfg(feature = "existing-business")]
 mod procurement_rfq_notice;
-#[cfg(feature = "existing-business")]
-mod procurement_rfq_quantity;
-#[cfg(feature = "existing-business")]
-mod procurement_rfq_receipt;
-#[cfg(feature = "existing-business")]
-mod procurement_rfq_request;
-#[cfg(feature = "existing-business")]
-mod procurement_rfq_target;
 #[cfg(feature = "existing-business")]
 pub mod project_catchall_tasks;
 pub mod project_members;
@@ -461,6 +469,10 @@ pub mod support_workspace;
 pub mod talent;
 #[cfg(feature = "existing-business")]
 pub mod talent_lifecycle;
+#[cfg(feature = "existing-business")]
+pub mod talent_detail_browser;
+#[cfg(feature = "existing-business")]
+pub mod catalog_verify;
 pub mod user_management_worker;
 
 #[cfg(any(feature = "existing-business", feature = "finance-field-read"))]
@@ -641,6 +653,10 @@ mod messaging_attachment_content;
 pub mod messaging_attachment_history;
 #[cfg(feature = "existing-business")]
 pub mod messaging_attachment_leases;
+#[cfg(feature = "existing-business")]
+pub mod talent_attachment_content;
+#[cfg(feature = "existing-business")]
+pub mod talent_attachment_leases;
 #[cfg(feature = "existing-business")]
 pub mod incident_attachment_sources;
 #[cfg(feature = "existing-business")]

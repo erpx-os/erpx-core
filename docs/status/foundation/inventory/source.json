@@ -1,0 +1,108 @@
+{
+  "source_sha": "d1f9fee6ee1be2b888a6421271c0c0aa555f23da",
+  "scope": "Committed tree only. Input for review. No route equivalence or Rust completion certified.",
+  "legacy_product_modules": {
+    "apps": [
+      "operations",
+      "collaboration"
+    ],
+    "pos": [
+      "pos"
+    ],
+    "pms": [
+      "pms"
+    ],
+    "finance": [
+      "finance"
+    ],
+    "people": [
+      "people_payroll",
+      "benefits"
+    ],
+    "sales": [
+      "crm",
+      "sales",
+      "marketing",
+      "ecommerce",
+      "customer_360",
+      "customer_authority"
+    ],
+    "supply": [
+      "procurement",
+      "inventory",
+      "quality"
+    ],
+    "assets": [
+      "assets",
+      "maintenance"
+    ],
+    "projects": [
+      "projects"
+    ],
+    "recruit": [
+      "talent"
+    ],
+    "learn": [
+      "learning"
+    ],
+    "support": [
+      "support"
+    ],
+    "service": [
+      "field_service"
+    ],
+    "legal": [
+      "legal"
+    ],
+    "manufacturing": [
+      "manufacturing",
+      "planning"
+    ]
+  },
+  "entry_files": {
+    "route.ts": 49,
+    "page.tsx": 1423,
+    "layout.tsx": 41
+  },
+  "source_app_directories": {
+    "account": 17,
+    "admin": 174,
+    "assets": 28,
+    "booking": 7,
+    "finance": 274,
+    "forms": 4,
+    "launcher": 87,
+    "learn": 25,
+    "legal-portal": 7,
+    "legal": 78,
+    "manufacturing": 31,
+    "people": 111,
+    "pms": 232,
+    "portal": 8,
+    "pos": 153,
+    "projects": 21,
+    "recruit": 23,
+    "sales": 93,
+    "service": 24,
+    "supply": 81,
+    "support": 35
+  },
+  "background_candidates": 168,
+  "module_directories": 39,
+  "owner_rust_manifests": 39,
+  "cargo_members": 42,
+  "rust_toolchain": "1.99.1",
+  "cargo_resolver": "3",
+  "rust_edition": "2024",
+  "workspace_versions": {
+    "axum": "=0.8.9",
+    "tokio": "=1.53.1",
+    "tower": "=0.5.3",
+    "sqlx": "=0.9.0",
+    "serde": "=1.0.229",
+    "serde_json": "=1.0.151",
+    "reqwest": "=0.13.5",
+    "rustls": "=0.23.46",
+    "tracing": "=0.1.44"
+  }
+}

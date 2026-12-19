@@ -7,7 +7,7 @@
 //! implements [`LegalDownloadHttpBackend`] over `download_document` /
 //! `download_submission`. No backend, no bytes: unregistered targets and
 //! unbound stores fail closed.
-use crate::adapters::legal_downloads::{LegalDownloadBytes, LegalDownloadFuture};
+use crate::adapters::legal_downloads::LegalDownloadBytes;
 use crate::adapters::native_r3_legal_portal::encode_uri_component;
 use erpx_platform_runtime_server::public::http_support::body::Body;
 use erpx_platform_runtime_server::public::http_support::{

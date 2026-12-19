@@ -7,3 +7,4 @@ pub mod subscriptions;
 pub mod wave2;
 
 pub mod asset_package_mode;
+pub mod usage_projection;

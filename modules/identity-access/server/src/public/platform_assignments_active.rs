@@ -9,7 +9,7 @@
 
 pub use crate::adapters::platform_assignments_active::{
     PlatformAssignmentsActivePort, PlatformAssignmentsActiveTarget, PlatformSelectFuture,
-    PlatformSelectInput, PlatformSelectOutcome, PlatformSelected, PlatformSelectedFuture,
-    platform_assignments_active_router, read_platform_assignment_selected,
-    select_platform_assignment,
+    PlatformSelectInput, PlatformSelectOutcome, PlatformSelectRequest, PlatformSelected,
+    PlatformSelectedFuture, platform_assignments_active_router,
+    read_platform_assignment_selected, select_platform_assignment,
 };

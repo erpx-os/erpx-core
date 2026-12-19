@@ -14,7 +14,7 @@ verification-roots = ["../../fixtures/field_service/service-count-generic-action
 default = ["existing-business"]
 field-service = ["dep:base64", "dep:time", "dep:erpx-work-projection-server", "dep:erpx-pos-server", "dep:erpx-operations-server", "dep:erpx-manage-erpx-server", "dep:erpx-platform-administration-server", "dep:erpx-pms-server", "dep:erpx-records-server", "dep:erpx-learning-server", "dep:erpx-organization-server", "dep:erpx-quality-server", "dep:erpx-billing-server", "dep:erpx-crm-server", "dep:erpx-benefits-server", "dep:erpx-procurement-server", "dep:erpx-projects-server", "dep:erpx-field-service-server", "dep:erpx-support-server", "dep:erpx-assets-server", "dep:erpx-collaboration-server", "dep:erpx-commerce-server", "dep:erpx-inventory-server", "dep:erpx-people-payroll-server", "dep:erpx-workflow-server", "erpx-identity-access-server/position-gpo-connector", "dep:erpx-files-server", "dep:erpx-finance-server", "dep:erpx-commercial-server"]
 field-service-http = ["field-service"]
-existing-business = ["dep:ring", "field-service", "erpx-legal-server/trust-materials", "dep:erpx-brand-server", "finance-field-write", "dep:erpx-organization-server", "dep:erpx-quality-server", "dep:erpx-billing-server", "dep:erpx-crm-server", "dep:erpx-manage-erpx-server", "dep:erpx-records-server", "dep:erpx-benefits-server", "dep:erpx-procurement-server", "dep:erpx-projects-server", "dep:erpx-field-service-server", "dep:erpx-support-server", "dep:erpx-assets-server", "dep:erpx-collaboration-server", "dep:erpx-commerce-server", "dep:erpx-inventory-server", "dep:erpx-maintenance-server", "dep:erpx-manufacturing-server", "dep:erpx-marketing-server", "dep:erpx-customer-360-server", "dep:erpx-customer-authority-server", "dep:erpx-ecommerce-server", "dep:erpx-talent-server", "dep:erpx-sales-server", "dep:erpx-benefits-server", "dep:erpx-learning-server", "dep:erpx-people-payroll-server", "dep:erpx-workflow-server", "erpx-identity-access-server/position-gpo-connector", "dep:erpx-legal-server", "erpx-collaboration-server/push-provider", "dep:erpx-files-server", "dep:erpx-finance-server", "dep:erpx-commercial-server", "dep:erpx-platform-administration-server", "dep:erpx-pms-server"]
+existing-business = ["dep:ring", "field-service", "erpx-legal-server/trust-materials", "dep:erpx-brand-server", "finance-field-write", "dep:erpx-organization-server", "dep:erpx-quality-server", "dep:erpx-billing-server", "dep:erpx-crm-server", "dep:erpx-manage-erpx-server", "dep:erpx-records-server", "dep:erpx-benefits-server", "dep:erpx-procurement-server", "dep:erpx-projects-server", "dep:erpx-field-service-server", "dep:erpx-support-server", "dep:erpx-assets-server", "dep:erpx-collaboration-server", "dep:erpx-commerce-server", "dep:erpx-inventory-server", "dep:erpx-maintenance-server", "dep:erpx-manufacturing-server", "dep:erpx-marketing-server", "dep:erpx-customer-360-server", "dep:erpx-customer-authority-server", "dep:erpx-ecommerce-server", "dep:erpx-talent-server", "dep:erpx-sales-server", "dep:erpx-benefits-server", "dep:erpx-learning-server", "dep:erpx-people-payroll-server", "dep:erpx-workflow-server", "erpx-identity-access-server/position-gpo-connector", "dep:erpx-legal-server", "erpx-collaboration-server/push-provider", "dep:erpx-files-server", "dep:erpx-finance-server", "dep:erpx-commercial-server", "dep:erpx-platform-administration-server", "dep:erpx-pms-server", "dep:erpx-catalog"]
 module-example = []
 records-command = ["dep:erpx-records-server", "dep:erpx-workflow-server", "erpx-identity-access-server/position-gpo-connector"]
 field-push-worker = ["field-service", "erpx-collaboration-server/push-provider"]
@@ -70,7 +70,8 @@ utoipa = { workspace = true, optional = true }
 erpx-people-payroll-server = { workspace = true, optional = true }
 erpx-platform-runtime-server.workspace = true
 erpx-workflow-server = { workspace = true, optional = true }
-erpx-platform-shared-server.workspace = true
+erpx-platform-shared-server = { workspace = true, features = ["edge-identity"] }
+erpx-catalog = { workspace = true, optional = true }
 erpx-identity-access-server = { workspace = true, optional = true }
 erpx-legal-server = { workspace = true, optional = true }
 erpx-files-server = { workspace = true, optional = true }
@@ -98,6 +99,7 @@ nix.workspace = true
 reqwest.workspace = true
 ring = { workspace = true, optional = true }
 rustls.workspace = true
+tokio-rustls.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
@@ -720,6 +722,121 @@ path = "../../tests/integration/learning/rust-learning-executive-http-postgres.t
 required-features = ["existing-business"]
 
 [[test]]
+name = "talent_detail_browser_postgres"
+path = "../../tests/integration/talent/rust-talent-detail-browser-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "pos_transaction_rollback_postgres"
+path = "../../tests/integration/pos/rust-pos-transaction-rollback-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "uow_retry_postgres"
+path = "../../tests/integration/pos/rust-uow-retry-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "pos_exit_read_proof_postgres"
+path = "../../tests/integration/pos/rust-pos-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "finance_exit_read_proof_postgres"
+path = "../../tests/integration/finance/rust-finance-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "crm_exit_read_proof_postgres"
+path = "../../tests/integration/crm/rust-crm-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "sales_exit_read_proof_postgres"
+path = "../../tests/integration/sales/rust-sales-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "people_exit_read_proof_postgres"
+path = "../../tests/integration/people_payroll/rust-people-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "inventory_exit_read_proof_postgres"
+path = "../../tests/integration/inventory/rust-inventory-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "support_exit_read_proof_postgres"
+path = "../../tests/integration/support/rust-support-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "legal_exit_read_proof_postgres"
+path = "../../tests/integration/legal/rust-legal-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "legal_http_postgres"
+path = "../../tests/integration/legal/rust-legal-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "manufacturing_exit_read_proof_postgres"
+path = "../../tests/integration/manufacturing/rust-manufacturing-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "projects_exit_read_proof_postgres"
+path = "../../tests/integration/projects/rust-projects-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "service_exit_read_proof_postgres"
+path = "../../tests/integration/field_service/rust-service-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "recruit_exit_read_proof_postgres"
+path = "../../tests/integration/talent/rust-recruit-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "pms_exit_read_proof_postgres"
+path = "../../tests/integration/pms/rust-pms-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "apps_exit_read_proof_postgres"
+path = "../../tests/integration/apps/rust-apps-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "assets_exit_read_proof_postgres"
+path = "../../tests/integration/assets/rust-assets-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "customer_exit_read_proof_postgres"
+path = "../../tests/integration/customer_360/rust-customer-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "it_exit_read_proof_postgres"
+path = "../../tests/integration/it/rust-it-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "learn_exit_read_proof_postgres"
+path = "../../tests/integration/learning/rust-learn-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "supply_exit_read_proof_postgres"
+path = "../../tests/integration/procurement/rust-supply-exit-read-proof-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "executive_generation_queue_postgres"
 path = "../../tests/integration/shared.executive/rust-executive-generation-queue-postgres.test.rs"
 required-features = ["existing-business"]
@@ -745,6 +862,11 @@ path = "../../tests/integration/agent/rust-agent-ai-transport-postgres.test.rs"
 required-features = ["existing-business"]
 
 [[test]]
+name = "agent_menu_mounted_generation"
+path = "../../tests/integration/agent/rust-agent-menu-mounted-generation.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "media_publications_postgres"
 path = "../../tests/integration/files/rust-media-publications-postgres.test.rs"
 required-features = ["existing-business"]
@@ -752,4 +874,134 @@ required-features = ["existing-business"]
 [[test]]
 name = "generic_bind_parity_postgres"
 path = "../../tests/integration/files/rust-generic-bind-parity.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "rust_talent_attachment_postgres"
+path = "../../tests/integration/files/rust-talent-attachment-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "catalog_verify_http"
+path = "../../tests/integration/shared.foundation/rust-catalog-verify-http.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "pos_live_round_trip_postgres"
+path = "../../tests/integration/pos/rust-pos-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "pos_pair_cross_server_postgres"
+path = "../../tests/integration/pos/rust-pos-pair-cross-server-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "pos_pair_http_postgres"
+path = "../../tests/integration/pos/rust-pos-pair-http-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
+name = "pms_pair_room_charge_postgres"
+path = "../../tests/integration/pms/rust-pms-pair-room-charge-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "pair_outcome_inbox_postgres"
+path = "../../tests/integration/collaboration/rust-pair-outcome-inbox-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "learn_live_round_trip_postgres"
+path = "../../tests/integration/learning/rust-learn-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "assets_live_round_trip_postgres"
+path = "../../tests/integration/assets/rust-assets-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "it_live_round_trip_postgres"
+path = "../../tests/integration/it/rust-it-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "customer_live_round_trip_postgres"
+path = "../../tests/integration/customer_360/rust-customer-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "apps_live_round_trip_postgres"
+path = "../../tests/integration/apps/rust-apps-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "booking_live_round_trip_postgres"
+path = "../../tests/integration/pms/rust-booking-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "projects_live_round_trip_postgres"
+path = "../../tests/integration/projects/rust-projects-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "manufacturing_live_round_trip_postgres"
+path = "../../tests/integration/manufacturing/rust-manufacturing-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "service_live_round_trip_postgres"
+path = "../../tests/integration/field_service/rust-service-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "recruit_live_round_trip_postgres"
+path = "../../tests/integration/talent/rust-recruit-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "sales_live_round_trip_postgres"
+path = "../../tests/integration/sales/rust-sales-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "account_live_round_trip_postgres"
+path = "../../tests/integration/identity_access/rust-account-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "people_live_round_trip_postgres"
+path = "../../tests/integration/people_payroll/rust-people-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "pms_live_round_trip_postgres"
+path = "../../tests/integration/pms/rust-pms-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "support_live_round_trip_postgres"
+path = "../../tests/integration/support/rust-support-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "finance_live_round_trip_postgres"
+path = "../../tests/integration/finance/rust-finance-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "supply_live_round_trip_postgres"
+path = "../../tests/integration/procurement/rust-supply-live-round-trip-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "crm_live_http_postgres"
+path = "../../tests/integration/crm/rust-crm-live-http-postgres.test.rs"
+required-features = ["existing-business", "private-field-api"]
+
+[[test]]
+name = "pair_bridge_recovery"
+path = "../../tests/integration/pos/rust-pair-bridge-recovery.test.rs"
 required-features = ["existing-business"]

@@ -116,8 +116,16 @@ pub struct BenefitEvidenceResult {
     pub rows: Vec<EvidenceAccessRow>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BenefitEvidenceScope<'a> {
+    pub assignment_id: &'a str,
+    pub person_id: Option<&'a str>,
+    pub reviewer: bool,
+    pub history_allowed: bool,
+}
+
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes()[4] == b'-'
         && value.as_bytes()[7] == b'-'
         && value
@@ -127,7 +135,7 @@ fn valid_date(value: &str) -> bool {
 }
 
 fn valid_hash(value: &str) -> bool {
-    value.len() == 64
+    value.chars().count() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -135,7 +143,7 @@ fn valid_hash(value: &str) -> bool {
 
 fn cursor_id(value: Option<&str>) -> Result<Option<String>, BusinessError> {
     let Some(value) = value else { return Ok(None) };
-    if value.is_empty() || value.len() > 2000 {
+    if value.is_empty() || value.chars().count() > 2000 {
         return Err(BusinessError::new(
             FailureKind::InvalidInput,
             "EVIDENCE_CURSOR_INVALID",
@@ -163,7 +171,7 @@ fn cursor_id(value: Option<&str>) -> Result<Option<String>, BusinessError> {
             "The Benefits evidence cursor is invalid. Refresh this list.",
         )
     })?;
-    if cursor.id.is_empty() || cursor.id.len() > 200 {
+    if cursor.id.is_empty() || cursor.id.chars().count() > 200 {
         return Err(BusinessError::new(
             FailureKind::InvalidInput,
             "EVIDENCE_CURSOR_INVALID",
@@ -193,16 +201,10 @@ fn urlencode(value: &str) -> String {
     result
 }
 
-/// Owner read and projection. `assignment_id` is rechecked by the owner against
-/// the selected Company; `person_id` is the current worker for self visibility
-/// and `reviewer` grants the retained reviewer scope.
 pub async fn read_benefit_evidence(
     connection: &mut PgConnection,
     actor: &BenefitsActor,
-    assignment_id: &str,
-    person_id: Option<&str>,
-    reviewer: bool,
-    history_allowed: bool,
+    scope: BenefitEvidenceScope<'_>,
     action: BenefitEvidenceAction,
     input: BenefitEvidenceRequest,
 ) -> Result<BenefitEvidenceResult, BusinessError> {
@@ -210,14 +212,14 @@ pub async fn read_benefit_evidence(
         || !valid_date(&input.filters.from)
         || !valid_date(&input.filters.to)
         || input.filters.from > input.filters.to
-        || input.filters.currency.len() != 3
+        || input.filters.currency.chars().count() != 3
         || !input
             .filters
             .currency
             .bytes()
             .all(|byte| byte.is_ascii_uppercase())
         || !valid_hash(&input.query_hash)
-        || input.query.encode_utf16().count() > 100
+        || input.query.chars().count() > 100
     {
         return Err(invalid());
     }
@@ -226,7 +228,7 @@ pub async fn read_benefit_evidence(
     {
         return Err(forbidden());
     }
-    if !history_allowed {
+    if !scope.history_allowed {
         return Err(forbidden());
     }
     let record_id = match action {
@@ -239,7 +241,7 @@ pub async fn read_benefit_evidence(
     };
     let cursor = cursor_id(input.cursor.as_deref())?;
     let page_limit = input.limit.unwrap_or(25);
-    if page_limit < 1 || page_limit > 50 {
+    if !(1..=50).contains(&page_limit) {
         return Err(invalid());
     }
     let take = if record_id.is_some() {
@@ -282,7 +284,7 @@ pub async fn read_benefit_evidence(
         sql.push_str(&format!(" AND {alias}.id=$7"));
     }
     sql.push_str(&format!(" ORDER BY {alias}.id COLLATE \"C\" LIMIT $8"));
-    if !reviewer && person_id.is_none() && election {
+    if !scope.reviewer && scope.person_id.is_none() && election {
         return Ok(BenefitEvidenceResult {
             data: search_empty(&input.metric, &input.query_hash),
             rows: Vec::new(),
@@ -290,9 +292,9 @@ pub async fn read_benefit_evidence(
     }
     let statement = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(actor.company_id.as_str())
-        .bind(reviewer)
-        .bind(person_id)
-        .bind(assignment_id)
+        .bind(scope.reviewer)
+        .bind(scope.person_id)
+        .bind(scope.assignment_id)
         .bind(input.query.as_str())
         .bind(cursor.as_deref())
         .bind(record_id.as_deref())
@@ -532,7 +534,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -579,7 +581,7 @@ pub fn benefits_executive_evidence_http_router(
     for target in targets {
         if target.host.is_empty()
             || target.holding_slug.is_empty()
-            || target.holding_slug.len() > 128
+            || target.holding_slug.chars().count() > 128
             || !target
                 .holding_slug
                 .bytes()
@@ -616,14 +618,12 @@ async fn run(
         if request.uri().query().is_some() {
             return Err(invalid());
         }
-        if let Some(origin) = unique_header(request.headers(), HeaderName::from_static("origin"))? {
-            if origin != target.origin {
-                return Err(BusinessError::new(
-                    FailureKind::Forbidden,
-                    "ORIGIN_FORBIDDEN",
-                    "Use the registered application origin.",
-                ));
-            }
+        if let Some(origin) = unique_header(request.headers(), HeaderName::from_static("origin"))? && origin != target.origin {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the registered application origin.",
+            ));
         }
         let headers = request.headers().clone();
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
@@ -660,5 +660,36 @@ async fn run(
             response
         }
         Err(error) => error_response(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_id_bound_counts_unicode_scalars() {
+        let encode = |id: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(json!({ "id": id }).to_string())
+        };
+        let at_limit = "😀".repeat(200);
+        assert_eq!(cursor_id(Some(&encode(&at_limit))).unwrap(), Some(at_limit));
+        let thai = "ก".repeat(200);
+        assert_eq!(cursor_id(Some(&encode(&thai))).unwrap(), Some(thai));
+        let error = cursor_id(Some(&encode(&"😀".repeat(201)))).unwrap_err();
+        assert_eq!(error.code, "EVIDENCE_CURSOR_INVALID");
+    }
+
+    #[test]
+    fn date_hash_and_holding_bounds_count_unicode_scalars() {
+        assert!(valid_date("2026-01-01"));
+        assert!(!valid_date(&"é".repeat(10)));
+        assert!(!valid_date("2026-01-011"));
+        assert!(valid_hash(&"a".repeat(64)));
+        assert!(!valid_hash(&"é".repeat(64)));
+        assert!(!valid_hash(&"a".repeat(63)));
+        assert_eq!("é".repeat(3).chars().count(), 3);
+        assert_ne!("é".repeat(3).len(), 3);
     }
 }

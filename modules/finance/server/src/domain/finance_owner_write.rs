@@ -49,7 +49,7 @@ impl OwnerWriteEnvelope {
     pub fn validate(&self) -> Result<(), BusinessError> {
         if let Some(operation) = self.operation.as_deref()
             && (operation.is_empty()
-                || operation.len() > 180
+                || operation.chars().count() > 180
                 || !operation
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')))
@@ -58,23 +58,23 @@ impl OwnerWriteEnvelope {
         }
         if let Some(record_id) = self.record_id.as_deref()
             && (record_id.is_empty()
-                || record_id.len() > 200
+                || record_id.chars().count() > 200
                 || record_id.bytes().any(|b| b.is_ascii_control()))
         {
             return Err(invalid());
         }
         if let Some(hash) = self.request_hash.as_deref()
-            && (hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            && (hash.chars().count() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return Err(invalid());
         }
         if let Some(result) = self.result.as_ref()
-            && result.to_string().len() > 64 * 1024
+            && result.to_string().chars().count() > 64 * 1024
         {
             return Err(invalid());
         }
         if let Some(authority) = self.authority.as_ref()
-            && (!authority.is_object() || authority.to_string().len() > 16 * 1024)
+            && (!authority.is_object() || authority.to_string().chars().count() > 16 * 1024)
         {
             return Err(invalid());
         }
@@ -356,7 +356,7 @@ pub fn supported(kind: &str) -> bool {
 /// array of JSON scalars (never SQL text, objects or arrays).
 pub fn validate(kind: &str, values: &[Value]) -> Result<(), BusinessError> {
     if kind.is_empty()
-        || kind.len() > MAX_KIND_BYTES
+        || kind.chars().count() > MAX_KIND_BYTES
         || !kind
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -369,7 +369,7 @@ pub fn validate(kind: &str, values: &[Value]) -> Result<(), BusinessError> {
     for value in values {
         let scalar = match value {
             Value::Null | Value::Bool(_) | Value::Number(_) => true,
-            Value::String(text) => text.len() <= MAX_VALUE_BYTES,
+            Value::String(text) => text.chars().count() <= MAX_VALUE_BYTES,
             _ => false,
         };
         if !scalar {

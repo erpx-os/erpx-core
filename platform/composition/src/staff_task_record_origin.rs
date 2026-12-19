@@ -39,6 +39,15 @@ pub const fn ticket_kind_admissible(kind: SourceRecordKind) -> bool {
     )
 }
 
+pub struct StaffTaskRecordOriginRequest<'a> {
+    pub catalogue: &'a CommercialCatalogue,
+    pub project_mode: PackageEnforcementMode,
+    pub work_mode: PackageEnforcementMode,
+    pub scheduled_release: bool,
+    pub task: &'a RecordId,
+    pub now: TimestampMillis,
+}
+
 /// Point admission for the Staff Task Files owner, in the documented
 /// Project-then-Work order. Returns the participant origin, or `None`
 /// when the caller is not a Records participant of the task in the
@@ -47,13 +56,16 @@ pub const fn ticket_kind_admissible(kind: SourceRecordKind) -> bool {
 pub async fn staff_task_record_origin(
     connection: &mut PgConnection,
     current: &AuthorizedWorkContext,
-    catalogue: &CommercialCatalogue,
-    project_mode: PackageEnforcementMode,
-    work_mode: PackageEnforcementMode,
-    scheduled_release: bool,
-    task: &RecordId,
-    now: TimestampMillis,
+    request: StaffTaskRecordOriginRequest<'_>,
 ) -> Result<Option<StaffTaskRecordOrigin>, Error> {
+    let StaffTaskRecordOriginRequest {
+        catalogue,
+        project_mode,
+        work_mode,
+        scheduled_release,
+        task,
+        now,
+    } = request;
     project_task_purchase_access(
         connection,
         current,
@@ -85,13 +97,16 @@ pub async fn staff_task_record_origin(
 pub async fn staff_task_record_origin_visible(
     connection: &mut PgConnection,
     current: &AuthorizedWorkContext,
-    catalogue: &CommercialCatalogue,
-    project_mode: PackageEnforcementMode,
-    work_mode: PackageEnforcementMode,
-    scheduled_release: bool,
-    task: &RecordId,
-    now: TimestampMillis,
+    request: StaffTaskRecordOriginRequest<'_>,
 ) -> Result<bool, Error> {
+    let StaffTaskRecordOriginRequest {
+        catalogue,
+        project_mode,
+        work_mode,
+        scheduled_release,
+        task,
+        now,
+    } = request;
     let company = &current.selection().workspace().company_id;
     let Some(origin) =
         read_staff_task_record_origin(connection, company, task, current.user_id()).await?

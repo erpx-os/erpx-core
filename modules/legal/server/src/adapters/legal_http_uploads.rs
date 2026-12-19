@@ -178,7 +178,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -392,6 +392,16 @@ pub fn parse_multipart(body: &[u8], content_type: &str) -> Result<MultipartUploa
     })
 }
 
+struct UploadRun<'a> {
+    target: &'a LegalUploadsHttpTarget,
+    host: &'a str,
+    holding_slug: &'a str,
+    headers: &'a HeaderMap,
+    key: &'a CommandKey,
+    request_hash: &'a str,
+    command: &'a LegalUploadHttpCommand<'a>,
+}
+
 impl LegalUploadsHttpService {
     pub fn new(targets: Vec<LegalUploadsHttpTarget>) -> Result<Self, BusinessError> {
         let mut configured = BTreeMap::new();
@@ -434,16 +444,16 @@ impl LegalUploadsHttpService {
             .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))
     }
 
-    async fn run(
-        &self,
-        target: &LegalUploadsHttpTarget,
-        host: &str,
-        holding_slug: &str,
-        headers: &HeaderMap,
-        key: &CommandKey,
-        request_hash: &str,
-        command: &LegalUploadHttpCommand<'_>,
-    ) -> Response {
+    async fn run(&self, req: UploadRun<'_>) -> Response {
+        let UploadRun {
+            target,
+            host,
+            holding_slug,
+            headers,
+            key,
+            request_hash,
+            command,
+        } = req;
         let actor = match target
             .backend
             .resolve_actor(LegalUploadsHttpSessionRequest {
@@ -525,15 +535,15 @@ impl LegalUploadsHttpService {
             media_type: media_type.unwrap_or_default(),
             bytes: body,
         };
-        self.run(
+        self.run(UploadRun {
             target,
             host,
             holding_slug,
             headers,
-            &key,
-            &request_hash,
-            &command,
-        )
+            key: &key,
+            request_hash: &request_hash,
+            command: &command,
+        })
         .await
     }
 
@@ -576,15 +586,15 @@ impl LegalUploadsHttpService {
             media_type: &parsed.file_media_type,
             bytes: &parsed.file_bytes,
         };
-        self.run(
+        self.run(UploadRun {
             target,
             host,
             holding_slug,
             headers,
-            &key,
-            &request_hash,
-            &command,
-        )
+            key: &key,
+            request_hash: &request_hash,
+            command: &command,
+        })
         .await
     }
 
@@ -615,15 +625,15 @@ impl LegalUploadsHttpService {
         };
         let request_hash = sha256_hex(format!("{document_id}:{kind}").as_bytes());
         let command = LegalUploadHttpCommand::Inspect { document_id, kind };
-        self.run(
+        self.run(UploadRun {
             target,
             host,
             holding_slug,
             headers,
-            &key,
-            &request_hash,
-            &command,
-        )
+            key: &key,
+            request_hash: &request_hash,
+            command: &command,
+        })
         .await
     }
 }

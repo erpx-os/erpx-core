@@ -39,6 +39,28 @@ pub struct PgIamRolesReviews<'c> {
     platform: bool,
 }
 
+struct RoleAudit<'a> {
+    actor: &'a IamRoleActor,
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    record_id: &'a str,
+    record_version: i64,
+    evidence: &'a Value,
+    now: i64,
+}
+
+struct RoleOutbox<'a> {
+    actor: &'a IamRoleActor,
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    record_id: &'a str,
+    record_version: i64,
+    payload: &'a Value,
+    now: i64,
+}
+
 impl<'c> PgIamRolesReviews<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
         Self {
@@ -194,7 +216,7 @@ impl<'c> PgIamRolesReviews<'c> {
                 return Err(idempotency_conflict().into());
             }
             return self
-                .audit(
+                .audit(RoleAudit {
                     actor,
                     key,
                     operation,
@@ -203,7 +225,7 @@ impl<'c> PgIamRolesReviews<'c> {
                     record_version,
                     evidence,
                     now,
-                )
+                })
                 .await;
         }
         let receipt = sqlx::query(
@@ -225,7 +247,7 @@ impl<'c> PgIamRolesReviews<'c> {
         if receipt != 1 {
             return Err(idempotency_conflict().into());
         }
-        self.audit(
+        self.audit(RoleAudit {
             actor,
             key,
             operation,
@@ -234,32 +256,35 @@ impl<'c> PgIamRolesReviews<'c> {
             record_version,
             evidence,
             now,
-        )
+        })
         .await?;
-        self.outbox(
+        self.outbox(RoleOutbox {
             actor,
             key,
             operation,
             record_type,
             record_id,
             record_version,
-            outbox,
+            payload: outbox,
             now,
-        )
+        })
         .await
     }
 
     async fn audit(
         &mut self,
-        actor: &IamRoleActor,
-        key: &str,
-        operation: &str,
-        record_type: &str,
-        record_id: &str,
-        record_version: i64,
-        evidence: &Value,
-        now: i64,
+        request: RoleAudit<'_>,
     ) -> Result<(), Error> {
+        let RoleAudit {
+            actor,
+            key,
+            operation,
+            record_type,
+            record_id,
+            record_version,
+            evidence,
+            now,
+        } = request;
         let mut full = evidence.clone();
         if let Some(object) = full.as_object_mut() {
             object.insert(
@@ -307,15 +332,18 @@ impl<'c> PgIamRolesReviews<'c> {
 
     async fn outbox(
         &mut self,
-        actor: &IamRoleActor,
-        key: &str,
-        operation: &str,
-        record_type: &str,
-        record_id: &str,
-        record_version: i64,
-        payload: &Value,
-        now: i64,
+        request: RoleOutbox<'_>,
     ) -> Result<(), Error> {
+        let RoleOutbox {
+            actor,
+            key,
+            operation,
+            record_type,
+            record_id,
+            record_version,
+            payload,
+            now,
+        } = request;
         let mut payload = payload.clone();
         if let Some(object) = payload.as_object_mut() {
             object.insert(
@@ -722,7 +750,7 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
                         };
                         Ok(Some(IamReceiptSnapshot {
                             request_hash: row.try_get("request_hash")?,
-                            result_json: result.to_string(),
+                            result_json: Some(result.to_string()),
                             operation: operation.to_owned(),
                             actor_id: row.try_get("actor_id")?,
                             record_id: record_id.to_owned(),
@@ -742,7 +770,7 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
             row.map(|row| {
                 Ok::<_, Error>(IamReceiptSnapshot {
                     request_hash: row.try_get("request_hash")?,
-                    result_json: row.try_get("result_json")?,
+                    result_json: row.try_get::<Option<String>, _>("result_json")?,
                     operation: row.try_get("operation")?,
                     actor_id: row.try_get("actor_id")?,
                     record_id: row.try_get("record_id")?,
@@ -1508,8 +1536,8 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
             if changed != 1 {
                 return Err(access_review_campaign_changed().into());
             }
-            if remaining == 0 {
-                if let Some(event_id) = &plan.completed_event_id {
+            if remaining == 0
+                && let Some(event_id) = &plan.completed_event_id {
                     sqlx::query(
                         "INSERT INTO iam_access_review_events\
                          (id,campaign_id,company_id,action,actor_id,snapshot_json,created_at) \
@@ -1524,7 +1552,6 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
                     .execute(&mut *self.connection)
                     .await?;
                 }
-            }
             let result = plan.receipt_json(status);
             self.effects_with_hash(
                 actor,

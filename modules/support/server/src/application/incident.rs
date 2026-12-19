@@ -173,7 +173,7 @@ pub struct IncidentRead {
 impl IncidentRead {
     /// Fail closed on any projection that would widen or mislead the read tail.
     pub fn validate(&self) -> Result<(), BusinessError> {
-        if self.id.is_empty() || self.id.len() > 200 {
+        if self.id.is_empty() || self.id.chars().count() > 200 {
             return Err(BusinessError::invalid(
                 "SUPPORT_INCIDENT_READ_INVALID",
                 "Invalid incident id.",
@@ -194,7 +194,7 @@ impl IncidentRead {
                 "Invalid incident status.",
             ));
         }
-        if self.title.is_empty() || self.title.len() > 160 {
+        if self.title.is_empty() || self.title.chars().count() > 160 {
             return Err(BusinessError::invalid(
                 "SUPPORT_INCIDENT_READ_INVALID",
                 "Invalid incident title.",
@@ -231,7 +231,7 @@ pub async fn get_incident_read<P: IncidentReadPorts>(
     actor: &IncidentActor,
     id: &str,
 ) -> Result<IncidentRead, BusinessError> {
-    if id.is_empty() || id.len() > 200 {
+    if id.is_empty() || id.chars().count() > 200 {
         return Err(BusinessError::invalid(
             "SUPPORT_INCIDENT_ID_INVALID",
             "Provide a valid incident id.",
@@ -673,5 +673,26 @@ mod read_tests {
         let raw = r#"{"id":"incident-1","version":1,"status":"open","title":"Outage","href":"/support/incidents/incident-1"}"#;
         let read: IncidentRead = serde_json::from_str(raw).unwrap();
         assert_eq!(read.id, "incident-1");
+    }
+
+    #[test]
+    fn read_bounds_count_unicode_scalars() {
+        let mut read = IncidentRead {
+            id: "incident-1".into(),
+            version: 1,
+            status: "open".into(),
+            title: "ก".repeat(160),
+            href: "/support/incidents/incident-1".into(),
+        };
+        assert!(read.validate().is_ok());
+        read.title = "😀".repeat(161);
+        assert!(read.validate().is_err());
+        read.title = "Outage".into();
+        read.id = "😀".repeat(200);
+        read.href = format!("/support/incidents/{}", read.id);
+        assert!(read.validate().is_ok());
+        read.id = "😀".repeat(201);
+        read.href = format!("/support/incidents/{}", read.id);
+        assert!(read.validate().is_err());
     }
 }

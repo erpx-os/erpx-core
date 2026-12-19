@@ -624,7 +624,7 @@ pub fn require(actor: &LegalRecordsActor, permission: &str) -> Result<(), Busine
 }
 
 pub fn parse_detail_id(id: &str) -> Result<&str, BusinessError> {
-    if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
+    if id.is_empty() || cp_len(id) > 200 || id.chars().any(char::is_control) {
         return Err(invalid(
             "LEGAL_RECORD_INVALID",
             "Choose a current Legal record.",
@@ -688,7 +688,7 @@ pub fn parse_envelope(raw: &Value) -> Result<LegalCommandEnvelope, BusinessError
         let state = object
             .get("state")
             .and_then(Value::as_str)
-            .filter(|state| !state.is_empty() && state.len() <= STATE_LIMIT);
+            .filter(|state| !state.is_empty() && cp_len(state) <= STATE_LIMIT);
         if state.is_none() {
             return Err(invalid("LEGAL_TRANSITION", "Choose the next Legal state."));
         }
@@ -745,10 +745,10 @@ pub fn parse_command(
             let body = object.get("body").and_then(Value::as_str).ok_or_else(|| {
                 invalid("LEGAL_DOCUMENT_BODY", "Author the Legal document version.")
             })?;
-            if body.is_empty() || body.len() > DOCUMENT_BODY_LIMIT {
+            if body.is_empty() || cp_len(body) > DOCUMENT_BODY_LIMIT {
                 return Err(invalid(
                     "LEGAL_DOCUMENT_BODY",
-                    "Use nonempty document text of at most 200000 bytes.",
+                    "Use nonempty document text of at most 200000 characters.",
                 ));
             }
             Ok(LegalCommand::AddDocument {
@@ -786,7 +786,7 @@ pub fn parse_command(
                     )
                 })?;
             if document_id.is_empty()
-                || document_id.len() > 200
+                || cp_len(document_id) > 200
                 || document_id.chars().any(char::is_control)
             {
                 return Err(invalid(
@@ -801,8 +801,8 @@ pub fn parse_command(
                 .ok_or_else(|| {
                     invalid("LEGAL_EMAIL_REQUIRED", "Enter the verified account email.")
                 })?;
-            if email.len() < 3
-                || email.len() > 320
+            if cp_len(email) < 3
+                || cp_len(email) > 320
                 || email.chars().any(char::is_control)
                 || !email.contains('@')
             {
@@ -834,7 +834,9 @@ pub fn parse_command(
                 .ok_or_else(|| {
                     invalid("LEGAL_SHARE_REQUIRED", "Choose a current external share.")
                 })?;
-            if share_id.is_empty() || share_id.len() > 200 || share_id.chars().any(char::is_control)
+            if share_id.is_empty()
+                || cp_len(share_id) > 200
+                || share_id.chars().any(char::is_control)
             {
                 return Err(invalid(
                     "LEGAL_SHARE_REQUIRED",
@@ -855,7 +857,8 @@ pub fn parse_command(
                         "Choose an active person with access to this record.",
                     )
                 })?;
-            if user_id.is_empty() || user_id.len() > 200 || user_id.chars().any(char::is_control) {
+            if user_id.is_empty() || cp_len(user_id) > 200 || user_id.chars().any(char::is_control)
+            {
                 return Err(invalid(
                     "LEGAL_PERSON_REQUIRED",
                     "Choose an active person with access to this record.",
@@ -887,7 +890,7 @@ pub fn parse_command(
                     )
                 })?;
             if document_id.is_empty()
-                || document_id.len() > 200
+                || cp_len(document_id) > 200
                 || document_id.chars().any(char::is_control)
             {
                 return Err(invalid(
@@ -940,7 +943,7 @@ pub fn parse_command(
                     invalid("LEGAL_PERSON_REQUIRED", "Choose a replacement reviewer.")
                 })?;
             if approver_id.is_empty()
-                || approver_id.len() > 200
+                || cp_len(approver_id) > 200
                 || approver_id.chars().any(char::is_control)
             {
                 return Err(invalid(
@@ -959,7 +962,7 @@ pub fn parse_command(
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid("LEGAL_DOCUMENT_REQUIRED", "Choose a document version."))?;
             if document_id.is_empty()
-                || document_id.len() > 200
+                || cp_len(document_id) > 200
                 || document_id.chars().any(char::is_control)
             {
                 return Err(invalid(
@@ -995,7 +998,7 @@ pub fn parse_command(
                     )
                 })?;
             if attachment_link_id.is_empty()
-                || attachment_link_id.len() > 200
+                || cp_len(attachment_link_id) > 200
                 || attachment_link_id.chars().any(char::is_control)
             {
                 return Err(invalid(
@@ -1031,7 +1034,7 @@ pub fn parse_command(
                     )
                 })?;
             if attachment_link_id.is_empty()
-                || attachment_link_id.len() > 200
+                || cp_len(attachment_link_id) > 200
                 || attachment_link_id.chars().any(char::is_control)
             {
                 return Err(invalid(
@@ -1065,7 +1068,7 @@ pub fn parse_command(
                     )
                 })?;
             if executed_copy_id.is_empty()
-                || executed_copy_id.len() > 200
+                || cp_len(executed_copy_id) > 200
                 || executed_copy_id.chars().any(char::is_control)
             {
                 return Err(invalid(
@@ -1145,7 +1148,9 @@ pub fn parse_command(
                 .get("ownerId")
                 .and_then(Value::as_str)
                 .map(js_trim)
-                .filter(|id| !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control))
+                .filter(|id| {
+                    !id.is_empty() && cp_len(id) <= 200 && !id.chars().any(char::is_control)
+                })
                 .ok_or_else(|| {
                     invalid(
                         "LEGAL_PERSON_REQUIRED",
@@ -1198,7 +1203,7 @@ pub fn parse_command(
             }
             if document_id
                 .as_deref()
-                .is_some_and(|id| id.len() > 200 || id.chars().any(char::is_control))
+                .is_some_and(|id| cp_len(id) > 200 || id.chars().any(char::is_control))
             {
                 return Err(invalid(
                     "LEGAL_DOCUMENT_REQUIRED",
@@ -1217,7 +1222,9 @@ pub fn parse_command(
             let target_id = object
                 .get("targetId")
                 .and_then(Value::as_str)
-                .filter(|id| !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control))
+                .filter(|id| {
+                    !id.is_empty() && cp_len(id) <= 200 && !id.chars().any(char::is_control)
+                })
                 .ok_or_else(|| invalid("LEGAL_RECORD_REQUIRED", "Choose a record to link."))?;
             let relation = object
                 .get("relation")
@@ -1259,7 +1266,9 @@ pub fn parse_command(
             let document_id = object
                 .get("documentId")
                 .and_then(Value::as_str)
-                .filter(|id| !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control))
+                .filter(|id| {
+                    !id.is_empty() && cp_len(id) <= 200 && !id.chars().any(char::is_control)
+                })
                 .ok_or_else(|| {
                     invalid(
                         "LEGAL_DOCUMENT_REQUIRED",
@@ -1288,7 +1297,7 @@ fn hold_id(object: &serde_json::Map<String, Value>) -> Result<String, BusinessEr
         .get("holdId")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("LEGAL_HOLD_REQUIRED", "Choose a current Legal hold."))?;
-    if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
+    if id.is_empty() || cp_len(id) > 200 || id.chars().any(char::is_control) {
         return Err(invalid(
             "LEGAL_HOLD_REQUIRED",
             "Choose a current Legal hold.",
@@ -1320,7 +1329,9 @@ fn string_list(
         .map(|value| {
             value
                 .as_str()
-                .filter(|id| !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control))
+                .filter(|id| {
+                    !id.is_empty() && cp_len(id) <= 200 && !id.chars().any(char::is_control)
+                })
                 .map(str::to_owned)
                 .ok_or_else(|| {
                     invalid(
@@ -2585,6 +2596,19 @@ mod tests {
     }
 
     #[test]
+    fn document_body_counts_unicode_scalars() {
+        let wide = json!({"action":"document","id":"item","expectedVersion":1,"name":"Agreement","body":"\u{00e9}".repeat(DOCUMENT_BODY_LIMIT)});
+        let wide_envelope = parse_envelope(&wide).unwrap();
+        assert!(parse_command(&wide, &wide_envelope).is_ok());
+        let over = json!({"action":"document","id":"item","expectedVersion":1,"name":"Agreement","body":"\u{00e9}".repeat(DOCUMENT_BODY_LIMIT + 1)});
+        let over_envelope = parse_envelope(&over).unwrap();
+        assert_eq!(
+            parse_command(&over, &over_envelope).unwrap_err().code,
+            "LEGAL_DOCUMENT_BODY"
+        );
+    }
+
+    #[test]
     fn reason_uses_js_trim_and_char_length_parity() {
         let reason_for = |reason: &str| {
             let raw =
@@ -2825,6 +2849,50 @@ mod tests {
         assert_eq!(
             parse_command(&raw, &envelope).unwrap_err().code,
             "LEGAL_DOCUMENT_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn record_ids_and_command_bounds_count_unicode_scalars() {
+        assert!(parse_detail_id(&"ก".repeat(200)).is_ok());
+        assert!(parse_detail_id(&"😀".repeat(200)).is_ok());
+        assert_eq!(
+            parse_detail_id(&"ก".repeat(201)).unwrap_err().code,
+            "LEGAL_RECORD_INVALID"
+        );
+        assert_eq!(
+            parse_detail_id(&format!("{}\u{0001}", "ก".repeat(10)))
+                .unwrap_err()
+                .code,
+            "LEGAL_RECORD_INVALID"
+        );
+        let raw = json!({"action":"transition","id":"item","expectedVersion":1,"state":"ก".repeat(40),"reason":"Submit for independent review."});
+        assert!(parse_envelope(&raw).is_ok());
+        let raw = json!({"action":"transition","id":"item","expectedVersion":1,"state":"ก".repeat(41),"reason":"Submit for independent review."});
+        assert_eq!(parse_envelope(&raw).unwrap_err().code, "LEGAL_TRANSITION");
+        let raw = json!({"action":"share","id":"item","expectedVersion":1,"documentId":"ก".repeat(200),"email":format!("{}@x", "ก".repeat(318)),"expiresAt":1});
+        let envelope = parse_envelope(&raw).unwrap();
+        assert!(parse_command(&raw, &envelope).is_ok());
+        let raw = json!({"action":"share","id":"item","expectedVersion":1,"documentId":"ก".repeat(201),"email":"a@b.co","expiresAt":1});
+        let envelope = parse_envelope(&raw).unwrap();
+        assert_eq!(
+            parse_command(&raw, &envelope).unwrap_err().code,
+            "LEGAL_DOCUMENT_REQUIRED"
+        );
+        let raw = json!({"action":"share","id":"item","expectedVersion":1,"documentId":"doc-1","email":format!("{}@x", "ก".repeat(319)),"expiresAt":1});
+        let envelope = parse_envelope(&raw).unwrap();
+        assert_eq!(
+            parse_command(&raw, &envelope).unwrap_err().code,
+            "LEGAL_EMAIL_REQUIRED"
+        );
+        let raw = json!({"action":"approve","id":"item","expectedVersion":1,"documentId":"doc-1","signerIds":["ก".repeat(200)],"reason":"Approve this contract now."});
+        let envelope = parse_envelope(&raw).unwrap();
+        assert!(parse_command(&raw, &envelope).is_ok());
+        let raw = json!({"action":"approve","id":"item","expectedVersion":1,"documentId":"doc-1","signerIds":["ก".repeat(201)],"reason":"Approve this contract now."});
+        let envelope = parse_envelope(&raw).unwrap();
+        assert_eq!(
+            parse_command(&raw, &envelope).unwrap_err().code,
+            "LEGAL_PEOPLE_REQUIRED"
         );
     }
 }

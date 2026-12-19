@@ -55,9 +55,9 @@ impl AccessEvent {
                 .chars()
                 .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
             || self.event_id.as_str().is_empty()
-            || self.event_id.as_str().len() > ID_LIMIT
+            || self.event_id.as_str().chars().count() > ID_LIMIT
             || self.evidence_id.as_str().is_empty()
-            || self.evidence_id.as_str().len() > ID_LIMIT
+            || self.evidence_id.as_str().chars().count() > ID_LIMIT
         {
             return Err(request_invalid());
         }
@@ -95,6 +95,19 @@ mod tests {
         let allowed = event("", AccessOutcome::Allowed).validate().unwrap();
         assert_eq!(allowed.outcome, "allowed");
         assert_eq!(allowed.reason, "");
+    }
+
+    #[test]
+    fn id_bounds_count_unicode_scalars() {
+        let mut thai = event("EVIDENCE_NOT_AVAILABLE", AccessOutcome::Denied);
+        thai.event_id = RecordId::new("ก".repeat(ID_LIMIT)).unwrap();
+        thai.evidence_id = RecordId::new("😀".repeat(ID_LIMIT / 2)).unwrap();
+        assert!(thai.validate().is_ok());
+        let mut reason = event("ok", AccessOutcome::Allowed);
+        reason.reason = "ก".repeat(REASON_LIMIT);
+        assert!(reason.validate().is_ok());
+        reason.reason = "😀".repeat(REASON_LIMIT);
+        assert!(reason.validate().is_ok());
     }
 
     #[test]

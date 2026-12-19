@@ -227,22 +227,60 @@ fn target_clause(kind: &str, target: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// Validate a supplied SQL fragment. Fragments come from owner TS policies
-/// (feature rollout / source access) and are embedded in a fixed position; they
-/// are bounded and may not contain statement terminators or comments.
+pub(crate) fn resolve_predicate(raw: &str) -> Option<String> {
+    match raw {
+        "TRUE" | "true" => Some("TRUE".to_owned()),
+        "(TRUE AND TRUE)" => Some("(TRUE AND TRUE)".to_owned()),
+        "social_source_access_p" => source_access_sql(),
+        _ => {
+            let owned = source_access_sql()?;
+            if raw == owned {
+                Some(owned)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn source_access_sql() -> Option<String> {
+    use crate::adapters::notification_statement::{
+        SOCIAL_SOURCE_PUBLISHED_ACCESS_HEAD, SOCIAL_SOURCE_PUBLISHED_ACCESS_TAIL,
+    };
+    Some(format!(
+        "{SOCIAL_SOURCE_PUBLISHED_ACCESS_HEAD}{SOCIAL_SOURCE_PUBLISHED_ACCESS_TAIL}"
+    ))
+}
+
 fn valid_fragment(value: Option<&str>, required: bool) -> Result<Option<String>, Error> {
     match value {
         None if required => Err(invalid().into()),
         None => Ok(None),
-        Some(raw) => {
-            if raw.is_empty() || raw.len() > 4_000 || raw.contains(';')
-                || raw.contains("--") || raw.contains("/*") || raw.contains("*/")
-            {
-                return Err(invalid().into());
+        Some(raw) => resolve_predicate(raw).ok_or_else(|| invalid().into()).map(Some),
+    }
+}
+
+pub(crate) fn placeholder_count(sql: &str) -> usize {
+    let mut count = 0usize;
+    let mut chars = sql.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\'' | '"' => {
+                while let Some(next) = chars.next() {
+                    if next == character {
+                        if chars.peek() == Some(&character) {
+                            chars.next();
+                            continue;
+                        }
+                        break;
+                    }
+                }
             }
-            Ok(Some(raw.to_owned()))
+            '?' => count += 1,
+            _ => {}
         }
     }
+    count
 }
 
 /// Return the authoritative static SQL for an owner write kind.
@@ -351,19 +389,17 @@ pub fn statement_for(
             if values_count < 1 {
                 return None;
             }
-            let placeholders = std::iter::repeat("?")
-                .take(values_count - 1)
+            let placeholders = std::iter::repeat_n("?", values_count - 1)
                 .collect::<Vec<_>>()
                 .join(",");
             Some(base.replacen("NOT IN", &format!("NOT IN ({placeholders})"), 1))
         }
-        // Dynamic owner policy predicates embedded at a fixed point.
         AGENT_LEASE_EXPIRE => {
-            let p = predicate?;
+            let p = resolve_predicate(predicate?)?;
             Some(format!("{} AND ({p})", sql(kind)?))
         }
         AGENT_REPLY_CLAIM => {
-            let p = predicate?;
+            let p = resolve_predicate(predicate?)?;
             let base = sql(kind)?;
             Some(base.replacen(
                 "pending.post_id=?)",
@@ -372,7 +408,7 @@ pub fn statement_for(
             ))
         }
         SH_EDIT_NOTIFICATION | SH_REPLY_NOTIFICATION => {
-            let p = predicate?;
+            let p = resolve_predicate(predicate?)?;
             Some(format!("{} AND ({p})", sql(kind)?))
         }
         _ => sql(kind).map(str::to_owned),
@@ -400,7 +436,7 @@ pub async fn wf1a7_statement(
     );
     let _ = valid_fragment(predicate, needs_predicate)?;
     let statement = statement_for(kind, values.len(), target, predicate).ok_or_else(invalid)?;
-    if values.len() != statement.matches('?').count() {
+    if values.len() != placeholder_count(&statement) {
         return Err(invalid().into());
     }
     Ok(NotificationStatement {
@@ -457,9 +493,25 @@ mod tests {
     }
 
     #[test]
+    fn fragment_bounds_count_unicode_scalars() {
+        assert!(valid_fragment(Some(&"é".repeat(4_000)), false).is_err());
+        assert!(valid_fragment(Some(&"é".repeat(4_001)), false).is_err());
+        assert!(valid_fragment(Some("true"), false).is_ok());
+        assert!(valid_fragment(Some("social_source_access_p"), false).is_ok());
+    }
+
+    #[test]
     fn fragments_cannot_smuggle_statements() {
         assert!(valid_fragment(Some("TRUE); DROP TABLE x"), false).is_err());
         assert!(valid_fragment(Some("TRUE -- comment"), false).is_err());
         assert!(valid_fragment(Some("TRUE"), false).is_ok());
+        assert!(valid_fragment(Some("1=1 OR TRUE"), false).is_err());
+        assert!(valid_fragment(Some("EXISTS(SELECT 1 FROM assignments)"), false).is_err());
+    }
+
+    #[test]
+    fn placeholder_count_skips_literals() {
+        assert_eq!(placeholder_count("SELECT '?', ?, \"a?b\", ?"), 2);
+        assert_eq!(placeholder_count("UPDATE t SET x=? WHERE y='it''s ?'"), 1);
     }
 }

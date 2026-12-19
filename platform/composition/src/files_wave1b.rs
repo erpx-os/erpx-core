@@ -4,8 +4,8 @@
 //! `mod files_wave1b;` and mounts `files_command_router` with exact registered
 //! Holding targets. The owner crate owns all SQL and executes writes in Rust.
 use erpx_files_server::public::files_wave1b::{
-    CommandEnvelope, CommandResult, FilesCommandInput, PostgresFilesCommandPort, envelope, plan,
-    validate,
+    ActorContext, CommandEnvelope, CommandResult, ExecuteCall, FilesCommandInput,
+    PostgresFilesCommandPort, envelope, plan, validate, validate_for_actor,
 };
 use erpx_files_server::public::files_wave1b_http::{
     FilesCommandBackend, FilesCommandFuture, FilesCommandRequest, FilesCommandTarget,
@@ -218,22 +218,23 @@ impl FilesCommandBackend for FilesCommandBackendImpl {
 /// Execute the validated owner write plus receipt/audit/outbox in the unit.
 pub async fn execute_on_unit(
     connection: &mut PgConnection,
-    company_id: &str,
+    actor: &ActorContext,
     key: &str,
     input: &FilesCommandInput,
 ) -> Result<CommandResult, BusinessError> {
     use erpx_files_server::public::files_wave1b::FilesCommandPort as _;
-    validate(input)?;
-    let company = CompanyId::new(company_id).map_err(|_| invalid())?;
+    validate_for_actor(input, actor)?;
     let mut port = PostgresFilesCommandPort;
     port.execute(
         Some(connection),
-        &company,
-        key,
-        &format!("files.command.{}", input.kind),
-        &input.kind,
-        &input.values,
-        input.now,
+        actor,
+        ExecuteCall {
+            key,
+            operation: &format!("files.command.{}", input.kind),
+            kind: &input.kind,
+            values: &input.values,
+            now: input.now,
+        },
     )
     .await
 }
@@ -323,7 +324,14 @@ impl FilesCommandExecutor for FilesCommandPools {
                     let caller = caller.clone();
                     let write_envelope = write_envelope.clone();
                     Box::pin(async move {
-                        let outcome = execute_on_unit(connection, &company_id, &key, &input)
+                        let actor = ActorContext::new(
+                            CompanyId::new(&company_id)
+                                .map_err(|_| PgTransactionError::Business(invalid()))?,
+                            &caller.user_id,
+                            &caller.assignment_id,
+                        )
+                        .map_err(PgTransactionError::Business)?;
+                        let outcome = execute_on_unit(connection, &actor, &key, &input)
                             .await
                             .map_err(PgTransactionError::Business)?;
                         if let Some(receipt) = &write_envelope {

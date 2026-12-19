@@ -140,7 +140,7 @@ pub fn to_pg_binds(sql: &str) -> String {
 /// Retained commit key shape `/^[a-zA-Z0-9:_.-]{8,180}$/` (the router guard
 /// alone is weaker: presence and length only).
 pub fn valid_command_key(key: &str) -> bool {
-    (8..=180).contains(&key.len())
+    (8..=180).contains(&key.chars().count())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
@@ -306,7 +306,7 @@ pub struct ResolvedActor {
 pub fn validate_resolved(actor: &ResolvedActor) -> Result<(), ExecError> {
     let invalid = || ExecError::from(invalid_actor());
     if actor.role.is_empty()
-        || actor.role.len() > 128
+        || actor.role.chars().count() > 128
         || actor.role.chars().any(char::is_control)
         || !matches!(
             actor.scope_kind.as_str(),
@@ -980,7 +980,12 @@ impl ProductionOrderHttpBackend for PgProductionOrderBackend {
                             .verify(&mut *connection, ProductionOrderDisposition::Replay)
                             .await?;
                         require_same(&*actors, &probe, &command_owned, &company, &current).await?;
-                        let stored: String = row.try_get("result_json")?;
+                        let stored: Option<String> = row.try_get("result_json")?;
+                        let stored = stored.ok_or_else(|| {
+                            ExecError::from(PersistenceError::new(
+                                "PRODUCTION_ORDER_RECEIPT_INVALID",
+                            ))
+                        })?;
                         return serde_json::from_str(&stored).map_err(|_| {
                             ExecError::from(PersistenceError::new(
                                 "PRODUCTION_ORDER_RECEIPT_INVALID",
@@ -1351,7 +1356,7 @@ const WORKSPACE_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-workspa
 
 /// The one value of a header, or `None` when absent, duplicated or not
 /// visible text, so callers fail closed on every drift shape.
-fn unique_header_text<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+fn unique_header_text(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     if values.next().is_some() {
@@ -1362,7 +1367,7 @@ fn unique_header_text<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'
 
 fn valid_host(host: &str) -> bool {
     !host.is_empty()
-        && host.len() <= 253
+        && host.chars().count() <= 253
         && !host
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '@'))
@@ -1370,7 +1375,7 @@ fn valid_host(host: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })

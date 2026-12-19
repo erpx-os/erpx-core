@@ -142,10 +142,11 @@ impl EvidenceSearchQuery {
             role,
             enforced,
         )?;
-        if let Some(value) = &search_query {
-            if value.chars().count() > 100 {
-                return Err(invalid());
-            }
+        if search_query
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > 100)
+        {
+            return Err(invalid());
         }
         match (&cursor, metric) {
             (Some(EvidenceCursor::Requisition { job_title, id }), EvidenceMetric::OpenRequisitions) => {

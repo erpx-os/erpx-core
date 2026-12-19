@@ -18,7 +18,7 @@ use super::domain::{
     NOTE_CUSTOMER_SQL, PAGE_SIZE, PRICING_CUSTOMER_VALID_SQL, PRICING_CUSTOMERS_SQL,
     RF_ACCOUNT_SQL, RF_KIND_ACCOUNT, RF_KIND_PARTY, RF_KIND_PERIOD, RF_KIND_ROWS, RF_PARTY_SQL,
     RF_PERIOD_SQL, RF_ROWS_SQL, RecordFactsRequest, SALES_INVOICES_SQL, SALES_RECEIPTS_SQL,
-    SW_KIND_INVOICES, SW_KIND_RECEIPTS, SalesListRequest,
+    SW_KIND_INVOICES, SW_KIND_RECEIPTS, SalesListRequest, SalesScope,
 };
 
 /// Convert the byte-identical `?` binds into sequential sqlx placeholders.
@@ -547,18 +547,18 @@ async fn sales_list_page(
     request: &SalesListRequest,
     tab: &str,
 ) -> Result<Value, PgTransactionError<BusinessError>> {
-    let scope = domain::sales_scope_hash(
-        binds[0].as_deref().unwrap_or(""),
-        request.branch_id.as_deref(),
-        request.department_id.as_deref(),
+    let scope = domain::sales_scope_hash(SalesScope {
+        company: binds[0].as_deref().unwrap_or(""),
+        branch: request.branch_id.as_deref(),
+        department: request.department_id.as_deref(),
         tab,
-        request.q.as_deref().unwrap_or(""),
-        request.status.as_deref().unwrap_or(""),
-        request.start_date.as_deref().unwrap_or(""),
-        request.end_date.as_deref().unwrap_or(""),
-        request.currency.as_deref(),
-        request.queue.as_deref(),
-    );
+        q: request.q.as_deref().unwrap_or(""),
+        status: request.status.as_deref().unwrap_or(""),
+        start: request.start_date.as_deref().unwrap_or(""),
+        end: request.end_date.as_deref().unwrap_or(""),
+        currency: request.currency.as_deref(),
+        queue: request.queue.as_deref(),
+    });
     let cursor =
         decode_cursor(request.cursor.as_deref(), &scope).map_err(PgTransactionError::Business)?;
     // Retired statements paged descending; a reverse cursor flips the fetch

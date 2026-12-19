@@ -374,7 +374,7 @@ impl erpx_finance_server::public::finance_due_workspace_http::FinanceDueWorkspac
                                 return Err(scope().into());
                             }
                             current.require_permission("finance.read")?;
-                            let due_holding_scope = holding_scope(&current);
+                            let due_holding_scope = holding_scope(current);
                             let enforced = mode == PackageEnforcementMode::Enforced;
                             let (facts, witness) = if mode == PackageEnforcementMode::Disabled {
                                 (

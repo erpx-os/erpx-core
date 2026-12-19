@@ -35,5 +35,6 @@ pub(crate) mod position_gpo;
 pub(crate) mod private_file_denial;
 
 pub(crate) mod account_session_ops;
+pub(crate) mod field_sharing;
 pub(crate) mod people_access;
 pub(crate) mod people_grants;

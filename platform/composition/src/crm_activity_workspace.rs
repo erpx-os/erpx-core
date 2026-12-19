@@ -215,6 +215,7 @@ fn scope_actor(current: &AuthorizedWorkContext) -> ActivityActor {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 pub(crate) async fn plugin_site_measurement(
     connection: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -377,7 +378,7 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                         let now = clock.now();
                         let purchase =
                             purchase_fact(&mut *connection, &holding, &company, now).await?;
-                        let actor = scope_actor(&current);
+                        let actor = scope_actor(current);
                         let mut repository = PgActivityWorkspace::new(connection);
                         let data = match kind {
                             CrmActivityWorkspaceReadKind::Workspace { lead_id } => {
@@ -387,12 +388,11 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                                     .ok_or_else(not_found)?;
                                 let rows = repository.activities(&actor, &lead_id).await?;
                                 let history = repository.history(&actor, &lead_id).await?;
-                                drop(repository);
                                 let mut directory = PgActivityDirectory::new(connection);
                                 let recipients = directory
                                     .recipients(company.as_str(), &lead_id)
                                     .await?;
-                                let view = workspace_view(&lead, &rows, &row_actor(&current, &rows));
+                                let view = workspace_view(&lead, &rows, &row_actor(current, &rows));
                                 let mut value = serde_json::to_value(ActivityWorkspaceData {
                                     view,
                                     history,
@@ -414,7 +414,7 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                                 if !actor.has_read {
                                     return Ok(ReadResponse {
                                         data: json!([]),
-                                        context: context(&current),
+                                        context: context(current),
                                     });
                                 }
                                 let rows = repository.work_rows(&actor).await?;
@@ -424,11 +424,11 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                                 {
                                     return Ok(ReadResponse {
                                         data: json!([]),
-                                        context: context(&current),
+                                        context: context(current),
                                     });
                                 }
                                 let mut items =
-                                    serde_json::to_value(work_items(&rows, &row_actor(&current, &rows)))
+                                    serde_json::to_value(work_items(&rows, &row_actor(current, &rows)))
                                         .map_err(|_| unavailable())?;
                                 if purchase
                                     .as_ref()
@@ -441,7 +441,7 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                         };
                         Ok(ReadResponse {
                             data,
-                            context: context(&current),
+                            context: context(current),
                         })
                     })
                 },

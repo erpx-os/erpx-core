@@ -96,7 +96,7 @@ pub struct SaveTaskPlan {
 #[derive(Clone, Debug)]
 pub enum SaveTaskMode {
     Standard,
-    Routine(RoutineTaskWrite),
+    Routine(Box<RoutineTaskWrite>),
 }
 
 /// Template snapshot and retained occurrence facts supplied by the routine run

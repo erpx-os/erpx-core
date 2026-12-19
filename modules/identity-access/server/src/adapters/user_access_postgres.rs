@@ -51,6 +51,19 @@ pub struct PgUserAccess<'c> {
     trusted: bool,
 }
 
+struct UserAccessEffects<'a> {
+    actor: &'a UserAccessActor,
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    record_id: &'a str,
+    result: &'a Value,
+    evidence: Value,
+    outbox_payload: Value,
+    now: i64,
+    request_hash: &'a str,
+}
+
 impl<'c> PgUserAccess<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
         Self {
@@ -180,17 +193,20 @@ impl<'c> PgUserAccess<'c> {
 
     async fn effects(
         &mut self,
-        actor: &UserAccessActor,
-        key: &str,
-        operation: &str,
-        record_type: &str,
-        record_id: &str,
-        result: &Value,
-        evidence: Value,
-        outbox_payload: Value,
-        now: i64,
-        request_hash: &str,
+        request: UserAccessEffects<'_>,
     ) -> Result<(), Error> {
+        let UserAccessEffects {
+            actor,
+            key,
+            operation,
+            record_type,
+            record_id,
+            result,
+            evidence,
+            outbox_payload,
+            now,
+            request_hash,
+        } = request;
         if self.platform {
             let envelope = json!({
                 "result": result,
@@ -364,7 +380,7 @@ impl UserAccessRepository for PgUserAccess<'_> {
                         };
                         Ok(Some(crate::domain::user_access::ReceiptSnapshot {
                             request_hash: row.try_get("request_hash")?,
-                            result_json: result.to_string(),
+                            result_json: Some(result.to_string()),
                             operation: operation.to_owned(),
                             actor_id: row.try_get("actor_id")?,
                             record_id: record_id.to_owned(),
@@ -384,7 +400,7 @@ impl UserAccessRepository for PgUserAccess<'_> {
             row.map(|row| {
                 Ok::<_, Error>(crate::domain::user_access::ReceiptSnapshot {
                     request_hash: row.try_get("request_hash")?,
-                    result_json: row.try_get("result_json")?,
+                    result_json: row.try_get::<Option<String>, _>("result_json")?,
                     operation: row.try_get("operation")?,
                     actor_id: row.try_get("actor_id")?,
                     record_id: row.try_get("record_id")?,
@@ -505,22 +521,22 @@ impl UserAccessRepository for PgUserAccess<'_> {
             let result = json!({"suspended": true});
             let authority: Value =
                 serde_json::from_str(&actor.authority_json()).map_err(|_| readback_invalid())?;
-            self.effects(
+            self.effects(UserAccessEffects {
                 actor,
                 key,
-                SUSPEND_OPERATION,
-                "iam_member",
-                &plan.user_id,
-                &result,
-                json!({
+                operation: SUSPEND_OPERATION,
+                record_type: "iam_member",
+                record_id: &plan.user_id,
+                result: &result,
+                evidence: json!({
                     "input": {"userId": plan.user_id, "expectedVersion": plan.expected_version, "reason": plan.reason},
                     "result": result,
                     "authority": authority,
                 }),
-                json!({"userId": plan.user_id, "companyId": plan.company_id, "status": "suspended"}),
-                plan.now,
+                outbox_payload: json!({"userId": plan.user_id, "companyId": plan.company_id, "status": "suspended"}),
+                now: plan.now,
                 request_hash,
-            )
+            })
             .await?;
             let status: Option<String> = sqlx::query_scalar(
                 "SELECT status FROM iam_members WHERE company_id=$1 AND user_id=$2",
@@ -572,22 +588,22 @@ impl UserAccessRepository for PgUserAccess<'_> {
             let result = plan.result();
             let authority: Value =
                 serde_json::from_str(&actor.authority_json()).map_err(|_| readback_invalid())?;
-            self.effects(
+            self.effects(UserAccessEffects {
                 actor,
                 key,
-                RESTORE_OPERATION,
-                "iam_review",
-                &plan.review_id,
-                &result,
-                json!({
+                operation: RESTORE_OPERATION,
+                record_type: "iam_review",
+                record_id: &plan.review_id,
+                result: &result,
+                evidence: json!({
                     "input": {"userId": plan.user_id, "expectedVersion": plan.version, "reason": plan.reason},
                     "result": result,
                     "authority": authority,
                 }),
-                json!({"reviewId": plan.review_id, "kind": RESTORE_REVIEW_KIND, "status": "pending"}),
-                plan.now,
+                outbox_payload: json!({"reviewId": plan.review_id, "kind": RESTORE_REVIEW_KIND, "status": "pending"}),
+                now: plan.now,
                 request_hash,
-            )
+            })
             .await?;
             Ok(result)
         })
@@ -619,22 +635,22 @@ impl UserAccessRepository for PgUserAccess<'_> {
             let result = plan.result();
             let authority: Value =
                 serde_json::from_str(&actor.authority_json()).map_err(|_| readback_invalid())?;
-            self.effects(
+            self.effects(UserAccessEffects {
                 actor,
                 key,
-                SESSIONS_OPERATION,
-                "user",
-                &plan.user_id,
-                &result,
-                json!({
+                operation: SESSIONS_OPERATION,
+                record_type: "user",
+                record_id: &plan.user_id,
+                result: &result,
+                evidence: json!({
                     "input": {"userId": plan.user_id},
                     "result": result,
                     "authority": authority,
                 }),
-                json!({"userId": plan.user_id, "companyId": plan.company_id, "revoked": plan.session_ids.len()}),
-                plan.now,
+                outbox_payload: json!({"userId": plan.user_id, "companyId": plan.company_id, "revoked": plan.session_ids.len()}),
+                now: plan.now,
                 request_hash,
-            )
+            })
             .await?;
             Ok(result)
         })

@@ -161,23 +161,33 @@ fn metric_binds(query: &MetricRowsQuery) -> Vec<Bind> {
     binds
 }
 
+struct Authority<'a> {
+    assignment: &'a Option<String>,
+    actor: &'a str,
+    role: &'a Option<String>,
+}
+
 async fn require_metric_gate(
     connection: &mut sqlx::PgConnection,
     metric: EvidenceMetric,
     company: &str,
     branch: &Option<String>,
     department: &Option<String>,
-    assignment: &Option<String>,
-    actor: &str,
-    role: &Option<String>,
+    authority: Authority<'_>,
 ) -> Result<(), Error> {
+    if authority.assignment.as_deref().is_none_or(|value| value.is_empty())
+        || authority.role.as_deref().is_none_or(|value| value.is_empty())
+        || authority.actor.is_empty()
+    {
+        return Err(metric_source_unavailable().into());
+    }
     let allowed = sqlx::query_scalar::<_, bool>(RD_METRIC_AUTHORITY_SQL)
-        .bind(assignment.clone().unwrap_or_default())
-        .bind(actor.to_owned())
-        .bind(role.clone().unwrap_or_default())
-        .bind(assignment.clone().unwrap_or_default())
-        .bind(actor.to_owned())
-        .bind(role.clone().unwrap_or_default())
+        .bind(authority.assignment.clone().unwrap_or_default())
+        .bind(authority.actor.to_owned())
+        .bind(authority.role.clone().unwrap_or_default())
+        .bind(authority.assignment.clone().unwrap_or_default())
+        .bind(authority.actor.to_owned())
+        .bind(authority.role.clone().unwrap_or_default())
         .bind(company.to_owned())
         .bind(branch.clone())
         .bind(department.clone())
@@ -268,19 +278,19 @@ impl TalentExecRead for PgTalentEvidenceRead {
                     let actor = actor.clone();
                     let role = role.clone();
                     Box::pin(async move {
-                        if enforced {
-                            require_metric_gate(
-                                connection,
-                                metric,
-                                &company,
-                                &branch,
-                                &department,
-                                &assignment,
-                                &actor,
-                                &role,
-                            )
-                            .await?;
-                        }
+                        require_metric_gate(
+                            connection,
+                            metric,
+                            &company,
+                            &branch,
+                            &department,
+                            Authority {
+                                assignment: &assignment,
+                                actor: &actor,
+                                role: &role,
+                            },
+                        )
+                        .await?;
                         run_variant(connection, sql, binds).await
                     })
                 })
@@ -324,19 +334,19 @@ impl TalentExecRead for PgTalentEvidenceRead {
                     let actor = actor.clone();
                     let role = role.clone();
                     Box::pin(async move {
-                        if enforced {
-                            require_metric_gate(
-                                connection,
-                                metric,
-                                &company,
-                                &branch,
-                                &department,
-                                &assignment,
-                                &actor,
-                                &role,
-                            )
-                            .await?;
-                        }
+                        require_metric_gate(
+                            connection,
+                            metric,
+                            &company,
+                            &branch,
+                            &department,
+                            Authority {
+                                assignment: &assignment,
+                                actor: &actor,
+                                role: &role,
+                            },
+                        )
+                        .await?;
                         run_variant(connection, sql, binds).await
                     })
                 })

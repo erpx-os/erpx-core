@@ -124,7 +124,7 @@ interface ApprovalsPorts<Effect> {
         companyId: string;
         reason: string;
     }): void;
-    batch(effects: Effect[], context: {companyId: string; key?: string; now?: number}): Promise<unknown>;
+    batch(effects: Effect[], context: {companyId: string; key?: string; now?: number; userId?: string; assignmentId?: string}): Promise<unknown>;
     policyRead<Result>(key: string, read: () => Promise<Result>): Promise<Result>;
     policyNow(): number;
     departmentRoute(...args: Tail<Parameters<typeof departmentRoute>>): PortResult<ReturnType<typeof departmentRoute>, Effect>;

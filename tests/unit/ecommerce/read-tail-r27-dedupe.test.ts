@@ -14,7 +14,7 @@ import {
   RD_SOURCE_CHECKOUT,
   RD_SOURCE_LISTING,
 } from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r3-sources';
-import { commercialOwnerProjectionSources as commerce } from '../../../modules/commerce/server/src/public/commercial-owner-projection-sources';
+
 // Frozen finance_parties projection bytes (kind finance_rd_owner_projection_finance_parties);
 // the finance builder is async/native-planned, so the oracle no longer splices it synchronously.
 const financeParties = 'SELECT "id","company_id","kind","code","name","currency","tax_registration","payment_terms_days","credit_limit_minor","status","version","created_at","updated_at","person_id","notification_email","notification_consent","merged_into_id","merged_at","merged_by","phone","address_json" FROM finance_parties';
@@ -28,11 +28,14 @@ const po = read('adapters/package-obligations.ts');
 
 // Deterministic stubs for the owner projection subqueries. The same stubs feed
 // the pre-r27 oracle; the native contract resolves them from the real owners.
+const commerceWarehouses = 'SELECT "id","company_id","branch_id","code","name","status","version" FROM commerce_warehouses';
+const commerceOrders = 'SELECT "id","company_id","branch_id","department_id","kind","number","party_id","warehouse_id","currency","order_date","due_date","note","state","subtotal_minor","tax_minor","source_id","version","created_by","approved_by","created_at","updated_at","price_list_id","price_list_version","discount_reason","discount_approval_required","discount_approved_by","discount_approved_at" FROM commerce_orders';
+const commerceProducts = 'SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode" FROM commerce_products';
 const resolved = (sql: string) => sql
   .replace('<parties>', financeParties)
-  .replace('<warehouses>', commerce.commerce_warehouses)
-  .replace('<orders>', commerce.commerce_orders)
-  .replace('<products>', commerce.commerce_products);
+  .replace('<warehouses>', commerceWarehouses)
+  .replace('<orders>', commerceOrders)
+  .replace('<products>', commerceProducts);
 
 // Pre-r27 SQL emitted by the inline cart/checkout source identity, copied
 // verbatim from HEAD. The identity/image arrays are the 409 guard projections.
@@ -64,6 +67,10 @@ const composed = (checkout: boolean) => ecommercePlanSql(checkout ? RD_SOURCE_CH
 
 describe('Ecommerce read-tail r27 source-identity alias fold', () => {
   test('both cart and checkout variants rebuild byte-identically with unchanged binds', () => {
+    const commerceRust = readFileSync(resolve(srcRoot, '../../../commerce/server/src/adapters/native_commerce_read_sql.rs'), 'utf8');
+    expect(commerceRust).toContain(commerceWarehouses);
+    expect(commerceRust).toContain(commerceOrders);
+    expect(commerceRust).toContain(commerceProducts);
     expect(composed(false)).toBe(resolved(preR27.cart));
     expect(composed(true)).toBe(resolved(preR27.checkout));
     expect(composed(false).length).toBe(1241);

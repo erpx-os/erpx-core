@@ -38,7 +38,7 @@ pub const RECEIPT_INSERT_SQL: &str = "INSERT INTO command_receipts(command_id,op
 
 pub fn valid_company(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_COMPANY
+        && value.chars().count() <= MAX_COMPANY
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -46,7 +46,7 @@ pub fn valid_company(value: &str) -> bool {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID
+        && value.chars().count() <= MAX_ID
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -187,7 +187,7 @@ impl SystemEvidenceInput {
 
 pub fn valid_user(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_USER
+        && value.chars().count() <= MAX_USER
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')

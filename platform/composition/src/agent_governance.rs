@@ -5,6 +5,7 @@
 //! owner crate. Provider credentials and quota runtime remain A1-deferred and
 //! are mounted separately.
 use crate::business_http::BusinessScopeSlugs;
+#[cfg(any(feature = "private-field-api", test))]
 use erpx_agent_server::public::agents_public_read::{
     AgentsPublicReadBackend, AgentsPublicReadFuture, AgentsPublicReadRequest,
 };
@@ -27,6 +28,7 @@ use erpx_identity_access_server::public::{
     },
     work_context::HoldingWorkspaceRequest,
 };
+#[cfg(any(feature = "private-field-api", test))]
 use erpx_platform_administration_server::public::agent_evidence_http::{
     AgentEvidenceHttpBackend, AgentEvidenceHttpQuery, AgentEvidenceHttpReadRequest,
 };
@@ -367,6 +369,7 @@ impl<C: Clock + Send + Sync + 'static> AgentWorkspaceHttpBackend for AgentWorksp
     }
 }
 
+#[cfg(any(feature = "private-field-api", test))]
 fn evidence_unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -375,12 +378,14 @@ fn evidence_unavailable() -> BusinessError {
     )
 }
 
+#[cfg(any(feature = "private-field-api", test))]
 /// Preserve the existing evidence authority and wire projection on the exact browser route.
 pub(crate) struct AgentsPublicWorkspace {
     pub(crate) workspace: Arc<dyn AgentWorkspaceHttpBackend>,
     pub(crate) evidence: Option<Arc<dyn AgentEvidenceHttpBackend>>,
 }
 
+#[cfg(any(feature = "private-field-api", test))]
 impl AgentsPublicReadBackend for AgentsPublicWorkspace {
     fn read<'a>(
         &'a self,

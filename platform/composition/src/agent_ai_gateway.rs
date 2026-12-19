@@ -15,11 +15,13 @@
 //! would break the incident kill switch this route exists for.
 use erpx_agent_server::public::gateway::{
     AiGatewayCostInput, AiGatewayHttpBackend, AiGatewayHttpCommand, AiGatewayHttpCommandRequest,
-    AiGatewayHttpFuture, AiGatewayHttpReadRequest, AiGatewayHttpTarget, AiGatewayStatementInput,
-    AiPolicyChange, AiProviderStatement, AiSetEnabledInput, AiVerifiedCost, PgAiGateway,
-    read_ai_gateway_policy, reconcile_ai_provider_statement, record_ai_provider_statement,
-    record_verified_ai_cost, set_ai_platform_key_enabled, update_ai_gateway_policy,
+    AiGatewayHttpFuture, AiGatewayHttpReadRequest, AiGatewayHttpTarget, AiGatewayRow,
+    AiGatewayStatementInput, AiGatewayPorts, AiPolicyChange, AiProviderStatement,
+    AiSetEnabledInput, AiVerifiedCost, PgAiGateway, read_ai_gateway_policy,
+    reconcile_ai_provider_statement, record_ai_provider_statement, record_verified_ai_cost,
+    safe_ai_gateway_rows, set_ai_platform_key_enabled, update_ai_gateway_policy,
 };
+use erpx_agent_server::public::quota::{FundingSource, QuotaOutcome};
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
     account_holding_bindings::ConfiguredHoldingRegistry,
@@ -85,6 +87,14 @@ fn business(error: Error) -> BusinessError {
 /// Exact registered Platform Host, target Holding pools and Control authority.
 /// A request body selects a target Holding only; it never selects the Platform
 /// assignment, role or permissions.
+const MAX_SAFE_SATANG: i64 = 9_007_199_254_740_991;
+
+#[derive(Clone, Debug)]
+struct AiCostPlusPrice {
+    price_revision_id: String,
+    markup_percent: i64,
+}
+
 #[derive(Clone)]
 pub struct AiGatewayConfiguration {
     platform_host: String,
@@ -94,6 +104,7 @@ pub struct AiGatewayConfiguration {
     registry: Arc<ConfiguredHoldingRegistry>,
     holdings: BTreeMap<HoldingId, DatabasePool>,
     clock: Arc<dyn Clock + Send + Sync>,
+    ai_cost_plus_price: Option<AiCostPlusPrice>,
 }
 
 impl AiGatewayConfiguration {
@@ -115,8 +126,39 @@ impl AiGatewayConfiguration {
             registry,
             holdings,
             clock,
+            ai_cost_plus_price: None,
         }
     }
+
+    pub fn with_ai_cost_plus_price_revision(
+        mut self,
+        price_revision_id: impl Into<String>,
+        markup_percent: i64,
+    ) -> Result<Self, BusinessError> {
+        self.ai_cost_plus_price =
+            Some(validated_cost_plus_price(price_revision_id, markup_percent)?);
+        Ok(self)
+    }
+}
+
+fn validated_cost_plus_price(
+    price_revision_id: impl Into<String>,
+    markup_percent: i64,
+) -> Result<AiCostPlusPrice, BusinessError> {
+    let price_revision_id = price_revision_id.into();
+    let bounded = !price_revision_id.trim().is_empty()
+        && price_revision_id.len() <= 180
+        && !price_revision_id.chars().any(char::is_control);
+    if !bounded || !(0..=100).contains(&markup_percent) {
+        return Err(BusinessError::invalid(
+            "AI_COST_PLUS_PRICE_INVALID",
+            "Provide an approved AI cost-plus price revision and markup.",
+        ));
+    }
+    Ok(AiCostPlusPrice {
+        price_revision_id,
+        markup_percent,
+    })
 }
 
 enum OwnerCommand {
@@ -127,12 +169,81 @@ enum OwnerCommand {
     Reconcile(String),
 }
 
+fn rate_statement_rows(
+    rows: &[AiGatewayRow],
+    statement_id: &str,
+    price: Option<&AiCostPlusPrice>,
+) -> Result<(usize, i64, Option<i64>), BusinessError> {
+    let mut count = 0usize;
+    let mut verified_total = 0i128;
+    let mut rated_total = 0i128;
+    for row in rows
+        .iter()
+        .filter(|row| row.provider_statement_id.as_deref() == Some(statement_id))
+    {
+        let Some(verified) = row.thb_satang else {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "AI_COST_PLUS_STATEMENT_EVIDENCE_MISSING",
+                "Reconciled AI cost evidence is incomplete.",
+            ));
+        };
+        if !(0..=MAX_SAFE_SATANG).contains(&verified) {
+            return Err(BusinessError::invalid(
+                "AI_COST_PLUS_VERIFIED_COST_INVALID",
+                "Verified ERPX AI provider cost must be a nonnegative safe integer.",
+            ));
+        }
+        let funding = FundingSource::parse(&row.funding_source)?;
+        let outcome = if row.status == QuotaOutcome::Succeeded.as_str() {
+            QuotaOutcome::Succeeded
+        } else {
+            QuotaOutcome::Failed
+        };
+        let rated = funding.rate_cost_plus(
+            outcome,
+            row.reconciled_at.is_some(),
+            &row.id,
+            statement_id,
+            verified,
+            price.map(|price| price.markup_percent),
+            price.map(|price| price.price_revision_id.as_str()),
+        );
+        match rated {
+            Ok(charge) => rated_total += i128::from(charge.rated_charge_satang),
+            Err(error)
+                if price.is_none()
+                    && matches!(
+                        error.code,
+                        "AI_COST_PLUS_PRICE_UNAVAILABLE" | "AI_COST_PLUS_PRICE_REVISION_REQUIRED"
+                    ) => {}
+            Err(error) => return Err(error),
+        }
+        count += 1;
+        verified_total += i128::from(verified);
+    }
+    if verified_total > i128::from(MAX_SAFE_SATANG)
+        || rated_total > i128::from(MAX_SAFE_SATANG)
+    {
+        return Err(BusinessError::invalid(
+            "AI_COST_PLUS_CHARGE_OUT_OF_RANGE",
+            "The rated ERPX AI charge exceeds the safe integer range.",
+        ));
+    }
+    Ok((
+        count,
+        verified_total as i64,
+        price.map(|_| rated_total as i64),
+    ))
+}
+
 async fn owner_command(
     connection: &mut PgConnection,
     now: i64,
     user_id: &str,
     holding: &HoldingId,
     command: OwnerCommand,
+    ai_cost_plus_price: Option<&AiCostPlusPrice>,
 ) -> Result<Value, Error> {
     let mut ports = PgAiGateway::new(connection);
     match command {
@@ -173,10 +284,51 @@ async fn owner_command(
                 fx_evidence_ref: input.fx_evidence_ref,
                 verified_by: user_id.to_owned(),
             };
-            record_verified_ai_cost(&mut ports, now, &cost).await
+            record_verified_ai_cost(&mut ports, now, &cost).await?;
+            Ok(serde_json::json!({
+                "ok": true,
+                "requestId": cost.request_id,
+                "providerStatementId": cost.provider_statement_id,
+                "currency": cost.currency,
+                "amountMinor": cost.amount_minor,
+                "verifiedProviderCostSatang": cost.thb_satang,
+                "fundingSource": FundingSource::Erpx.as_str(),
+                "requestStatus": QuotaOutcome::Succeeded.as_str(),
+                "reconciliationStatus": "pending",
+                "ratedChargeSatang": Value::Null,
+                "priceRevisionId": ai_cost_plus_price.map(|price| price.price_revision_id.as_str()),
+                "markupPercent": ai_cost_plus_price.map(|price| price.markup_percent),
+                "ratingStatus": "awaiting_reconciliation",
+            }))
         }
         OwnerCommand::Reconcile(statement_id) => {
-            reconcile_ai_provider_statement(&mut ports, now, &statement_id).await
+            reconcile_ai_provider_statement(&mut ports, now, &statement_id).await?;
+            let evidence = ports
+                .statement_evidence(&statement_id)
+                .await?
+                .ok_or_else(|| {
+                    PgTransactionError::Business(BusinessError::new(
+                        FailureKind::Conflict,
+                        "AI_COST_PLUS_STATEMENT_EVIDENCE_MISSING",
+                        "Reconciled AI provider statement evidence is unavailable.",
+                    ))
+                })?;
+            let rows = safe_ai_gateway_rows(&mut ports, &evidence.month).await?;
+            let (count, verified_total, rated_total) =
+                rate_statement_rows(&rows, &statement_id, ai_cost_plus_price)
+                    .map_err(PgTransactionError::Business)?;
+            Ok(serde_json::json!({
+                "ok": true,
+                "statementId": statement_id,
+                "reconciled": true,
+                "reconciledRequestCount": count,
+                "verifiedProviderCostSatang": verified_total,
+                "fundingSource": FundingSource::Erpx.as_str(),
+                "ratedChargeSatang": rated_total,
+                "priceRevisionId": ai_cost_plus_price.map(|price| price.price_revision_id.as_str()),
+                "markupPercent": ai_cost_plus_price.map(|price| price.markup_percent),
+                "ratingStatus": if rated_total.is_some() { "rated" } else { "price_unavailable" },
+            }))
         }
     }
 }
@@ -332,7 +484,15 @@ impl AiGatewayHttpBackend for AiGatewayBackend {
                         let mut unit = target.raw().begin().await?;
                         let outcome = async {
                             authority.require_current(control_connection, now).await?;
-                            owner_command(&mut unit, now, &user_id, &holding, command).await
+                            owner_command(
+                                &mut unit,
+                                now,
+                                &user_id,
+                                &holding,
+                                command,
+                                configuration.ai_cost_plus_price.as_ref(),
+                            )
+                            .await
                         }
                         .await;
                         match outcome {
@@ -362,5 +522,137 @@ pub fn ai_gateway_target(
         host,
         origin,
         backend,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(
+        id: &str,
+        funding_source: &str,
+        status: &str,
+        thb_satang: Option<i64>,
+        reconciled_at: Option<i64>,
+        provider_statement_id: Option<&str>,
+    ) -> AiGatewayRow {
+        AiGatewayRow {
+            id: id.to_owned(),
+            usage_id: "usage-1".to_owned(),
+            holding_id: "holding-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            branch_id: None,
+            connection_id: None,
+            funding_source: funding_source.to_owned(),
+            provider: "provider-1".to_owned(),
+            model: "model-1".to_owned(),
+            feature: "feature-1".to_owned(),
+            status: status.to_owned(),
+            input_tokens: 10,
+            output_tokens: 5,
+            units_json: "{}".to_owned(),
+            created_at: 1_000,
+            completed_at: Some(2_000),
+            provider_statement_id: provider_statement_id.map(str::to_owned),
+            currency: Some("THB".to_owned()),
+            amount_minor: thb_satang,
+            thb_satang,
+            verified_at: Some(3_000),
+            reconciled_at,
+        }
+    }
+
+    fn price() -> AiCostPlusPrice {
+        AiCostPlusPrice {
+            price_revision_id: "price-revision-1".to_owned(),
+            markup_percent: 10,
+        }
+    }
+
+    #[test]
+    fn statement_rows_rate_only_with_configured_contractual_price() {
+        let rows = vec![
+            row("request-1", "erpx", "succeeded", Some(1_000), Some(4_000), Some("statement-1")),
+            row("request-2", "erpx", "succeeded", Some(5), Some(4_000), Some("statement-1")),
+            row("request-3", "byok", "succeeded", Some(9_999), Some(4_000), Some("statement-2")),
+        ];
+        assert_eq!(
+            rate_statement_rows(&rows, "statement-1", Some(&price())).unwrap(),
+            (2, 1_005, Some(1_106))
+        );
+        assert_eq!(
+            rate_statement_rows(&rows, "statement-1", None).unwrap(),
+            (2, 1_005, None)
+        );
+        assert_eq!(
+            rate_statement_rows(&rows, "statement-unknown", Some(&price())).unwrap(),
+            (0, 0, Some(0))
+        );
+    }
+
+    #[test]
+    fn statement_rows_never_rate_byok_local_failed_or_unreconciled() {
+        let price = price();
+        for (funding, status, reconciled, code) in [
+            ("byok", "succeeded", Some(4_000), "AI_COST_PLUS_FUNDING_NOT_CHARGEABLE"),
+            ("local", "succeeded", Some(4_000), "AI_COST_PLUS_FUNDING_NOT_CHARGEABLE"),
+            ("erpx", "failed", Some(4_000), "AI_COST_PLUS_REQUEST_NOT_SUCCEEDED"),
+            ("erpx", "succeeded", None, "AI_COST_PLUS_COST_NOT_RECONCILED"),
+        ] {
+            let rows = vec![row(
+                "request-1",
+                funding,
+                status,
+                Some(1_000),
+                reconciled,
+                Some("statement-1"),
+            )];
+            assert_eq!(
+                rate_statement_rows(&rows, "statement-1", Some(&price))
+                    .unwrap_err()
+                    .code,
+                code
+            );
+            assert_eq!(
+                rate_statement_rows(&rows, "statement-1", None)
+                    .unwrap_err()
+                    .code,
+                code
+            );
+        }
+    }
+
+    #[test]
+    fn statement_rows_with_missing_verified_cost_fail_closed() {
+        let rows = vec![row(
+            "request-1",
+            "erpx",
+            "succeeded",
+            None,
+            Some(4_000),
+            Some("statement-1"),
+        )];
+        assert_eq!(
+            rate_statement_rows(&rows, "statement-1", None)
+                .unwrap_err()
+                .code,
+            "AI_COST_PLUS_STATEMENT_EVIDENCE_MISSING"
+        );
+    }
+
+    #[test]
+    fn cost_plus_price_configuration_requires_bounded_revision_and_capped_markup() {
+        let validated = validated_cost_plus_price("price-revision-1", 10).unwrap();
+        assert_eq!(validated.price_revision_id, "price-revision-1");
+        assert_eq!(validated.markup_percent, 10);
+        for (revision, markup) in [("", 10), ("price-revision-1", 101), ("price-revision-1", -1)] {
+            assert_eq!(
+                validated_cost_plus_price(revision, markup)
+                    .unwrap_err()
+                    .code,
+                "AI_COST_PLUS_PRICE_INVALID"
+            );
+        }
     }
 }

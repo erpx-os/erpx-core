@@ -8,7 +8,7 @@ pub use crate::adapters::finance_attachment_command::{
     bind_finance_attachment, execute_on_unit, unit_error,
 };
 pub use crate::application::finance_attachment_command::{
-    FINANCE_BINDING_TYPE, FinanceAttachmentActor, FinanceAttachmentCommand,
+    BumpVersion, FINANCE_BINDING_TYPE, FinanceAttachmentActor, FinanceAttachmentCommand,
     FinanceAttachmentResult, FinanceAttachmentVersionPort, FinanceVersionStep,
     NoFinanceAttachmentVersionPort, accept_step, validate,
 };

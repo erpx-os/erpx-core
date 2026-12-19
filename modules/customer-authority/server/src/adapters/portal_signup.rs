@@ -234,7 +234,7 @@ fn bare_origin(value: &str) -> Option<String> {
         .strip_prefix("https://")
         .or_else(|| origin.strip_prefix("http://"))?;
     if host.is_empty()
-        || host.len() > 512
+        || host.chars().count() > 512
         || host.bytes().any(|byte| {
             byte <= 0x20 || byte == 0x7f || matches!(byte, b'/' | b'?' | b'#' | b'@' | b'\\')
         })

@@ -4,6 +4,7 @@
 pub use crate::adapters::package_obligations::{
     PortalPackageObligationFact, portal_package_obligations,
 };
+pub use crate::adapters::package_obligations_backend::PgPortalPackageObligationsBackend;
 pub use crate::adapters::package_obligations_http::{
     PortalPackageObligationsBackend, PortalPackageObligationsFuture,
     PortalPackageObligationsTarget, router_for_holdings,

@@ -19,6 +19,7 @@ use crate::domain::owner_write_registry::{
     AG_INVOCATION_EVIDENCE_INSERT, AG_PROVIDER_USAGE_INSERT,
 };
 use crate::domain::providers::{AiProtocol, AuthMode};
+use crate::domain::quota::FundingSource;
 use crate::domain::transport::AiEndpoint;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -158,7 +159,6 @@ pub async fn assistant_governance_context(
     };
     let mut writer = PgOwnerWrite::new(&mut *connection);
     execute_owner_write(&mut writer, &command, &format!("ag-session:{session_id}")).await?;
-    drop(writer);
     let control_values = vec![json!(session_id), json!(now + SESSION_TTL_MS), json!(now), json!(now)];
     let control = OwnerWriteCommand {
         kind: crate::domain::owner_write_registry::AG_SESSION_CONTROLS_INSERT,
@@ -638,6 +638,37 @@ pub struct AiProviderEnv {
 pub const THAI_HOTEL_SIMULATION_SLUG: &str = "riverside-lantern";
 pub const THAI_HOTEL_AI_MOCK_MODEL: &str = "thai-hotel-v1-ai-deterministic-v1";
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AiProviderFunding {
+    Erpx,
+    Byok,
+    Local,
+    Simulation,
+    #[default]
+    Unknown,
+}
+
+impl AiProviderFunding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Erpx => "erpx",
+            Self::Byok => "byok",
+            Self::Local => "local",
+            Self::Simulation => "simulation",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn billable(self) -> Option<FundingSource> {
+        match self {
+            Self::Erpx => Some(FundingSource::Erpx),
+            Self::Byok => Some(FundingSource::Byok),
+            Self::Local | Self::Simulation | Self::Unknown => None,
+        }
+    }
+}
+
 /// The exact retained provider snapshot. `deploymentDigest` is absent for BYOK.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -648,8 +679,25 @@ pub struct AiProviderSnapshot {
     pub settings_version: i64,
     pub model: String,
     pub kind: AiProviderKind,
+    #[serde(default)]
+    pub funding_source: AiProviderFunding,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deployment_digest: Option<String>,
+}
+
+impl AiProviderSnapshot {
+    pub fn billable_funding(&self) -> FundingSource {
+        if self.funding_source == AiProviderFunding::Local {
+            return FundingSource::Local;
+        }
+        self.funding_source.billable().unwrap_or_else(|| {
+            if self.connection_id.is_some() {
+                FundingSource::Byok
+            } else {
+                FundingSource::Erpx
+            }
+        })
+    }
 }
 
 fn ai_disabled() -> BusinessError {
@@ -689,6 +737,15 @@ enum EndpointFacts {
         api_key: String,
     },
     Byok {
+        base_url: String,
+        auth_mode: AuthMode,
+        credential_json: Option<String>,
+        text_protocol: AiProtocol,
+        image_protocol: AiProtocol,
+        text_model: String,
+        image_model: Option<String>,
+    },
+    Local {
         base_url: String,
         auth_mode: AuthMode,
         credential_json: Option<String>,
@@ -737,7 +794,7 @@ async fn resolve_ai_provider_facts(
     kind: AiProviderKind,
     holding_slug: Option<&str>,
 ) -> Result<(AiProviderSnapshot, EndpointFacts), GuidedIntakeError> {
-    use crate::domain::providers::{ImageMode, SelectionMode};
+    use crate::domain::providers::{ImageMode, ProviderPreset, SelectionMode};
 
     let row = sqlx::query(
         "SELECT version,mode,text_connection_id,image_connection_id,image_mode \
@@ -783,6 +840,7 @@ async fn resolve_ai_provider_facts(
                 settings_version,
                 model: THAI_HOTEL_AI_MOCK_MODEL.to_owned(),
                 kind,
+                funding_source: AiProviderFunding::Simulation,
                 deployment_digest: Some(format!("simulation:{THAI_HOTEL_AI_MOCK_MODEL}")),
             },
             EndpointFacts::Simulation,
@@ -827,6 +885,7 @@ async fn resolve_ai_provider_facts(
                 settings_version,
                 model: model.to_owned(),
                 kind,
+                funding_source: AiProviderFunding::Erpx,
                 deployment_digest: Some(digest),
             },
             EndpointFacts::Deployment {
@@ -870,7 +929,7 @@ async fn resolve_ai_provider_facts(
         .into());
     };
     let revision_row = sqlx::query(
-        "SELECT revision,base_url,auth_mode,text_protocol,image_protocol,text_model,image_model,\
+        "SELECT revision,base_url,auth_mode,provider_preset,text_protocol,image_protocol,text_model,image_model,\
          text_verified,image_verified,credential_json \
          FROM ai_connection_revisions WHERE connection_id=$1 AND revision=$2",
     )
@@ -897,14 +956,33 @@ async fn resolve_ai_provider_facts(
     } else {
         text_model.clone()
     };
-    let facts = EndpointFacts::Byok {
-        base_url: revision_row.try_get("base_url")?,
-        auth_mode: parse_auth(&revision_row.try_get::<String, _>("auth_mode")?),
-        credential_json: revision_row.try_get("credential_json")?,
-        text_protocol: parse_protocol(&revision_row.try_get::<String, _>("text_protocol")?),
-        image_protocol: parse_protocol(&revision_row.try_get::<String, _>("image_protocol")?),
-        text_model,
-        image_model,
+    let preset = ProviderPreset::parse(&revision_row.try_get::<String, _>("provider_preset")?)
+        .unwrap_or(ProviderPreset::Custom);
+    let base_url: String = revision_row.try_get("base_url")?;
+    let auth_mode = parse_auth(&revision_row.try_get::<String, _>("auth_mode")?);
+    let credential_json: Option<String> = revision_row.try_get("credential_json")?;
+    let text_protocol = parse_protocol(&revision_row.try_get::<String, _>("text_protocol")?);
+    let image_protocol = parse_protocol(&revision_row.try_get::<String, _>("image_protocol")?);
+    let facts = if preset == ProviderPreset::Local {
+        EndpointFacts::Local {
+            base_url,
+            auth_mode,
+            credential_json,
+            text_protocol,
+            image_protocol,
+            text_model,
+            image_model,
+        }
+    } else {
+        EndpointFacts::Byok {
+            base_url,
+            auth_mode,
+            credential_json,
+            text_protocol,
+            image_protocol,
+            text_model,
+            image_model,
+        }
     };
     Ok((
         AiProviderSnapshot {
@@ -914,6 +992,11 @@ async fn resolve_ai_provider_facts(
             settings_version,
             model,
             kind,
+            funding_source: if preset == ProviderPreset::Local {
+                AiProviderFunding::Local
+            } else {
+                AiProviderFunding::Byok
+            },
             deployment_digest: None,
         },
         facts,
@@ -970,6 +1053,15 @@ fn endpoint_for_facts(
             Ok(endpoint)
         }
         EndpointFacts::Byok {
+            base_url,
+            auth_mode,
+            credential_json,
+            text_protocol,
+            image_protocol,
+            text_model,
+            image_model,
+        }
+        | EndpointFacts::Local {
             base_url,
             auth_mode,
             credential_json,
@@ -1145,19 +1237,34 @@ impl AiUsageStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AiUsageStatement<'a> {
+    pub id: &'a str,
+    pub snapshot: &'a AiProviderSnapshot,
+    pub feature: &'a str,
+    pub status: AiUsageStatus,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub branch_id: Option<&'a str>,
+    pub now: i64,
+}
+
 /// Write one provider-usage row with the retained funding-source decision and
 /// the existing `ag_provider_usage_insert` owner ledger on the caller's unit.
 pub async fn ai_usage_statement(
     connection: &mut PgConnection,
-    id: &str,
-    snapshot: &AiProviderSnapshot,
-    feature: &str,
-    status: AiUsageStatus,
-    input_tokens: i64,
-    output_tokens: i64,
-    branch_id: Option<&str>,
-    now: i64,
+    usage: AiUsageStatement<'_>,
 ) -> Result<Value, GuidedIntakeError> {
+    let AiUsageStatement {
+        id,
+        snapshot,
+        feature,
+        status,
+        input_tokens,
+        output_tokens,
+        branch_id,
+        now,
+    } = usage;
     let funding_source = usage_funding_source(snapshot);
     let values = vec![
         json!(id),
@@ -1185,14 +1292,19 @@ pub async fn ai_usage_statement(
 }
 
 fn usage_funding_source(snapshot: &AiProviderSnapshot) -> &'static str {
-    if simulation_snapshot(snapshot) {
-        "simulation"
-    } else if snapshot.connection_id.is_some() {
-        "byok"
-    } else if snapshot.deployment_digest.is_some() {
-        "erpx"
-    } else {
-        "unknown"
+    match snapshot.funding_source {
+        AiProviderFunding::Unknown => {
+            if simulation_snapshot(snapshot) {
+                "simulation"
+            } else if snapshot.connection_id.is_some() {
+                "byok"
+            } else if snapshot.deployment_digest.is_some() {
+                "erpx"
+            } else {
+                "unknown"
+            }
+        }
+        funding => funding.as_str(),
     }
 }
 
@@ -1284,14 +1396,7 @@ pub trait GuidedIntakeOwnerPorts: Send + Sync {
     fn usage_statement<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        id: &'a str,
-        snapshot: &'a AiProviderSnapshot,
-        feature: &'a str,
-        status: AiUsageStatus,
-        input_tokens: i64,
-        output_tokens: i64,
-        branch_id: Option<&'a str>,
-        now: i64,
+        usage: AiUsageStatement<'a>,
     ) -> GuidedIntakeOwnerFuture<'a, Value>;
 }
 
@@ -1382,26 +1487,9 @@ impl GuidedIntakeOwnerPorts for PgGuidedIntakeOwner {
     fn usage_statement<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        id: &'a str,
-        snapshot: &'a AiProviderSnapshot,
-        feature: &'a str,
-        status: AiUsageStatus,
-        input_tokens: i64,
-        output_tokens: i64,
-        branch_id: Option<&'a str>,
-        now: i64,
+        usage: AiUsageStatement<'a>,
     ) -> GuidedIntakeOwnerFuture<'a, Value> {
-        Box::pin(ai_usage_statement(
-            connection,
-            id,
-            snapshot,
-            feature,
-            status,
-            input_tokens,
-            output_tokens,
-            branch_id,
-            now,
-        ))
+        Box::pin(ai_usage_statement(connection, usage))
     }
 }
 
@@ -1476,6 +1564,15 @@ mod tests {
         connection_id: Option<&str>,
         deployment_digest: Option<&str>,
     ) -> AiProviderSnapshot {
+        let funding_source = if connection_id.is_some() {
+            AiProviderFunding::Byok
+        } else if deployment_digest.is_some_and(|digest| digest.starts_with("simulation:")) {
+            AiProviderFunding::Simulation
+        } else if deployment_digest.is_some() {
+            AiProviderFunding::Erpx
+        } else {
+            AiProviderFunding::Unknown
+        };
         AiProviderSnapshot {
             company_id: "company".to_owned(),
             connection_id: connection_id.map(str::to_owned),
@@ -1483,6 +1580,7 @@ mod tests {
             settings_version: 9,
             model: "model".to_owned(),
             kind: AiProviderKind::Text,
+            funding_source,
             deployment_digest: deployment_digest.map(str::to_owned),
         }
     }
@@ -1512,7 +1610,41 @@ mod tests {
         assert_eq!(value["revision"], json!(7));
         assert_eq!(value["settingsVersion"], json!(9));
         assert_eq!(value["kind"], json!("text"));
+        assert_eq!(value["fundingSource"], json!("byok"));
         assert!(value.get("deploymentDigest").is_none());
+    }
+
+    #[test]
+    fn snapshot_funding_is_explicit_and_local_stays_local() {
+        let mut local = snapshot(Some("conn"), None);
+        local.funding_source = AiProviderFunding::Local;
+        assert_eq!(usage_funding_source(&local), "local");
+        assert_eq!(local.billable_funding(), FundingSource::Local);
+        assert_eq!(local.funding_source.billable(), None);
+
+        let byok = snapshot(Some("conn"), None);
+        assert_eq!(usage_funding_source(&byok), "byok");
+        assert_eq!(byok.billable_funding(), FundingSource::Byok);
+
+        let erpx = snapshot(None, Some("digest"));
+        assert_eq!(usage_funding_source(&erpx), "erpx");
+        assert_eq!(erpx.billable_funding(), FundingSource::Erpx);
+
+        let simulation = snapshot(None, Some("simulation:thai-hotel-v1-ai-deterministic-v1"));
+        assert_eq!(usage_funding_source(&simulation), "simulation");
+        assert_eq!(simulation.funding_source.billable(), None);
+
+        let mut legacy = snapshot(Some("conn"), None);
+        legacy.funding_source = AiProviderFunding::Unknown;
+        assert_eq!(usage_funding_source(&legacy), "byok");
+        assert_eq!(legacy.billable_funding(), FundingSource::Byok);
+
+        let legacy_erpx = AiProviderSnapshot {
+            funding_source: AiProviderFunding::Unknown,
+            ..snapshot(None, Some("digest"))
+        };
+        assert_eq!(usage_funding_source(&legacy_erpx), "erpx");
+        assert_eq!(legacy_erpx.billable_funding(), FundingSource::Erpx);
     }
 
     #[test]
@@ -1609,6 +1741,7 @@ mod tests {
             settings_version: 3,
             model: "text-1".to_owned(),
             kind,
+            funding_source: AiProviderFunding::Byok,
             deployment_digest: None,
         }
     }
@@ -1700,6 +1833,7 @@ mod tests {
             settings_version: 0,
             model: "deploy-1".to_owned(),
             kind: AiProviderKind::Text,
+            funding_source: AiProviderFunding::Erpx,
             deployment_digest: Some("digest".to_owned()),
         };
         let endpoint =
@@ -1710,6 +1844,7 @@ mod tests {
         assert_eq!(endpoint.api_key.as_deref(), Some("deploy-key"));
 
         let snapshot = AiProviderSnapshot {
+            funding_source: AiProviderFunding::Simulation,
             deployment_digest: Some(format!("simulation:{THAI_HOTEL_AI_MOCK_MODEL}")),
             ..snapshot
         };
@@ -1724,5 +1859,89 @@ mod tests {
         assert_eq!(endpoint.base_url, "simulation://thai-hotel-v1");
         assert_eq!(endpoint.model, THAI_HOTEL_AI_MOCK_MODEL);
         assert_eq!(endpoint.api_key, None);
+    }
+
+    fn local_facts(
+        auth_mode: AuthMode,
+        credential_json: Option<String>,
+        image_model: Option<String>,
+    ) -> EndpointFacts {
+        EndpointFacts::Local {
+            base_url: "http://127.0.0.1:11434/v1".to_owned(),
+            auth_mode,
+            credential_json,
+            text_protocol: AiProtocol::ChatCompletions,
+            image_protocol: AiProtocol::Responses,
+            text_model: "llama3".to_owned(),
+            image_model,
+        }
+    }
+
+    fn local_snapshot() -> AiProviderSnapshot {
+        AiProviderSnapshot {
+            company_id: "company".to_owned(),
+            connection_id: Some("ai-local".to_owned()),
+            revision: 1,
+            settings_version: 3,
+            model: "llama3".to_owned(),
+            kind: AiProviderKind::Text,
+            funding_source: AiProviderFunding::Local,
+            deployment_digest: None,
+        }
+    }
+
+    #[test]
+    fn local_endpoint_facts_build_the_loopback_endpoint() {
+        let facts = local_facts(AuthMode::None, None, Some("vision-1".to_owned()));
+        let endpoint = endpoint_for_facts(
+            "company",
+            &local_snapshot(),
+            &facts,
+            AiProviderKind::Text,
+            None,
+        )
+        .unwrap();
+        assert_eq!(endpoint.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(endpoint.model, "llama3");
+        assert_eq!(endpoint.protocol, AiProtocol::ChatCompletions);
+        assert_eq!(endpoint.api_key, None);
+
+        let image = endpoint_for_facts(
+            "company",
+            &local_snapshot(),
+            &facts,
+            AiProviderKind::Image,
+            None,
+        )
+        .unwrap();
+        assert_eq!(image.model, "vision-1");
+        assert_eq!(image.protocol, AiProtocol::Responses);
+    }
+
+    #[test]
+    fn local_bearer_endpoint_opens_the_sealed_key() {
+        use crate::adapters::credential::seal_ai_key_random;
+        let keys = ring_keys();
+        let sealed = seal_ai_key_random(&keys, "company", "ai-local", "local-key").unwrap();
+        let facts = local_facts(AuthMode::Bearer, Some(sealed), None);
+        let endpoint = endpoint_for_facts(
+            "company",
+            &local_snapshot(),
+            &facts,
+            AiProviderKind::Text,
+            Some(&keys),
+        )
+        .unwrap();
+        assert_eq!(endpoint.api_key.as_deref(), Some("local-key"));
+        assert!(!format!("{endpoint:?}").contains("local-key"));
+    }
+
+    #[test]
+    fn local_funding_is_non_billable_but_stays_local() {
+        assert_eq!(AiProviderFunding::Local.billable(), None);
+        assert_eq!(AiProviderFunding::Simulation.billable(), None);
+        let snapshot = local_snapshot();
+        assert_eq!(snapshot.billable_funding(), FundingSource::Local);
+        assert_eq!(usage_funding_source(&snapshot), "local");
     }
 }

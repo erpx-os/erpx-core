@@ -9,6 +9,7 @@ pub mod crm_marketing_report;
 pub mod crm_route_command;
 pub mod crm_work;
 pub mod guest_history;
+pub mod identities;
 pub mod intake;
 pub mod leads_native;
 pub mod native_command;

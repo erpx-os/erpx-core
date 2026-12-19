@@ -5,15 +5,11 @@
 //! business-error mapping. Account session resolution, selected Company and the
 //! serializable Holding transaction are composition responsibilities behind
 //! [`GrantSaveHttpBackend`]. The router never executes SQL itself.
-use crate::adapters::wave2_postgres::PgGrantSavePlan;
-use crate::application::wave2::save_grant;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
-use erpx_platform_shared_server::public::{
-    BusinessError, CommandKey, FailureKind, TimestampMillis,
-};
+use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -112,7 +108,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -121,7 +117,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -265,7 +261,7 @@ async fn save(
 
 fn caller(headers: &HeaderMap) -> Result<String, BusinessError> {
     unique_header(headers, CONTEXT_USER)?
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .map(str::to_owned)
         .ok_or_else(|| {
             BusinessError::new(
@@ -276,46 +272,36 @@ fn caller(headers: &HeaderMap) -> Result<String, BusinessError> {
         })
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 async fn plan(
     State(state): State<Arc<GrantSaveHttpState>>,
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
     let result = async move {
-        let _target = target(&state, request.headers(), &slug)?;
+        let target = target(&state, request.headers(), &slug)?;
         let origin = unique_header(request.headers(), ORIGIN_HEADER)?.ok_or_else(forbidden)?;
-        if origin != _target.origin {
+        if origin != target.origin {
             return Err(forbidden());
         }
-        let actor = caller(request.headers())?;
+        let _actor = caller(request.headers())?;
         let key = mutation_key(request.headers())?;
+        let headers = request.headers().clone();
         let body = bounded_body(request).await?;
-        let scope = body
-            .get("companyId")
+        body.get("companyId")
             .and_then(|value| value.as_str())
-            .filter(|value| !value.is_empty() && value.len() <= 200)
-            .ok_or_else(malformed)?
-            .to_owned();
-        let mut repository = PgGrantSavePlan::new(scope);
-        let value = save_grant(
-            &actor,
-            &body,
-            Some(&key),
-            &mut repository,
-            TimestampMillis::new(now_ms()),
-        )
-        .await?;
-        Ok(serde_json::json!({
-            "result": value,
-            "statements": repository.statements,
-        }))
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+            .ok_or_else(malformed)?;
+        let reply = target
+            .backend
+            .save(GrantSaveHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                body: &body,
+                key: Some(&key),
+            })
+            .await?;
+        Ok(reply.value())
     }
     .await;
     match result {
@@ -439,6 +425,29 @@ mod tests {
         )
         .await;
         assert_eq!(forbidden.0, 403);
+        let planned = http(
+            addr,
+            format!(
+                "POST /api/v1/holdings/acme/commercial/grant-save-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: grant-key-3\r\nx-erpx-context-user: user-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert_eq!(planned.0, 200);
+        assert_eq!(planned.1["data"]["version"], 1);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &["grant-key-1".to_owned(), "grant-key-3".to_owned()]
+        );
+        let planned_forbidden = http(
+            addr,
+            format!(
+                "POST /api/v1/holdings/acme/commercial/grant-save-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://other.example.test\r\nIdempotency-Key: grant-key-4\r\nx-erpx-context-user: user-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert_eq!(planned_forbidden.0, 403);
         let _ = server.abort();
     }
 }

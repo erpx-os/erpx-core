@@ -6,6 +6,7 @@ pub mod field_service_detail;
 pub mod initial_count_history;
 
 pub mod quality_http;
+pub mod quality_plan_execute;
 pub mod quality_work_context_http;
 pub mod quality_alert_queue;
 

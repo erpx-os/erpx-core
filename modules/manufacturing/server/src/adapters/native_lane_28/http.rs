@@ -55,7 +55,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -207,7 +207,7 @@ async fn stock_history(
             .filter(|value| validate_identifier(value).is_ok())
             .ok_or_else(invalid)?;
         let facts = handlers.stock_history.history(company, warehouse, product).await?;
-        let body = serde_json::to_value(&facts).map_err(|_| BusinessError::new(
+        let body = serde_json::to_value(facts).map_err(|_| BusinessError::new(
             FailureKind::Unavailable,
             "MANUFACTURING_LANE28_READ_UNAVAILABLE",
             "The native Manufacturing lane-28 read service is unavailable.",

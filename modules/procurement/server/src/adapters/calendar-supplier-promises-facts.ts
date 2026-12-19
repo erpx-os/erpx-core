@@ -1,6 +1,6 @@
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {procurementSourcePredicate} from "@erpx/procurement-server/adapters/record-purchases";
-import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {nativeProcurementReadAll} from "./native-procurement-read";
 import "server-only";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";

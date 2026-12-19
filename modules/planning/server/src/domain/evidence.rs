@@ -179,12 +179,12 @@ fn default_limit() -> u32 {
 
 impl EvidenceQueryInput {
     pub fn into_query(self) -> Result<EvidenceQuery, BusinessError> {
-        let query = self.query;
+        let query = crate::domain::planning::js_trim(&self.query).to_owned();
         if !METRICS.contains(&self.metric.as_str())
             || !valid_date(&self.from)
             || !valid_date(&self.to)
             || !whole_year(&self.from, &self.to)
-            || query.encode_utf16().count() > 100
+            || query.chars().count() > 100
             || self.limit < 1
             || self.limit > 50
         {
@@ -231,7 +231,7 @@ fn date_ordinal(value: &str) -> Option<i64> {
 }
 
 pub fn valid_date(value: &str) -> bool {
-    if value.len() != 10
+    if value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || !value
@@ -273,7 +273,7 @@ pub fn valid_date(value: &str) -> bool {
 /// ignored: the application rebinds them to the current request before the
 /// native port is called.
 pub fn cursor_id(value: &str) -> Result<String, BusinessError> {
-    if value.is_empty() || value.len() > 2000 {
+    if value.is_empty() || value.chars().count() > 2000 {
         return Err(cursor_invalid());
     }
     #[derive(Deserialize)]
@@ -284,7 +284,7 @@ pub fn cursor_id(value: &str) -> Result<String, BusinessError> {
         .decode(value)
         .map_err(|_| cursor_invalid())?;
     let cursor: Cursor = serde_json::from_slice(&decoded).map_err(|_| cursor_invalid())?;
-    if cursor.id.is_empty() || cursor.id.len() > 200 {
+    if cursor.id.is_empty() || cursor.id.chars().count() > 200 {
         return Err(cursor_invalid());
     }
     Ok(cursor.id)
@@ -349,7 +349,7 @@ pub fn validate_rows(metric: &str, rows: &[EvidenceRow]) -> Result<(), BusinessE
             || !valid_date(&row.due_date)
             || row.shortage_count.is_empty()
             || !row.shortage_count.bytes().all(|byte| byte.is_ascii_digit())
-            || row.shortage_items_json.len() > 1_048_576
+            || row.shortage_items_json.chars().count() > 1_048_576
             || row.specification_version < 1
         {
             return Err(invalid());
@@ -416,5 +416,43 @@ mod tests {
         let mut bad = base(25, "");
         bad.metric = "bogus".into();
         assert!(bad.into_query().is_err());
+    }
+
+    #[test]
+    fn query_is_trimmed_and_counted_in_unicode_scalars() {
+        let input = |query: &str| EvidenceQueryInput {
+            metric: SHORTAGE_SCENARIOS.into(),
+            from: "2026-01-01".into(),
+            to: "2026-12-31".into(),
+            query: query.into(),
+            cursor: None,
+            limit: 25,
+        };
+        assert_eq!(input("  cell  ").into_query().unwrap().query, "cell");
+        assert!(input(&"ก".repeat(100)).into_query().is_ok());
+        assert!(input(&"ก".repeat(101)).into_query().is_err());
+        assert!(input(&"😀".repeat(100)).into_query().is_ok());
+        assert!(input(&"😀".repeat(101)).into_query().is_err());
+        assert_eq!(input(&" ".repeat(50)).into_query().unwrap().query, "");
+    }
+
+    #[test]
+    fn date_bounds_count_unicode_scalars() {
+        assert!(valid_date("2026-01-31"));
+        assert!(!valid_date("2026-02-30"));
+        assert!(!valid_date(&"ก".repeat(10)));
+        assert!(!valid_date("2026-01-0é"));
+        assert!(!valid_date("é026-01-01"));
+        assert!(!valid_date("2026-é1-01"));
+    }
+
+    #[test]
+    fn cursor_id_bounds_count_unicode_scalars() {
+        let at_limit = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(format!("{{\"id\":\"{}\"}}", "ก".repeat(200)));
+        assert_eq!(cursor_id(&at_limit).unwrap(), "ก".repeat(200));
+        let over_limit = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(format!("{{\"id\":\"{}\"}}", "ก".repeat(201)));
+        assert!(cursor_id(&over_limit).is_err());
     }
 }

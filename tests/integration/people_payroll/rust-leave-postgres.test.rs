@@ -10,10 +10,11 @@
 mod fixture;
 
 use erpx_people_payroll_server::public::leave::{
-    LeaveApprovalInstance, LeaveApprovalPort, LeaveApprovalView, LeaveCommandFuture,
-    LeaveDecisionFact, LeaveEvidenceBindRequest, LeaveEvidenceManifest, LeaveEvidencePort,
-    LeaveEvidenceRequirement, LeaveRequestRow, LeaveRoute, LeaveRoutePort, LeaveStaffFacts,
-    LeaveStaffPort, NoLeaveApprovalPort, PgLeaveCommand, create_leave, decide_leave,
+    CreateLeave, DecideCancellation, DecideLeave, LeaveApprovalInstance, LeaveApprovalPort,
+    LeaveApprovalView, LeaveCommandFuture, LeaveDecisionFact, LeaveEvidenceBindRequest,
+    LeaveEvidenceManifest, LeaveEvidencePort, LeaveEvidenceRequirement, LeaveRequestRow,
+    LeaveRoute, LeaveRoutePort, LeaveStaffFacts, LeaveStaffPort, NoLeaveApprovalPort,
+    PgLeaveCommand, SaveLeave, TransitionLeave, create_leave, decide_leave,
     decide_leave_cancellation, run_leave_accruals, save_or_submit_leave, transition_leave,
 };
 use erpx_people_payroll_server::public::workforce::WorkforceCommandActor;
@@ -374,17 +375,17 @@ async fn create_is_atomic_idempotent_and_company_scoped() {
                 Box::pin(async move {
                     let actor = actor();
                     let mut command = PgLeaveCommand::new(connection, &actor);
-                    create_leave(
-                        &actor,
-                        &create_body(),
-                        &key("leave-create-1"),
-                        &mut command,
-                        &mut FakeStaff(staff()),
-                        &mut FakeRoute,
-                        &mut FakeApproval::final_decision(),
-                        &mut FakeEvidence { available: 0 },
-                        NOW,
-                    )
+                    create_leave(CreateLeave {
+                        actor: &actor,
+                        raw: &create_body(),
+                        key: &key("leave-create-1"),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        now: NOW,
+                    })
                     .await
                 })
             })
@@ -402,17 +403,17 @@ async fn create_is_atomic_idempotent_and_company_scoped() {
                 Box::pin(async move {
                     let actor = actor();
                     let mut command = PgLeaveCommand::new(connection, &actor);
-                    create_leave(
-                        &actor,
-                        &create_body(),
-                        &key("leave-create-1"),
-                        &mut command,
-                        &mut FakeStaff(staff()),
-                        &mut FakeRoute,
-                        &mut FakeApproval::final_decision(),
-                        &mut FakeEvidence { available: 0 },
-                        NOW,
-                    )
+                    create_leave(CreateLeave {
+                        actor: &actor,
+                        raw: &create_body(),
+                        key: &key("leave-create-1"),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        now: NOW,
+                    })
                     .await
                 })
             })
@@ -425,17 +426,17 @@ async fn create_is_atomic_idempotent_and_company_scoped() {
                 Box::pin(async move {
                     let actor = actor();
                     let mut command = PgLeaveCommand::new(connection, &actor);
-                    create_leave(
-                        &actor,
-                        &json!({"startDate":"2026-04-01","days":1,"handoverNote":"Other"}),
-                        &key("leave-create-1"),
-                        &mut command,
-                        &mut FakeStaff(staff()),
-                        &mut FakeRoute,
-                        &mut FakeApproval::final_decision(),
-                        &mut FakeEvidence { available: 0 },
-                        NOW,
-                    )
+                    create_leave(CreateLeave {
+                        actor: &actor,
+                        raw: &json!({"startDate":"2026-04-01","days":1,"handoverNote":"Other"}),
+                        key: &key("leave-create-1"),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        now: NOW,
+                    })
                     .await
                 })
             })
@@ -457,17 +458,17 @@ async fn submit_and_final_approval_commit_balances_and_versions() {
             Box::pin(async move {
                 let actor = actor();
                 let mut command = PgLeaveCommand::new(connection, &actor);
-                create_leave(
-                    &actor,
-                    &typed_create_body(),
-                    &key("typed-create-1"),
-                    &mut command,
-                    &mut FakeStaff(staff()),
-                    &mut FakeRoute,
-                    &mut FakeApproval::final_decision(),
-                    &mut FakeEvidence { available: 0 },
-                    NOW,
-                )
+                create_leave(CreateLeave {
+                    actor: &actor,
+                    raw: &typed_create_body(),
+                    key: &key("typed-create-1"),
+                    repository: &mut command,
+                    staff: &mut FakeStaff(staff()),
+                    route: &mut FakeRoute,
+                    approval: &mut FakeApproval::final_decision(),
+                    evidence: &mut FakeEvidence { available: 0 },
+                    now: NOW,
+                })
                 .await
             })
         })
@@ -478,18 +479,18 @@ async fn submit_and_final_approval_commit_balances_and_versions() {
                 Box::pin(async move {
                     let actor = actor();
                     let mut command = PgLeaveCommand::new(connection, &actor);
-                    save_or_submit_leave(
-                        &actor,
-                        "leave-typed-create-1",
-                        &submit_body(),
-                        &key("typed-submit-1"),
-                        &mut command,
-                        &mut FakeStaff(staff()),
-                        &mut FakeRoute,
-                        &mut FakeApproval::final_decision(),
-                        &mut FakeEvidence { available: 0 },
-                        NOW,
-                    )
+                    save_or_submit_leave(SaveLeave {
+                        actor: &actor,
+                        id: "leave-typed-create-1",
+                        raw: &submit_body(),
+                        key: &key("typed-submit-1"),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        now: NOW,
+                    })
                     .await
                 })
             })
@@ -511,17 +512,17 @@ async fn submit_and_final_approval_commit_balances_and_versions() {
                 Box::pin(async move {
                     let actor = actor();
                     let mut command = PgLeaveCommand::new(connection, &actor);
-                    decide_leave(
-                        &actor,
-                        "leave-typed-create-1",
-                        &json!({"expectedVersion": 2, "note": "Reviewed"}),
-                        &key("typed-approve-1"),
-                        true,
-                        &mut command,
-                        &mut FakeApproval::final_decision(),
-                        &mut FakeEvidence { available: 1 },
-                        NOW,
-                    )
+                    decide_leave(DecideLeave {
+                        actor: &actor,
+                        id: "leave-typed-create-1",
+                        raw: &json!({"expectedVersion": 2, "note": "Reviewed"}),
+                        key: &key("typed-approve-1"),
+                        approve: true,
+                        repository: &mut command,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 1 },
+                        now: NOW,
+                    })
                     .await
                 })
             })
@@ -563,17 +564,17 @@ async fn approved_cancellation_review_and_reversal_commit_together() {
             Box::pin(async move {
                 let actor = actor();
                 let mut command = PgLeaveCommand::new(connection, &actor);
-                create_leave(
-                    &actor,
-                    &typed_create_body(),
-                    &key("cancel-create-1"),
-                    &mut command,
-                    &mut FakeStaff(staff()),
-                    &mut FakeRoute,
-                    &mut FakeApproval::final_decision(),
-                    &mut FakeEvidence { available: 0 },
-                    NOW,
-                )
+                create_leave(CreateLeave {
+                    actor: &actor,
+                    raw: &typed_create_body(),
+                    key: &key("cancel-create-1"),
+                    repository: &mut command,
+                    staff: &mut FakeStaff(staff()),
+                    route: &mut FakeRoute,
+                    approval: &mut FakeApproval::final_decision(),
+                    evidence: &mut FakeEvidence { available: 0 },
+                    now: NOW,
+                })
                 .await
             })
         })
@@ -583,18 +584,18 @@ async fn approved_cancellation_review_and_reversal_commit_together() {
             Box::pin(async move {
                 let actor = actor();
                 let mut command = PgLeaveCommand::new(connection, &actor);
-                save_or_submit_leave(
-                    &actor,
-                    "leave-cancel-create-1",
-                    &submit_body(),
-                    &key("cancel-submit-1"),
-                    &mut command,
-                    &mut FakeStaff(staff()),
-                    &mut FakeRoute,
-                    &mut FakeApproval::final_decision(),
-                    &mut FakeEvidence { available: 0 },
-                    NOW,
-                )
+                save_or_submit_leave(SaveLeave {
+                    actor: &actor,
+                    id: "leave-cancel-create-1",
+                    raw: &submit_body(),
+                    key: &key("cancel-submit-1"),
+                    repository: &mut command,
+                    staff: &mut FakeStaff(staff()),
+                    route: &mut FakeRoute,
+                    approval: &mut FakeApproval::final_decision(),
+                    evidence: &mut FakeEvidence { available: 0 },
+                    now: NOW,
+                })
                 .await
             })
         })
@@ -613,17 +614,17 @@ async fn approved_cancellation_review_and_reversal_commit_together() {
             Box::pin(async move {
                 let actor = actor();
                 let mut command = PgLeaveCommand::new(connection, &actor);
-                decide_leave(
-                    &actor,
-                    "leave-cancel-create-1",
-                    &json!({"expectedVersion": 2, "note": "Approved"}),
-                    &key("cancel-approve-1"),
-                    true,
-                    &mut command,
-                    &mut FakeApproval::final_decision(),
-                    &mut FakeEvidence { available: 1 },
-                    NOW,
-                )
+                decide_leave(DecideLeave {
+                    actor: &actor,
+                    id: "leave-cancel-create-1",
+                    raw: &json!({"expectedVersion": 2, "note": "Approved"}),
+                    key: &key("cancel-approve-1"),
+                    approve: true,
+                    repository: &mut command,
+                    approval: &mut FakeApproval::final_decision(),
+                    evidence: &mut FakeEvidence { available: 1 },
+                    now: NOW,
+                })
                 .await
             })
         })
@@ -634,17 +635,17 @@ async fn approved_cancellation_review_and_reversal_commit_together() {
                 Box::pin(async move {
                     let actor = actor();
                     let mut command = PgLeaveCommand::new(connection, &actor);
-                    transition_leave(
-                        &actor,
-                        "leave-cancel-create-1",
-                        &json!({"action":"cancel","expectedVersion":3,"note":"Plans changed"}),
-                        &key("cancel-request-1"),
-                        &mut command,
-                        &mut FakeRoute,
-                        &mut FakeApproval::final_decision(),
-                        &mut FakeEvidence { available: 0 },
-                        NOW,
-                    )
+                    transition_leave(TransitionLeave {
+                        actor: &actor,
+                        id: "leave-cancel-create-1",
+                        raw: &json!({"action":"cancel","expectedVersion":3,"note":"Plans changed"}),
+                        key: &key("cancel-request-1"),
+                        repository: &mut command,
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        now: NOW,
+                    })
                     .await
                 })
             })
@@ -666,16 +667,16 @@ async fn approved_cancellation_review_and_reversal_commit_together() {
                 Box::pin(async move {
                     let actor = actor();
                     let mut command = PgLeaveCommand::new(connection, &actor);
-                    decide_leave_cancellation(
-                        &actor,
-                        "leave-cancel-create-1",
-                        &json!({"expectedVersion":4,"note":"Approved cancellation"}),
-                        &key("cancel-decide-1"),
-                        true,
-                        &mut command,
-                        &mut FakeApproval::final_decision(),
-                        NOW,
-                    )
+                    decide_leave_cancellation(DecideCancellation {
+                        actor: &actor,
+                        id: "leave-cancel-create-1",
+                        raw: &json!({"expectedVersion":4,"note":"Approved cancellation"}),
+                        key: &key("cancel-decide-1"),
+                        approve: true,
+                        repository: &mut command,
+                        approval: &mut FakeApproval::final_decision(),
+                        now: NOW,
+                    })
                     .await
                 })
             })
@@ -716,17 +717,17 @@ async fn foreign_company_cannot_submit_another_requests_leave() {
             Box::pin(async move {
                 let actor = actor();
                 let mut command = PgLeaveCommand::new(connection, &actor);
-                create_leave(
-                    &actor,
-                    &create_body(),
-                    &key("isolation-create-1"),
-                    &mut command,
-                    &mut FakeStaff(staff()),
-                    &mut FakeRoute,
-                    &mut FakeApproval::final_decision(),
-                    &mut FakeEvidence { available: 0 },
-                    NOW,
-                )
+                create_leave(CreateLeave {
+                    actor: &actor,
+                    raw: &create_body(),
+                    key: &key("isolation-create-1"),
+                    repository: &mut command,
+                    staff: &mut FakeStaff(staff()),
+                    route: &mut FakeRoute,
+                    approval: &mut FakeApproval::final_decision(),
+                    evidence: &mut FakeEvidence { available: 0 },
+                    now: NOW,
+                })
                 .await
             })
         })
@@ -740,24 +741,24 @@ async fn foreign_company_cannot_submit_another_requests_leave() {
                 let foreign = foreign_actor.clone();
                 Box::pin(async move {
                     let mut command = PgLeaveCommand::new(connection, &foreign);
-                    save_or_submit_leave(
-                        &foreign,
-                        "leave-isolation-create-1",
-                        &json!({
+                    save_or_submit_leave(SaveLeave {
+                        actor: &foreign,
+                        id: "leave-isolation-create-1",
+                        raw: &json!({
                             "startDate":"2026-03-02",
                             "days":3,
                             "handoverNote":"Handover",
                             "expectedVersion":1,
                             "saveOnly":false
                         }),
-                        &key("isolation-submit-1"),
-                        &mut command,
-                        &mut FakeStaff(staff()),
-                        &mut FakeRoute,
-                        &mut FakeApproval::final_decision(),
-                        &mut FakeEvidence { available: 0 },
-                        NOW,
-                    )
+                        key: &key("isolation-submit-1"),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        now: NOW,
+                    })
                     .await
                 })
             })
@@ -778,17 +779,17 @@ async fn default_approval_port_fails_closed_before_owner_rows_change() {
             Box::pin(async move {
                 let actor = actor();
                 let mut command = PgLeaveCommand::new(connection, &actor);
-                create_leave(
-                    &actor,
-                    &create_body(),
-                    &key("closed-create-1"),
-                    &mut command,
-                    &mut FakeStaff(staff()),
-                    &mut FakeRoute,
-                    &mut NoLeaveApprovalPort,
-                    &mut FakeEvidence { available: 0 },
-                    NOW,
-                )
+                create_leave(CreateLeave {
+                    actor: &actor,
+                    raw: &create_body(),
+                    key: &key("closed-create-1"),
+                    repository: &mut command,
+                    staff: &mut FakeStaff(staff()),
+                    route: &mut FakeRoute,
+                    approval: &mut NoLeaveApprovalPort,
+                    evidence: &mut FakeEvidence { available: 0 },
+                    now: NOW,
+                })
                 .await
             })
         })
@@ -799,24 +800,24 @@ async fn default_approval_port_fails_closed_before_owner_rows_change() {
                 Box::pin(async move {
                     let actor = actor();
                     let mut command = PgLeaveCommand::new(connection, &actor);
-                    save_or_submit_leave(
-                        &actor,
-                        "leave-closed-create-1",
-                        &json!({
+                    save_or_submit_leave(SaveLeave {
+                        actor: &actor,
+                        id: "leave-closed-create-1",
+                        raw: &json!({
                             "startDate":"2026-03-02",
                             "days":3,
                             "handoverNote":"Handover",
                             "expectedVersion":1,
                             "saveOnly":false
                         }),
-                        &key("closed-submit-1"),
-                        &mut command,
-                        &mut FakeStaff(staff()),
-                        &mut FakeRoute,
-                        &mut NoLeaveApprovalPort,
-                        &mut FakeEvidence { available: 0 },
-                        NOW,
-                    )
+                        key: &key("closed-submit-1"),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut NoLeaveApprovalPort,
+                        evidence: &mut FakeEvidence { available: 0 },
+                        now: NOW,
+                    })
                     .await
                 })
             })
@@ -896,17 +897,17 @@ async fn read_row_returns_none_for_another_company() {
             Box::pin(async move {
                 let actor = actor();
                 let mut command = PgLeaveCommand::new(connection, &actor);
-                create_leave(
-                    &actor,
-                    &create_body(),
-                    &key("read-create-1"),
-                    &mut command,
-                    &mut FakeStaff(staff()),
-                    &mut FakeRoute,
-                    &mut FakeApproval::final_decision(),
-                    &mut FakeEvidence { available: 0 },
-                    NOW,
-                )
+                create_leave(CreateLeave {
+                    actor: &actor,
+                    raw: &create_body(),
+                    key: &key("read-create-1"),
+                    repository: &mut command,
+                    staff: &mut FakeStaff(staff()),
+                    route: &mut FakeRoute,
+                    approval: &mut FakeApproval::final_decision(),
+                    evidence: &mut FakeEvidence { available: 0 },
+                    now: NOW,
+                })
                 .await
             })
         })

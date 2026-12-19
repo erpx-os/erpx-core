@@ -23,15 +23,15 @@ import { resolveFlow } from "@erpx/workflow-server/public/flow-routing";
 import { crmWork } from "@erpx/crm-server/public/crm";
 import { customerFollowupWork } from "@erpx/sales-server/adapters/followup-work";
 import { nativeCustomerFollowupWorkspaceRead } from "@erpx/sales-ui/public/native-sales-followups";
-import { nativeSalesReadAll } from "../../../modules/sales/server/src/adapters/native-sales-read";
+import { nativeSalesReadRows } from "../../modules/sales/server/src/adapters/native-sales-read";
 import { nativeCustomerNotes } from "@erpx/customer-360-server/public/customer-notes";
-import { customerNotesForCustomer } from "@erpx/sales-server/public/customer-notes";
+import { customerNotesForCustomer } from "@erpx/sales-server/adapters/notes";
 import { headers } from "next/headers";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { BusinessRuleError } from "@erpx/platform-shared-server/index";
 import { createSalesCustomerApplication, type SalesCustomerRepository } from "@erpx/sales-server/application/customers";
 import { salesOrderWorkItems } from "@erpx/sales-server/application/order-work";
-import { nativeCrmSalesOpportunityCounts, nativeCrmSalesOpenOpportunities } from "../../../modules/crm/server/src/adapters/native-crm-sales-projection";
+import { nativeCrmSalesOpportunityCounts, nativeCrmSalesOpenOpportunities } from "@erpx/crm-server/public/native-crm-sales-projection";
 import { salesSupportCounts, salesOpenSupportCases } from "@erpx/support-server/public/sales-projection";
 import { nativeSalesCustomerReviewCounts } from "@erpx/customer-authority-ui/lib/sales-review-counts";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
@@ -71,10 +71,10 @@ async function followupIncoming(actor: WorkContext) {
 function repository(write: SqlDatabase, actor: WorkContext): SalesCustomerRepository {
   const s = orderScope(actor), reader = { ...actor, pageRequest: undefined }; return {
     orderCounts: ids => salesOrderCounts(write, actor, ids),
-    followupHeads: async ids => { if (!ids.length) return []; const purchase = await followupProjectionScope(write, actor, 'c'), kind = purchase.args.length ? (hasPermission(actor, 'commerce.read') ? 'sales_rd_customer_followup_heads_purchase_read' : 'sales_rd_customer_followup_heads_purchase_deny') : 'sales_rd_customer_followup_heads_true'; return (await nativeSalesReadAll<{ party_id: string; id: string; due_date: string; next_action: string; order_id: string }>(kind, [...s.args, ...purchase.args, ids.join(',')], write)).results; },
+    followupHeads: async ids => { if (!ids.length) return []; const purchase = await followupProjectionScope(write, actor, 'c'), kind = purchase.args.length ? (hasPermission(actor, 'commerce.read') ? 'sales_rd_customer_followup_heads_purchase_read' : 'sales_rd_customer_followup_heads_purchase_deny') : 'sales_rd_customer_followup_heads_true'; return nativeSalesReadRows<{ party_id: string; id: string; due_date: string; next_action: string; order_id: string }>(kind, [...s.args, ...purchase.args, ids.join(',')]); },
     opportunityCounts: ids => nativeCrmSalesOpportunityCounts(actor, { companyId: actor.companyId, branchId: actor.branchId, departmentId: actor.departmentId, customerIds: ids }), supportCounts: ids => salesSupportCounts(write, actor, ids),
     async directory(search, status, cursor) { const page = await salesCustomerDirectory(write, actor, search, status, cursor); return { items: page.items.map(row => ({ ...row, id: row.id as string, page_key: row.page_key as string })), nextCursor: page.nextCursor, previousCursor: page.previousCursor, hasMore: page.hasMore }; },
-    customer: async id => salesCustomerProfile(write, actor, id), orders: async id => salesCustomerOpenOrders(write, actor, id), followups: async id => { const purchase = await followupProjectionScope(write, actor, 'c'), kind = purchase.args.length ? (hasPermission(actor, 'commerce.read') ? 'sales_rd_customer_followups_purchase_read' : 'sales_rd_customer_followups_purchase_deny') : 'sales_rd_customer_followups_true'; return (await nativeSalesReadAll<Row>(kind, [...s.args, ...purchase.args, id], write)).results; }, opportunities: id => nativeCrmSalesOpenOpportunities(actor, { companyId: actor.companyId, branchId: actor.branchId, departmentId: actor.departmentId, customerId: id }), cases: id => salesOpenSupportCases(write, actor, id), supportSource: id => salesSupportOrderSource(write, actor, id),
+    customer: async id => salesCustomerProfile(write, actor, id), orders: async id => salesCustomerOpenOrders(write, actor, id), followups: async id => { const purchase = await followupProjectionScope(write, actor, 'c'), kind = purchase.args.length ? (hasPermission(actor, 'commerce.read') ? 'sales_rd_customer_followups_purchase_read' : 'sales_rd_customer_followups_purchase_deny') : 'sales_rd_customer_followups_true'; return nativeSalesReadRows<Row>(kind, [...s.args, ...purchase.args, id]); }, opportunities: id => nativeCrmSalesOpenOpportunities(actor, { companyId: actor.companyId, branchId: actor.branchId, departmentId: actor.departmentId, customerId: id }), cases: id => salesOpenSupportCases(write, actor, id), supportSource: id => salesSupportOrderSource(write, actor, id),
     notes: async id => { let incoming; try { incoming = await headers(); } catch { return customerNotesForCustomer(actor, id); } if (!incoming.get('host') || !incoming.get('cookie')) return customerNotesForCustomer(actor, id); return nativeCustomerNotes(incoming, actor, { customerId: id }); },
     reviews: async () => [...await nativeSalesCustomerReviewCounts(actor, await headers())],
     crmWork: () => crmWork(reader), followupWork: () => customerFollowupWork(write, reader), orderWork: () => salesOrderWork(reader), followupIds: async id => (await nativeCustomerFollowupWorkspaceRead(reader, id, await followupIncoming(reader))).items.map(row => String(row.id)),

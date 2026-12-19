@@ -237,16 +237,29 @@ pub async fn requeue_dead_letter(
 ///
 /// `owned` remains a static SQL predicate. The caller commits or rolls back the
 /// whole unit; this function never opens or commits a transaction.
+pub struct DeadLetterRequeue<'a> {
+    pub owned: &'static str,
+    pub id: &'a str,
+    pub dead_letter_at: i64,
+    pub now: i64,
+    pub reason: &'a str,
+    pub audit_id: &'a str,
+    pub holding_id: &'a str,
+}
+
 pub async fn requeue_dead_letter_with_audit(
     connection: &mut PgConnection,
-    owned: &str,
-    id: &str,
-    dead_letter_at: i64,
-    now: i64,
-    reason: &str,
-    audit_id: &str,
-    holding_id: &str,
+    request: DeadLetterRequeue<'_>,
 ) -> Result<bool, sqlx::Error> {
+    let DeadLetterRequeue {
+        owned,
+        id,
+        dead_letter_at,
+        now,
+        reason,
+        audit_id,
+        holding_id,
+    } = request;
     let reason = reason.trim();
     if owned.trim().is_empty()
         || owned.len() > 16 * 1024

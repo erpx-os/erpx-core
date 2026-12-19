@@ -8,7 +8,7 @@
 //! commit happens here and no Stripe call is made here (the customer mint
 //! and legacy subscription history are composition ports).
 use crate::application::BillingFuture;
-use crate::application::approve_target::StripeCustomerPort;
+use crate::application::approve_target::{NewPeriod, ScheduledChange, StripeCustomerPort};
 use crate::application::cost::{AuditEntry, ReceiptSnapshot};
 use crate::application::enroll::{
     BillingEnrollRepository, EnrollAccountSnapshot, StripeLegacySubscriptionsPort,
@@ -214,14 +214,17 @@ impl BillingEnrollRepository for PgBillingEnrollCommand<'_> {
 
     fn record_scheduled_change<'a>(
         &'a mut self,
-        id: &'a str,
-        holding: &'a HoldingId,
-        actor: &'a str,
-        kind: &'a str,
-        reason: &'a str,
-        details_json: &'a str,
-        now: TimestampMillis,
+        change: ScheduledChange<'a>,
     ) -> BillingFuture<'a, bool, Self::Error> {
+        let ScheduledChange {
+            id,
+            holding,
+            actor,
+            kind,
+            reason,
+            details_json,
+            now,
+        } = change;
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let changed = sqlx::query(
@@ -306,16 +309,19 @@ impl BillingEnrollRepository for PgBillingEnrollCommand<'_> {
 
     fn create_billing_period<'a>(
         &'a mut self,
-        id: &'a str,
-        holding: &'a HoldingId,
-        enrollment_id: &'a str,
-        month: &'a str,
-        start: i64,
-        end: i64,
-        plan_id: &'a str,
-        plan_revision: i64,
-        support_satang: i64,
+        period: NewPeriod<'a>,
     ) -> BillingFuture<'a, bool, Self::Error> {
+        let NewPeriod {
+            id,
+            holding,
+            enrollment_id,
+            month,
+            start,
+            end,
+            plan_id,
+            plan_revision,
+            support_satang,
+        } = period;
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let changed = sqlx::query(
@@ -380,14 +386,13 @@ impl BillingEnrollRepository for PgBillingEnrollCommand<'_> {
     ) -> BillingFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
-            let changed = sqlx::query(
-                "UPDATE billing_accounts SET customer_id=$2 WHERE holding_id=$1",
-            )
-            .bind(holding.as_str())
-            .bind(customer_id)
-            .execute(&mut *self.connection)
-            .await?
-            .rows_affected();
+            let changed =
+                sqlx::query("UPDATE billing_accounts SET customer_id=$2 WHERE holding_id=$1")
+                    .bind(holding.as_str())
+                    .bind(customer_id)
+                    .execute(&mut *self.connection)
+                    .await?
+                    .rows_affected();
             Ok(changed == 1)
         })
     }

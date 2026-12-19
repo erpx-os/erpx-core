@@ -4,7 +4,7 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import {requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {legalPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import type {LegalKind} from '@erpx/legal-server/domain/model';
 import {visibility} from '@erpx/legal-server/adapters/legal/access';
 import {scheduledFeaturePredicate} from "@erpx/pms-server/public/feature-availability";

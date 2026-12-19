@@ -209,7 +209,7 @@ pub async fn project_attachment_set_facts(
     serializable(&mut *connection)
         .await
         .map_err(|_| unavailable())?;
-    let row: Option<(
+    type SetRow = (
         String,
         String,
         Option<String>,
@@ -220,7 +220,8 @@ pub async fn project_attachment_set_facts(
         String,
         i64,
         String,
-    )> = sqlx::query_as(
+    );
+    let row: Option<SetRow> = sqlx::query_as(
         "SELECT id,company_id,branch_id,department_id,target_type,target_id,component_kind,\
          purpose_key,expected_target_version,state \
          FROM attachment_sets WHERE id=$1 AND company_id=$2",
@@ -307,14 +308,15 @@ pub async fn project_attachment_bound_manifest(
     serializable(&mut *connection)
         .await
         .map_err(|_| unavailable())?;
-    let rows: Vec<(
+    type LinkRow = (
         String,
         Option<String>,
         String,
         Option<String>,
         Option<String>,
         Option<i64>,
-    )> = sqlx::query_as(
+    );
+    let rows: Vec<LinkRow> = sqlx::query_as(
         "SELECT l.id,l.attachment_id,s.purpose_key,a.checksum_sha256,a.media_type,a.bytes \
              FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id \
              LEFT JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id \
@@ -826,14 +828,15 @@ pub async fn project_attachment_link_status(
     let source_id: Option<String> = row.get("source_id");
     let scan = match source_id.as_deref() {
         Some(attachment_id) => {
-            let scan: Option<(
+            type ScanRow = (
                 i64,
                 String,
                 Option<String>,
                 Option<String>,
                 Option<i64>,
                 Option<i64>,
-            )> = sqlx::query_as(
+            );
+            let scan: Option<ScanRow> = sqlx::query_as(
                 "SELECT attempt,state,error_code,scanner_signature,scanner_definition_at,\
                      completed_at FROM attachment_scan_attempts WHERE attachment_id=$1 \
                      ORDER BY attempt DESC LIMIT 1",
@@ -1050,9 +1053,7 @@ struct ProjectLinkRow {
 }
 
 fn valid_purpose(value: &str) -> bool {
-    PROJECT_ATTACHMENT_PURPOSES
-        .iter()
-        .any(|purpose| *purpose == value)
+    PROJECT_ATTACHMENT_PURPOSES.contains(&value)
 }
 
 fn details(

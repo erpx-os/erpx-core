@@ -41,6 +41,7 @@ pub trait FinanceSalesWorkspaceHttpBackend: Send + Sync {
 pub struct FinanceSalesWorkspaceHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding, for example
     /// `https://acme.jesadakorn.com`.
     pub origin: String,
@@ -56,7 +57,7 @@ pub enum FinanceSalesOriginPolicy {
 }
 
 pub struct FinanceSalesWorkspaceHttpState {
-    targets: BTreeMap<(String, String), FinanceSalesWorkspaceHttpTarget>,
+    targets: BTreeMap<(String, String, String), FinanceSalesWorkspaceHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
@@ -122,7 +123,7 @@ fn parse_query(raw: Option<&str>) -> Result<SalesWorkspaceQuery, BusinessError> 
         let (key, value) = pair.split_once('=').ok_or_else(query_invalid)?;
         let key = percent_decode(key).ok_or_else(query_invalid)?;
         let value = percent_decode(value).ok_or_else(query_invalid)?;
-        if value.len() > 2000
+        if value.chars().count() > 2000
             || value.chars().any(char::is_control)
             || key.chars().any(char::is_control)
             || !seen.insert(key.clone())
@@ -218,7 +219,8 @@ impl FinanceSalesWorkspaceHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.company_id.is_empty()
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -228,7 +230,14 @@ impl FinanceSalesWorkspaceHttpState {
                 || target.host.contains(':')
                 || !valid_origin(&target.origin, &target.host, policy)
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(BusinessError::invalid(
@@ -250,10 +259,40 @@ impl FinanceSalesWorkspaceHttpState {
         let host = unique_header(headers, "host")?
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
-        let target = self
-            .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let selected = requested.and_then(|company| {
+            self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            ))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = self
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == host && s == holding_slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if candidates.next().is_some() {
+                    return Err(if requested.is_some() {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your work role changed. Reload and review before submitting.",
+                        )
+                    } else {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_COMPANY_REQUIRED",
+                            "Select the Company before reading this Holding workspace.",
+                        )
+                    });
+                }
+                target
+            }
+        };
         let origin = unique_header(headers, "origin")?;
         if origin.is_some_and(|value| value != target.origin) {
             return Err(origin_forbidden());
@@ -400,6 +439,7 @@ mod tests {
         FinanceSalesWorkspaceHttpTarget {
             host: "acme.example.com".to_owned(),
             holding_slug: "acme".to_owned(),
+            company_id: "acme-co".to_owned(),
             origin: origin.to_owned(),
             backend: Arc::new(RejectingBackend),
         }
@@ -426,6 +466,12 @@ mod tests {
         assert_eq!(
             error.code,
             "FINANCE_SALES_WORKSPACE_HTTP_CONFIGURATION_INVALID"
+        );
+        let mut beacon = target("https://acme.example.com");
+        beacon.company_id = "beacon-co".to_owned();
+        assert!(
+            FinanceSalesWorkspaceHttpState::new(vec![target("https://acme.example.com"), beacon])
+                .is_ok()
         );
     }
 
@@ -494,6 +540,7 @@ mod tests {
         FinanceSalesWorkspaceHttpState::new(vec![FinanceSalesWorkspaceHttpTarget {
             host: "acme.example.com".to_owned(),
             holding_slug: "acme".to_owned(),
+            company_id: "acme-co".to_owned(),
             origin: "https://acme.example.com".to_owned(),
             backend,
         }])
@@ -517,6 +564,75 @@ mod tests {
         let headers = response.headers().clone();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn routes_by_context_company_and_rejects_closed() {
+        fn company_headers(company: Option<&str>) -> HeaderMap {
+            let mut headers =
+                request_headers(Some("acme.example.com"), Some("https://acme.example.com"));
+            if let Some(company) = company {
+                headers.insert("x-erpx-context-company", company.parse().unwrap());
+            }
+            headers
+        }
+        let state = FinanceSalesWorkspaceHttpState::new(vec![
+            FinanceSalesWorkspaceHttpTarget {
+                host: "acme.example.com".to_owned(),
+                holding_slug: "acme".to_owned(),
+                company_id: "acme-co".to_owned(),
+                origin: "https://acme.example.com".to_owned(),
+                backend: Arc::new(EchoBackend),
+            },
+            FinanceSalesWorkspaceHttpTarget {
+                host: "acme.example.com".to_owned(),
+                holding_slug: "acme".to_owned(),
+                company_id: "beacon-co".to_owned(),
+                origin: "https://acme.example.com".to_owned(),
+                backend: Arc::new(RejectingBackend),
+            },
+        ])
+        .unwrap();
+        let (status, _headers, _body) = body_text(
+            state
+                .sales_workspace(&company_headers(Some("acme-co")), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _headers, body) = body_text(
+            state
+                .sales_workspace(&company_headers(Some("beacon-co")), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"FINANCE_SALES_WORKSPACE_UNAVAILABLE","message":"The sales workspace is unavailable."}}"#
+        );
+        let (status, _headers, body) = body_text(
+            state
+                .sales_workspace(&company_headers(Some("other-co")), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"Your work role changed. Reload and review before submitting."}}"#
+        );
+        let (status, _headers, body) = body_text(
+            state
+                .sales_workspace(&company_headers(None), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"WORK_COMPANY_REQUIRED","message":"Select the Company before reading this Holding workspace."}}"#
+        );
     }
 
     #[tokio::test]

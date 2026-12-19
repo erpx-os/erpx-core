@@ -96,7 +96,7 @@ fn length_limit(error: &dyn std::error::Error) -> bool {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -115,7 +115,7 @@ fn origin_host(value: &str) -> Option<&str> {
         return None;
     }
     if port.is_some_and(|port| {
-        !(1..=5).contains(&port.len())
+        !(1..=5).contains(&port.chars().count())
             || !port.bytes().all(|byte| byte.is_ascii_digit())
             || port.parse::<u16>().is_err()
     }) {
@@ -141,7 +141,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
         .transpose()
 }
 fn valid_key(value: &str) -> bool {
-    (8..=100).contains(&value.len())
+    (8..=100).contains(&value.chars().count())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
@@ -246,11 +246,11 @@ pub fn assistant_ask_router_for_holdings(
     let mut holding_ids = BTreeSet::new();
     for target in targets {
         if target.host.is_empty()
-            || target.host.len() > 255
+            || target.host.chars().count() > 255
             || target.host != origin_host(&target.origin).unwrap_or("")
             || !valid_slug(&target.holding_slug)
             || target.holding_id.is_empty()
-            || target.holding_id.len() > 200
+            || target.holding_id.chars().count() > 200
             || !origin_host(&target.origin).is_some()
             || !holding_ids.insert(target.holding_id.clone())
             || map

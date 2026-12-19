@@ -74,12 +74,7 @@ impl<C: Clock + Send + Sync + 'static> EngineeringEnrollmentHttpBackend
         request: EngineeringEnrollmentHttpRequest<'a>,
     ) -> EngineeringEnrollmentHttpFuture<'a, EngineeringEnrollmentHttpResponse> {
         Box::pin(async move {
-            let EngineeringEnrollmentHttpKind::Enroll(input) = request.kind else {
-                return Err(BusinessError::invalid(
-                    "ENGINEERING_ENROLLMENT_REQUEST_INVALID",
-                    "Use one bounded engineering enrollment command.",
-                ));
-            };
+            let EngineeringEnrollmentHttpKind::Enroll(input) = request.kind;
             let now = self.clock.now().get();
             let control = self.control.clone();
             let data = PgUnitOfWork::new(control)

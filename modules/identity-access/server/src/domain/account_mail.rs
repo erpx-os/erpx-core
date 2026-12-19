@@ -131,7 +131,7 @@ impl AccountMailPolicy {
     ) -> Result<AccountEmailMessage, BusinessError> {
         if payload.account_origin != self.account.account_origin
             || outbox_id.is_empty()
-            || outbox_id.len() > 128
+            || outbox_id.chars().count() > 128
             || !outbox_id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
@@ -193,13 +193,13 @@ pub struct AccountMailProviderProfile {
 impl AccountMailProviderProfile {
     pub fn fingerprint(&self, message: &AccountEmailMessage) -> Result<String, BusinessError> {
         if self.profile_id.is_empty()
-            || self.profile_id.len() > 100
+            || self.profile_id.chars().count() > 100
             || !self
                 .profile_id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
             || self.from.is_empty()
-            || self.from.len() > 998
+            || self.from.chars().count() > 998
             || self.from.chars().any(|c| c.is_control())
         {
             return Err(account_mail_unavailable());

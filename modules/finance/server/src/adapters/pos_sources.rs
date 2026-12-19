@@ -21,7 +21,7 @@ pub async fn read_open_period_for_date(
     company: &str,
     date: &str,
 ) -> Result<Option<String>, Error> {
-    if !c.is_in_transaction() || company.is_empty() || date.len() != 10 {
+    if !c.is_in_transaction() || company.is_empty() || date.chars().count() != 10 {
         return Err(PersistenceError::new("POS_FINANCE_SOURCE_INVALID").into());
     }
     let period = sqlx::query_scalar(
@@ -39,7 +39,7 @@ pub async fn finance_party_exists(
     company: &str,
     party_id: &str,
 ) -> Result<bool, Error> {
-    if !c.is_in_transaction() || company.is_empty() || party_id.is_empty() || party_id.len() > 200 {
+    if !c.is_in_transaction() || company.is_empty() || party_id.is_empty() || party_id.chars().count() > 200 {
         return Err(PersistenceError::new("POS_FINANCE_SOURCE_INVALID").into());
     }
     Ok(sqlx::query_scalar(
@@ -63,6 +63,8 @@ pub struct PosBankTransaction {
     pub transaction_date: String,
 }
 
+type PosBankTransactionRow = (String, i64, String, String, String, i64, String, String);
+
 /// Read the imported bank transaction for transfer verification. The caller
 /// has already locked the Finance sources and owns the serializable unit.
 pub async fn read_pos_bank_transaction(
@@ -70,10 +72,10 @@ pub async fn read_pos_bank_transaction(
     company: &str,
     id: &str,
 ) -> Result<Option<PosBankTransaction>, Error> {
-    if !c.is_in_transaction() || company.is_empty() || id.is_empty() || id.len() > 200 {
+    if !c.is_in_transaction() || company.is_empty() || id.is_empty() || id.chars().count() > 200 {
         return Err(PersistenceError::new("POS_FINANCE_SOURCE_INVALID").into());
     }
-    let row: Option<(String, i64, String, String, String, i64, String, String)> = sqlx::query_as(
+    let row: Option<PosBankTransactionRow> = sqlx::query_as(
         "SELECT t.id,t.version,t.match_status,s.bank_account,t.currency,t.amount_minor,t.external_id,t.transaction_date \
          FROM finance_bank_transactions t JOIN finance_bank_statements s ON s.id=t.statement_id \
          WHERE t.id=$1 AND t.company_id=$2 FOR UPDATE OF t",
@@ -337,11 +339,11 @@ pub async fn read_pos_manual_journal_net(
     if !c.is_in_transaction()
         || company.is_empty()
         || journal_id.is_empty()
-        || journal_id.len() > 200
+        || journal_id.chars().count() > 200
         || currency.is_empty()
-        || currency.len() > 200
+        || currency.chars().count() > 200
         || stripe_account.is_empty()
-        || stripe_account.len() > 200
+        || stripe_account.chars().count() > 200
     {
         return Err(PersistenceError::new("POS_FINANCE_SOURCE_INVALID").into());
     }
@@ -370,9 +372,9 @@ pub async fn read_pos_journal_line_net(
 ) -> Result<i64, Error> {
     if !c.is_in_transaction()
         || journal_id.is_empty()
-        || journal_id.len() > 200
+        || journal_id.chars().count() > 200
         || account_id.is_empty()
-        || account_id.len() > 200
+        || account_id.chars().count() > 200
     {
         return Err(PersistenceError::new("POS_FINANCE_SOURCE_INVALID").into());
     }
@@ -392,7 +394,7 @@ pub async fn pos_bank_match_target_exists(
     c: &mut PgConnection,
     journal_id: &str,
 ) -> Result<bool, Error> {
-    if !c.is_in_transaction() || journal_id.is_empty() || journal_id.len() > 200 {
+    if !c.is_in_transaction() || journal_id.is_empty() || journal_id.chars().count() > 200 {
         return Err(PersistenceError::new("POS_FINANCE_SOURCE_INVALID").into());
     }
     Ok(sqlx::query_scalar::<_, String>(
@@ -415,9 +417,9 @@ pub async fn match_pos_bank_payout(
 ) -> Result<(), Error> {
     if !c.is_in_transaction()
         || bank_transaction_id.is_empty()
-        || bank_transaction_id.len() > 200
+        || bank_transaction_id.chars().count() > 200
         || settlement_id.is_empty()
-        || settlement_id.len() > 200
+        || settlement_id.chars().count() > 200
     {
         return Err(PersistenceError::new("POS_FINANCE_SOURCE_INVALID").into());
     }

@@ -10,7 +10,7 @@ pub use crate::domain::counts::{
 };
 
 pub use crate::adapters::counts::{
-    CountSeedKind, CountSeedPlan, CountSeedSource, CurrentCountTransitionGuard,
+    CountSeedIds, CountSeedKind, CountSeedPlan, CountSeedSource, CurrentCountTransitionGuard,
     CurrentDirectQualityCountOrigin, CurrentInventoryQualityCount,
     CurrentQualityCountDecisionProjection, apply_count_save, apply_count_transition,
     apply_quality_count_decision, apply_quality_count_effects, insert_count_seed_source,

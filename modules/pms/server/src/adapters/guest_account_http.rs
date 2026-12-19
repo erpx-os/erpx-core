@@ -9,8 +9,9 @@
 //! them with the retained session before it builds a
 //! [`crate::domain::guest_account::PmsGuestAccountActor`].
 use crate::domain::guest_account::{
-    PmsAdjustmentInput, PmsChargeAddInput, PmsChargeImportInput, PmsGuestAccountCommand,
-    PmsGuestAccountInput, PmsGuestAccountOpenInput, PmsGuestAccountOperation,
+    PmsAdjustmentInput, PmsChargeAddInput, PmsChargeImportInput, PmsGuestAccountCloseInput,
+    PmsGuestAccountCommand, PmsGuestAccountCreditInput, PmsGuestAccountInput,
+    PmsGuestAccountMergeInput, PmsGuestAccountOpenInput, PmsGuestAccountOperation,
     PmsGuestAccountUpdateInput, PmsTransferInput, invalid as command_invalid,
 };
 use crate::domain::room_board::cp_len;
@@ -138,7 +139,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -255,7 +256,7 @@ fn context(
     let assignment_version = whole(&header(CONTEXT[3])?, 1)?;
     let (branch_slug, department_slug) = match query {
         Some(query) if !query.is_empty() => {
-            if query.len() > QUERY_LIMIT {
+            if query.chars().count() > QUERY_LIMIT {
                 return Err(malformed());
             }
             let mut branch = None;
@@ -432,6 +433,38 @@ struct AdjustmentBody {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreditBody {
+    #[allow(dead_code)]
+    operation: String,
+    property_id: String,
+    expected_version: i64,
+    account_id: String,
+    credit_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CloseBody {
+    #[allow(dead_code)]
+    operation: String,
+    property_id: String,
+    expected_version: i64,
+    account_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MergeBody {
+    #[allow(dead_code)]
+    operation: String,
+    property_id: String,
+    expected_version: i64,
+    account_id: String,
+    to_guest_account_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TransferBody {
     /// Peeked before decoding this shape; kept so unknown-field rejection still
     /// sees the retained `operation` member.
@@ -541,6 +574,41 @@ fn decode_command(value: serde_json::Value) -> Result<PmsGuestAccountCommand, Bu
                     entry_id: body.entry_id,
                     to_account_id: body.to_guest_account_id,
                     reason: body.reason,
+                }),
+            }
+        }
+        PmsGuestAccountOperation::Credit => {
+            let body: CreditBody = serde_json::from_value(value).map_err(|_| command_invalid())?;
+            PmsGuestAccountCommand {
+                operation,
+                property_id: body.property_id,
+                expected_version: body.expected_version,
+                input: PmsGuestAccountInput::Credit(PmsGuestAccountCreditInput {
+                    account_id: body.account_id,
+                    credit_id: body.credit_id,
+                }),
+            }
+        }
+        PmsGuestAccountOperation::Close => {
+            let body: CloseBody = serde_json::from_value(value).map_err(|_| command_invalid())?;
+            PmsGuestAccountCommand {
+                operation,
+                property_id: body.property_id,
+                expected_version: body.expected_version,
+                input: PmsGuestAccountInput::Close(PmsGuestAccountCloseInput {
+                    account_id: body.account_id,
+                }),
+            }
+        }
+        PmsGuestAccountOperation::Merge => {
+            let body: MergeBody = serde_json::from_value(value).map_err(|_| command_invalid())?;
+            PmsGuestAccountCommand {
+                operation,
+                property_id: body.property_id,
+                expected_version: body.expected_version,
+                input: PmsGuestAccountInput::Merge(PmsGuestAccountMergeInput {
+                    account_id: body.account_id,
+                    to_account_id: body.to_guest_account_id,
                 }),
             }
         }
@@ -751,6 +819,26 @@ pub fn decode_guest_account_command(
             }),
             &["entryId", "toGuestAccountId", "reason"][..],
         ),
+        PmsGuestAccountOperation::Credit => (
+            PmsGuestAccountInput::Credit(PmsGuestAccountCreditInput {
+                account_id: bare_req_str(input, "id")?,
+                credit_id: bare_req_str(input, "creditId")?,
+            }),
+            &["id", "creditId"][..],
+        ),
+        PmsGuestAccountOperation::Close => (
+            PmsGuestAccountInput::Close(PmsGuestAccountCloseInput {
+                account_id: bare_req_str(input, "id")?,
+            }),
+            &["id"][..],
+        ),
+        PmsGuestAccountOperation::Merge => (
+            PmsGuestAccountInput::Merge(PmsGuestAccountMergeInput {
+                account_id: bare_req_str(input, "id")?,
+                to_account_id: bare_req_str(input, "toGuestAccountId")?,
+            }),
+            &["id", "toGuestAccountId"][..],
+        ),
         PmsGuestAccountOperation::ChargeImport => unreachable!("charge.import_pos rejected above"),
     };
     if flat {
@@ -826,5 +914,76 @@ mod bare_tests {
             let error = decode_guest_account_command(body).unwrap_err();
             assert_eq!(error.code, "PMS_GUEST_ACCOUNT_REQUEST_INVALID");
         }
+    }
+
+    #[test]
+    fn decodes_bare_lifecycle_layouts() {
+        let credit = decode_guest_account_command(json!({
+            "operation": "guest_account.credit", "propertyId": "prop-1", "expectedVersion": 3,
+            "input": {"id": "acct-1", "creditId": "credit-1"}
+        }))
+        .unwrap();
+        match credit.input {
+            PmsGuestAccountInput::Credit(input) => {
+                assert_eq!(input.account_id, "acct-1");
+                assert_eq!(input.credit_id, "credit-1");
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+        let close = decode_guest_account_command(json!({
+            "operation": "guest_account.close", "propertyId": "prop-1", "expectedVersion": 4,
+            "id": "acct-1"
+        }))
+        .unwrap();
+        match close.input {
+            PmsGuestAccountInput::Close(input) => assert_eq!(input.account_id, "acct-1"),
+            other => panic!("unexpected input {other:?}"),
+        }
+        let merge = decode_guest_account_command(json!({
+            "operation": "guest_account.merge", "propertyId": "prop-1", "expectedVersion": 5,
+            "input": {"id": "acct-1", "toGuestAccountId": "acct-2"}
+        }))
+        .unwrap();
+        match merge.input {
+            PmsGuestAccountInput::Merge(input) => {
+                assert_eq!(input.account_id, "acct-1");
+                assert_eq!(input.to_account_id, "acct-2");
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+        let bad = decode_guest_account_command(json!({
+            "operation": "guest_account.close", "propertyId": "prop-1", "expectedVersion": 4,
+            "input": {"id": "acct-1", "extra": 1}
+        }))
+        .unwrap_err();
+        assert_eq!(bad.code, "PMS_GUEST_ACCOUNT_REQUEST_INVALID");
+    }
+
+    #[test]
+    fn decodes_exact_lifecycle_layouts() {
+        let credit = decode_command(json!({
+            "operation": "guest_account.credit", "propertyId": "prop-1", "expectedVersion": 3,
+            "accountId": "acct-1", "creditId": "credit-1"
+        }))
+        .unwrap();
+        assert_eq!(credit.operation(), PmsGuestAccountOperation::Credit);
+        let close = decode_command(json!({
+            "operation": "guest_account.close", "propertyId": "prop-1", "expectedVersion": 4,
+            "accountId": "acct-1"
+        }))
+        .unwrap();
+        assert_eq!(close.operation(), PmsGuestAccountOperation::Close);
+        let merge = decode_command(json!({
+            "operation": "guest_account.merge", "propertyId": "prop-1", "expectedVersion": 5,
+            "accountId": "acct-1", "toGuestAccountId": "acct-2"
+        }))
+        .unwrap();
+        assert_eq!(merge.operation(), PmsGuestAccountOperation::Merge);
+        let bad = decode_command(json!({
+            "operation": "guest_account.merge", "propertyId": "prop-1", "expectedVersion": 5,
+            "accountId": "acct-1", "toGuestAccountId": "acct-2", "bogus": 1
+        }))
+        .unwrap_err();
+        assert_eq!(bad.code, "PMS_GUEST_ACCOUNT_REQUEST_INVALID");
     }
 }

@@ -27,8 +27,10 @@ const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-comp
 const AUTHORITY_ACCESSIBLE: HeaderName =
     HeaderName::from_static("x-erpx-legal-processing-accessible");
 
+type Targets = BTreeMap<(String, String), Arc<dyn ProcessingStatusSource>>;
+
 struct LaneState {
-    targets: BTreeMap<(String, String), Arc<dyn ProcessingStatusSource>>,
+    targets: Targets,
 }
 
 fn unavailable() -> BusinessError {
@@ -126,7 +128,7 @@ fn bounded(body: serde_json::Value) -> Response {
 /// distinct Holding pool.
 fn configure_targets(
     targets: Vec<(ProcessingStatusTarget, Arc<dyn ProcessingStatusSource>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn ProcessingStatusSource>>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in targets {
         if target.host.is_empty()
@@ -144,7 +146,7 @@ fn configure_targets(
     Ok(configured)
 }
 
-fn into_router(targets: BTreeMap<(String, String), Arc<dyn ProcessingStatusSource>>) -> Router {
+fn into_router(targets: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/legal/processing/{id}",

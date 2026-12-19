@@ -172,10 +172,10 @@ impl CurrentFieldServiceReservationRead {
                 remaining.saturating_sub(
                     self.image
                         .bytes
-                        .saturating_add(self.receipt.id.len())
-                        .saturating_add(self.receipt.status.len())
-                        .saturating_add(self.image.creator.len())
-                        .saturating_add(self.image.reservation.id.len())
+                        .saturating_add(self.receipt.id.chars().count())
+                        .saturating_add(self.receipt.status.chars().count())
+                        .saturating_add(self.image.creator.chars().count())
+                        .saturating_add(self.image.reservation.id.chars().count())
                         .saturating_add(2048),
                 ),
             )
@@ -602,6 +602,8 @@ pub async fn read_field_service_visit(
     })
 }
 
+const VISIT_ORDER_SQL: &str = "SELECT CASE WHEN char_length(o.id)<=2097152 THEN o.id END FROM field_service_orders o JOIN field_service_order_events e ON e.order_id=o.id WHERE e.id=$1 AND e.action IN ('schedule','dispatch','start','complete','exception','resume','cancel') AND o.company_id=$2 AND ($3::text IS NULL OR o.branch_id=$3) AND ($4::text IS NULL OR o.department_id=$4) FOR SHARE OF o,e";
+
 /// Resolve the physical order only from its actual scoped immutable event; the
 /// subsequent read verifies the matching Workflow origin and full images.
 pub async fn read_field_service_visit_by_key(
@@ -612,7 +614,7 @@ pub async fn read_field_service_visit_by_key(
     current.require_permission("records.read")?;
     erpx_platform_shared_server::public::CommandKey::new(key.to_owned())?;
     let scope = current.selection().workspace();
-    let row:Option<Option<String>>=sqlx::query_scalar("SELECT CASE WHEN octet_length(o.id)<=2097152 THEN o.id END FROM field_service_orders o JOIN field_service_order_events e ON e.order_id=o.id WHERE e.id=$1 AND e.action IN ('schedule','dispatch','start','complete','exception','resume','cancel') AND o.company_id=$2 AND ($3::text IS NULL OR o.branch_id=$3) AND ($4::text IS NULL OR o.department_id=$4) FOR SHARE OF o,e").bind(format!("service-order-event-{key}")).bind(scope.company_id.as_str()).bind(scope.branch_id.as_ref().map(|v|v.as_str())).bind(scope.department_id.as_ref().map(|v|v.as_str())).fetch_optional(&mut *c).await?;
+    let row:Option<Option<String>>=sqlx::query_scalar(VISIT_ORDER_SQL).bind(format!("service-order-event-{key}")).bind(scope.company_id.as_str()).bind(scope.branch_id.as_ref().map(|v|v.as_str())).bind(scope.department_id.as_ref().map(|v|v.as_str())).fetch_optional(&mut *c).await?;
     let order = row.ok_or_else(denied)?.ok_or_else(invalid)?;
     read_field_service_visit(c, current, &order, key).await
 }
@@ -881,6 +883,7 @@ async fn billing_release_image(
     }
     Ok((release, row.try_get("digest")?, row.try_get("has_asset")?))
 }
+const BILLING_ORDER_SQL: &str = "SELECT CASE WHEN char_length(o.id)<=2097152 THEN o.id END FROM field_service_orders o JOIN field_service_order_events e ON e.order_id=o.id WHERE e.id=$1 AND e.action='release-billing' AND o.company_id=$2 AND ($3::text IS NULL OR o.branch_id=$3) AND ($4::text IS NULL OR o.department_id=$4) FOR SHARE OF o,e";
 pub async fn read_field_service_billing_by_key(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -889,7 +892,7 @@ pub async fn read_field_service_billing_by_key(
     current.require_permission("records.read")?;
     erpx_platform_shared_server::public::CommandKey::new(key.to_owned())?;
     let scope = current.selection().workspace();
-    let order: Option<Option<String>>=sqlx::query_scalar("SELECT CASE WHEN octet_length(o.id)<=2097152 THEN o.id END FROM field_service_orders o JOIN field_service_order_events e ON e.order_id=o.id WHERE e.id=$1 AND e.action='release-billing' AND o.company_id=$2 AND ($3::text IS NULL OR o.branch_id=$3) AND ($4::text IS NULL OR o.department_id=$4) FOR SHARE OF o,e").bind(format!("service-order-event-{key}")).bind(scope.company_id.as_str()).bind(scope.branch_id.as_ref().map(|v|v.as_str())).bind(scope.department_id.as_ref().map(|v|v.as_str())).fetch_optional(&mut *c).await?;
+    let order: Option<Option<String>>=sqlx::query_scalar(BILLING_ORDER_SQL).bind(format!("service-order-event-{key}")).bind(scope.company_id.as_str()).bind(scope.branch_id.as_ref().map(|v|v.as_str())).bind(scope.department_id.as_ref().map(|v|v.as_str())).fetch_optional(&mut *c).await?;
     let order = order.ok_or_else(denied)?.ok_or_else(invalid)?;
     let visit = read_field_service_visit(c, current, &order, key).await?;
     let (release, digest, has_asset) =
@@ -906,4 +909,18 @@ pub async fn read_field_service_billing_by_key(
         digest,
         has_asset,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn order_id_bounds_count_unicode_scalars() {
+        for sql in [VISIT_ORDER_SQL, BILLING_ORDER_SQL] {
+            assert!(sql.contains("char_length(o.id)<=2097152"), "{sql}");
+            assert!(!sql.contains("octet_length(o.id)"), "{sql}");
+            assert!(sql.contains("o.company_id=$2"), "{sql}");
+        }
+    }
 }

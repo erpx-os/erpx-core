@@ -1,0 +1,255 @@
+#![allow(dead_code)]
+#[path = "../../support/runtime/private-session-config.rs"]
+mod private_fixture;
+#[path = "../../support/finance/review-composition.rs"]
+mod review;
+use erpx_identity_access_server::public::SystemAuthenticationSecrets;
+use erpx_platform_composition::private_development_api::{
+    DevelopmentApiConfiguration, assemble_development_api,
+};
+use erpx_platform_runtime_server::public::http_support::serve;
+use erpx_platform_shared_server::public::Clock;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const LEAD: &str = r#"{"branchId":"branch-1","title":"CRM live round trip","contactName":"Live Contact","contactDetail":"live@example.test","source":"referral","brief":"Live round trip brief","dueDate":"2026-12-20"}"#;
+const DENIED_LEAD: &str = r#"{"branchId":"branch-1","title":"CRM denied attempt","contactName":"Live Contact","contactDetail":"live@example.test","source":"referral","brief":"Live round trip brief","dueDate":"2026-12-20"}"#;
+
+async fn seed(p: &review::Prepared) {
+    let pool = &p.system.holdings[0];
+    let now = p.system.scenario.clock.now().get();
+    let expires = now + 3_600_000;
+    sqlx::raw_sql(
+        "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','custom_crm_journey','Synthetic CRM journey',false,1,'active') ON CONFLICT DO NOTHING;\
+         INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_crm_journey',1,'[\"commerce.read\",\"commerce.sales\",\"module.crm.read\"]','[]','[\"holding\"]','synthetic-fixture',0) ON CONFLICT DO NOTHING;\
+         INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status)VALUES('branch-1','branch','branch-1','Branch 1','company','company',NULL,'active') ON CONFLICT DO NOTHING;",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at)VALUES('crm-person-a','fixture-a','company','Synthetic CRM seller','TH','active',1,'synthetic-fixture',0,0) ON CONFLICT DO NOTHING;\
+         INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,end_date,job_title,currency,version,created_by,created_at,updated_at)VALUES('crm-engagement-a','crm-person-a','company','employee','salaried','active','2026-01-01',NULL,'CRM seller','THB',1,'synthetic-fixture',0,0) ON CONFLICT DO NOTHING;\
+         INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy,version)VALUES('company','fixture-a','local:fixture-a','crm-person-a','active','local',1) ON CONFLICT DO NOTHING;",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind)\
+         VALUES('crm-fixture-a','fixture-a','custom_crm_journey','[\"crm\"]','company',$1,$2,3,'holding')",
+    )
+    .bind(0_i64)
+    .bind(expires)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE active_work_contexts SET assignment_id='crm-fixture-a',assignment_version=3,revision=7,expires_at=$1,updated_at=$2 WHERE user_id='fixture-a'",
+    )
+    .bind(expires)
+    .bind(now)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    let mut tx = pool.raw().begin().await.unwrap();
+    sqlx::query("INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at)VALUES('company','sales',1,'active',$1,$2,1,'Synthetic reviewed sales purchase','public synthetic evidence',$1)").bind(now).bind(expires).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at)SELECT 'crm-journey-origin-grant','company','sales','fixture-a','synthetic-crm-request',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),$1 FROM company_package_grants WHERE company_id='company'AND package_id='sales'").bind(now).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+fn request(method: &str, path: &str, token: &str, assignment: &str, key: Option<&str>, body: Option<&str>) -> String {
+    let mut raw = format!(
+        "{method} {path} HTTP/1.1\r\nhost: acme.example.test\r\ncookie: __Host-erpx-product={token}\r\norigin: https://acme.example.test\r\nx-erpx-context-company: company\r\nx-erpx-context-assignment: {assignment}\r\nx-erpx-context-revision: 7\r\nx-erpx-context-assignment-version: 3\r\n"
+    );
+    if let Some(key) = key {
+        raw.push_str(&format!("idempotency-key: {key}\r\n"));
+    }
+    if let Some(body) = body {
+        raw.push_str(&format!("content-type: application/json\r\ncontent-length: {}\r\n", body.len()));
+    }
+    raw.push_str("connection: close\r\n\r\n");
+    if let Some(body) = body {
+        raw.push_str(body);
+    }
+    raw
+}
+
+fn decode_chunked(body: &str) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    loop {
+        let Some(index) = rest.find("\r\n") else { break };
+        let Ok(size) = usize::from_str_radix(rest[..index].trim(), 16) else { break };
+        if size == 0 { break; }
+        let start = index + 2;
+        let Some(chunk) = rest.get(start..start + size) else { break };
+        out.push_str(chunk);
+        rest = rest.get(start + size + 2..).unwrap_or("");
+    }
+    if out.is_empty() { body.to_owned() } else { out }
+}
+
+async fn call(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(raw.as_bytes()).await.unwrap();
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|value| value.parse().ok())
+        .unwrap();
+    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        decode_chunked(body)
+    } else {
+        body.to_owned()
+    };
+    (
+        status,
+        serde_json::from_str(&body).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+fn has_lead(value: &serde_json::Value, id: &str) -> bool {
+    value["data"]["items"]
+        .as_array()
+        .map(|items| items.iter().any(|item| item["id"] == id))
+        .unwrap_or(false)
+}
+
+#[tokio::test]
+async fn crm_live_round_trip_over_private_api_http() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        seed(&p).await;
+        let mut document = private_fixture::document(&p.system.control, &p.system.holdings).await;
+        document["crmCompanies"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        document["financeJournalReads"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        let configuration = DevelopmentApiConfiguration::parse(&document.to_string()).unwrap();
+        let runtime = assemble_development_api(
+            configuration,
+            p.system.scenario.clock.clone(),
+            Arc::new(SystemAuthenticationSecrets),
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = runtime.router();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let maker = p.maker_token.expose().to_owned();
+        let reviewer = p.reviewer_token.expose().to_owned();
+        let db = p.system.holdings[0].raw();
+
+        let (status, initial) = call(
+            addr,
+            request("GET", "/api/v1/holdings/acme/crm/leads", &maker, "crm-fixture-a", None, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{initial}");
+        assert_eq!(initial["context"]["userId"], "fixture-a");
+        assert_eq!(initial["context"]["companyId"], "company");
+        assert_eq!(initial["context"]["assignmentId"], "crm-fixture-a");
+        assert_eq!(initial["context"]["role"], "custom_crm_journey");
+        assert_eq!(initial["data"]["canCreate"], true);
+        assert!(!has_lead(&initial, "lead-crm-live-create-1"));
+
+        let (status, created) = call(
+            addr,
+            request(
+                "POST",
+                "/api/v1/holdings/acme/crm/leads",
+                &maker,
+                "crm-fixture-a",
+                Some("crm-live-create-1"),
+                Some(LEAD),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        assert_eq!(created["data"]["id"], "lead-crm-live-create-1");
+        assert_eq!(created["data"]["version"], 1);
+        assert_eq!(created["context"]["userId"], "fixture-a");
+        assert_eq!(created["context"]["companyId"], "company");
+
+        let stored: (String, String, String) = sqlx::query_as(
+            "SELECT title,branch_id,owner_id FROM crm_leads WHERE id='lead-crm-live-create-1' AND company_id='company'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            (
+                "CRM live round trip".to_owned(),
+                "branch-1".to_owned(),
+                "fixture-a".to_owned()
+            )
+        );
+        let effects: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id='crm-live-create-1'),(SELECT count(*) FROM audit_events WHERE command_id='crm-live-create-1'),(SELECT count(*) FROM outbox_events WHERE command_id='crm-live-create-1')",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(effects, (1, 1, 1));
+
+        let (status, reread) = call(
+            addr,
+            request("GET", "/api/v1/holdings/acme/crm/leads", &maker, "crm-fixture-a", None, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{reread}");
+        assert!(has_lead(&reread, "lead-crm-live-create-1"), "{reread}");
+        let item = reread["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "lead-crm-live-create-1")
+            .unwrap();
+        assert_eq!(item["title"], "CRM live round trip");
+        assert_eq!(item["version"], 1);
+
+        let (status, denied) = call(
+            addr,
+            request(
+                "POST",
+                "/api/v1/holdings/acme/crm/leads",
+                &reviewer,
+                "finance-fixture-b",
+                Some("crm-live-denied-1"),
+                Some(DENIED_LEAD),
+            ),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied}");
+        let written: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM crm_leads WHERE id='lead-crm-live-denied-1'),(SELECT count(*) FROM command_receipts WHERE command_id='crm-live-denied-1'),(SELECT count(*) FROM audit_events WHERE command_id='crm-live-denied-1'),(SELECT count(*) FROM outbox_events WHERE command_id='crm-live-denied-1')",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(written, (0, 0, 0, 0));
+
+        let (status, after_denied) = call(
+            addr,
+            request("GET", "/api/v1/holdings/acme/crm/leads", &maker, "crm-fixture-a", None, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{after_denied}");
+        assert!(has_lead(&after_denied, "lead-crm-live-create-1"), "{after_denied}");
+        assert!(!has_lead(&after_denied, "lead-crm-live-denied-1"), "{after_denied}");
+
+        server.abort();
+        runtime.close().await;
+    })
+    .await;
+}

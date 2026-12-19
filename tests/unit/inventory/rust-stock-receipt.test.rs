@@ -165,13 +165,15 @@ fn prepares_a_mixed_available_and_quarantine_receipt() {
         &plan,
         &plan.lines[0],
         &plan.lines[0].allocations[1],
-        "lot-allocation-1".into(),
-        "delivery-key",
-        "receipt-key",
-        0,
-        "receiver",
-        7,
-        "lot-1".into(),
+        QualityRequestInput {
+            allocation_id: "lot-allocation-1".into(),
+            fulfillment_id: "delivery-key",
+            command_key: "receipt-key",
+            line_index: 0,
+            actor_id: "receiver",
+            now: 7,
+            lot_id: "lot-1".into(),
+        },
     )
     .unwrap();
     assert_eq!(request.lot_identity, "L-B");

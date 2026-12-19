@@ -90,7 +90,7 @@ fn bounded(body: Value) -> Response {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -226,7 +226,7 @@ fn origin(target: &GuidedIntakeHttpTarget, headers: &HeaderMap) -> Result<(), Bu
 fn key(headers: &HeaderMap) -> Result<&str, BusinessError> {
     let raw = unique_header(headers, HeaderName::from_static("idempotency-key"))?
         .ok_or_else(|| BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key."))?;
-    if raw.len() < 8 || raw.len() > 100 || !raw.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+    if raw.chars().count() < 8 || raw.chars().count() > 100 || !raw.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
         return Err(BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key."));
     }
     Ok(raw)
@@ -295,7 +295,10 @@ async fn public_body(request: Request) -> Result<PrepareInput, BusinessError> {
         _ => {}
     }
     let normalized = json!({"message": message, "contextPath": context_path});
-    if message.len() > 4000 || context_path.len() > 1500 || normalized.to_string().len() > 16_000 {
+    if message.chars().count() > 4000
+        || context_path.chars().count() > 1500
+        || normalized.to_string().chars().count() > 16_000
+    {
         return Err(invalid_transport());
     }
     Ok(PrepareInput { message: message.to_owned(), context_path: context_path.to_owned() })
@@ -739,5 +742,21 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<GuidedIntakeResult, BusinessError>> + Send + 'a>> {
             Box::pin(async { Err(invalid()) })
         }
+    }
+
+    #[tokio::test]
+    async fn public_body_counts_unicode_scalars_not_bytes() {
+        use erpx_platform_runtime_server::public::http_support::Body;
+        let request = |message: String| {
+            let body = serde_json::json!({"message": message}).to_string();
+            Request::builder()
+                .uri("/")
+                .body(Body::from(body))
+                .unwrap()
+        };
+        let accepted = public_body(request("漢".repeat(4000))).await.unwrap();
+        assert_eq!(accepted.message.chars().count(), 4000);
+        assert!(public_body(request("éé".to_owned())).await.is_err());
+        assert!(public_body(request("漢".repeat(4001))).await.is_err());
     }
 }

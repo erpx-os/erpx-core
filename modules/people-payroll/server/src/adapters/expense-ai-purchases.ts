@@ -5,7 +5,7 @@ import 'server-only';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import type {StaffActor} from '@erpx/operations-server/public/staff-policy';
 import {checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {peoplePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {requireJobAuthority} from '@erpx/identity-access-server/public/iam-jobs';
 import {withExpensePurchasedCommand,expenseFinalRead} from '@erpx/people-payroll-server/adapters/expense-purchases';

@@ -83,7 +83,7 @@ pub fn invalid() -> BusinessError {
 
 fn safe_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID_LEN
+        && value.chars().count() <= MAX_ID_LEN
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
         })
@@ -93,7 +93,7 @@ fn safe_id(value: &str) -> bool {
 /// validate the retained one-year window and to produce the exact `Date.parse`
 /// millisecond binds the TypeScript search sent.
 fn days_from_civil(value: &str) -> Option<i64> {
-    if value.len() != 10
+    if value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || !value
@@ -152,22 +152,19 @@ pub fn validate(query: &InspectionEvidenceQuery) -> Result<(), BusinessError> {
     };
     if !safe_id(&query.company)
         || query.branch.as_deref().is_some_and(|value| !safe_id(value))
-        || query.currency.len() != 3
+        || query.currency.chars().count() != 3
         || !query.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         || query.query.chars().count() > MAX_QUERY_CHARS
         || query.query.chars().any(char::is_control)
         || !(MIN_LIMIT..=MAX_LIMIT).contains(&query.limit)
-        || span < 0
-        || span > MAX_DATE_SPAN_DAYS
+        || !(0..=MAX_DATE_SPAN_DAYS).contains(&span)
     {
         return Err(invalid());
     }
-    if let Some(cursor) = &query.cursor {
-        if !(-MAX_SAFE..=MAX_SAFE).contains(&cursor.created_at)
-            || !safe_id(&cursor.id)
-        {
-            return Err(invalid());
-        }
+    if query.cursor.as_ref().is_some_and(|cursor| {
+        !(-MAX_SAFE..=MAX_SAFE).contains(&cursor.created_at) || !safe_id(&cursor.id)
+    }) {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -175,14 +172,14 @@ pub fn validate(query: &InspectionEvidenceQuery) -> Result<(), BusinessError> {
 /// Reject a malformed native row instead of returning a partial payload.
 pub fn valid_row(row: &InspectionEvidenceRow) -> bool {
     !row.id.is_empty()
-        && row.id.len() <= MAX_ID_LEN
+        && row.id.chars().count() <= MAX_ID_LEN
         && safe_id(&row.hold_id)
         && matches!(row.result.as_str(), "pass" | "fail")
         && (-MAX_SAFE..=MAX_SAFE).contains(&row.created_at)
         && (0..=MAX_SAFE).contains(&row.reviewed_version)
         && !row.product_name.is_empty()
-        && row.product_name.len() <= 500
-        && row.warehouse_name.len() <= 500
+        && row.product_name.chars().count() <= 500
+        && row.warehouse_name.chars().count() <= 500
 }
 
 fn base64url(byte: u8) -> Option<u8> {
@@ -199,7 +196,7 @@ fn base64url(byte: u8) -> Option<u8> {
 /// Decode the same base64url cursor the retained `qualityCursorValue` accepts.
 /// No crate is added: the cursor is a small JSON envelope of two bounded facts.
 pub fn decode_cursor(raw: &str) -> Result<EvidenceCursor, BusinessError> {
-    if raw.is_empty() || raw.len() > MAX_CURSOR_CHARS || raw.len() % 4 == 1 {
+    if raw.is_empty() || raw.chars().count() > MAX_CURSOR_CHARS || raw.chars().count() % 4 == 1 {
         return Err(invalid());
     }
     let mut bytes = Vec::with_capacity(raw.len() * 3 / 4 + 3);
@@ -312,6 +309,24 @@ mod tests {
         assert_eq!(date_millis("1970-01-01"), Some(0));
         assert_eq!(date_millis("2026-01-01"), Some(1_767_225_600_000));
         assert!(date_millis("2026-13-01").is_none());
+    }
+
+    #[test]
+    fn row_name_bounds_count_unicode_scalars() {
+        let mut thai = row();
+        thai.product_name = "ก".repeat(500);
+        thai.warehouse_name = "😀".repeat(500);
+        thai.id = "ก".repeat(200);
+        assert!(valid_row(&thai));
+        let mut long_product = row();
+        long_product.product_name = "ก".repeat(501);
+        assert!(!valid_row(&long_product));
+        let mut long_warehouse = row();
+        long_warehouse.warehouse_name = "😀".repeat(501);
+        assert!(!valid_row(&long_warehouse));
+        let mut long_id = row();
+        long_id.id = "ก".repeat(201);
+        assert!(!valid_row(&long_id));
     }
 
     #[test]

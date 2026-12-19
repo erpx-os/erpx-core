@@ -11,7 +11,9 @@
 //! [`AttachmentLinkAuthority`]; this adapter never opens, commits or
 //! retries a transaction and refuses to run outside the caller's
 //! serializable unit.
-use crate::adapters::attachment_link_use_cases::{AttachmentLinkPorts, InsertLinkFacts};
+use crate::adapters::attachment_link_use_cases::{
+    AttachmentLinkPorts, InsertLinkFacts, ReuseEvent,
+};
 use crate::domain::attachment_link::{LinkTargetSetRow, PriorLinkRow, SourceLinkRow};
 use crate::domain::attachment_read::{AttachmentReader, AttachmentTarget, AttachmentTargetScope};
 use erpx_platform_runtime_server::public::postgres::{
@@ -332,15 +334,18 @@ impl<A: AttachmentLinkAuthority> AttachmentLinkPorts<PgConnection> for PostgresA
     fn insert_reuse_event<'a>(
         &'a self,
         c: &'a mut PgConnection,
-        event_id: &'a str,
-        company_id: &'a str,
-        attachment_id: &'a str,
-        link_id: &'a str,
-        set_id: &'a str,
-        user_id: &'a str,
-        details_json: &'a str,
-        now: i64,
+        call: ReuseEvent<'a>,
     ) -> PgWorkFuture<'a, (), BusinessError> {
+        let ReuseEvent {
+            event_id,
+            company_id,
+            attachment_id,
+            link_id,
+            set_id,
+            user_id,
+            details_json,
+            now,
+        } = call;
         Box::pin(async move {
             serializable_unit(c).await?;
             // SR_019

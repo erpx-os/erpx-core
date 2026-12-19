@@ -1360,7 +1360,7 @@ fn parse_public_request(raw: &Value) -> Result<PublicRequest, BusinessError> {
         return Err(public_invalid());
     }
     let quote_token = text_field(raw, "quoteToken")?;
-    if quote_token.is_empty() || quote_token.len() > 100_000 {
+    if quote_token.is_empty() || quote_token.chars().count() > 100_000 {
         return Err(public_invalid());
     }
     let guest = object.get("guest").ok_or_else(public_invalid)?;
@@ -1369,7 +1369,7 @@ fn parse_public_request(raw: &Value) -> Result<PublicRequest, BusinessError> {
     let phone = ecma_trim(&text_field(guest, "phone")?).to_owned();
     if !(1..=200).contains(&name.chars().count())
         || email.is_empty()
-        || email.len() > 254
+        || email.chars().count() > 254
         || !email.contains('@')
         || email.chars().any(|c| c.is_whitespace() || c.is_control())
         || !(1..=80).contains(&phone.chars().count())
@@ -1396,7 +1396,7 @@ fn parse_public_request(raw: &Value) -> Result<PublicRequest, BusinessError> {
 
 fn valid_uuid(value: &str) -> bool {
     let bytes = value.as_bytes();
-    value.len() == 36
+    value.chars().count() == 36
         && [8, 13, 18, 23].iter().all(|&i| bytes[i] == b'-')
         && bytes
             .iter()
@@ -1411,7 +1411,7 @@ fn valid_date(value: &str) -> bool {
     else {
         return false;
     };
-    if y.len() != 4 || m.len() != 2 || d.len() != 2 {
+    if y.chars().count() != 4 || m.chars().count() != 2 || d.chars().count() != 2 {
         return false;
     }
     let (Ok(y), Ok(m), Ok(d)) = (y.parse::<i64>(), m.parse::<u32>(), d.parse::<u32>()) else {
@@ -1468,7 +1468,7 @@ fn b64url_decode(value: &str) -> Option<Vec<u8>> {
             _ => None,
         }
     };
-    if value.is_empty() || value.len() % 4 == 1 || !value.is_ascii() {
+    if value.is_empty() || value.chars().count() % 4 == 1 || !value.is_ascii() {
         return None;
     }
     let bytes = value.as_bytes();
@@ -1594,11 +1594,10 @@ fn render_policy(value: &Value) -> Result<String, BusinessError> {
         format!("\"timezone\":{}", json_string(timezone)),
         format!("\"payment\":{}", json_string(payment)),
     ];
-    if let Some(collection) = value.get("collection") {
-        if !collection.is_null() {
+    if let Some(collection) = value.get("collection")
+        && !collection.is_null() {
             parts.push(format!("\"collection\":{}", render_collection(collection)?));
         }
-    }
     parts.push(format!("\"feeTaxBps\":{fee}"));
     parts.push(format!("\"text\":{}", json_string(text)));
     Ok(format!("{{{}}}", parts.join(",")))
@@ -1943,16 +1942,20 @@ fn stay_due_now(total: i64, collection: Option<&Value>) -> Result<i64, BusinessE
 /// `bookingPaymentStatus` (`pms-booking.ts:636-639`), threaded with the
 /// caller's Stripe reader, mail cipher and history guard; composition
 /// binds the real reader/guard.
-async fn booking_checkout<R, S, T, C, G>(
-    repository: &mut R,
-    stripe: &S,
-    reader: &T,
-    cipher: &C,
-    guard: &G,
-    config: &PmsBookingMailConfig,
-    attempt_id: &str,
+struct BookingCheckout<'a, R, S: ?Sized, T: ?Sized, C: ?Sized, G: ?Sized> {
+    repository: &'a mut R,
+    stripe: &'a S,
+    reader: &'a T,
+    cipher: &'a C,
+    guard: &'a G,
+    config: &'a PmsBookingMailConfig,
+    attempt_id: &'a str,
     management_token: Option<String>,
     now: i64,
+}
+
+async fn booking_checkout<R, S, T, C, G>(
+    checkout: BookingCheckout<'_, R, S, T, C, G>,
 ) -> Result<PublicBookingResponse, R::Error>
 where
     R: PmsPublicBookingRepository,
@@ -1961,6 +1964,17 @@ where
     C: PmsBookingMailCipher + ?Sized,
     G: PmsBookingPurchaseGuard + ?Sized,
 {
+    let BookingCheckout {
+        repository,
+        stripe,
+        reader,
+        cipher,
+        guard,
+        config,
+        attempt_id,
+        management_token,
+        now,
+    } = checkout;
     let row = repository.read_payment(attempt_id).await?.ok_or_else(|| {
         BusinessError::new(
             FailureKind::NotFound,
@@ -2147,17 +2161,17 @@ where
                 .get("managementToken")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            return booking_checkout(
+            return booking_checkout(BookingCheckout {
                 repository,
                 stripe,
                 reader,
                 cipher,
                 guard,
                 config,
-                &attempt_id,
-                management,
+                attempt_id: &attempt_id,
+                management_token: management,
                 now,
-            )
+            })
             .await;
         }
         let management_token = receipt
@@ -2503,17 +2517,17 @@ where
             now,
         )
         .await?;
-    booking_checkout(
+    booking_checkout(BookingCheckout {
         repository,
         stripe,
         reader,
         cipher,
         guard,
         config,
-        &attempt_id,
-        Some(management_token),
+        attempt_id: &attempt_id,
+        management_token: Some(management_token),
         now,
-    )
+    })
     .await
 }
 
@@ -3223,20 +3237,18 @@ fn available_advance_sources(records: &[PmsRecord], guest_account_id: &str) -> V
             }
         }
     }
-    if let Ok(account) = settle_record_ref(records, "guest_account", guest_account_id) {
-        if let Some(holds) = account.data.get("refundHolds").and_then(Value::as_array) {
+    if let Ok(account) = settle_record_ref(records, "guest_account", guest_account_id)
+        && let Some(holds) = account.data.get("refundHolds").and_then(Value::as_array) {
             for part in holds {
-                if part.get("pocket").and_then(Value::as_str) == Some("advance") {
-                    if let (Some(entry_id), Some(amount)) = (
+                if part.get("pocket").and_then(Value::as_str) == Some("advance")
+                    && let (Some(entry_id), Some(amount)) = (
                         part.get("entryId").and_then(Value::as_str),
                         part.get("amount").and_then(Value::as_i64),
                     ) {
                         settle_subtract(&mut budgets, entry_id, amount);
                     }
-                }
             }
         }
-    }
     budgets
         .into_iter()
         .filter(|(_, amount)| *amount > 0)
@@ -3458,7 +3470,7 @@ fn apply_unallocated_receipt(
 /// reservation cancel, reason appended to notes. The confirmed-reservation
 /// staff path stays with the reservation command producer.
 fn apply_reservation_cancel(
-    records: &mut Vec<PmsRecord>,
+    records: &mut [PmsRecord],
     reservation_id: &str,
     reason: &str,
     now: i64,
@@ -4064,7 +4076,7 @@ where
 /// Retained engine `stay.replace` (`pms-engine.ts:1257-1268`) for the
 /// accepted proposal room, policy and nightly prices.
 fn settle_apply_stay_replace(
-    records: &mut Vec<PmsRecord>,
+    records: &mut [PmsRecord],
     business_date: &str,
     stay_id: &str,
     room: &Value,
@@ -4145,7 +4157,7 @@ fn settle_apply_stay_replace(
 /// Retained engine `stay.cancel` zero-fee leg (`pms-engine.ts:1019-1056`)
 /// for a cancel-kind proposal item.
 fn settle_apply_stay_cancel(
-    records: &mut Vec<PmsRecord>,
+    records: &mut [PmsRecord],
     stay_id: &str,
     now: i64,
 ) -> Result<(), BusinessError> {
@@ -4407,7 +4419,7 @@ fn settle_apply_manual_refund(
     Ok(())
 }
 
-fn change_proposal_stay_id<'a>(item: &'a Value) -> Result<&'a str, BusinessError> {
+fn change_proposal_stay_id(item: &Value) -> Result<&str, BusinessError> {
     item.get("stayId")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
@@ -4423,24 +4435,37 @@ fn change_proposal_stay_id<'a>(item: &'a Value) -> Result<&'a str, BusinessError
 /// derives the deterministic entry ids the retained engine mints as
 /// random UUIDs: the settlement passes its payment id, the inline
 /// confirm producer passes its idempotency key.
-async fn settle_apply_booking_change<R>(
-    repository: &mut R,
-    records: &mut Vec<PmsRecord>,
-    config: &Value,
-    property: &PmsPropertyRow,
-    proposal: &Value,
-    id_seed: &str,
+struct BookingChangeApply<'a> {
+    records: &'a mut Vec<PmsRecord>,
+    config: &'a Value,
+    property: &'a PmsPropertyRow,
+    proposal: &'a Value,
+    id_seed: &'a str,
     now: i64,
     accepted_at: i64,
+}
+
+async fn settle_apply_booking_change<R>(
+    repository: &mut R,
+    apply: BookingChangeApply<'_>,
 ) -> Result<(), R::Error>
 where
     R: PmsPublicBookingRepository,
 {
+    let BookingChangeApply {
+        records,
+        config,
+        property,
+        proposal,
+        id_seed,
+        now,
+        accepted_at,
+    } = apply;
     let invalid = || R::Error::from(record_invalid());
     let kind = proposal
         .get("kind")
         .and_then(Value::as_str)
-        .ok_or_else(&invalid)?;
+        .ok_or_else(invalid)?;
     let change = kind == "change";
     if !matches!(kind, "change" | "cancel") {
         return Err(invalid());
@@ -4459,7 +4484,7 @@ where
     let items = proposal
         .get("items")
         .and_then(Value::as_array)
-        .ok_or_else(&invalid)?;
+        .ok_or_else(invalid)?;
     for item in items {
         let stay_id = change_proposal_stay_id(item).map_err(R::Error::from)?;
         settle_change_eligible(
@@ -4491,7 +4516,7 @@ where
             let reference = proposal
                 .get("version")
                 .and_then(Value::as_i64)
-                .ok_or_else(&invalid)?
+                .ok_or_else(invalid)?
                 .to_string();
             settle_apply_cancellation_fee(
                 records,
@@ -4508,18 +4533,18 @@ where
             .map_err(R::Error::from)?;
         }
         if change {
-            let room = item.get("room").ok_or_else(&invalid)?;
+            let room = item.get("room").ok_or_else(invalid)?;
             let line = item
                 .get("quote")
                 .and_then(|quote| quote.get("lines"))
                 .and_then(Value::as_array)
                 .and_then(|lines| lines.first())
-                .ok_or_else(&invalid)?;
-            let policy = line.get("policy").ok_or_else(&invalid)?;
+                .ok_or_else(invalid)?;
+            let policy = line.get("policy").ok_or_else(invalid)?;
             let nights = line
                 .get("nights")
                 .and_then(Value::as_array)
-                .ok_or_else(&invalid)?;
+                .ok_or_else(invalid)?;
             settle_apply_stay_replace(
                 records,
                 &property.business_date,
@@ -4547,7 +4572,7 @@ where
                 .data
                 .get("guestAccountId")
                 .and_then(Value::as_str)
-                .ok_or_else(&invalid)?
+                .ok_or_else(invalid)?
                 .to_owned();
             let reason = staff_reason.unwrap_or("Guest booking revision");
             let requested_by = staff_user.unwrap_or("guest:self-service");
@@ -4596,17 +4621,17 @@ where
                 .data
                 .get("guestAccountId")
                 .and_then(Value::as_str)
-                .ok_or_else(&invalid)?
+                .ok_or_else(invalid)?
                 .to_owned();
-            let staff = staff.ok_or_else(&invalid)?;
+            let staff = staff.ok_or_else(invalid)?;
             let reason = staff
                 .get("reason")
                 .and_then(Value::as_str)
-                .ok_or_else(&invalid)?;
+                .ok_or_else(invalid)?;
             let user_id = staff
                 .get("userId")
                 .and_then(Value::as_str)
-                .ok_or_else(&invalid)?;
+                .ok_or_else(invalid)?;
             settle_apply_manual_refund(
                 records,
                 &guest_account_id,
@@ -4622,7 +4647,7 @@ where
     let reservation_id = proposal
         .get("reservationId")
         .and_then(Value::as_str)
-        .ok_or_else(&invalid)?
+        .ok_or_else(invalid)?
         .to_owned();
     let mut action = String::new();
     if let Some(reason) = staff_reason {
@@ -4707,7 +4732,7 @@ where
         let items = proposal
             .get("items")
             .and_then(Value::as_array)
-            .ok_or_else(&invalid)?;
+            .ok_or_else(invalid)?;
         let staff_override = proposal
             .get("staff")
             .and_then(|value| value.get("override"))
@@ -4732,7 +4757,7 @@ where
                     staff_override,
                 )
                 .map_err(R::Error::from)?;
-                let room = item.get("room").ok_or_else(&invalid)?;
+                let room = item.get("room").ok_or_else(invalid)?;
                 let nights = item
                     .get("quote")
                     .and_then(|quote| quote.get("lines"))
@@ -4740,7 +4765,7 @@ where
                     .and_then(|lines| lines.first())
                     .and_then(|line| line.get("nights"))
                     .and_then(Value::as_array)
-                    .ok_or_else(&invalid)?;
+                    .ok_or_else(invalid)?;
                 let trial_stay =
                     settle_record_mut(&mut trial, "stay", stay_id).map_err(R::Error::from)?;
                 if let Some(room_object) = room.as_object() {
@@ -4755,11 +4780,11 @@ where
             }
             let mut available = true;
             'nights: for item in items {
-                let room = item.get("room").ok_or_else(&invalid)?;
+                let room = item.get("room").ok_or_else(invalid)?;
                 let type_id = room
                     .get("typeId")
                     .and_then(Value::as_str)
-                    .ok_or_else(&invalid)?;
+                    .ok_or_else(invalid)?;
                 let nights = item
                     .get("quote")
                     .and_then(|quote| quote.get("lines"))
@@ -4767,12 +4792,12 @@ where
                     .and_then(|lines| lines.first())
                     .and_then(|line| line.get("nights"))
                     .and_then(Value::as_array)
-                    .ok_or_else(&invalid)?;
+                    .ok_or_else(invalid)?;
                 for night in nights {
                     let date = night
                         .get("date")
                         .and_then(Value::as_str)
-                        .ok_or_else(&invalid)?;
+                        .ok_or_else(invalid)?;
                     if settle_available_on(&trial, type_id, date, &property.business_date, now) < 0
                     {
                         available = false;
@@ -4795,18 +4820,18 @@ where
             let stay_id = allocation
                 .get("stayId")
                 .and_then(Value::as_str)
-                .ok_or_else(&invalid)?
+                .ok_or_else(invalid)?
                 .to_owned();
             let guest_account_id = allocation
                 .get("guestAccountId")
                 .and_then(Value::as_str)
-                .ok_or_else(&invalid)?
+                .ok_or_else(invalid)?
                 .to_owned();
             let amount = allocation
                 .get("amount")
                 .and_then(Value::as_i64)
-                .ok_or_else(&invalid)?;
-            allocated_total = allocated_total.checked_add(amount).ok_or_else(&invalid)?;
+                .ok_or_else(invalid)?;
+            allocated_total = allocated_total.checked_add(amount).ok_or_else(invalid)?;
             parsed.push((stay_id, guest_account_id, amount));
         }
         if allocated_total != current.amount_minor {
@@ -4843,13 +4868,15 @@ where
         }
         settle_apply_booking_change(
             repository,
-            &mut records,
-            &config_value,
-            &property,
-            &proposal,
-            &current.id,
-            now,
-            succeeded_at,
+            BookingChangeApply {
+                records: &mut records,
+                config: &config_value,
+                property: &property,
+                proposal: &proposal,
+                id_seed: &current.id,
+                now,
+                accepted_at: succeeded_at,
+            },
         )
         .await?;
         persist_settlement(
@@ -4902,15 +4929,15 @@ where
         let items = proposal
             .get("items")
             .and_then(Value::as_array)
-            .ok_or_else(&invalid)?;
-        let first_item = items.first().ok_or_else(&invalid)?;
+            .ok_or_else(invalid)?;
+        let first_item = items.first().ok_or_else(invalid)?;
         let first_stay_id = change_proposal_stay_id(first_item).map_err(R::Error::from)?;
         let guest_account_id = settle_record_ref(&records, "stay", first_stay_id)
             .map_err(R::Error::from)?
             .data
             .get("guestAccountId")
             .and_then(Value::as_str)
-            .ok_or_else(&invalid)?
+            .ok_or_else(invalid)?
             .to_owned();
         apply_unallocated_receipt(
             &mut records,
@@ -5748,7 +5775,7 @@ pub struct PmsStaffBookingAuthority {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StaffBookingChangeOutcome {
     Quote(PublicChangeQuoteResponse),
-    Confirm(PublicBookingResponse),
+    Confirm(Box<PublicBookingResponse>),
 }
 
 /// Retained `authorizedBooking` for the guest lane: bounded presented
@@ -5969,23 +5996,23 @@ where
             .data
             .get("prices")
             .and_then(Value::as_array)
-            .ok_or_else(&invalid)?
+            .ok_or_else(invalid)?
         {
             old_total = old_total
                 .checked_add(
                     price
                         .get("total")
                         .and_then(Value::as_i64)
-                        .ok_or_else(&invalid)?,
+                        .ok_or_else(invalid)?,
                 )
-                .ok_or_else(&invalid)?;
+                .ok_or_else(invalid)?;
         }
         let sources = repository.read_online_refund_sources(&item.stay_id).await?;
         let mut retained: i64 = 0;
         for source in &sources {
             retained = retained
                 .checked_add(source.amount_minor - source.refunded)
-                .ok_or_else(&invalid)?;
+                .ok_or_else(invalid)?;
         }
         let mut quote: Option<Value> = None;
         let mut room_value: Option<Value> = None;
@@ -6026,7 +6053,7 @@ where
             }
             let rendered_quote = trial_quote(
                 &property,
-                cutover.as_ref().ok_or_else(&invalid)?,
+                cutover.as_ref().ok_or_else(invalid)?,
                 &trial,
                 &[line],
                 now,
@@ -6039,7 +6066,7 @@ where
                 .and_then(|lines| lines.first())
                 .and_then(|first| first.get("nights"))
                 .and_then(Value::as_array)
-                .ok_or_else(&invalid)?
+                .ok_or_else(invalid)?
                 .clone();
             assign_trial_room(&mut trial, &item.stay_id, &rendered_room, &nights);
             room_value = Some(rendered_room);
@@ -6100,7 +6127,7 @@ where
                 .data
                 .get("guestAccountId")
                 .and_then(Value::as_str)
-                .ok_or_else(&invalid)?;
+                .ok_or_else(invalid)?;
             let online_ids: Vec<String> = sources
                 .iter()
                 .map(|source| source.entry_id.clone())
@@ -6111,7 +6138,7 @@ where
                     .filter(|(entry_id, _)| !online_ids.contains(entry_id))
                     .collect();
             for (_, amount) in &funding {
-                manual_total = manual_total.checked_add(*amount).ok_or_else(&invalid)?;
+                manual_total = manual_total.checked_add(*amount).ok_or_else(invalid)?;
             }
             if manual_total > 0
                 && snapshot
@@ -6173,9 +6200,9 @@ where
             0
         };
         let refund = (retained - online_target).max(0) + manual_refund;
-        total_due_now = total_due_now.checked_add(due_now).ok_or_else(&invalid)?;
-        total_refund = total_refund.checked_add(refund).ok_or_else(&invalid)?;
-        total_fee = total_fee.checked_add(fee).ok_or_else(&invalid)?;
+        total_due_now = total_due_now.checked_add(due_now).ok_or_else(invalid)?;
+        total_refund = total_refund.checked_add(refund).ok_or_else(invalid)?;
+        total_fee = total_fee.checked_add(fee).ok_or_else(invalid)?;
         let mut object = serde_json::Map::new();
         object.insert("stayId".into(), Value::String(item.stay_id.clone()));
         if let Some(room) = room_value {
@@ -6422,7 +6449,7 @@ where
     let proposal_reservation = proposal
         .get("reservationId")
         .and_then(Value::as_str)
-        .ok_or_else(&invalid)?;
+        .ok_or_else(invalid)?;
     if reservation_id != proposal_reservation {
         return Err(R::Error::from(BusinessError::new(
             FailureKind::NotFound,
@@ -6447,17 +6474,17 @@ where
             None
         };
         if let Some(attempt_id) = attempt_id {
-            return booking_checkout(
+            return booking_checkout(BookingCheckout {
                 repository,
                 stripe,
                 reader,
                 cipher,
                 guard,
                 config,
-                &attempt_id,
-                None,
+                attempt_id: &attempt_id,
+                management_token: None,
                 now,
-            )
+            })
             .await;
         }
         let summary =
@@ -6474,11 +6501,11 @@ where
     let expires_at = proposal
         .get("expiresAt")
         .and_then(Value::as_i64)
-        .ok_or_else(&invalid)?;
+        .ok_or_else(invalid)?;
     let proposal_version = proposal
         .get("version")
         .and_then(Value::as_i64)
-        .ok_or_else(&invalid)?;
+        .ok_or_else(invalid)?;
     let reservation_version = settle_record_ref(&snapshot.records, "reservation", &reservation_id)
         .map_err(R::Error::from)?
         .version;
@@ -6508,7 +6535,7 @@ where
     let items = proposal
         .get("items")
         .and_then(Value::as_array)
-        .ok_or_else(&invalid)?
+        .ok_or_else(invalid)?
         .clone();
     for item in &items {
         let stay_id = change_proposal_stay_id(item).map_err(R::Error::from)?;
@@ -6551,7 +6578,7 @@ where
                 &format!("public-change-confirm:{stay_id}"),
             )
             .map_err(R::Error::from)?;
-            let quoted = item.get("quote").ok_or_else(&invalid)?;
+            let quoted = item.get("quote").ok_or_else(invalid)?;
             if fresh != *quoted {
                 return Err(R::Error::from(BusinessError::new(
                     FailureKind::Conflict,
@@ -6565,7 +6592,7 @@ where
                 .and_then(|lines| lines.first())
                 .and_then(|first| first.get("nights"))
                 .and_then(Value::as_array)
-                .ok_or_else(&invalid)?
+                .ok_or_else(invalid)?
                 .clone();
             assign_trial_room(&mut trial, stay_id, &rendered_room, &nights);
         }
@@ -6576,7 +6603,7 @@ where
     let due_now = proposal
         .get("dueNow")
         .and_then(Value::as_i64)
-        .ok_or_else(&invalid)?;
+        .ok_or_else(invalid)?;
     repository
         .insert_booking_change(&PmsPublicBookingChangeInsert {
             id: key.to_owned(),
@@ -6598,13 +6625,15 @@ where
     if due_now == 0 {
         settle_apply_booking_change(
             repository,
-            &mut records,
-            &config_value,
-            &property,
-            &proposal,
-            key,
-            now,
-            now,
+            BookingChangeApply {
+                records: &mut records,
+                config: &config_value,
+                property: &property,
+                proposal: &proposal,
+                id_seed: key,
+                now,
+                accepted_at: now,
+            },
         )
         .await?;
         persist_settlement(
@@ -6659,7 +6688,7 @@ where
             "Online payment is unavailable",
         )));
     }
-    let connection = connection.ok_or_else(&invalid)?;
+    let connection = connection.ok_or_else(invalid)?;
     let mut delta: BTreeMap<String, i64> = BTreeMap::new();
     let mut claims: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for item in &items {
@@ -6678,7 +6707,7 @@ where
             let room_type = room
                 .get("typeId")
                 .and_then(Value::as_str)
-                .ok_or_else(&invalid)?
+                .ok_or_else(invalid)?
                 .to_owned();
             for date in settle_dates(
                 settle_data_str(room, "arrival"),
@@ -6709,7 +6738,7 @@ where
         if quantity == 0 && night_claims.is_empty() {
             continue;
         }
-        let (type_id, date) = name.split_once('|').ok_or_else(&invalid)?;
+        let (type_id, date) = name.split_once('|').ok_or_else(invalid)?;
         let to = date_from_ordinal(date_ordinal(date).ok_or_else(record_invalid)? + 1);
         records.push(PmsRecord {
             id: public_booking_id(key, &format!("hold-{type_id}-{date}")),
@@ -6754,7 +6783,7 @@ where
                 .data
                 .get("guestAccountId")
                 .and_then(Value::as_str)
-                .ok_or_else(&invalid)?
+                .ok_or_else(invalid)?
                 .to_owned();
             allocations.push(serde_json::json!({
                 "stayId": stay_id,
@@ -6824,17 +6853,17 @@ where
             }],
         )
         .await?;
-    booking_checkout(
+    booking_checkout(BookingCheckout {
         repository,
         stripe,
         reader,
         cipher,
         guard,
         config,
-        &attempt_id,
-        None,
+        attempt_id: &attempt_id,
+        management_token: None,
         now,
-    )
+    })
     .await
 }
 
@@ -6894,7 +6923,7 @@ where
             now,
         )
         .await?;
-        Ok(StaffBookingChangeOutcome::Confirm(confirmed))
+        Ok(StaffBookingChangeOutcome::Confirm(Box::new(confirmed)))
     } else {
         let items = items.ok_or_else(invalid)?;
         let raw = serde_json::json!({"items": items});
@@ -7211,15 +7240,14 @@ where
     C: PmsBookingMailCipher + ?Sized,
 {
     let number = ecma_trim(number);
-    if number.is_empty() || number.len() > 100 {
+    if number.is_empty() || number.chars().count() > 100 {
         return Err(record_invalid().into());
     }
     let email = normalize_recovery_email(email).map_err(R::Error::from)?;
     if let Some(found) = repository
         .find_reservation_by_number_and_email(number, &email)
         .await?
-    {
-        if guard.require_history(&found.property_id).await.is_ok() {
+        && guard.require_history(&found.property_id).await.is_ok() {
             queue_booking_mail(
                 repository,
                 cipher,
@@ -7234,7 +7262,6 @@ where
             )
             .await?;
         }
-    }
     Ok(BOOKING_RECOVERY_MESSAGE.to_owned())
 }
 
@@ -7289,7 +7316,7 @@ where
     R: PmsPublicBookingRepository,
     G: PmsBookingPurchaseGuard + ?Sized,
 {
-    if document_id.is_empty() || document_id.len() > 128 {
+    if document_id.is_empty() || document_id.chars().count() > 128 {
         return Err(record_invalid().into());
     }
     let reference = authorize_booking_link(repository, guard, token, now).await?;

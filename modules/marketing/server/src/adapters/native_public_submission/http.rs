@@ -78,7 +78,7 @@ pub(crate) fn configuration_invalid() -> BusinessError {
 }
 pub(crate) fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -185,7 +185,7 @@ async fn submit_inner(
     }
     let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
         .filter(|value| {
-            (8..=180).contains(&value.len())
+            (8..=180).contains(&value.chars().count())
                 && value
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
@@ -194,7 +194,7 @@ async fn submit_inner(
     let ip = unique_header(&headers, HeaderName::from_static("x-erpx-public-ip"))?
         .filter(|value| {
             !value.is_empty()
-                && value.len() <= 200
+                && value.chars().count() <= 200
                 && !value.chars().any(|c| c.is_whitespace() || c == ',')
         })
         .ok_or_else(domain::invalid)?;

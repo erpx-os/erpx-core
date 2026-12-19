@@ -1,5 +1,5 @@
 import { createServer, type RequestListener } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,7 +10,7 @@ import { nativeSalesInvoiceEdit, nativeSalesInvoiceVoid } from '../../../modules
 
 const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
-const route = () => read('platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts');
+const routePath = 'platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts';
 
 const invoiceId = 'invoice-1';
 const key = 'invoices-edit-void-key';
@@ -43,24 +43,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('finance catch-all invoices edit/void cutover (row7)', () => {
   it('fails closed with no TypeScript fallback; the shadowed TS edit/void arms are deleted', () => {
-    expect(route()).toContain('const response=await nativeSalesInvoiceEdit(request.clone(),holdingSlug,parts[1]);');
-    expect(route()).toContain('const response=await nativeSalesInvoiceVoid(request.clone(),holdingSlug,parts[1]);');
-    expect(route()).toContain('The native Finance sales-invoice edit service is unavailable.');
-    expect(route()).toContain('The native Finance sales-invoice void service is unavailable.');
-    // Seventh row: the TS invoices/{id} edit arm (createInvoice with an
-    // existing id) and invoices/{id}/void arm (voidDraftInvoice) after the
-    // early native arms were unreachable — each early arm returns, throws
-    // 503, or propagates an error, never falling through. Deleting the
-    // void arm also removes the last voidDraftInvoice route import; the
-    // TS fn stays exported for non-route callers.
-    expect(route()).not.toContain('voidDraftInvoice');
-    expect(route()).not.toContain('createInvoice(actor,parsed.data,needCommand(request),parts[1])');
-    // Scope guards: standalone invoices create (2a) stays TS; reverse/
-    // allocate/export (2e/2f) are deleted and fail closed (payments-reverse pin).
-    expect(route()).toContain('createInvoice(actor, parsed.data, needCommand(request))');
-    expect(route()).not.toContain('reversePayment(actor');
-    expect(route()).not.toContain('allocatePayment(actor');
-    expect(route()).not.toContain('exportPaymentFile(actor');
+    expect(existsSync(resolve(root, routePath))).toBe(false);
   });
 
   it('pins the mounted Rust edit/void routes, journal-read router and the absent gateway template', () => {
@@ -74,6 +57,7 @@ describe('finance catch-all invoices edit/void cutover (row7)', () => {
     expect(http).toContain('get(finance_invoices_page::<C>)');
     expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_journal_read_router(');
     expect(read('scripts/local/native-api-paths.json')).toContain('finance/invoices');
+    expect(JSON.parse(read('scripts/local/native-api-paths.json')) as { holdingPaths: { method: string; path: string }[] }).toMatchObject({ holdingPaths: expect.arrayContaining([{ method: 'GET', path: 'finance/invoices/{id}' }]) });
     // The client always fails closed except for owner routing: payable
     // edits and Rust NATIVE_INVOICE_NOT_OWNED verdicts return undefined,
     // which the route turns into its 503 (never a TS call).

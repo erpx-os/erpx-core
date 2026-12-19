@@ -1,0 +1,2065 @@
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use erpx_client::wire::{command_key, error_code, error_message, escape, valid_command_key};
+use erpx_client::{Transport, TransportResponse};
+use serde_json::Value;
+
+const MAX_SAFE: i64 = 9_007_199_254_740_991;
+const PROJECTION_VERSION: &str = "customer-order-v1";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fulfillment {
+    pub number: String,
+    pub created_at: i64,
+    pub recorded: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordAction {
+    pub action: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedFile {
+    pub link_id: String,
+    pub label: String,
+    pub preview_available: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseControls {
+    pub settle_existing: bool,
+    pub history: bool,
+    pub revision: String,
+    pub identity_revision: String,
+}
+
+impl PurchaseControls {
+    pub fn open(&self) -> bool {
+        self.history && self.settle_existing
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordReceipt {
+    pub id: String,
+    pub binding_id: String,
+    pub order_id: String,
+    pub action: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketAckReceipt {
+    pub id: String,
+    pub binding_id: String,
+    pub response_id: String,
+    pub response_version: i64,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupportAckReceipt {
+    pub id: String,
+    pub request_id: String,
+    pub binding_id: String,
+    pub response_id: String,
+    pub response_version: i64,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortalRecord {
+    pub binding_id: String,
+    pub binding_version: i64,
+    pub order_id: String,
+    pub number: String,
+    pub kind: String,
+    pub state: String,
+    pub due_date: String,
+    pub currency: String,
+    pub updated_at: i64,
+    pub fulfillments: Vec<Fulfillment>,
+    pub actions: Vec<RecordAction>,
+    pub shared_files: Vec<SharedFile>,
+    pub purchase: Option<PurchaseControls>,
+    pub support_threads: Option<Value>,
+}
+
+impl PortalRecord {
+    pub fn pin_id(&self) -> String {
+        format!("order:{}", self.binding_id)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortalPage {
+    pub items: Vec<PortalRecord>,
+}
+
+impl PortalPage {
+    pub fn pin_ids(&self) -> Vec<String> {
+        self.items.iter().map(PortalRecord::pin_id).collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickAccess {
+    pub pinned_ids: Option<Vec<String>>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BindingScope {
+    pub id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadResponse {
+    pub id: String,
+    pub version: i64,
+    pub message: String,
+    pub published_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thread {
+    pub request_id: String,
+    pub requested_at: i64,
+    pub note: String,
+    pub response: Option<ThreadResponse>,
+    pub acknowledged_at: Option<i64>,
+    pub closed_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketResponse {
+    pub id: String,
+    pub version: i64,
+    pub message: String,
+    pub published_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketItem {
+    pub id: String,
+    pub ticket_id: String,
+    pub subject: String,
+    pub summary: String,
+    pub customer_name: String,
+    pub version: i64,
+    pub expires_at: i64,
+    pub response: Option<TicketResponse>,
+    pub acknowledged_at: Option<i64>,
+    pub shared_files: Vec<SharedFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketProjection {
+    pub schema_available: bool,
+    pub context_key: String,
+    pub items: Vec<TicketItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceLink {
+    pub id: String,
+    pub filename: String,
+    pub media_type: String,
+    pub bytes: Option<i64>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub preview_available: bool,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub bound_at: Option<i64>,
+}
+
+impl EvidenceLink {
+    pub fn active(&self) -> bool {
+        !matches!(self.link_state.as_str(), "withdrawn" | "expired")
+    }
+
+    pub fn ready(&self) -> bool {
+        self.active() && self.source_state.as_deref() == Some("available")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceSet {
+    pub id: String,
+    pub component_ref: Option<String>,
+    pub state: String,
+    pub required_count: i64,
+    pub expected_target_version: i64,
+    pub links: Vec<EvidenceLink>,
+}
+
+impl EvidenceSet {
+    pub fn ready_count(&self) -> usize {
+        self.links.iter().filter(|link| link.ready()).count()
+    }
+
+    pub fn bindable(&self) -> bool {
+        let active = self.links.iter().filter(|link| link.active());
+        active.clone().all(|link| link.ready())
+            && self.required_count >= 0
+            && self.ready_count() as i64 >= self.required_count
+    }
+
+    pub fn pending(&self) -> bool {
+        self.links.iter().any(|link| link.active()) && !self.bindable()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkStatus {
+    pub link_id: String,
+    pub set_id: String,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub scan_attempts: i64,
+    pub scan_last_result: Option<String>,
+    pub preview_available: bool,
+    pub bindable: bool,
+    pub expires_at: i64,
+    pub bound_at: Option<i64>,
+    pub withdrawn_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadFile {
+    pub name: String,
+    pub media_type: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceReservation {
+    pub upload_intent_id: String,
+    pub attachment_link_id: String,
+    pub upload_url: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceUpload {
+    pub upload_intent_id: String,
+    pub attachment_link_id: String,
+    pub source_id: String,
+    pub state: String,
+}
+
+pub trait BytesTransport: Send + Sync {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String>;
+}
+
+pub const UPLOAD_MAX_BYTES: i64 = 10 * 1024 * 1024;
+
+pub const MAX_RESPONSE_BYTES: usize = 1_000_000;
+
+pub fn enrollment_signup_key(token: &str, name: &str, password: &str) -> String {
+    command_key(
+        "customer-portal-enroll-signup",
+        &[token, name.trim(), password],
+    )
+}
+
+pub fn enrollment_accept_key(token: &str) -> String {
+    command_key("customer-portal-enroll-accept", &[token])
+}
+
+pub fn upload_media_type(name: &str, content_type: Option<&str>) -> Option<String> {
+    const MEDIA: [&str; 11] = [
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "text/plain",
+        "application/zip",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/msword",
+    ];
+    if let Some(content_type) = content_type {
+        let lowered = content_type.trim().to_lowercase();
+        if MEDIA.contains(&lowered.as_str()) {
+            return Some(lowered);
+        }
+    }
+    let lowered = name.to_lowercase();
+    let media = if lowered.ends_with(".pdf") {
+        "application/pdf"
+    } else if lowered.ends_with(".jpg") || lowered.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lowered.ends_with(".png") {
+        "image/png"
+    } else if lowered.ends_with(".gif") {
+        "image/gif"
+    } else if lowered.ends_with(".webp") {
+        "image/webp"
+    } else if lowered.ends_with(".txt") {
+        "text/plain"
+    } else if lowered.ends_with(".zip") {
+        "application/zip"
+    } else if lowered.ends_with(".docx") {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    } else if lowered.ends_with(".xlsx") {
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    } else if lowered.ends_with(".pptx") {
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    } else if lowered.ends_with(".doc") {
+        "application/msword"
+    } else {
+        return None;
+    };
+    Some(media.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PortalError {
+    Unauthorized,
+    NotFound,
+    Conflict(String),
+    Unavailable(String),
+    Invalid(String),
+    VerificationDeliveryFailed(String),
+}
+
+impl fmt::Display for PortalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PortalError::Unauthorized => write!(f, "unauthorized"),
+            PortalError::NotFound => write!(f, "not found"),
+            PortalError::Conflict(message) => write!(f, "conflict: {message}"),
+            PortalError::Unavailable(message) => write!(f, "unavailable: {message}"),
+            PortalError::Invalid(message) => write!(f, "invalid request: {message}"),
+            PortalError::VerificationDeliveryFailed(message) => {
+                write!(f, "verification delivery failed: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PortalError {}
+
+pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, PortalError>> + Send + 'a>>;
+
+pub trait PortalPort: Send + Sync {
+    fn list_records<'a>(&'a self) -> Fut<'a, PortalPage>;
+    fn get_record_scope<'a>(&'a self, binding_id: &'a str) -> Fut<'a, Option<BindingScope>>;
+    fn list_support_threads<'a>(&'a self, binding_id: &'a str) -> Fut<'a, Option<Vec<Thread>>>;
+    fn get_quick_access<'a>(&'a self) -> Fut<'a, QuickAccess>;
+    fn list_tickets<'a>(&'a self) -> Fut<'a, TicketProjection>;
+
+    fn get_ticket<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketItem>>;
+
+    fn submit_record_action<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+        _action: &'a str,
+        _note: &'a str,
+        _attachment_set_ids: &'a [String],
+        _key: &'a str,
+    ) -> Fut<'a, RecordReceipt> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Customer document actions are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn acknowledge_ticket<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+        _response_id: &'a str,
+        _response_version: i64,
+        _note: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, TicketAckReceipt> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Ticket acknowledgements are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn acknowledge_support<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+        _request_id: &'a str,
+        _response_id: &'a str,
+        _response_version: i64,
+        _note: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, SupportAckReceipt> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support acknowledgements are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn save_quick_access<'a>(
+        &'a self,
+        _pinned_ids: Option<&'a [String]>,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, QuickAccess> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Quick access saving is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn enroll_signup<'a>(
+        &'a self,
+        token: &'a str,
+        name: &'a str,
+        password: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            let key = enrollment_signup_key(token, name, password);
+            self.enroll_signup_with_key(token, name, password, &key)
+                .await
+        })
+    }
+
+    fn enroll_signup_with_key<'a>(
+        &'a self,
+        _token: &'a str,
+        _name: &'a str,
+        _password: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Portal enrollment is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn enroll_accept<'a>(&'a self, token: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            let key = enrollment_accept_key(token);
+            self.enroll_accept_with_key(token, &key).await
+        })
+    }
+
+    fn enroll_accept_with_key<'a>(&'a self, _token: &'a str, _key: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Portal enrollment is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn list_evidence_sets<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+    ) -> Fut<'a, Vec<EvidenceSet>> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support evidence files are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn get_evidence_status<'a>(&'a self, _link_id: &'a str) -> Fut<'a, LinkStatus> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support evidence files are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn withdraw_evidence<'a>(
+        &'a self,
+        _link_id: &'a str,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, LinkStatus> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support evidence files are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn upload_available(&self) -> bool {
+        false
+    }
+
+    fn create_evidence_set<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, EvidenceSet> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support evidence uploads are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn reserve_evidence_file<'a>(
+        &'a self,
+        _set_id: &'a str,
+        _filename: &'a str,
+        _media_type: &'a str,
+        _bytes_len: i64,
+        _key: &'a str,
+    ) -> Fut<'a, EvidenceReservation> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support evidence uploads are not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn upload_evidence_file<'a>(
+        &'a self,
+        _reservation: &'a EvidenceReservation,
+        _media_type: &'a str,
+        _bytes: &'a [u8],
+    ) -> Fut<'a, EvidenceUpload> {
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "Support evidence uploads are not available in this workspace.".into(),
+            ))
+        })
+    }
+}
+
+pub struct HttpPortalPort<T: Transport> {
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    transport: T,
+    upload_transport: Option<Arc<dyn BytesTransport>>,
+}
+
+impl<T: Transport> HttpPortalPort<T> {
+    pub fn new(
+        base_url: impl Into<String>,
+        holding_slug: impl Into<String>,
+        headers: Vec<(String, String)>,
+        transport: T,
+    ) -> Self {
+        Self {
+            base: base_url.into().trim_end_matches('/').to_owned(),
+            slug: holding_slug.into(),
+            headers,
+            transport,
+            upload_transport: None,
+        }
+    }
+
+    pub fn with_upload_transport(mut self, transport: Arc<dyn BytesTransport>) -> Self {
+        self.upload_transport = Some(transport);
+        self
+    }
+
+    fn send_headers(&self) -> Vec<(String, String)> {
+        let mut out = self.headers.clone();
+        if !out
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+        {
+            out.push(("accept".to_owned(), "application/json".to_owned()));
+        }
+        out
+    }
+
+    fn send(&self, url: &str) -> Result<TransportResponse, FetchError> {
+        if self.slug.is_empty() {
+            return Err(FetchError::Invalid("holding slug is required".into()));
+        }
+        let reply = bounded_reply(
+            self.transport
+                .get(url, &self.send_headers())
+                .map_err(FetchError::Transport),
+        )?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        })
+    }
+
+    fn get(&self, url: &str) -> Result<TransportResponse, PortalError> {
+        self.send(url).map_err(FetchError::into_error)
+    }
+
+    fn get_opt(
+        &self,
+        url: &str,
+        not_found_codes: &[&str],
+    ) -> Result<Option<TransportResponse>, PortalError> {
+        match self.send(url) {
+            Ok(reply) => Ok(Some(reply)),
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if not_found_codes.contains(&code.as_str()) => Ok(None),
+            Err(error) => Err(error.into_error()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        body: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, PortalError> {
+        let mut headers = self.send_headers();
+        headers.extend(extra.iter().cloned());
+        let reply = bounded_reply(
+            self.transport
+                .post(url, &headers, body)
+                .map_err(FetchError::Transport),
+        )
+        .map_err(FetchError::into_error)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
+    fn put_bytes(
+        &self,
+        url: &str,
+        media_type: &str,
+        body: &[u8],
+    ) -> Result<TransportResponse, PortalError> {
+        let transport = self.upload_transport.as_ref().ok_or_else(|| {
+            PortalError::Unavailable(
+                "Support evidence uploads are not available in this workspace.".into(),
+            )
+        })?;
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+        headers.push(("content-type".to_owned(), media_type.to_owned()));
+        let reply = bounded_reply(
+            transport
+                .put_bytes(url, &headers, body)
+                .map_err(FetchError::Transport),
+        )
+        .map_err(FetchError::into_error)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
+    fn upload_url_for(&self, reservation: &EvidenceReservation) -> Result<String, PortalError> {
+        let malformed = || PortalError::Unavailable("malformed support evidence reply".into());
+        let expected = format!(
+            "/api/customer-portal/{}/attachments/uploads/{}/content",
+            escape(&self.slug),
+            escape(&reservation.upload_intent_id)
+        );
+        if reservation.upload_url == expected {
+            return Ok(format!("{}{expected}", self.base));
+        }
+        if reservation
+            .upload_url
+            .strip_prefix(self.base.as_str())
+            .is_some_and(|path| path == expected)
+        {
+            return Ok(reservation.upload_url.clone());
+        }
+        Err(malformed())
+    }
+
+    fn enroll_url(&self) -> String {
+        format!("{}/api/customer-portal/enroll", self.base)
+    }
+
+    fn check_slug(&self) -> Result<(), PortalError> {
+        if self.slug.is_empty() {
+            return Err(PortalError::Invalid("holding slug is required".into()));
+        }
+        Ok(())
+    }
+
+    fn check_record(&self, id: &str) -> Result<(), PortalError> {
+        if !valid_id(id) {
+            return Err(PortalError::Invalid("binding id is required".into()));
+        }
+        if self.slug.is_empty() {
+            return Err(PortalError::Invalid("holding slug is required".into()));
+        }
+        Ok(())
+    }
+
+    fn portal_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/customer-portal/{}{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn binding_url(&self, binding_id: &str, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/portals/{}/customer-access/binding/{}{}",
+            self.base,
+            escape(&self.slug),
+            escape(binding_id),
+            suffix
+        )
+    }
+
+    fn evidence_url(&self, suffix: &str) -> String {
+        self.portal_url(&format!("/attachments{suffix}"))
+    }
+
+    fn threads_url(&self, binding_id: &str) -> String {
+        format!(
+            "{}/api/v1/portals/{}/customer-access/support/threads/{}",
+            self.base,
+            escape(&self.slug),
+            escape(binding_id)
+        )
+    }
+
+    fn support_ack_url(&self, request_id: &str) -> String {
+        format!(
+            "{}/api/v1/portals/{}/customer-access/support/{}/acknowledge",
+            self.base,
+            escape(&self.slug),
+            escape(request_id)
+        )
+    }
+}
+
+fn bounded_reply(
+    reply: Result<TransportResponse, FetchError>,
+) -> Result<TransportResponse, FetchError> {
+    let reply = reply?;
+    if reply.body.len() > MAX_RESPONSE_BYTES {
+        return Err(FetchError::Transport("response body too large".into()));
+    }
+    Ok(reply)
+}
+
+enum FetchError {
+    Transport(String),
+    Http {
+        status: u16,
+        code: Option<String>,
+        message: String,
+    },
+    Invalid(String),
+}
+
+impl FetchError {
+    fn into_error(self) -> PortalError {
+        match self {
+            FetchError::Transport(message) => PortalError::Unavailable(message),
+            FetchError::Invalid(message) => PortalError::Invalid(message),
+            FetchError::Http {
+                status: _,
+                code,
+                message,
+            } if code.as_deref() == Some("VERIFICATION_EMAIL_DELIVERY_FAILED") => {
+                PortalError::VerificationDeliveryFailed(message)
+            }
+            FetchError::Http {
+                status, message, ..
+            } => match status {
+                401 | 403 => PortalError::Unauthorized,
+                404 => PortalError::NotFound,
+                409 => PortalError::Conflict(message),
+                400 | 422 => PortalError::Invalid(message),
+                _ => PortalError::Unavailable(message),
+            },
+        }
+    }
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty() && value.encode_utf16().count() <= 200 && !value.chars().any(char::is_control)
+}
+
+fn bounded(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+}
+
+fn req_text(row: &Value, key: &str) -> Option<String> {
+    row.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn req_int(row: &Value, key: &str) -> Option<i64> {
+    row.get(key).and_then(Value::as_i64)
+}
+
+fn req_bool(row: &Value, key: &str) -> Option<bool> {
+    row.get(key).and_then(Value::as_bool)
+}
+
+fn opt_int(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(value) => value.as_i64().map(Some),
+        None => None,
+    }
+}
+
+fn opt_text(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if valid_id(text) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn data_of(body: &str) -> Result<Value, PortalError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|error| PortalError::Unavailable(error.to_string()))?;
+    root.get("data")
+        .cloned()
+        .ok_or_else(|| PortalError::Unavailable("missing data envelope".into()))
+}
+
+fn fulfillment_of(row: &Value) -> Option<Fulfillment> {
+    let number = req_text(row, "number")?;
+    if !bounded(&number, 300) {
+        return None;
+    }
+    Some(Fulfillment {
+        number,
+        created_at: req_int(row, "createdAt").filter(|value| (0..=MAX_SAFE).contains(value))?,
+        recorded: req_bool(row, "recorded")?,
+    })
+}
+
+fn action_of(row: &Value) -> Option<RecordAction> {
+    let action = req_text(row, "action")?;
+    if !bounded(&action, 64) {
+        return None;
+    }
+    Some(RecordAction {
+        action,
+        created_at: req_int(row, "createdAt").filter(|value| (0..=MAX_SAFE).contains(value))?,
+    })
+}
+
+fn shared_file_of(row: &Value) -> Option<SharedFile> {
+    let link_id = req_text(row, "linkId")?;
+    let label = req_text(row, "label")?;
+    if !bounded(&link_id, 200) || !bounded(&label, 300) {
+        return None;
+    }
+    let preview_available = req_bool(row, "previewAvailable")?;
+    if !preview_available {
+        return None;
+    }
+    Some(SharedFile {
+        link_id,
+        label,
+        preview_available,
+    })
+}
+
+fn shared_files_of(row: &Value, key: &str) -> Option<Vec<SharedFile>> {
+    match row.get(key) {
+        None => Some(Vec::new()),
+        Some(Value::Array(rows)) if rows.len() <= 20 => rows.iter().map(shared_file_of).collect(),
+        _ => None,
+    }
+}
+
+fn loose_text(row: &Value, key: &str) -> Option<String> {
+    let value = req_text(row, key)?;
+    if value.chars().count() <= 300 && !value.chars().any(char::is_control) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn purchase_of(row: &Value) -> Option<Option<PurchaseControls>> {
+    match row.get("purchase") {
+        None | Some(Value::Null) => Some(None),
+        Some(value) => Some(Some(PurchaseControls {
+            settle_existing: req_bool(value, "settleExisting")?,
+            history: req_bool(value, "history")?,
+            revision: loose_text(value, "revision")?,
+            identity_revision: loose_text(value, "identityRevision")?,
+        })),
+    }
+}
+
+fn body_text(row: &Value, key: &str, max: usize) -> Option<String> {
+    let value = req_text(row, key)?;
+    let controls = value
+        .chars()
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'));
+    (!controls && value.chars().count() <= max).then_some(value)
+}
+
+fn support_threads_of(row: &Value) -> Option<Option<Value>> {
+    match row.get("supportThreads") {
+        None | Some(Value::Null) => Some(None),
+        Some(value @ Value::Array(rows)) if rows.len() <= 100 => rows
+            .iter()
+            .all(|thread| thread_of(thread).is_some())
+            .then(|| Some(value.clone())),
+        _ => None,
+    }
+}
+
+fn record_of(row: &Value) -> Option<PortalRecord> {
+    let binding_id = req_text(row, "binding_id")?;
+    let order_id = req_text(row, "order_id")?;
+    let number = req_text(row, "number")?;
+    let kind = req_text(row, "kind")?;
+    let state = req_text(row, "state")?;
+    let due_date = req_text(row, "due_date")?;
+    let currency = req_text(row, "currency")?;
+    if !valid_id(&binding_id)
+        || !valid_id(&order_id)
+        || !bounded(&number, 300)
+        || !bounded(&kind, 64)
+        || !bounded(&state, 64)
+        || !bounded(&due_date, 32)
+        || !bounded(&currency, 8)
+    {
+        return None;
+    }
+    let fulfillments = match row.get("fulfillments") {
+        Some(Value::Array(rows)) if rows.len() <= 100 => rows
+            .iter()
+            .map(fulfillment_of)
+            .collect::<Option<Vec<_>>>()?,
+        _ => return None,
+    };
+    let actions = match row.get("actions") {
+        Some(Value::Array(rows)) if rows.len() <= 100 => {
+            rows.iter().map(action_of).collect::<Option<Vec<_>>>()?
+        }
+        _ => return None,
+    };
+    Some(PortalRecord {
+        binding_id,
+        binding_version: req_int(row, "binding_version")
+            .filter(|value| (1..=MAX_SAFE).contains(value))?,
+        order_id,
+        number,
+        kind,
+        state,
+        due_date,
+        currency,
+        updated_at: req_int(row, "updated_at").filter(|value| (0..=MAX_SAFE).contains(value))?,
+        fulfillments,
+        actions,
+        shared_files: shared_files_of(row, "sharedFiles")?,
+        purchase: purchase_of(row)?,
+        support_threads: support_threads_of(row)?,
+    })
+}
+
+fn record_rows(data: &Value) -> Result<PortalPage, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed portal record row".into());
+    if req_text(data, "projectionVersion").as_deref() != Some(PROJECTION_VERSION) {
+        return Err(malformed());
+    }
+    let rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.len() > 201 {
+        return Err(malformed());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let record = record_of(row).ok_or_else(malformed)?;
+        if !seen.insert(record.binding_id.clone()) {
+            return Err(malformed());
+        }
+        items.push(record);
+    }
+    Ok(PortalPage { items })
+}
+
+fn quick_access_of(data: &Value) -> Result<QuickAccess, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed quick-access reply".into());
+    let version = req_int(data, "version")
+        .filter(|value| (0..=MAX_SAFE).contains(value))
+        .ok_or_else(malformed)?;
+    let pinned_ids = match data.get("pinnedIds") {
+        Some(Value::Null) => None,
+        Some(Value::Array(rows)) if rows.len() <= 6 => {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut ids = Vec::with_capacity(rows.len());
+            for row in rows {
+                let id = row.as_str().ok_or_else(malformed)?;
+                if id.is_empty()
+                    || id.encode_utf16().count() > 200
+                    || id.chars().any(char::is_control)
+                    || !seen.insert(id.to_owned())
+                {
+                    return Err(malformed());
+                }
+                ids.push(id.to_owned());
+            }
+            Some(ids)
+        }
+        _ => return Err(malformed()),
+    };
+    Ok(QuickAccess {
+        pinned_ids,
+        version,
+    })
+}
+
+fn scope_of(row: &Value) -> Option<BindingScope> {
+    let id = req_text(row, "id")?;
+    let company_id = req_text(row, "company_id")?;
+    if !valid_id(&id) || !valid_id(&company_id) {
+        return None;
+    }
+    Some(BindingScope {
+        id,
+        company_id,
+        branch_id: opt_text(row, "branch_id")?,
+        department_id: opt_text(row, "department_id")?,
+        version: req_int(row, "version").filter(|value| (0..=MAX_SAFE).contains(value))?,
+    })
+}
+
+fn thread_response_of(row: &Value) -> Option<ThreadResponse> {
+    let id = req_text(row, "id")?;
+    if !valid_id(&id) {
+        return None;
+    }
+    Some(ThreadResponse {
+        id,
+        version: req_int(row, "version").filter(|value| (0..=MAX_SAFE).contains(value))?,
+        message: body_text(row, "message", 4000)?,
+        published_at: req_int(row, "publishedAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))?,
+    })
+}
+
+fn thread_of(row: &Value) -> Option<Thread> {
+    let request_id = req_text(row, "requestId")?;
+    if !valid_id(&request_id) {
+        return None;
+    }
+    let response = match row.get("response") {
+        Some(Value::Null) => None,
+        Some(value) => Some(thread_response_of(value)?),
+        None => return None,
+    };
+    let acknowledged_at = match opt_int(row, "acknowledgedAt")? {
+        None => None,
+        Some(value) if (0..=MAX_SAFE).contains(&value) => Some(value),
+        _ => return None,
+    };
+    let closed_at = match opt_int(row, "closedAt")? {
+        None => None,
+        Some(value) if (0..=MAX_SAFE).contains(&value) => Some(value),
+        _ => return None,
+    };
+    Some(Thread {
+        request_id,
+        requested_at: req_int(row, "requestedAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))?,
+        note: body_text(row, "note", 4000)?,
+        response,
+        acknowledged_at,
+        closed_at,
+    })
+}
+
+fn ticket_response_of(row: &Value) -> Option<TicketResponse> {
+    let id = req_text(row, "id")?;
+    if !valid_id(&id) {
+        return None;
+    }
+    Some(TicketResponse {
+        id,
+        version: req_int(row, "version").filter(|value| (0..=MAX_SAFE).contains(value))?,
+        message: body_text(row, "message", 4000)?,
+        published_at: req_int(row, "publishedAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))?,
+    })
+}
+
+fn ticket_of(row: &Value) -> Option<TicketItem> {
+    let id = req_text(row, "id")?;
+    let ticket_id = req_text(row, "ticketId")?;
+    let subject = req_text(row, "subject")?;
+    let summary = body_text(row, "summary", 4000)?;
+    let customer_name = req_text(row, "customerName")?;
+    if !valid_id(&id)
+        || !valid_id(&ticket_id)
+        || !bounded(&subject, 300)
+        || !bounded(&customer_name, 300)
+    {
+        return None;
+    }
+    let response = match row.get("response") {
+        Some(Value::Null) => None,
+        Some(value) => Some(ticket_response_of(value)?),
+        None => return None,
+    };
+    let acknowledged_at = match opt_int(row, "acknowledgedAt")? {
+        None => None,
+        Some(value) if (0..=MAX_SAFE).contains(&value) => Some(value),
+        _ => return None,
+    };
+    Some(TicketItem {
+        id,
+        ticket_id,
+        subject,
+        summary,
+        customer_name,
+        version: req_int(row, "version").filter(|value| (1..=MAX_SAFE).contains(value))?,
+        expires_at: req_int(row, "expiresAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))?,
+        response,
+        acknowledged_at,
+        shared_files: shared_files_of(row, "sharedFiles")?,
+    })
+}
+
+fn ticket_projection_of(data: &Value) -> Result<TicketProjection, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed ticket projection row".into());
+    let context_key = req_text(data, "contextKey")
+        .filter(|value| bounded(value, 200))
+        .ok_or_else(malformed)?;
+    let schema_available = req_bool(data, "schemaAvailable").ok_or_else(malformed)?;
+    let rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 100)
+        .ok_or_else(malformed)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let item = ticket_of(row).ok_or_else(malformed)?;
+        if !seen.insert(item.id.clone()) {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(TicketProjection {
+        schema_available,
+        context_key,
+        items,
+    })
+}
+
+fn opt_bounded(row: &Value, key: &str, max: usize) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if bounded(text, max) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn safe_opt(row: &Value, key: &str) -> Option<Option<i64>> {
+    match opt_int(row, key)? {
+        None => Some(None),
+        Some(value) if (0..=MAX_SAFE).contains(&value) => Some(Some(value)),
+        _ => None,
+    }
+}
+
+fn evidence_link_of(row: &Value) -> Option<EvidenceLink> {
+    let id = req_text(row, "id")?;
+    let filename = req_text(row, "filename")?;
+    let media_type = req_text(row, "mediaType")?;
+    let link_state = req_text(row, "linkState")?;
+    if !valid_id(&id)
+        || !bounded(&filename, 255)
+        || !bounded(&media_type, 100)
+        || !bounded(&link_state, 64)
+    {
+        return None;
+    }
+    Some(EvidenceLink {
+        id,
+        filename,
+        media_type,
+        bytes: safe_opt(row, "bytes")?,
+        source_state: opt_bounded(row, "sourceState", 64)?,
+        link_state,
+        preview_available: req_bool(row, "previewAvailable")?,
+        created_at: req_int(row, "createdAt").filter(|value| (0..=MAX_SAFE).contains(value))?,
+        expires_at: req_int(row, "expiresAt").filter(|value| (0..=MAX_SAFE).contains(value))?,
+        bound_at: safe_opt(row, "boundAt")?,
+    })
+}
+
+fn evidence_set_of(row: &Value, binding_id: &str) -> Option<EvidenceSet> {
+    let id = req_text(row, "id")?;
+    let state = req_text(row, "state")?;
+    if !valid_id(&id)
+        || !bounded(&state, 32)
+        || req_text(row, "targetType").as_deref() != Some("customer_access_binding")
+        || req_text(row, "targetId").as_deref() != Some(binding_id)
+        || req_text(row, "componentKind").as_deref() != Some("action")
+        || req_text(row, "purposeKey").as_deref() != Some("customer_support_evidence")
+    {
+        return None;
+    }
+    let links = match row.get("links") {
+        Some(Value::Array(rows)) if rows.len() <= 100 => {
+            rows.iter().map(evidence_link_of).collect::<Option<Vec<_>>>()?
+        }
+        _ => return None,
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    if links.iter().any(|link| !seen.insert(link.id.clone())) {
+        return None;
+    }
+    Some(EvidenceSet {
+        id,
+        component_ref: opt_bounded(row, "componentRef", 180)?,
+        state,
+        required_count: req_int(row, "requiredCount")
+            .filter(|value| (0..=MAX_SAFE).contains(value))?,
+        expected_target_version: req_int(row, "expectedTargetVersion")
+            .filter(|value| (1..=MAX_SAFE).contains(value))?,
+        links,
+    })
+}
+
+fn evidence_sets_of(data: &Value, binding_id: &str) -> Result<Vec<EvidenceSet>, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed support evidence reply".into());
+    let rows = data.as_array().ok_or_else(malformed)?;
+    if rows.len() > 20 {
+        return Err(malformed());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut sets = Vec::with_capacity(rows.len());
+    for row in rows {
+        let set = evidence_set_of(row, binding_id).ok_or_else(malformed)?;
+        if !seen.insert(set.id.clone()) {
+            return Err(malformed());
+        }
+        sets.push(set);
+    }
+    Ok(sets)
+}
+
+fn link_status_of(data: &Value, link_id: &str) -> Result<LinkStatus, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed support evidence status".into());
+    let scan = data.get("scan").ok_or_else(malformed)?;
+    let status = LinkStatus {
+        link_id: req_text(data, "linkId").ok_or_else(malformed)?,
+        set_id: req_text(data, "setId").filter(|value| valid_id(value)).ok_or_else(malformed)?,
+        source_state: opt_bounded(data, "sourceState", 64).ok_or_else(malformed)?,
+        link_state: req_text(data, "linkState")
+            .filter(|value| bounded(value, 64))
+            .ok_or_else(malformed)?,
+        scan_attempts: req_int(scan, "attempts").filter(|value| (0..=12).contains(value)).ok_or_else(malformed)?,
+        scan_last_result: opt_bounded(scan, "lastResult", 64).ok_or_else(malformed)?,
+        preview_available: req_bool(data, "previewAvailable").ok_or_else(malformed)?,
+        bindable: req_bool(data, "bindable").ok_or_else(malformed)?,
+        expires_at: req_int(data, "expiresAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))
+            .ok_or_else(malformed)?,
+        bound_at: safe_opt(data, "boundAt").ok_or_else(malformed)?,
+        withdrawn_at: safe_opt(data, "withdrawnAt").ok_or_else(malformed)?,
+    };
+    if status.link_id != link_id {
+        return Err(malformed());
+    }
+    Ok(status)
+}
+
+fn evidence_reservation_of(data: &Value) -> Result<EvidenceReservation, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed support evidence reply".into());
+    let reservation = EvidenceReservation {
+        upload_intent_id: req_text(data, "uploadIntentId")
+            .filter(|value| valid_id(value))
+            .ok_or_else(malformed)?,
+        attachment_link_id: req_text(data, "attachmentLinkId")
+            .filter(|value| valid_id(value))
+            .ok_or_else(malformed)?,
+        upload_url: req_text(data, "uploadUrl")
+            .filter(|value| !value.is_empty() && value.chars().count() <= 2048)
+            .ok_or_else(malformed)?,
+        expires_at: req_int(data, "expiresAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))
+            .ok_or_else(malformed)?,
+    };
+    Ok(reservation)
+}
+
+fn evidence_upload_of(
+    data: &Value,
+    reservation: &EvidenceReservation,
+) -> Result<EvidenceUpload, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed support evidence reply".into());
+    let upload = EvidenceUpload {
+        upload_intent_id: req_text(data, "uploadIntentId").ok_or_else(malformed)?,
+        attachment_link_id: req_text(data, "attachmentLinkId").ok_or_else(malformed)?,
+        source_id: req_text(data, "sourceId")
+            .filter(|value| valid_id(value))
+            .ok_or_else(malformed)?,
+        state: req_text(data, "state")
+            .filter(|value| bounded(value, 64))
+            .ok_or_else(malformed)?,
+    };
+    if upload.upload_intent_id != reservation.upload_intent_id
+        || upload.attachment_link_id != reservation.attachment_link_id
+        || req_text(data, "status").as_deref() != Some("scan_pending")
+    {
+        return Err(malformed());
+    }
+    Ok(upload)
+}
+
+fn withdraw_reason(reason: &str) -> Result<String, PortalError> {
+    let reason = reason.trim();
+    if !(3..=1000).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
+        return Err(PortalError::Invalid(
+            "Add a withdrawal reason of at least 3 characters.".into(),
+        ));
+    }
+    Ok(reason.to_owned())
+}
+
+fn version_ok(value: i64, min: i64) -> bool {
+    (min..=MAX_SAFE).contains(&value)
+}
+
+fn trimmed_note(note: &str) -> Result<String, PortalError> {
+    let note = note.trim();
+    if note.encode_utf16().count() > 500 || note.chars().any(char::is_control) {
+        return Err(PortalError::Invalid(
+            "Record a note of at most 500 characters.".into(),
+        ));
+    }
+    Ok(note.to_owned())
+}
+
+fn key_ok(key: &str) -> Result<(), PortalError> {
+    if valid_command_key(key) {
+        Ok(())
+    } else {
+        Err(PortalError::Invalid("idempotency key is required".into()))
+    }
+}
+
+fn command_headers(key: &str) -> Vec<(String, String)> {
+    vec![
+        ("content-type".to_owned(), "application/json".to_owned()),
+        ("idempotency-key".to_owned(), key.to_owned()),
+    ]
+}
+
+fn record_receipt_of(
+    data: &Value,
+    binding_id: &str,
+    action: &str,
+) -> Result<RecordReceipt, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed customer action receipt".into());
+    let receipt = RecordReceipt {
+        id: req_text(data, "id").filter(|value| valid_id(value)).ok_or_else(malformed)?,
+        binding_id: req_text(data, "bindingId").ok_or_else(malformed)?,
+        order_id: req_text(data, "orderId").filter(|value| valid_id(value)).ok_or_else(malformed)?,
+        action: req_text(data, "action").ok_or_else(malformed)?,
+        status: req_text(data, "status").filter(|value| bounded(value, 64)).ok_or_else(malformed)?,
+        created_at: req_int(data, "createdAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))
+            .ok_or_else(malformed)?,
+    };
+    if receipt.binding_id != binding_id || receipt.action != action || receipt.status != "recorded"
+    {
+        return Err(malformed());
+    }
+    Ok(receipt)
+}
+
+fn ticket_ack_of(
+    data: &Value,
+    binding_id: &str,
+    response_id: &str,
+    response_version: i64,
+    key: &str,
+) -> Result<TicketAckReceipt, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed ticket acknowledgement".into());
+    let receipt = TicketAckReceipt {
+        id: req_text(data, "id").ok_or_else(malformed)?,
+        binding_id: req_text(data, "bindingId").ok_or_else(malformed)?,
+        response_id: req_text(data, "responseId").ok_or_else(malformed)?,
+        response_version: req_int(data, "responseVersion").ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        created_at: req_int(data, "createdAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))
+            .ok_or_else(malformed)?,
+    };
+    if receipt.id != format!("support-portal-ack-{key}")
+        || receipt.binding_id != binding_id
+        || receipt.response_id != response_id
+        || receipt.response_version != response_version
+        || receipt.status != "acknowledged"
+    {
+        return Err(malformed());
+    }
+    Ok(receipt)
+}
+
+fn support_ack_of(
+    data: &Value,
+    request_id: &str,
+    binding_id: &str,
+    response_id: &str,
+    response_version: i64,
+) -> Result<SupportAckReceipt, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed support acknowledgement".into());
+    let receipt = SupportAckReceipt {
+        id: req_text(data, "id").filter(|value| valid_id(value)).ok_or_else(malformed)?,
+        request_id: req_text(data, "requestId").ok_or_else(malformed)?,
+        binding_id: req_text(data, "bindingId").ok_or_else(malformed)?,
+        response_id: req_text(data, "responseId").ok_or_else(malformed)?,
+        response_version: req_int(data, "responseVersion").ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        created_at: req_int(data, "createdAt")
+            .filter(|value| (0..=MAX_SAFE).contains(value))
+            .ok_or_else(malformed)?,
+    };
+    if receipt.request_id != request_id
+        || receipt.binding_id != binding_id
+        || receipt.response_id != response_id
+        || receipt.response_version != response_version
+        || receipt.status != "acknowledged"
+    {
+        return Err(malformed());
+    }
+    Ok(receipt)
+}
+
+fn enroll_token(token: &str) -> Result<(), PortalError> {
+    if token.is_empty()
+        || token.chars().count() > 2048
+        || token.chars().any(char::is_control)
+    {
+        return Err(PortalError::Invalid(
+            "Open the complete invitation link from your email.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn signup_reply(body: &str) -> Result<(), PortalError> {
+    let malformed = || PortalError::Unavailable("malformed enrollment reply".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    if root.get("token") != Some(&Value::Null) {
+        return Err(malformed());
+    }
+    let user = root.get("user").and_then(Value::as_object).ok_or_else(malformed)?;
+    let id = user
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(malformed)?;
+    if !valid_id(id) {
+        return Err(malformed());
+    }
+    if let Some(name) = user.get("name") {
+        let name = name.as_str().ok_or_else(malformed)?;
+        if !bounded(name, 100) {
+            return Err(malformed());
+        }
+    }
+    if let Some(email) = user.get("email") {
+        let email = email.as_str().ok_or_else(malformed)?;
+        let parts: Vec<&str> = email.split('@').collect();
+        if email.chars().count() > 254
+            || parts.len() != 2
+            || parts.iter().any(|part| part.is_empty())
+            || email.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err(malformed());
+        }
+    }
+    if let Some(verified) = user.get("emailVerified") {
+        if verified.as_bool().is_none() {
+            return Err(malformed());
+        }
+    }
+    if let Some(image) = user.get("image") {
+        match image {
+            Value::Null => {}
+            Value::String(text)
+                if !text.is_empty()
+                    && text.chars().count() <= 1024
+                    && !text.chars().any(char::is_control) => {}
+            _ => return Err(malformed()),
+        }
+    }
+    for key in ["createdAt", "updatedAt"] {
+        if let Some(stamp) = user.get(key) {
+            let stamp = stamp.as_str().ok_or_else(malformed)?;
+            if !bounded(stamp, 64) {
+                return Err(malformed());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn accept_reply(data: &Value) -> Result<String, PortalError> {
+    let malformed = || PortalError::Unavailable("malformed enrollment reply".into());
+    let binding_id = req_text(data, "bindingId").ok_or_else(malformed)?;
+    let slug = req_text(data, "holdingSlug").ok_or_else(malformed)?;
+    if !valid_id(&binding_id)
+        || !bounded(&slug, 100)
+        || slug.contains(['/', '\\'])
+        || data.get("accepted").and_then(Value::as_bool) != Some(true)
+    {
+        return Err(malformed());
+    }
+    let url = req_text(data, "portalUrl").ok_or_else(malformed)?;
+    if url.is_empty()
+        || url.chars().count() > 1024
+        || url.contains('\\')
+        || url.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(malformed());
+    }
+    let path = format!("/customer-portal/{}", escape(&slug));
+    if url == path {
+        return Ok(url);
+    }
+    let valid_absolute = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(authority, tail)| {
+            !authority.is_empty()
+                && !authority.contains('@')
+                && format!("/{tail}") == path
+        });
+    if valid_absolute {
+        return Ok(url);
+    }
+    Err(malformed())
+}
+
+impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
+    fn list_records<'a>(&'a self) -> Fut<'a, PortalPage> {
+        Box::pin(async move {
+            let reply = self.get(&self.portal_url(""))?;
+            let data = data_of(&reply.body)?;
+            record_rows(&data)
+        })
+    }
+
+    fn get_record_scope<'a>(&'a self, binding_id: &'a str) -> Fut<'a, Option<BindingScope>> {
+        Box::pin(async move {
+            self.check_record(binding_id)?;
+            let reply = self.get(&self.binding_url(binding_id, ""))?;
+            let data = data_of(&reply.body)?;
+            if data.is_null() {
+                return Ok(None);
+            }
+            let scope = scope_of(&data)
+                .ok_or_else(|| PortalError::Unavailable("malformed binding scope row".into()))?;
+            if scope.id != binding_id {
+                return Err(PortalError::Unavailable("binding scope id mismatch".into()));
+            }
+            Ok(Some(scope))
+        })
+    }
+
+    fn list_support_threads<'a>(&'a self, binding_id: &'a str) -> Fut<'a, Option<Vec<Thread>>> {
+        Box::pin(async move {
+            self.check_record(binding_id)?;
+            let Some(reply) = self.get_opt(
+                &self.threads_url(binding_id),
+                &["PORTAL_SUPPORT_REQUEST_NOT_FOUND"],
+            )?
+            else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| PortalError::Unavailable("malformed support thread row".into()))?;
+            let mut seen = std::collections::BTreeSet::new();
+            let mut threads = Vec::with_capacity(rows.len());
+            for row in rows {
+                let thread = thread_of(row).ok_or_else(|| {
+                    PortalError::Unavailable("malformed support thread row".into())
+                })?;
+                if !seen.insert(thread.request_id.clone()) {
+                    return Err(PortalError::Unavailable(
+                        "malformed support thread row".into(),
+                    ));
+                }
+                threads.push(thread);
+            }
+            Ok(Some(threads))
+        })
+    }
+
+    fn get_quick_access<'a>(&'a self) -> Fut<'a, QuickAccess> {
+        Box::pin(async move {
+            let reply = self.get(&self.portal_url("/quick-access"))?;
+            let data = data_of(&reply.body)?;
+            quick_access_of(&data)
+        })
+    }
+
+    fn list_tickets<'a>(&'a self) -> Fut<'a, TicketProjection> {
+        Box::pin(async move {
+            let reply = self.get(&self.portal_url("/tickets"))?;
+            let data = data_of(&reply.body)?;
+            ticket_projection_of(&data)
+        })
+    }
+
+    fn get_ticket<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketItem>> {
+        Box::pin(async move {
+            if !valid_id(id) {
+                return Err(PortalError::Invalid("ticket id is required".into()));
+            }
+            let projection = self.list_tickets().await?;
+            Ok(projection
+                .items
+                .into_iter()
+                .find(|item| item.id == id))
+        })
+    }
+
+    fn submit_record_action<'a>(
+        &'a self,
+        binding_id: &'a str,
+        expected_version: i64,
+        action: &'a str,
+        note: &'a str,
+        attachment_set_ids: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, RecordReceipt> {
+        Box::pin(async move {
+            self.check_slug()?;
+            self.check_record(binding_id)?;
+            if !version_ok(expected_version, 1) {
+                return Err(PortalError::Invalid(
+                    "Reload the document before continuing.".into(),
+                ));
+            }
+            if action != "acknowledge_delivery" && action != "request_support" {
+                return Err(PortalError::Invalid("Choose a valid customer action.".into()));
+            }
+            key_ok(key)?;
+            let note = trimmed_note(note)?;
+            if attachment_set_ids.len() > 20 {
+                return Err(PortalError::Invalid("attach at most 20 evidence sets".into()));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for id in attachment_set_ids {
+                if !bounded(id, 180) || !seen.insert(id.clone()) {
+                    return Err(PortalError::Invalid("invalid evidence set".into()));
+                }
+            }
+            let body = serde_json::json!({
+                "bindingId": binding_id,
+                "expectedBindingVersion": expected_version,
+                "action": action,
+                "note": note,
+                "attachmentSetIds": attachment_set_ids,
+            });
+            let reply = self.post(&self.portal_url(""), &body.to_string(), &command_headers(key))?;
+            record_receipt_of(&data_of(&reply.body)?, binding_id, action)
+        })
+    }
+
+    fn acknowledge_ticket<'a>(
+        &'a self,
+        binding_id: &'a str,
+        expected_version: i64,
+        response_id: &'a str,
+        response_version: i64,
+        note: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, TicketAckReceipt> {
+        Box::pin(async move {
+            self.check_slug()?;
+            self.check_record(binding_id)?;
+            if !valid_id(response_id) {
+                return Err(PortalError::Invalid("Choose a valid response.".into()));
+            }
+            if !version_ok(expected_version, 1) || !version_ok(response_version, 1) {
+                return Err(PortalError::Invalid(
+                    "Reload the ticket before acknowledging this response.".into(),
+                ));
+            }
+            key_ok(key)?;
+            let note = trimmed_note(note)?;
+            let body = serde_json::json!({
+                "expectedBindingVersion": expected_version,
+                "responseId": response_id,
+                "responseVersion": response_version,
+                "note": note,
+            });
+            let url = format!(
+                "{}/acknowledgements",
+                self.portal_url(&format!("/tickets/{}", escape(binding_id)))
+            );
+            let reply = self.post(&url, &body.to_string(), &command_headers(key))?;
+            ticket_ack_of(&data_of(&reply.body)?, binding_id, response_id, response_version, key)
+        })
+    }
+
+    fn acknowledge_support<'a>(
+        &'a self,
+        binding_id: &'a str,
+        expected_version: i64,
+        request_id: &'a str,
+        response_id: &'a str,
+        response_version: i64,
+        note: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SupportAckReceipt> {
+        Box::pin(async move {
+            self.check_slug()?;
+            self.check_record(binding_id)?;
+            if !valid_id(request_id) || !valid_id(response_id) {
+                return Err(PortalError::Invalid("Choose a valid response.".into()));
+            }
+            if !version_ok(expected_version, 1) || !version_ok(response_version, 1) {
+                return Err(PortalError::Invalid(
+                    "Reload the document before acknowledging this response.".into(),
+                ));
+            }
+            key_ok(key)?;
+            let note = trimmed_note(note)?;
+            let body = serde_json::json!({
+                "action": "acknowledge_support",
+                "requestId": request_id,
+                "bindingId": binding_id,
+                "expectedBindingVersion": expected_version,
+                "responseId": response_id,
+                "responseVersion": response_version,
+                "note": note,
+            });
+            let reply = self.post(
+                &self.support_ack_url(request_id),
+                &body.to_string(),
+                &command_headers(key),
+            )?;
+            support_ack_of(
+                &data_of(&reply.body)?,
+                request_id,
+                binding_id,
+                response_id,
+                response_version,
+            )
+        })
+    }
+
+    fn save_quick_access<'a>(
+        &'a self,
+        pinned_ids: Option<&'a [String]>,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, QuickAccess> {
+        Box::pin(async move {
+            self.check_slug()?;
+            if !version_ok(expected_version, 0) {
+                return Err(PortalError::Invalid("Reload quick access before saving.".into()));
+            }
+            key_ok(key)?;
+            if let Some(ids) = pinned_ids {
+                if ids.len() > 6 {
+                    return Err(PortalError::Invalid("Choose up to six shortcuts.".into()));
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                for id in ids {
+                    if id.is_empty()
+                        || id.encode_utf16().count() > 200
+                        || id.chars().any(char::is_control)
+                        || !seen.insert(id.clone())
+                    {
+                        return Err(PortalError::Invalid("Choose up to six shortcuts.".into()));
+                    }
+                }
+            }
+            let body = serde_json::json!({
+                "pinnedIds": pinned_ids,
+                "expectedVersion": expected_version,
+            });
+            let reply = self.post(
+                &self.portal_url("/quick-access"),
+                &body.to_string(),
+                &command_headers(key),
+            )?;
+            quick_access_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn enroll_signup_with_key<'a>(
+        &'a self,
+        token: &'a str,
+        name: &'a str,
+        password: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            enroll_token(token)?;
+            key_ok(key)?;
+            let name = name.trim();
+            if name.is_empty()
+                || name.chars().count() > 100
+                || name.chars().any(char::is_control)
+            {
+                return Err(PortalError::Invalid("Enter your name (up to 100 characters).".into()));
+            }
+            if !(12..=200).contains(&password.chars().count()) {
+                return Err(PortalError::Invalid(
+                    "Choose a password of 12 to 200 characters.".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "action": "signup",
+                "token": token,
+                "name": name,
+                "password": password,
+            });
+            let reply = self.post(&self.enroll_url(), &body.to_string(), &command_headers(key))?;
+            signup_reply(&reply.body)
+        })
+    }
+
+    fn enroll_accept_with_key<'a>(&'a self, token: &'a str, key: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            enroll_token(token)?;
+            key_ok(key)?;
+            let body = serde_json::json!({"action": "accept", "token": token});
+            let reply = self.post(&self.enroll_url(), &body.to_string(), &command_headers(key))?;
+            accept_reply(&data_of(&reply.body)?)
+        })
+    }
+
+    fn list_evidence_sets<'a>(
+        &'a self,
+        binding_id: &'a str,
+        expected_version: i64,
+    ) -> Fut<'a, Vec<EvidenceSet>> {
+        Box::pin(async move {
+            self.check_slug()?;
+            self.check_record(binding_id)?;
+            if !version_ok(expected_version, 1) {
+                return Err(PortalError::Invalid(
+                    "Reload the document before viewing its evidence files.".into(),
+                ));
+            }
+            let url = format!(
+                "?targetType=customer_access_binding&purposeKey=customer_support_evidence&componentKind=action&targetId={}&expectedTargetVersion={expected_version}",
+                escape(binding_id),
+            );
+            let reply = self.get(&self.evidence_url(&format!("/attachment-sets{url}")))?;
+            evidence_sets_of(&data_of(&reply.body)?, binding_id)
+        })
+    }
+
+    fn get_evidence_status<'a>(&'a self, link_id: &'a str) -> Fut<'a, LinkStatus> {
+        Box::pin(async move {
+            self.check_slug()?;
+            if !valid_id(link_id) {
+                return Err(PortalError::Invalid("evidence file is required".into()));
+            }
+            let reply =
+                self.get(&self.evidence_url(&format!("/attachment-links/{}/status", escape(link_id))))?;
+            link_status_of(&data_of(&reply.body)?, link_id)
+        })
+    }
+
+    fn withdraw_evidence<'a>(
+        &'a self,
+        link_id: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, LinkStatus> {
+        Box::pin(async move {
+            self.check_slug()?;
+            if !valid_id(link_id) {
+                return Err(PortalError::Invalid("evidence file is required".into()));
+            }
+            key_ok(key)?;
+            let reason = withdraw_reason(reason)?;
+            let body = serde_json::json!({"reason": reason});
+            let url = self.evidence_url(&format!("/attachment-links/{}/withdraw", escape(link_id)));
+            let reply = self.post(&url, &body.to_string(), &command_headers(key))?;
+            let status = link_status_of(&data_of(&reply.body)?, link_id)?;
+            if status.link_state != "withdrawn" || status.withdrawn_at.is_none() {
+                return Err(PortalError::Unavailable(
+                    "malformed support evidence status".into(),
+                ));
+            }
+            Ok(status)
+        })
+    }
+
+    fn upload_available(&self) -> bool {
+        self.upload_transport.is_some()
+    }
+
+    fn create_evidence_set<'a>(
+        &'a self,
+        binding_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, EvidenceSet> {
+        Box::pin(async move {
+            self.check_slug()?;
+            self.check_record(binding_id)?;
+            if !version_ok(expected_version, 1) {
+                return Err(PortalError::Invalid(
+                    "Reload the document before adding evidence files.".into(),
+                ));
+            }
+            key_ok(key)?;
+            let body = serde_json::json!({
+                "targetType": "customer_access_binding",
+                "targetId": binding_id,
+                "componentKind": "action",
+                "componentRef": "request_support",
+                "purposeKey": "customer_support_evidence",
+                "expectedTargetVersion": expected_version,
+            });
+            let reply = self.post(
+                &self.evidence_url("/attachment-sets"),
+                &body.to_string(),
+                &command_headers(key),
+            )?;
+            let set = evidence_set_of(&data_of(&reply.body)?, binding_id).ok_or_else(|| {
+                PortalError::Unavailable("malformed support evidence reply".into())
+            })?;
+            if set.component_ref.as_deref() != Some("request_support")
+                || set.state != "draft"
+                || set.expected_target_version != expected_version
+            {
+                return Err(PortalError::Unavailable(
+                    "malformed support evidence reply".into(),
+                ));
+            }
+            Ok(set)
+        })
+    }
+
+    fn reserve_evidence_file<'a>(
+        &'a self,
+        set_id: &'a str,
+        filename: &'a str,
+        media_type: &'a str,
+        bytes_len: i64,
+        key: &'a str,
+    ) -> Fut<'a, EvidenceReservation> {
+        Box::pin(async move {
+            self.check_slug()?;
+            if !bounded(set_id, 180) {
+                return Err(PortalError::Invalid("evidence file set is required".into()));
+            }
+            let filename = filename.trim();
+            if filename.is_empty()
+                || filename.encode_utf16().count() > 255
+                || filename.chars().any(char::is_control)
+            {
+                return Err(PortalError::Invalid(
+                    "Select a file with a name of at most 255 characters.".into(),
+                ));
+            }
+            if !bounded(media_type, 100) {
+                return Err(PortalError::Invalid("Choose a supported evidence file.".into()));
+            }
+            if !(1..=UPLOAD_MAX_BYTES).contains(&bytes_len) {
+                return Err(PortalError::Invalid(
+                    "Select an evidence file between 1 byte and 10 MB.".into(),
+                ));
+            }
+            key_ok(key)?;
+            let body = serde_json::json!({
+                "filename": filename,
+                "mediaType": media_type,
+                "bytes": bytes_len,
+                "caption": null,
+            });
+            let reply = self.post(
+                &self.evidence_url(&format!("/attachment-sets/{}/files", escape(set_id))),
+                &body.to_string(),
+                &command_headers(key),
+            )?;
+            evidence_reservation_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn upload_evidence_file<'a>(
+        &'a self,
+        reservation: &'a EvidenceReservation,
+        media_type: &'a str,
+        bytes: &'a [u8],
+    ) -> Fut<'a, EvidenceUpload> {
+        Box::pin(async move {
+            self.check_slug()?;
+            if !valid_id(&reservation.upload_intent_id)
+                || !valid_id(&reservation.attachment_link_id)
+            {
+                return Err(PortalError::Invalid("evidence file is required".into()));
+            }
+            if !bounded(media_type, 100) {
+                return Err(PortalError::Invalid("Choose a supported evidence file.".into()));
+            }
+            if bytes.is_empty() || bytes.len() as i64 > UPLOAD_MAX_BYTES {
+                return Err(PortalError::Invalid(
+                    "Select an evidence file between 1 byte and 10 MB.".into(),
+                ));
+            }
+            let url = self.upload_url_for(reservation)?;
+            let reply = self.put_bytes(&url, media_type, bytes)?;
+            evidence_upload_of(&data_of(&reply.body)?, reservation)
+        })
+    }
+}

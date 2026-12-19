@@ -173,9 +173,12 @@ fn bounded(body: OptionsResponse) -> Response {
     response
 }
 
+type ReaderEntry = (WorkerPeopleOptionsTarget, Arc<dyn WorkerPeopleOptionsRead>);
+type Readers = BTreeMap<(String, String), Arc<dyn WorkerPeopleOptionsRead>>;
+
 fn configure_readers(
-    entries: impl IntoIterator<Item = (WorkerPeopleOptionsTarget, Arc<dyn WorkerPeopleOptionsRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn WorkerPeopleOptionsRead>>, BusinessError> {
+    entries: impl IntoIterator<Item = ReaderEntry>,
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -193,7 +196,7 @@ fn configure_readers(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), Arc<dyn WorkerPeopleOptionsRead>>) -> Router {
+fn finish(configured: Readers) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/project-worker-startup/people",

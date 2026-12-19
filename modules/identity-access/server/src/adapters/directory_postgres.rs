@@ -281,7 +281,7 @@ pub(super) async fn connection_without_source(
     let config_value: DirectoryConnectionConfig =
         serde_json::from_str(&config).map_err(|_| unavailable())?;
     if config_value.secret_profile.is_empty()
-        || config_value.secret_profile.len() > 80
+        || config_value.secret_profile.chars().count() > 80
         || !config_value
             .secret_profile
             .bytes()

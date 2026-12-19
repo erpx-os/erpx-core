@@ -178,7 +178,7 @@ pub async fn read_inventory_consumption_finance(
 }
 fn require_date(date: &str) -> Result<(), BusinessError> {
     let format = time::macros::format_description!("[year]-[month]-[day]");
-    if date.len() != 10
+    if date.chars().count() != 10
         || !date.bytes().enumerate().all(|(i, b)| {
             if i == 4 || i == 7 {
                 b == b'-'
@@ -237,7 +237,7 @@ async fn rows(
         let text: Option<String> = row.try_get("image")?;
         let text = text.ok_or_else(limit)?;
         bytes = bytes.checked_add(text.len()).ok_or_else(limit)?;
-        if text.len() > ROW_BYTES || bytes > RATE_BYTES || result.len() >= 20_000 {
+        if text.chars().count() > ROW_BYTES || bytes > RATE_BYTES || result.len() >= 20_000 {
             return Err(limit());
         }
         result.push(serde_json::from_str(&text).map_err(|_| limit())?);
@@ -306,7 +306,7 @@ pub(super) async fn quote(
         let text: Option<String> = row.try_get("image")?;
         let text = text.ok_or_else(limit)?;
         bytes = bytes.checked_add(text.len()).ok_or_else(limit)?;
-        if text.len() > ROW_BYTES || bytes > RATE_BYTES || rates.len() >= 20_000 {
+        if text.chars().count() > ROW_BYTES || bytes > RATE_BYTES || rates.len() >= 20_000 {
             return Err(limit());
         }
         rates.push(serde_json::from_str(&text).map_err(|_| limit())?);
@@ -523,7 +523,7 @@ async fn prepare_stock_cost_money_from_current(
         )
     })?
     .to_string();
-    if usd.trim_start_matches('-').len() > 38 {
+    if usd.trim_start_matches('-').chars().count() > 38 {
         return Err(BusinessError::invalid(
             "MONEY_OVERFLOW",
             "Money evidence exceeds NUMERIC(38,0).",

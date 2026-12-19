@@ -12,7 +12,7 @@ import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {legalPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';

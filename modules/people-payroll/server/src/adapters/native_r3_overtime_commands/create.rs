@@ -75,8 +75,9 @@ use crate::adapters::overtime_flow_facts::{
     OvertimeApprovalClosePort, OvertimeApprovalOpenPort, OvertimeApprovalPreparePort,
     OvertimeCloseRequest, OvertimeFlowFactsActor, OvertimeFlowRouteStepFact,
     OvertimePrepareRequest, OvertimePreviewInput, OvertimePreviewStaffFacts,
-    OvertimeSubmitRowFacts, OvertimeSubmitVerdict, PgOvertimeFlowFacts,
-    overtime_decision_next_state, overtime_preview_snapshot_json, overtime_submission_open_request,
+    OvertimeSubmissionOpenInput, OvertimeSubmitRowFacts, OvertimeSubmitVerdict,
+    PgOvertimeFlowFacts, overtime_decision_next_state, overtime_preview_snapshot_json,
+    overtime_submission_open_request,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
@@ -731,17 +732,21 @@ pub trait OvertimeAttachmentBindingPort: Send + Sync {
 /// the real planner + execute; the retained statement is
 /// `nativeOvertimeNotification` over company scope, recipient the
 /// row creator, key `overtime-{id}-{version}`).
+pub struct OvertimeNotifyRequest<'a> {
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub record_type: &'a str,
+    pub record_id: &'a str,
+    pub record_version: i64,
+    pub message: &'a str,
+    pub now: i64,
+}
+
 pub trait OvertimeNotificationPort: Send + Sync {
     fn notify<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        company_id: &'a str,
-        user_id: &'a str,
-        record_type: &'a str,
-        record_id: &'a str,
-        record_version: i64,
-        message: &'a str,
-        now: i64,
+        request: &'a OvertimeNotifyRequest<'a>,
     ) -> PgWorkFuture<'a, (), BusinessError>;
 }
 
@@ -816,17 +821,10 @@ impl OvertimeAttachmentBindingPort for UnavailableBinding {
 struct UnavailableNotification;
 
 impl OvertimeNotificationPort for UnavailableNotification {
-    #[allow(clippy::too_many_arguments)]
     fn notify<'a>(
         &'a self,
         _connection: &'a mut PgConnection,
-        _company_id: &'a str,
-        _user_id: &'a str,
-        _record_type: &'a str,
-        _record_id: &'a str,
-        _record_version: i64,
-        _message: &'a str,
-        _now: i64,
+        _request: &'a OvertimeNotifyRequest<'a>,
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(
             async move { Err(port_unavailable("OVERTIME_NOTIFICATION_PORT_UNAVAILABLE").into()) },
@@ -1167,17 +1165,17 @@ async fn run_command(
                 },
                 steps,
             };
-            let request = overtime_submission_open_request(
+            let request = overtime_submission_open_request(OvertimeSubmissionOpenInput {
                 key,
-                &flow_actor(actor),
-                id,
-                row.branch_id.as_deref(),
-                row.department_id.as_deref(),
-                &row.submit_facts(),
-                new_version,
-                &verdict,
+                actor: &flow_actor(actor),
+                record_id: id,
+                branch_id: row.branch_id.as_deref(),
+                department_id: row.department_id.as_deref(),
+                row: &row.submit_facts(),
+                record_version: new_version,
+                verdict: &verdict,
                 now,
-            );
+            });
             open.open_submission(&mut *connection, &request).await?;
             sqlx::query(SQL_OVERTIME_STAGE_SNAPSHOT)
                 .bind(overtime_preview_snapshot_json(&details, &outcome))
@@ -1337,13 +1335,15 @@ async fn run_command(
     notification
         .notify(
             &mut *connection,
-            &row.company_id,
-            &row.created_by,
-            "overtime",
-            id,
-            new_version,
-            state_label(&state),
-            now.get(),
+            &OvertimeNotifyRequest {
+                company_id: &row.company_id,
+                user_id: &row.created_by,
+                record_type: "overtime",
+                record_id: id,
+                record_version: new_version,
+                message: state_label(&state),
+                now: now.get(),
+            },
         )
         .await?;
     // Commit key-shape gate, at the retained commit position.
@@ -2117,19 +2117,13 @@ mod tests {
         fn notify<'a>(
             &'a self,
             _connection: &'a mut PgConnection,
-            company_id: &'a str,
-            user_id: &'a str,
-            _record_type: &'a str,
-            _record_id: &'a str,
-            record_version: i64,
-            message: &'a str,
-            _now: i64,
+            request: &'a OvertimeNotifyRequest<'a>,
         ) -> PgWorkFuture<'a, (), BusinessError> {
             self.0.lock().unwrap().push((
-                company_id.to_owned(),
-                user_id.to_owned(),
-                record_version,
-                message.to_owned(),
+                request.company_id.to_owned(),
+                request.user_id.to_owned(),
+                request.record_version,
+                request.message.to_owned(),
             ));
             Box::pin(async move { Ok(()) })
         }

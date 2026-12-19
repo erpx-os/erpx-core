@@ -78,7 +78,7 @@ pub async fn lock_planning_package_obligation_sources(
 /// kind with its two placeholders rebound as `$1`/`$2`. Fails closed on an
 /// empty Company or any registry drift (bind list, placeholder count).
 fn obligations_query(company_id: &str) -> Result<String, BusinessError> {
-    if company_id.is_empty() || company_id.len() > 200 {
+    if company_id.is_empty() || company_id.chars().count() > 200 {
         return Err(invalid());
     }
     let entry = plan(RD_PACKAGE_OBLIGATIONS).ok_or_else(invalid)?;

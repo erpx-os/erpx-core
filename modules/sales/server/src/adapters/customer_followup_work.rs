@@ -227,7 +227,7 @@ impl<'c> PgCustomerFollowupWork<'c> {
             return Err(source_invalid_work().into());
         }
         bind(
-            sqlx::query(AssertSqlSafe(positional(&statement.sql))),
+            sqlx::query(AssertSqlSafe(positional(statement.sql))),
             &values,
         )
         .fetch_all(&mut *self.connection)
@@ -259,7 +259,7 @@ impl<'c> PgCustomerFollowupWork<'c> {
                 text(actor.department_id.as_deref()),
             ];
             let rows = bind(
-                sqlx::query(AssertSqlSafe(positional(&statement.sql))),
+                sqlx::query(AssertSqlSafe(positional(statement.sql))),
                 &values,
             )
             .fetch_one(&mut *self.connection)

@@ -1,5 +1,4 @@
 //! Native execution for the allow-listed Customer 360 timeline-metric
-//! reads (`RD_TIMELINE_METRIC_MONTH` / `RD_TIMELINE_METRIC_SOURCE`).
 //!
 //! The read-plan route only *plans*: it returns the Rust-owned metric
 //! statement and TypeScript prepares/binds/executes it on the caller's
@@ -11,14 +10,12 @@
 //! Holding pool. No caller SQL is ever accepted; an unknown kind, a
 //! non-binary flag or a bind-count mismatch fails closed.
 //!
-//! Autocommit only: the pair's sole caller holds no open write unit, so
-//! there is deliberately no caller-connection executor here (SPEC STOP-3)
-//! and the settlement pair / sync lock stay untouched. The support-purchase
 //! axis stays TypeScript-side (SPEC D-C); only its resulting binds cross
 //! the wire. The lead owns the composition mount line for the router.
 
 use crate::adapters::native_360_read_sql::{
-    RD_TIMELINE_METRIC_MONTH, RD_TIMELINE_METRIC_SOURCE, plan_timeline_metric,
+    RD_PORTAL_PACKAGE_OBLIGATIONS, RD_TIMELINE_METRIC_MONTH, RD_TIMELINE_METRIC_SOURCE, lock_for,
+    plan_for, plan_timeline_metric,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -27,7 +24,7 @@ use erpx_platform_runtime_server::public::http_support::{
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Map, Value};
-use sqlx::{AssertSqlSafe, Column, PgPool, Row, TypeInfo};
+use sqlx::{AssertSqlSafe, Column, Connection, PgConnection, PgPool, Row, TypeInfo};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Native mount requested for the executing metric read route.
@@ -53,7 +50,7 @@ fn unavailable() -> BusinessError {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -69,6 +66,54 @@ pub fn resolve_metric(kind: &str, values: &[Value]) -> Option<(String, Vec<Value
         RD_TIMELINE_METRIC_MONTH | RD_TIMELINE_METRIC_SOURCE => plan_timeline_metric(kind, values),
         _ => None,
     }
+}
+
+pub fn resolve_read(kind: &str, values: &[Value]) -> Option<(String, Vec<Value>)> {
+    if let Some(resolved) = resolve_metric(kind, values) {
+        return Some(resolved);
+    }
+    if kind != RD_PORTAL_PACKAGE_OBLIGATIONS {
+        return None;
+    }
+    let plan = plan_for(kind, values.len()).ok()?;
+    let company_id = values.first()?.as_str()?;
+    if company_id.is_empty() || company_id.chars().count() > 200 {
+        return None;
+    }
+    Some((plan.sql.to_owned(), values.to_vec()))
+}
+
+pub async fn execute_read(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: &[Value],
+) -> Result<Vec<Value>, BusinessError> {
+    let (sql, binds) = resolve_read(kind, values).ok_or_else(invalid)?;
+    let owned = sql_with_dollar_binds(&sql);
+    let rows = bind_values(sqlx::query(AssertSqlSafe(owned.as_str())), &binds)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    rows.iter().map(row_json).collect()
+}
+
+pub async fn execute_lock(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: &[Value],
+) -> Result<(), BusinessError> {
+    let lock = lock_for(kind, values.len()).map_err(|_| invalid())?;
+    if !connection.is_in_transaction() {
+        return Err(unavailable());
+    }
+    bind_values(
+        sqlx::query(AssertSqlSafe(lock.sql.to_owned())),
+        values,
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(())
 }
 
 /// Renumber `?` placeholders to `$n` outside single-quoted and double-quoted
@@ -170,7 +215,9 @@ fn row_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
     for (index, column) in row.columns().iter().enumerate() {
         let value = match column.type_info().name() {
             "BOOL" => cell::<bool>(row, index)?.map(Value::Bool),
-            "INT2" | "INT4" | "INT8" => cell::<i64>(row, index)?.map(|v| serde_json::json!(v)),
+            "INT2" => cell::<i16>(row, index)?.map(|v| serde_json::json!(i64::from(v))),
+            "INT4" => cell::<i32>(row, index)?.map(|v| serde_json::json!(i64::from(v))),
+            "INT8" => cell::<i64>(row, index)?.map(|v| serde_json::json!(v)),
             "FLOAT4" | "FLOAT8" | "NUMERIC" => {
                 cell::<f64>(row, index)?.map(|v| serde_json::json!(v))
             }
@@ -218,7 +265,7 @@ impl PgCustomer360MetricReadPool {
     }
 
     async fn run(&self, kind: &str, values: &[Value]) -> Result<Vec<Value>, BusinessError> {
-        let (sql, binds) = resolve_metric(kind, values).ok_or_else(invalid)?;
+        let (sql, binds) = resolve_read(kind, values).ok_or_else(invalid)?;
         let owned = sql_with_dollar_binds(&sql);
         let rows = bind_values(sqlx::query(AssertSqlSafe(owned.as_str())), &binds)
             .fetch_all(&self.pool)
@@ -279,10 +326,10 @@ fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -313,7 +360,7 @@ fn parse_execute_body(bytes: &[u8]) -> Result<(String, Vec<Value>), BusinessErro
     if values.len() > MAX_VALUES {
         return Err(invalid());
     }
-    if resolve_metric(kind, values).is_none() {
+    if resolve_read(kind, values).is_none() {
         return Err(invalid());
     }
     Ok((kind.to_owned(), values.clone()))
@@ -400,7 +447,7 @@ pub fn router_for_holdings(
 mod tests {
     use super::*;
     use crate::adapters::native_360_read_sql::{
-        LK_PORTAL_ACTIONS_SOURCE, RD_PORTAL_PACKAGE_OBLIGATIONS, plan_timeline_metric,
+        LK_PORTAL_ACTIONS_SOURCE, RD_PORTAL_PACKAGE_OBLIGATIONS, plan_for, plan_timeline_metric,
     };
 
     /// Wire values that plan for `kind` under `flags` (5 axis flags plus
@@ -541,5 +588,82 @@ mod tests {
             holding_slug: "Bad Slug".into(),
             ..good
         }));
+    }
+
+    #[test]
+    fn resolve_read_executes_obligations_by_company_id() {
+        let (sql, binds) = resolve_read(
+            RD_PORTAL_PACKAGE_OBLIGATIONS,
+            &[serde_json::json!("company")],
+        )
+        .expect("obligations resolves");
+        assert_eq!(
+            sql,
+            plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 1)
+                .expect("plan")
+                .sql
+        );
+        assert_eq!(binds, vec![serde_json::json!("company")]);
+        let renumbered = sql_with_dollar_binds(&sql);
+        assert_eq!(renumbered.matches('?').count(), 0);
+        assert!(renumbered.contains("$1::text company_id"));
+        assert!(
+            resolve_read(
+                RD_PORTAL_PACKAGE_OBLIGATIONS,
+                &[serde_json::json!("é".repeat(200))]
+            )
+            .is_some()
+        );
+        assert!(
+            resolve_read(
+                RD_PORTAL_PACKAGE_OBLIGATIONS,
+                &[serde_json::json!("é".repeat(201))]
+            )
+            .is_none()
+        );
+        assert!(
+            resolve_read(RD_PORTAL_PACKAGE_OBLIGATIONS, &[serde_json::json!("")]).is_none()
+        );
+        assert!(resolve_read(RD_PORTAL_PACKAGE_OBLIGATIONS, &[serde_json::json!(1)]).is_none());
+        assert!(resolve_read(RD_PORTAL_PACKAGE_OBLIGATIONS, &[]).is_none());
+        assert!(
+            resolve_read(
+                RD_PORTAL_PACKAGE_OBLIGATIONS,
+                &[serde_json::json!("a"), serde_json::json!("b")]
+            )
+            .is_none()
+        );
+        assert!(resolve_read(LK_PORTAL_ACTIONS_SOURCE, &[]).is_none());
+        assert!(
+            resolve_metric(
+                RD_PORTAL_PACKAGE_OBLIGATIONS,
+                &[serde_json::json!("company")]
+            )
+            .is_none()
+        );
+        let (kind, values) = parse_execute_body(
+            serde_json::json!({"kind": RD_PORTAL_PACKAGE_OBLIGATIONS, "values": ["company"]})
+                .to_string()
+                .as_bytes(),
+        )
+        .expect("obligations body parses");
+        assert_eq!(kind, RD_PORTAL_PACKAGE_OBLIGATIONS);
+        assert_eq!(values, vec![serde_json::json!("company")]);
+        assert!(
+            parse_execute_body(
+                serde_json::json!({"kind": RD_PORTAL_PACKAGE_OBLIGATIONS, "values": ["é".repeat(201)]})
+                    .to_string()
+                    .as_bytes()
+            )
+            .is_err()
+        );
+        assert!(
+            parse_execute_body(
+                serde_json::json!({"kind": LK_PORTAL_ACTIONS_SOURCE, "values": []})
+                    .to_string()
+                    .as_bytes()
+            )
+            .is_err()
+        );
     }
 }

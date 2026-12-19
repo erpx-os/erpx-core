@@ -151,7 +151,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -812,31 +812,29 @@ async fn dispatch_post(
     };
     let id = (segs.len() >= 2 && segs[1] == "reroute" && !segs[0].is_empty())
         .then(|| segs[0].to_owned());
-    if segs.len() == 2 {
-        if let Some(id) = id {
-            let key = unique_header(&headers, KEY_HEADER)?
-                .unwrap_or_default()
-                .to_owned();
-            let body = json_body(request).await?;
-            return match run_task_reroute(state, slug, &headers, id.clone(), body.clone(), key)
-                .await
+    if segs.len() == 2 && let Some(id) = id {
+        let key = unique_header(&headers, KEY_HEADER)?
+            .unwrap_or_default()
+            .to_owned();
+        let body = json_body(request).await?;
+        return match run_task_reroute(state, slug, &headers, id.clone(), body.clone(), key)
+            .await
+        {
+            Ok(reply) => Ok(reply),
+            Err(error) if error.code == "APPROVAL_INSTANCE_NOT_FOUND" => {
+                ensure_origin(found, &headers)?;
+                let key = command_key(&headers)?;
+                let input = StaffRerouteInput::parse(&body)?;
+                run_reroute(state, slug, &headers, id, input, key).await
+            }
+            Err(error)
+                if error.code == "NATIVE_OPERATIONS_UNAVAILABLE"
+                    || error.code == "NATIVE_OPERATIONS_CONFIGURATION_INVALID" =>
             {
-                Ok(reply) => Ok(reply),
-                Err(error) if error.code == "APPROVAL_INSTANCE_NOT_FOUND" => {
-                    ensure_origin(found, &headers)?;
-                    let key = command_key(&headers)?;
-                    let input = StaffRerouteInput::parse(&body)?;
-                    run_reroute(state, slug, &headers, id, input, key).await
-                }
-                Err(error)
-                    if error.code == "NATIVE_OPERATIONS_UNAVAILABLE"
-                        || error.code == "NATIVE_OPERATIONS_CONFIGURATION_INVALID" =>
-                {
-                    Err(task_unavailable())
-                }
-                Err(error) => Err(error),
-            };
-        }
+                Err(task_unavailable())
+            }
+            Err(error) => Err(error),
+        };
     }
     ensure_origin(found, &headers)?;
     let key = command_key(&headers)?;

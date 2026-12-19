@@ -137,7 +137,7 @@ pub struct ApprovalEvidenceQuery {
 impl ApprovalEvidenceQuery {
     pub fn new(kind: &str, record_id: &str) -> Result<Self, BusinessError> {
         let kind = ApprovalKind::parse(kind)?;
-        if record_id.is_empty() || record_id.len() > 200 || !valid_identifier(record_id) {
+        if record_id.is_empty() || record_id.chars().count() > 200 || !valid_identifier(record_id) {
             return Err(request_invalid());
         }
         RecordId::new(record_id.to_owned()).map_err(|_| request_invalid())?;
@@ -265,7 +265,7 @@ pub struct ApprovalEvidence {
 
 fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .chars()
             .all(|character| !character.is_control() && !character.is_whitespace())
@@ -274,19 +274,19 @@ fn valid_optional_identifier(value: &Option<String>) -> bool {
     value.as_deref().is_none_or(valid_identifier)
 }
 fn valid_reason(value: &str) -> bool {
-    value.len() <= MAX_REASON && !value.contains('\0')
+    value.chars().count() <= MAX_REASON && !value.contains('\0')
 }
 fn valid_optional_reason(value: &Option<String>) -> bool {
     value.as_deref().is_none_or(valid_reason)
 }
 fn valid_json(value: &Option<String>) -> bool {
     value.as_deref().is_none_or(|value| {
-        value.len() <= MAX_TEXT && serde_json::from_str::<serde_json::Value>(value).is_ok()
+        value.chars().count() <= MAX_TEXT && serde_json::from_str::<serde_json::Value>(value).is_ok()
     })
 }
 fn valid_pool(value: &Option<String>) -> bool {
     value.as_deref().is_none_or(|value| {
-        value.len() <= MAX_TEXT && serde_json::from_str::<Vec<String>>(value).is_ok()
+        value.chars().count() <= MAX_TEXT && serde_json::from_str::<Vec<String>>(value).is_ok()
     })
 }
 fn valid_timestamp(value: i64) -> bool {
@@ -299,7 +299,7 @@ fn valid_counter(value: i64) -> bool {
     (0..=9_007_199_254_740_991).contains(&value)
 }
 fn valid_hash(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 fn valid_kind(value: &str) -> bool {
     matches!(
@@ -440,11 +440,11 @@ fn validate_steps(
             || !step
                 .required_role
                 .as_deref()
-                .is_none_or(|value| value.len() <= 200 && !value.contains('\0'))
+                .is_none_or(|value| value.chars().count() <= 200 && !value.contains('\0'))
             || !step
                 .stage
                 .as_deref()
-                .is_none_or(|value| value.len() <= 200 && !value.contains('\0'))
+                .is_none_or(|value| value.chars().count() <= 200 && !value.contains('\0'))
             || !ids.insert(step.id.clone())
             || !ordinals.insert(step.ordinal)
         {
@@ -621,4 +621,19 @@ pub fn validate_actor(actor: &ApprovalOversightActor) -> Result<(), BusinessErro
         return Err(request_invalid());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(valid_identifier(&"é".repeat(200)));
+        assert!(!valid_identifier(&"é".repeat(201)));
+        assert!(valid_reason(&"é".repeat(MAX_REASON)));
+        assert!(!valid_reason(&"é".repeat(MAX_REASON + 1)));
+        assert!(valid_hash(&"f".repeat(64)));
+        assert!(!valid_hash(&"é".repeat(64)));
+    }
 }

@@ -311,11 +311,10 @@ async fn manage_probe_allows_all_nine_publish_targets() {
         seed_all(&pool).await;
         let port = manage(pool, live());
         for (target_type, _purpose, target_id) in PUBLISH_MATRIX {
-            assert_eq!(
+            assert!(
                 port.can_manage(&publisher(), target_type, target_id, NOW)
                     .await
                     .unwrap(),
-                true,
                 "{target_type}"
             );
         }
@@ -449,11 +448,11 @@ async fn manage_probe_denials_map_to_false_and_errors_propagate() {
         let port = manage(pool.clone(), live());
 
         // Denied actor (no permissions): brand Forbidden downgrades to false.
-        assert_eq!(
-            port.can_manage(&denied(), "holding_brand", "holding-1", NOW)
+        assert!(
+            !port
+                .can_manage(&denied(), "holding_brand", "holding-1", NOW)
                 .await
-                .unwrap(),
-            false
+                .unwrap()
         );
 
         // Foreign holding short-circuits before any probe, even with a bogus
@@ -463,21 +462,20 @@ async fn manage_probe_denials_map_to_false_and_errors_propagate() {
             assignment_id: "ghost".into(),
             ..publisher()
         };
-        assert_eq!(
-            port.can_manage(&foreign, "holding_brand", "holding-1", NOW)
+        assert!(
+            !port
+                .can_manage(&foreign, "holding_brand", "holding-1", NOW)
                 .await
-                .unwrap(),
-            false
+                .unwrap()
         );
 
         // Read-only posture refuses every probe.
         let read_only_port = manage(pool.clone(), rollback_env());
-        assert_eq!(
-            read_only_port
+        assert!(
+            !read_only_port
                 .can_manage(&publisher(), "holding_brand", "holding-1", NOW)
                 .await
-                .unwrap(),
-            false
+                .unwrap()
         );
 
         // Unregistered target refuses before any database call.
@@ -526,11 +524,10 @@ async fn pos_only_actor_pins_pos_scope_denial() {
         assert_eq!(error.kind, FailureKind::NotFound);
         assert_eq!(error.code, "ATTACHMENT_TARGET_NOT_FOUND");
 
-        assert_eq!(
+        assert!(
             port.can_manage(&publisher(), "product", "product-1", NOW)
                 .await
-                .unwrap(),
-            true
+                .unwrap()
         );
     })
     .await;

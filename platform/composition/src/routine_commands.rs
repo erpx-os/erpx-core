@@ -6,12 +6,16 @@
 use crate::business_http::BusinessScopeSlugs;
 use erpx_commercial_server::public::capability_decision::{PurchasedAccess, purchased_accesses};
 use erpx_commercial_server::public::purchase_after::write_purchase_shadow_checked_observation;
+#[cfg(feature = "private-field-api")]
+use erpx_commercial_server::public::purchase_command_boundary::lock_company_purchase_read_sources;
 use erpx_commercial_server::public::purchase_command_boundary::{
-    PurchaseCommandBoundary, PurchaseCommandScope, lock_company_purchase_read_sources,
+    PurchaseCommandBoundary, PurchaseCommandScope,
 };
+#[cfg(feature = "private-field-api")]
+use erpx_commercial_server::public::purchases::CommercialCatalogue;
 use erpx_commercial_server::public::purchases::{
-    CapabilityPurpose, CommercialCatalogue, CompanyPurchaseReadPort, PackageEnforcementMode,
-    PgCompanyPurchaseReader, current_package_catalogue,
+    CapabilityPurpose, CompanyPurchaseReadPort, PackageEnforcementMode, PgCompanyPurchaseReader,
+    current_package_catalogue,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -25,15 +29,18 @@ use erpx_identity_access_server::public::{
 };
 use erpx_operations_server::public::native_routines_detail_read::read_template_schedules;
 use erpx_operations_server::public::routine_commands::{
-    PgRoutineCommands, PgRoutineSources, RoutineAuthority, RoutineCapture,
-    RoutineCommandRepository, RoutineFuture, RunRoutineTemplateCommand, change_schedule_state,
-    end_schedule, fingerprint_json, lock_routine_sources, run_template, run_template_source,
-    save_schedule, save_template,
+    ChangeScheduleStateRequest, PgRoutineCommands, PgRoutineSources, RoutineAuthority,
+    RoutineCapture, RoutineCommandRepository, RoutineFuture, RunRoutineTemplateCommand,
+    SaveTemplateRequest, change_schedule_state, end_schedule, lock_routine_sources, run_template,
+    run_template_source, save_schedule, save_template,
 };
+#[cfg(feature = "private-field-api")]
+use erpx_operations_server::public::routine_commands::fingerprint_json;
 use erpx_operations_server::public::routine_commands_http::{
     RoutineHttpBackend, RoutineHttpCommand, RoutineHttpCommandRequest, RoutineHttpFuture,
     RoutineHttpResponse,
 };
+#[cfg(feature = "private-field-api")]
 use erpx_operations_server::public::routine_occurrences::{
     OccurrenceOutcome, OccurrencePass, OccurrencePolicy, OccurrenceSourceFacts,
     RoutineExecutionAuthorization, RoutineOccurrenceFuture,
@@ -44,10 +51,14 @@ use erpx_operations_server::public::routine_occurrences::{
     stage_occurrence,
 };
 use erpx_operations_server::public::staff_tasks::{
-    PgStaffTaskSources, PgStaffTasks, ProjectFact, RouteFact, RoutineTaskWrite, SaveTaskCommand,
-    SaveTaskMode, StaffFact, StaffTaskActor, StaffTaskFactDelegates, StaffTaskFuture,
-    StaffTaskRepository, StaffTaskSources, TaskRow, TaskScope, lock_staff_task_sources,
-    notify_staff_task_approval, save_task_mode,
+    NotifyStaffTaskApproval, PgStaffTaskSources, PgStaffTasks, ProjectFact, RouteFact, StaffFact,
+    StaffTaskFactDelegates, StaffTaskFuture, TaskRow, TaskScope, lock_staff_task_sources,
+    notify_staff_task_approval,
+};
+#[cfg(feature = "private-field-api")]
+use erpx_operations_server::public::staff_tasks::{
+    RoutineTaskWrite, SaveTaskCommand, SaveTaskMode, StaffTaskActor, StaffTaskRepository, StaffTaskSources,
+    save_task_mode,
 };
 use erpx_organization_server::public::staff_department_route::{
     DepartmentPersonFact, staff_department_route,
@@ -55,7 +66,9 @@ use erpx_organization_server::public::staff_department_route::{
 use erpx_people_payroll_server::public::staff_facts::{active_staff, staff_people};
 use erpx_projects_server::public::staff_facts::staff_project;
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+#[cfg(feature = "private-field-api")]
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
+use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
     TimestampMillis,
@@ -548,13 +561,15 @@ impl StaffTaskFactDelegates for RoutineRunTaskSources {
                 for user in users {
                     notify_staff_task_approval(
                         c,
-                        key,
-                        &task.company_id,
-                        &user,
-                        &task.id,
-                        version,
-                        phase,
-                        self.now,
+                        NotifyStaffTaskApproval {
+                            key,
+                            company_id: &task.company_id,
+                            user_id: &user,
+                            task_id: &task.id,
+                            version,
+                            phase,
+                            now: self.now,
+                        },
                     )
                     .await?;
                 }
@@ -831,18 +846,16 @@ async fn require_routine_history(
             "Routine template not found.",
         )
     };
-    if apps == PackageEnforcementMode::Enforced || projects == PackageEnforcementMode::Enforced {
-        if let Some(project_id) = project_id {
-            if staff_project(connection, company.as_str(), project_id)
+    if (apps == PackageEnforcementMode::Enforced || projects == PackageEnforcementMode::Enforced)
+        && let Some(project_id) = project_id
+            && (staff_project(connection, company.as_str(), project_id)
                 .await?
                 .is_none()
                 || projects == PackageEnforcementMode::Enforced
-                    && !current.has_permission("records.read")
+                    && !current.has_permission("records.read"))
             {
                 return Err(missing().into());
             }
-        }
-    }
     let capabilities: &[&str] = match project_id {
         None if apps == PackageEnforcementMode::Enforced => {
             &["work.actions", "work.advanced-routines"]
@@ -890,13 +903,15 @@ struct RoutineProjectSource {
     owner_user_id: String,
 }
 
+type RoutineProjectRow = (String, String, Option<String>, Option<String>, String);
+
 async fn routine_project_source(
     connection: &mut PgConnection,
     company_id: &str,
     user_id: &str,
     project_id: &str,
 ) -> Result<Option<RoutineProjectSource>, Error> {
-    let row: Option<(String, String, Option<String>, Option<String>, String)> = sqlx::query_as(
+    let row: Option<RoutineProjectRow> = sqlx::query_as(
         "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.owner_user_id \
          FROM staff_projects p \
          WHERE p.id=$1 AND p.company_id=$2 \
@@ -937,10 +952,12 @@ async fn require_routine_project(
         })
 }
 
+#[cfg(feature = "private-field-api")]
 fn sql_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+#[cfg(feature = "private-field-api")]
 fn purchase_available(alias: &str, now: &str) -> String {
     format!(
         "{alias}.starts_at<={now} AND {alias}.state='active' \
@@ -951,6 +968,7 @@ fn purchase_available(alias: &str, now: &str) -> String {
 /// SQL equivalent of the commercial purchased-capability predicate for the
 /// new-work purpose. Definitions and dependency versions come from the current
 /// sealed catalogue, never from the request.
+#[cfg(feature = "private-field-api")]
 fn purchased_capability_sql(
     catalogue: &CommercialCatalogue,
     company: &str,
@@ -1008,6 +1026,7 @@ fn purchased_capability_sql(
 /// Retained queued selection scope for one Holding. In development or disabled
 /// package mode the scheduler keeps `TRUE`; enforced mode filters invalid
 /// authority, staff, Project membership, purchase and release before LIMIT.
+#[cfg(feature = "private-field-api")]
 pub(crate) fn occurrence_policy(production: bool) -> Result<OccurrencePolicy, BusinessError> {
     let apps_mode = routine_purchase_mode("ERPX_APPS_PACKAGE_ENFORCEMENT")?;
     if apps_mode != PackageEnforcementMode::Enforced {
@@ -1158,10 +1177,12 @@ pub(crate) fn occurrence_policy(production: bool) -> Result<OccurrencePolicy, Bu
     })
 }
 
+#[cfg(feature = "private-field-api")]
 struct OccurrenceProject {
     source: RoutineProjectSource,
 }
 
+#[cfg(feature = "private-field-api")]
 async fn occurrence_project(
     connection: &mut PgConnection,
     actor: &StaffTaskActor,
@@ -1205,6 +1226,7 @@ async fn occurrence_project(
     Ok(OccurrenceProject { source })
 }
 
+#[cfg(feature = "private-field-api")]
 fn occurrence_actor(
     authority: &erpx_operations_server::public::routine_occurrences::StoredRoutineAuthority,
 ) -> StaffTaskActor {
@@ -1220,6 +1242,7 @@ fn occurrence_actor(
     }
 }
 
+#[cfg(feature = "private-field-api")]
 fn synthetic_occurrence_actor(
     template: &erpx_operations_server::public::routine_commands::RoutineTemplateRow,
 ) -> StaffTaskActor {
@@ -1238,6 +1261,7 @@ fn synthetic_occurrence_actor(
 /// One composition-owned scheduled occurrence unit. It binds the captured
 /// authorization, current IAM, package fences and the native routine task write
 /// in the same serializable transaction the Operations pass retries.
+#[cfg(feature = "private-field-api")]
 pub(crate) struct RoutineOccurrencePassUnit {
     holding: HoldingId,
     production: bool,
@@ -1246,6 +1270,7 @@ pub(crate) struct RoutineOccurrencePassUnit {
     catalogue: CommercialCatalogue,
 }
 
+#[cfg(feature = "private-field-api")]
 impl RoutineOccurrencePassUnit {
     pub(crate) fn new(holding: HoldingId, production: bool) -> Result<Self, BusinessError> {
         Ok(Self {
@@ -1258,6 +1283,7 @@ impl RoutineOccurrencePassUnit {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 impl OccurrenceUnit for RoutineOccurrencePassUnit {
     fn run<'a>(
         &'a mut self,
@@ -1487,7 +1513,7 @@ impl OccurrenceUnit for RoutineOccurrencePassUnit {
                     &plan.key,
                     false,
                     now,
-                    SaveTaskMode::Routine(RoutineTaskWrite {
+                    SaveTaskMode::Routine(Box::new(RoutineTaskWrite {
                         template_id: template.id.clone(),
                         template_version: template.version,
                         branch_id: template.branch_id.clone(),
@@ -1506,7 +1532,7 @@ impl OccurrenceUnit for RoutineOccurrencePassUnit {
                         require_write: false,
                         require_current_staff: false,
                         write_ledger: false,
-                    }),
+                    })),
                 )
                 .await?;
             }
@@ -1587,6 +1613,7 @@ impl OccurrenceUnit for RoutineOccurrencePassUnit {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 fn source_changed_occurrence() -> PgTransactionError<BusinessError> {
     source_changed().into()
 }
@@ -1594,6 +1621,7 @@ fn source_changed_occurrence() -> PgTransactionError<BusinessError> {
 /// One bounded scheduled occurrence pass for a registered Holding. The worker
 /// supervisor owns cadence and restart logging; this function owns the native
 /// policy, unit and retry.
+#[cfg(feature = "private-field-api")]
 pub(crate) async fn run_routine_occurrence_pass(
     pool: DatabasePool,
     holding: HoldingId,
@@ -1695,25 +1723,27 @@ async fn begin_routine_run_admission(
     Ok(RoutineRunAdmission { boundaries })
 }
 
+type RoutineTemplateSourceRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+);
+
 /// The completed occurrence may not change the template snapshot or Project
 /// membership between the owner write and commit.
 async fn verify_routine_run_source(
     connection: &mut PgConnection,
     template: &erpx_operations_server::public::routine_commands::RoutineTemplateRow,
 ) -> Result<(), Error> {
-    let current: Option<(
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        i64,
-        i64,
-    )> = sqlx::query_as(
+    let current: Option<RoutineTemplateSourceRow> = sqlx::query_as(
         "SELECT company_id,project_id,branch_id,creator_user_id,title,description,\
          assignee_user_id,start_approvers_json,completion_approvers_json,version,published \
          FROM routine_templates WHERE id=$1 AND company_id=$2",
@@ -1857,11 +1887,13 @@ impl<C: Clock + Send + Sync + 'static> RoutineService<C> {
                                     &actor,
                                     &mut repository,
                                     &mut sources,
-                                    id.as_deref(),
-                                    &command,
-                                    clone_id.as_deref(),
-                                    key.as_str(),
-                                    now,
+                                    SaveTemplateRequest {
+                                        id: id.as_deref(),
+                                        input: &command,
+                                        clone_id: clone_id.as_deref(),
+                                        key: key.as_str(),
+                                        now,
+                                    },
                                 )
                                 .await
                                 .map(|receipt| serde_json::to_value(receipt).unwrap_or_default())?
@@ -1901,19 +1933,21 @@ impl<C: Clock + Send + Sync + 'static> RoutineService<C> {
                                     &actor,
                                     &mut repository,
                                     &mut sources,
-                                    &id,
-                                    &command,
-                                    resume,
-                                    key.as_str(),
-                                    if resume {
-                                        Some(RoutineCapture {
-                                            kind: "resume",
-                                            authority: routine_authority.clone(),
-                                        })
-                                    } else {
-                                        None
+                                    ChangeScheduleStateRequest {
+                                        id: &id,
+                                        input: &command,
+                                        resume,
+                                        key: key.as_str(),
+                                        capture: if resume {
+                                            Some(RoutineCapture {
+                                                kind: "resume",
+                                                authority: routine_authority.clone(),
+                                            })
+                                        } else {
+                                            None
+                                        },
+                                        now,
                                     },
-                                    now,
                                 )
                                 .await
                                 .map(|receipt| serde_json::to_value(receipt).unwrap_or_default())?

@@ -16,7 +16,7 @@ use super::domain::{
 use super::postgres::PgRunWriteStore;
 use crate::adapters::native_r3_payroll_deferred::PgPayrollDeferredRead;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
+    HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router,
     State, StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::{
@@ -215,10 +215,8 @@ fn pair<'a>(
 }
 
 fn check_origin(pair: &Pair, headers: &HeaderMap) -> Result<(), BusinessError> {
-    if let Some(origin) = unique_header(headers, ORIGIN_HEADER)? {
-        if origin != pair.target.origin {
-            return Err(origin_forbidden());
-        }
+    if let Some(origin) = unique_header(headers, ORIGIN_HEADER)? && origin != pair.target.origin {
+        return Err(origin_forbidden());
     }
     Ok(())
 }

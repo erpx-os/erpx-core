@@ -1,6 +1,6 @@
 //! Native Finance instrument edition/run commands.
 pub use crate::adapters::finance_instrument_command::{
-    DecidedInstrumentResult, FinanceInstrumentCommandActor, FinanceInstrumentCommandFacts,
+    DecidedInstrumentResult, Decision, FinanceInstrumentCommandActor, FinanceInstrumentCommandFacts,
     InstrumentDecisionInput, InstrumentEditionInput, InstrumentReversalInput,
     InstrumentRunInput, PreparedInstrumentResult, PreparedInstrumentRunResult,
     ReversedInstrumentResult, decide_instrument, decide_instrument_run,

@@ -494,7 +494,7 @@ pub struct StripePaymentActionInput {
 }
 pub(crate) fn valid_email(email: &str) -> bool {
     // TS pos-core.ts:1445 z.email() shape.
-    email.len() <= 254
+    email.chars().count() <= 254
         && !email.bytes().any(|b| b <= 0x20)
         && email.matches('@').count() == 1
         && email.split_once('@').is_some_and(|(local, domain)| {
@@ -1398,16 +1398,15 @@ fn parse_catalog(value: &serde_json::Value) -> Result<CatalogSaveInput, Business
             .get("substitution")
             .and_then(serde_json::Value::as_bool)
             == Some(true)
-        {
-            if choice["replacesProductIds"].as_array().is_none_or(|ids| {
+            && choice["replacesProductIds"].as_array().is_none_or(|ids| {
                 ids.iter()
                     .any(|id| id.as_str().is_none_or(|id| !base_ids.contains(id)))
-            }) {
-                return Err(request_invalid(
-                    "POS_MODIFIER_INVALID",
-                    "Explicitly enable substitutions and choose existing base ingredients to replace.",
-                ));
-            }
+            })
+        {
+            return Err(request_invalid(
+                "POS_MODIFIER_INVALID",
+                "Explicitly enable substitutions and choose existing base ingredients to replace.",
+            ));
         }
     }
     if kind != "recipe" && ingredient_modifiers {
@@ -2246,11 +2245,11 @@ impl PosResult {
                 self.version.is_none()
                     && mode == &input.mode
                     && !register_id.is_empty()
-                    && register_id.len() <= 200
+                    && register_id.chars().count() <= 200
                     && !warehouse_id.is_empty()
-                    && warehouse_id.len() <= 200
+                    && warehouse_id.chars().count() <= 200
                     && !bank_account_id.is_empty()
-                    && bank_account_id.len() <= 200
+                    && bank_account_id.chars().count() <= 200
                     && accounts_created.len() <= BOOTSTRAP_ACCOUNT_SPECS.len()
                     && (!*register_reused
                         || input
@@ -2358,7 +2357,7 @@ pub(crate) fn period_closed() -> BusinessError {
 
 pub fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    bytes.len() == 10
+    value.chars().count() == 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && bytes
@@ -2391,7 +2390,7 @@ pub(crate) fn valid_stripe_accounting_date(value: &str) -> bool {
 }
 pub fn valid_uuid(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 36 {
+    if value.chars().count() != 36 {
         return false;
     }
     for (index, byte) in bytes.iter().enumerate() {
@@ -2436,7 +2435,7 @@ fn version(value: i64) -> Result<i64, BusinessError> {
     Ok(value)
 }
 fn identifier(value: &str) -> Result<String, BusinessError> {
-    if value.is_empty() || value.len() > 200 {
+    if value.is_empty() || value.chars().count() > 200 {
         return Err(request_invalid(
             "POS_COMMAND_INVALID",
             "Choose a current POS record.",
@@ -2531,7 +2530,7 @@ fn parse_modifier_ids(
     for entry in entries {
         let id = entry
             .as_str()
-            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .filter(|id| !id.is_empty() && id.chars().count() <= 128)
             .ok_or_else(invalid)?;
         if !ids.iter().any(|current| current == id) {
             ids.push(id.to_owned());
@@ -2573,7 +2572,7 @@ fn restock_line_ids(value: &serde_json::Value) -> Result<Vec<String>, BusinessEr
             for entry in values {
                 let id = entry
                     .as_str()
-                    .filter(|id| !id.is_empty() && id.len() <= 200)
+                    .filter(|id| !id.is_empty() && id.chars().count() <= 200)
                     .ok_or_else(|| {
                         request_invalid("POS_COMMAND_INVALID", "Review the POS command fields.")
                     })?;
@@ -2609,7 +2608,7 @@ fn optional_note(value: &serde_json::Value, key: &str) -> Result<String, Busines
         None => Ok(String::new()),
         Some(value) => Ok(value
             .as_str()
-            .filter(|value| value.len() <= 500)
+            .filter(|value| value.chars().count() <= 500)
             .ok_or_else(|| request_invalid("POS_COMMAND_INVALID", "Review the line note."))?
             .to_owned()),
     }
@@ -2971,7 +2970,7 @@ impl PosCommand {
                 }
                 let currency = optional_text(value, "currency")?;
                 if let Some(ref currency) = currency
-                    && (currency.len() != 3
+                    && (currency.chars().count() != 3
                         || !currency.bytes().all(|byte| byte.is_ascii_uppercase()))
                 {
                     return Err(request_invalid(
@@ -3214,7 +3213,7 @@ impl PosCommand {
                     Some(value) => Some(
                         value
                             .as_str()
-                            .filter(|value| !value.is_empty() && value.len() <= 128)
+                            .filter(|value| !value.is_empty() && value.chars().count() <= 128)
                             .ok_or_else(|| {
                                 request_invalid(
                                     "POS_CUSTOMER_INVALID",
@@ -3401,7 +3400,7 @@ impl PosCommand {
                 let reference = value
                     .get("reference")
                     .and_then(|value| value.as_str())
-                    .filter(|value| value.len() <= 150)
+                    .filter(|value| value.chars().count() <= 150)
                     .unwrap_or("")
                     .to_owned();
                 let payer_email = payer_email(value)?;
@@ -3764,9 +3763,9 @@ impl PosCommand {
                 };
                 let cashier_discount_bps = integer(value, "cashierDiscountBps")?;
                 let expected_version = integer(value, "expectedVersion")?;
-                if currency.len() != 3
+                if currency.chars().count() != 3
                     || !currency.bytes().all(|b| b.is_ascii_uppercase())
-                    || timezone.len() > 100
+                    || timezone.chars().count() > 100
                     || timezone.is_empty()
                     || !(0..=10_000).contains(&cashier_discount_bps)
                     || expected_version < 0
@@ -4115,7 +4114,7 @@ impl PosCommand {
                                 "Review the refund instruction email.",
                             )
                         })?;
-                        if email.len() > 254 || !valid_email(email) {
+                        if email.chars().count() > 254 || !valid_email(email) {
                             return Err(request_invalid(
                                 "POS_COMMAND_INVALID",
                                 "Review the refund instruction email.",
@@ -4599,7 +4598,7 @@ impl PosCommand {
 }
 
 pub fn parse_receipt_result(value: &str) -> Result<PosResult, BusinessError> {
-    if value.len() > 4_096 {
+    if value.chars().count() > 4_096 {
         return Err(source_invalid());
     }
     let parsed: serde_json::Value = serde_json::from_str(value).map_err(|_| source_invalid())?;
@@ -4608,7 +4607,7 @@ pub fn parse_receipt_result(value: &str) -> Result<PosResult, BusinessError> {
         object
             .get(name)
             .and_then(serde_json::Value::as_str)
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .map(str::to_owned)
             .ok_or_else(source_invalid)
     };
@@ -4798,7 +4797,7 @@ pub fn parse_receipt_result(value: &str) -> Result<PosResult, BusinessError> {
                     let field = |name: &str| -> Result<String, BusinessError> {
                         item.get(name)
                             .and_then(serde_json::Value::as_str)
-                            .filter(|value| !value.is_empty() && value.len() <= 200)
+                            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                             .map(str::to_owned)
                             .ok_or_else(source_invalid)
                     };

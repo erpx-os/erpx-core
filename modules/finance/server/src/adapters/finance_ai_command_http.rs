@@ -243,7 +243,7 @@ impl FinanceAiCommandHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -414,8 +414,8 @@ impl FinanceAiCommandHttpState {
                         input,
                     })
                     .await?;
-                return Ok(serde_json::to_value(dismissed)
-                    .map_err(|_| invalid("Invalid Finance AI decision."))?);
+                return serde_json::to_value(dismissed)
+                    .map_err(|_| invalid("Invalid Finance AI decision."));
             }
             let input: AiApplyInput = serde_json::from_value(value)
                 .map_err(|_| invalid("Invalid Finance AI draft application."))?;
@@ -712,7 +712,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert!(body.windows(14).any(|w| w == b"\"providerModel\""));
+        assert!(body.windows(15).any(|w| w == b"\"providerModel\""));
 
         let (status, body) = http_raw(
             addr,

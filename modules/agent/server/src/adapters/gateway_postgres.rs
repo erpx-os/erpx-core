@@ -12,6 +12,8 @@ use sqlx::{Connection, PgConnection, Row};
 
 pub type AiGatewayError = PgTransactionError<BusinessError>;
 
+const POLICY_SQL: &str = "SELECT p.platform_enabled,p.monthly_request_limit::bigint monthly_request_limit,p.monthly_spend_cap_satang,p.reservation_satang,p.updated_by,p.updated_at,(SELECT count(*)::bigint FROM ai_gateway_requests r WHERE r.created_at>=$1 AND r.created_at<$2) monthly_requests,(SELECT coalesce(sum(coalesce(e.thb_satang,r.reservation_satang)),0)::bigint FROM ai_gateway_requests r LEFT JOIN ai_provider_cost_evidence e ON e.request_id=r.id WHERE r.funding_source='erpx' AND r.created_at>=$1 AND r.created_at<$2) monthly_reserved_or_verified_satang,(SELECT count(*)::bigint FROM ai_gateway_requests r LEFT JOIN ai_provider_cost_evidence e ON e.request_id=r.id WHERE r.funding_source='erpx' AND r.status='succeeded' AND e.reconciled_at IS NULL AND r.created_at>=$1 AND r.created_at<$2) pending_platform_cost_requests FROM ai_gateway_policies p WHERE p.singleton=1";
+
 pub struct PgAiGateway<'c> {
     connection: &'c mut PgConnection,
 }
@@ -69,23 +71,11 @@ impl AiGatewayPorts for PgAiGateway<'_> {
 
     async fn policy(&mut self, start: i64, end: i64) -> Result<Option<AiPolicyFacts>, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
-        let row = sqlx::query(
-            "SELECT p.platform_enabled,p.monthly_request_limit::bigint monthly_request_limit,\
-             p.monthly_spend_cap_satang,p.reservation_satang,p.updated_by,p.updated_at,\
-             (SELECT count(*)::bigint FROM ai_gateway_requests r WHERE r.created_at>=$1 AND r.created_at<$2) monthly_requests,\
-             (SELECT coalesce(sum(coalesce(e.thb_satang,r.reservation_satang)),0)::bigint FROM ai_gateway_requests r \
-               LEFT JOIN ai_provider_cost_evidence e ON e.request_id=r.id \
-               WHERE r.funding_source='erpx' AND r.created_at>=$1 AND r.created_at<$2) monthly_reserved_or_verified_satang,\
-             (SELECT count(*)::bigint FROM ai_gateway_requests r \
-               LEFT JOIN ai_provider_cost_evidence e ON e.request_id=r.id \
-               WHERE r.funding_source='erpx' AND r.status='succeeded' AND e.reconciled_at IS NULL \
-                 AND r.created_at>=$1 AND r.created_at<$2) pending_platform_cost_requests \
-             FROM ai_gateway_policies p WHERE p.singleton=1",
-        )
-        .bind(start)
-        .bind(end)
-        .fetch_optional(&mut *self.connection)
-        .await?;
+        let row = sqlx::query(POLICY_SQL)
+            .bind(start)
+            .bind(end)
+            .fetch_optional(&mut *self.connection)
+            .await?;
         let Some(row) = row else {
             return Ok(None);
         };
@@ -381,5 +371,17 @@ impl AiGatewayPorts for PgAiGateway<'_> {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::POLICY_SQL;
+
+    #[test]
+    fn policy_monthly_requests_counts_local_byok_and_erpx() {
+        assert_eq!(POLICY_SQL.matches("r.funding_source='erpx'").count(), 2);
+        assert!(POLICY_SQL.contains("(SELECT count(*)::bigint FROM ai_gateway_requests r WHERE r.created_at>=$1 AND r.created_at<$2) monthly_requests"));
+        assert!(POLICY_SQL.contains("WHERE r.funding_source='erpx' AND r.created_at>=$1 AND r.created_at<$2) monthly_reserved_or_verified_satang"));
     }
 }

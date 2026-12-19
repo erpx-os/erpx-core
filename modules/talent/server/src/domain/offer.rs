@@ -119,7 +119,7 @@ pub fn handoff_source_invalid() -> BusinessError {
 
 /// Decimal minor units from the retained `^\d+(\.\d{1,2})?$` offer schema.
 pub fn parse_amount_minor(value: &str) -> Result<i64, BusinessError> {
-    if value.is_empty() || value.len() > 32 {
+    if value.is_empty() || chars_len(value) > 32 {
         return Err(offer_invalid());
     }
     let (whole, fraction) = match value.split_once('.') {
@@ -128,10 +128,10 @@ pub fn parse_amount_minor(value: &str) -> Result<i64, BusinessError> {
     };
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || whole.len() > 18
+        || chars_len(whole) > 18
         || fraction.is_some_and(|fraction| {
             fraction.is_empty()
-                || fraction.len() > 2
+                || chars_len(fraction) > 2
                 || !fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
     {
@@ -140,7 +140,7 @@ pub fn parse_amount_minor(value: &str) -> Result<i64, BusinessError> {
     let whole: i64 = whole.parse().map_err(|_| offer_invalid())?;
     let fraction = match fraction {
         None => 0,
-        Some(value) if value.len() == 1 => value.parse::<i64>().unwrap_or(0) * 10,
+        Some(value) if chars_len(value) == 1 => value.parse::<i64>().unwrap_or(0) * 10,
         Some(value) => value.parse::<i64>().unwrap_or(0),
     };
     let amount = whole
@@ -154,7 +154,7 @@ pub fn parse_amount_minor(value: &str) -> Result<i64, BusinessError> {
 }
 
 pub fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
+    chars_len(value) == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -477,6 +477,15 @@ pub struct OfferMoneySnapshot {
     pub captured_at: i64,
 }
 
+pub struct OfferMoneyEvidence<'a> {
+    pub currency_scale: i32,
+    pub amount_units: &'a str,
+    pub usd_units: &'a str,
+    pub rate_id: Option<String>,
+    pub used_latest_fallback: bool,
+    pub captured_at: i64,
+}
+
 impl OfferMoneySnapshot {
     pub fn validate(&self, amount_minor: i64, now: i64) -> Result<(), BusinessError> {
         if self.currency_scale != 2
@@ -496,12 +505,7 @@ impl OfferMoneySnapshot {
     /// The composed bridge pins the producer clock to the command's `now`,
     /// so `captured_at` never exceeds it.
     pub fn from_evidence(
-        currency_scale: i32,
-        amount_units: &str,
-        usd_units: &str,
-        rate_id: Option<String>,
-        used_latest_fallback: bool,
-        captured_at: i64,
+        evidence: OfferMoneyEvidence<'_>,
         amount_minor: i64,
         now: i64,
     ) -> Result<Self, BusinessError> {
@@ -515,12 +519,12 @@ impl OfferMoneySnapshot {
             Ok(parsed)
         };
         let snapshot = Self {
-            currency_scale: i64::from(currency_scale),
-            amount_units: parsed(amount_units)?,
-            usd_units: parsed(usd_units)?,
-            rate_id,
-            used_latest_fallback,
-            captured_at,
+            currency_scale: i64::from(evidence.currency_scale),
+            amount_units: parsed(evidence.amount_units)?,
+            usd_units: parsed(evidence.usd_units)?,
+            rate_id: evidence.rate_id,
+            used_latest_fallback: evidence.used_latest_fallback,
+            captured_at: evidence.captured_at,
         };
         snapshot.validate(amount_minor, now)?;
         Ok(snapshot)

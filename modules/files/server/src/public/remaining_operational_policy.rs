@@ -13,6 +13,7 @@ pub use crate::application::remaining_operational_policy::{
     CommerceOrderFactsPort, EcommerceListingFactsPort, InventoryQualitySpecFactsPort,
     InventoryTransferFactsPort, ManufacturingSpecFactsPort, MarketingAssetFactsPort,
     ModuleScopedFactsPort, RemainingOperationalVersionPort, SupplierBillMatchFactsPort,
+    VersionGuard,
     authorize_remaining_operational_attachment_target,
     remaining_operational_attachment_record_version_step,
     remaining_operational_attachment_target_version_guard,

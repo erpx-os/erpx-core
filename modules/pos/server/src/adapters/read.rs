@@ -163,6 +163,62 @@ impl<'c> PgPosWorkspaceRead<'c> {
             .collect()
     }
 
+    async fn shift(
+        &mut self,
+        actor: &PosReadActor,
+        shift_id: &str,
+    ) -> Result<Option<PosShiftRow>, Error> {
+        let rows = sqlx::query(
+            "SELECT s.id,s.register_id,r.name register_name,s.company_id,s.branch_id,\
+             s.business_date,s.opened_by,s.opened_at,s.opening_minor,s.state,s.counted_minor,\
+             s.expected_minor,s.variance_minor,s.closed_by,s.closed_at,s.version,\
+             (s.opening_minor \
+             +COALESCE((SELECT SUM(p.amount_minor) FROM pos_payments p \
+               JOIN pos_sales b ON b.id=p.sale_id \
+               WHERE b.shift_id=s.id AND p.method='cash' AND p.state='succeeded'),0) \
+             -COALESCE((SELECT SUM(rp.amount_minor) FROM pos_refund_payments rp \
+               JOIN pos_refunds rf ON rf.id=rp.refund_id \
+               JOIN pos_payments p ON p.id=rp.payment_id \
+               WHERE rf.payout_shift_id=s.id AND p.method='cash' AND rp.state='succeeded'),0) \
+             +COALESCE((SELECT SUM(m.amount_minor) FROM pos_cash_movements m \
+               WHERE m.shift_id=s.id AND m.approved_by IS NOT NULL),0))::bigint cash_expected_minor \
+             FROM pos_shifts s JOIN pos_registers r ON r.id=s.register_id \
+             WHERE s.id=$1 AND s.company_id=$2 AND ($3::text IS NULL OR s.branch_id=$3) LIMIT 2",
+        )
+        .bind(shift_id)
+        .bind(actor.company_id().as_str())
+        .bind(actor.branch_id().map(|value| value.as_str()))
+        .fetch_all(&mut *self.connection)
+        .await?;
+        if rows.len() > 1 {
+            return Err(PersistenceError::new("POS_WORKSPACE_SHIFT_DUPLICATE").into());
+        }
+        rows.into_iter()
+            .next()
+            .map(|row| {
+                Ok::<_, Error>(PosShiftRow {
+                    id: row.try_get("id")?,
+                    register_id: row.try_get("register_id")?,
+                    register_name: row.try_get("register_name")?,
+                    company_id: row.try_get("company_id")?,
+                    branch_id: row.try_get("branch_id")?,
+                    business_date: row.try_get("business_date")?,
+                    opened_by: row.try_get("opened_by")?,
+                    opened_at: row.try_get("opened_at")?,
+                    opening_minor: row.try_get("opening_minor")?,
+                    state: row.try_get("state")?,
+                    counted_minor: row.try_get("counted_minor")?,
+                    expected_minor: row.try_get("expected_minor")?,
+                    variance_minor: row.try_get("variance_minor")?,
+                    closed_by: row.try_get("closed_by")?,
+                    closed_at: row.try_get("closed_at")?,
+                    version: row.try_get("version")?,
+                    cash_expected_minor: row.try_get("cash_expected_minor")?,
+                })
+            })
+            .transpose()
+    }
+
     async fn cash_movements(
         &mut self,
         actor: &PosReadActor,
@@ -174,6 +230,40 @@ impl<'c> PgPosWorkspaceRead<'c> {
              WHERE s.company_id=$1 AND ($2::text IS NULL OR s.branch_id=$2) \
              ORDER BY m.created_at DESC,m.id LIMIT $3",
         )
+        .bind(actor.company_id().as_str())
+        .bind(actor.branch_id().map(|value| value.as_str()))
+        .bind(MAX_CASH_MOVEMENTS as i64 + 1)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok::<_, Error>(PosCashMovementRow {
+                    id: row.try_get("id")?,
+                    shift_id: row.try_get("shift_id")?,
+                    register_id: row.try_get("register_id")?,
+                    amount_minor: row.try_get("amount_minor")?,
+                    reason: row.try_get("reason")?,
+                    created_by: row.try_get("created_by")?,
+                    approved_by: row.try_get("approved_by")?,
+                    created_at: row.try_get("created_at")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn cash_movements_for_shift(
+        &mut self,
+        actor: &PosReadActor,
+        shift_id: &str,
+    ) -> Result<Vec<PosCashMovementRow>, Error> {
+        let rows = sqlx::query(
+            "SELECT m.id,m.shift_id,s.register_id,m.amount_minor,m.reason,m.created_by,\
+             m.approved_by,m.created_at \
+             FROM pos_cash_movements m JOIN pos_shifts s ON s.id=m.shift_id \
+             WHERE m.shift_id=$1 AND s.company_id=$2 AND ($3::text IS NULL OR s.branch_id=$3) \
+             ORDER BY m.created_at DESC,m.id LIMIT $4",
+        )
+        .bind(shift_id)
         .bind(actor.company_id().as_str())
         .bind(actor.branch_id().map(|value| value.as_str()))
         .bind(MAX_CASH_MOVEMENTS as i64 + 1)
@@ -549,16 +639,17 @@ impl PosWorkspaceRepository for PgPosWorkspaceRead<'_> {
             serializable(&mut *self.connection).await?;
             let registers = self.registers(actor).await?;
             let settings = self.settings(actor).await?;
-            let shifts = if query.reads_shifts() {
-                self.shifts(actor).await?
-            } else {
-                Vec::new()
+            let shifts = match query.shift_id.as_deref() {
+                Some(shift_id) => self.shift(actor, shift_id).await?.into_iter().collect(),
+                None if query.reads_shifts() => self.shifts(actor).await?,
+                None => Vec::new(),
             };
             let (cash_movements, cash_summary) = if query.reads_cash() {
-                (
-                    self.cash_movements(actor).await?,
-                    self.cash_summary(actor).await?,
-                )
+                let movements = match query.shift_id.as_deref() {
+                    Some(shift_id) => self.cash_movements_for_shift(actor, shift_id).await?,
+                    None => self.cash_movements(actor).await?,
+                };
+                (movements, self.cash_summary(actor).await?)
             } else {
                 // The retained `wants('shifts')` gate skipped both the list and
                 // its aggregate; the payload stays internally consistent.
@@ -736,7 +827,7 @@ impl PgPosWorkspaceRead<'_> {
             source.available_tender_methods.push("edc".into());
         }
         if allow_provider {
-            let connection:Option<(String,bool,String,String)>=sqlx::query_as("SELECT c.account_id,c.livemode,c.native_profile_json,s.currency FROM pos_connections c JOIN pos_settings s ON s.company_id=c.company_id WHERE c.company_id=$1 AND c.state='ready' AND c.native_profile_json IS NOT NULL AND c.native_profile_verified_at IS NOT NULL")
+            let connection:Option<(Option<String>,bool,String,String)>=sqlx::query_as("SELECT c.account_id,c.livemode,c.native_profile_json,s.currency FROM pos_connections c JOIN pos_settings s ON s.company_id=c.company_id WHERE c.company_id=$1 AND c.state='ready' AND c.native_profile_json IS NOT NULL AND c.native_profile_verified_at IS NOT NULL")
                 .bind(company).fetch_optional(&mut *self.connection).await?;
             if let Some((account, live, bytes, company_currency)) = connection {
                 let profile: crate::domain::stripe::StripeAccountProfile =
@@ -752,13 +843,13 @@ impl PgPosWorkspaceRead<'_> {
                 // the verified profile supports for this currency; PromptPay
                 // additionally requires TH/THB/active capability (domain).
                 if !live
-                    && profile.account_id == account
+                    && account.as_deref() == Some(profile.account_id.as_str())
                     && profile.require_tender(currency, "stripe_card").is_ok()
                 {
                     source.available_tender_methods.push("stripe_card".into());
                 }
                 if !live
-                    && profile.account_id == account
+                    && account.as_deref() == Some(profile.account_id.as_str())
                     && profile.require_tender(currency, "stripe_promptpay").is_ok()
                 {
                     source.available_tender_methods.push("stripe_promptpay".into());
@@ -794,14 +885,14 @@ impl PgPosWorkspaceRead<'_> {
         serializable(self.connection).await?;
         let company = actor.company_id().as_str();
         let branch = actor.branch_id().map(|b| b.as_str());
-        let mut s = PosBackofficeOwnedSource::default();
-        s.settings=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT company_id,enabled,currency,timezone,accounts_json,cashier_discount_bps,catalogue_schedules_json,service_policy_json,accounting_prepared_by,accounting_approved_by,version FROM pos_settings WHERE company_id=$1) r")
+        let settings=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT company_id,enabled,currency,timezone,accounts_json,cashier_discount_bps,catalogue_schedules_json,service_policy_json,accounting_prepared_by,accounting_approved_by,version FROM pos_settings WHERE company_id=$1) r")
             .bind(company).fetch_optional(&mut *self.connection).await?;
-        s.registers=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT id,company_id,branch_id,warehouse_id,name,mode,active,version,property_id FROM pos_registers WHERE company_id=$1 AND ($2::text IS NULL OR branch_id=$2) ORDER BY name,id LIMIT 201) r")
+        let registers=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT id,company_id,branch_id,warehouse_id,name,mode,active,version,property_id FROM pos_registers WHERE company_id=$1 AND ($2::text IS NULL OR branch_id=$2) ORDER BY name,id LIMIT 201) r")
             .bind(company).bind(branch).fetch_all(&mut *self.connection).await?;
-        if s.registers.len() > MAX_REGISTERS {
+        if registers.len() > MAX_REGISTERS {
             return Err(crate::domain::read::limit_exceeded().into());
         }
+        let mut s = PosBackofficeOwnedSource { settings, registers, ..Default::default() };
         if tab == PosWorkspaceTab::Settings {
             s.catalogue=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('product_id',c.product_id,'barcode',c.barcode,'category',c.category,'kind',c.kind,'station',c.station,'recipe_json',c.recipe_json,'modifiers_json',c.modifiers_json,'tax_inclusive',c.tax_inclusive,'version',c.version,'enabled',c.enabled,'image_id',c.image_id,'schedule_json',c.schedule_json,'register_ids_json',COALESCE((SELECT jsonb_agg(rc.register_id ORDER BY rc.register_id) FROM pos_register_catalog rc JOIN pos_registers r ON r.id=rc.register_id WHERE rc.product_id=c.product_id AND rc.enabled=true AND r.active=true AND r.company_id=$1 AND ($2::text IS NULL OR r.branch_id=$2)),'[]'::jsonb)::text) FROM pos_catalog c WHERE c.company_id=$1 ORDER BY c.product_id LIMIT 1001")
                 .bind(company).bind(branch).fetch_all(&mut *self.connection).await?;
@@ -869,7 +960,7 @@ impl PgPosWorkspaceRead<'_> {
             if let Some(value) = map.get(key) {
                 let value = value
                     .as_str()
-                    .filter(|s| !s.is_empty() && s.len() <= 200)
+                    .filter(|s| !s.is_empty() && s.chars().count() <= 200)
                     .ok_or_else(crate::domain::read::source_invalid)?;
                 result.insert(key.into(), value.into());
             }

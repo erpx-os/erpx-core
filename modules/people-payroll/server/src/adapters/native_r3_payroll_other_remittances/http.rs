@@ -43,8 +43,10 @@ pub struct RemitTarget {
     pub origin: String,
 }
 
+type Targets = BTreeMap<(String, String), (RemitTarget, Arc<RemitPorts>)>;
+
 struct RemitState {
-    targets: BTreeMap<(String, String), (RemitTarget, Arc<RemitPorts>)>,
+    targets: Targets,
 }
 
 fn missing() -> BusinessError {
@@ -129,7 +131,7 @@ fn actor(headers: &HeaderMap) -> Result<RemitActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (RemitTarget, Arc<RemitPorts>)>,
-) -> Result<BTreeMap<(String, String), (RemitTarget, Arc<RemitPorts>)>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -152,7 +154,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), (RemitTarget, Arc<RemitPorts>)>) -> Router {
+fn finish(configured: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/payroll/runs/{id}/other-remittances",
@@ -369,14 +371,14 @@ async fn remit_statutory_h(
 #[cfg(test)]
 mod tests {
     use super::super::application::{
-        BankPort, JournalPort, ModulePort, MoneyPort, RemitFuture, RemitReads, RemitUnit,
+        BankPort, CommitIgnore, CommitImport, CommitOther, CommitStatutory, JournalPort,
+        JournalReq, ModulePort, MoneyPort, MoneyReq, RemitFuture, RemitReads, RemitUnit,
         StatBankTxRow, StatutoryPort,
     };
     use super::super::domain::{
-        BankIgnoreInput, BankIgnoreResult, BankImportInput, BankImportPlan, BankImportPublic,
-        FinanceState, JournalLine, JournalPlan, MoneyPlan, PostedRunRow, RemitActor,
-        RemitOtherInput, RemitOtherResult, RemitStatutoryInput, RemitStatutoryResult, SourceImage,
-        Stmt,
+        BankIgnoreResult, BankImportInput, BankImportPlan, BankImportPublic, FinanceState,
+        JournalPlan, MoneyPlan, PostedRunRow, RemitActor, RemitOtherResult, RemitStatutoryResult,
+        SourceImage, Stmt,
     };
     use super::*;
     use serde_json::json;
@@ -497,19 +499,7 @@ mod tests {
 
     struct ProbeJournal;
     impl JournalPort for ProbeJournal {
-        fn prepare<'a>(
-            &'a self,
-            _a: &'a RemitActor,
-            _ch: &'a str,
-            _p: &'a str,
-            _e: &'a str,
-            _c: &'a str,
-            _m: &'a str,
-            _t: &'a str,
-            _s: &'a str,
-            _l: &'a [JournalLine],
-            _k: &'a str,
-        ) -> RemitFuture<'a, JournalPlan> {
+        fn prepare<'a>(&'a self, _req: &'a JournalReq<'a>) -> RemitFuture<'a, JournalPlan> {
             Box::pin(async move {
                 Ok(JournalPlan {
                     journal_id: "journal-1".into(),
@@ -530,17 +520,7 @@ mod tests {
 
     struct ProbeMoney;
     impl MoneyPort for ProbeMoney {
-        fn snapshot<'a>(
-            &'a self,
-            _a: &'a RemitActor,
-            _t: &'a str,
-            _s: &'a str,
-            _k: &'a str,
-            _d: &'a str,
-            _c: &'a str,
-            _sc: i64,
-            _u: &'a str,
-        ) -> RemitFuture<'a, MoneyPlan> {
+        fn snapshot<'a>(&'a self, _req: &'a MoneyReq<'a>) -> RemitFuture<'a, MoneyPlan> {
             Box::pin(async move {
                 Ok(MoneyPlan {
                     stmt: Stmt {
@@ -623,15 +603,14 @@ mod tests {
         }
         fn commit_remit_other<'a>(
             &'a self,
-            _a: &'a RemitActor,
-            i: &'a RemitOtherInput,
-            _s: &'a SourceImage,
-            _b: &'a FinanceState,
-            j: &'a JournalPlan,
-            _m: &'a MoneyPlan,
-            k: &'a str,
-            _n: i64,
+            req: &'a CommitOther<'a>,
         ) -> RemitFuture<'a, RemitOtherResult> {
+            let CommitOther {
+                input: i,
+                journal: j,
+                key: k,
+                ..
+            } = *req;
             let (kind, liability, amount, journal_id, key) = (
                 i.kind.clone(),
                 i.liability_account_id.clone(),
@@ -653,15 +632,14 @@ mod tests {
         }
         fn commit_bank_import<'a>(
             &'a self,
-            _a: &'a RemitActor,
-            i: &'a BankImportInput,
-            _s: &'a SourceImage,
-            _b: &'a FinanceState,
-            p: &'a BankImportPlan,
-            _st: &'a serde_json::Value,
-            k: &'a str,
-            _n: i64,
+            req: &'a CommitImport<'a>,
         ) -> RemitFuture<'a, BankImportPublic> {
+            let CommitImport {
+                input: i,
+                plan: p,
+                key: k,
+                ..
+            } = *req;
             let (id, kind, liability, key) = (
                 p.statement_id.clone(),
                 i.kind.clone(),
@@ -682,15 +660,9 @@ mod tests {
         }
         fn commit_bank_ignore<'a>(
             &'a self,
-            _a: &'a RemitActor,
-            i: &'a BankIgnoreInput,
-            _s: &'a SourceImage,
-            _b: &'a FinanceState,
-            _ik: &'a str,
-            _sj: &'a str,
-            _k: &'a str,
-            _n: i64,
+            req: &'a CommitIgnore<'a>,
         ) -> RemitFuture<'a, BankIgnoreResult> {
+            let CommitIgnore { input: i, .. } = *req;
             let (tx, kind, liability, version) = (
                 i.bank_transaction_id.clone(),
                 i.kind.clone(),
@@ -710,16 +682,15 @@ mod tests {
         }
         fn commit_remit_statutory<'a>(
             &'a self,
-            _a: &'a RemitActor,
-            i: &'a RemitStatutoryInput,
-            _r: &'a PostedRunRow,
-            _d: &'a str,
-            rid: &'a str,
-            j: &'a JournalPlan,
-            remaining: i64,
-            _k: &'a str,
-            _n: i64,
+            req: &'a CommitStatutory<'a>,
         ) -> RemitFuture<'a, RemitStatutoryResult> {
+            let CommitStatutory {
+                input: i,
+                remittance_id: rid,
+                journal: j,
+                remaining_minor: remaining,
+                ..
+            } = *req;
             let (kind, amount, journal_id, rid) = (
                 i.kind.clone(),
                 i.amount_minor,

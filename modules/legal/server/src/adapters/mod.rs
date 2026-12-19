@@ -80,6 +80,7 @@ pub(crate) mod native_lock_plan;
 pub(crate) mod native_r3_legal_portal;
 pub(crate) mod native_r3_legal_portal_enroll;
 pub(crate) mod native_r3_legal_portal_enroll_ports;
+pub(crate) mod legal_plan_execute;
 pub(crate) mod native_read_http;
 pub(crate) mod native_read_plan;
 pub(crate) mod package_obligations;

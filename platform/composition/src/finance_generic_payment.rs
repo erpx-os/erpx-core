@@ -61,13 +61,14 @@ pub async fn payment_is_field(
         return Ok(false);
     };
     let invoice = creation_invoice(c, company, id, &creator).await?;
-    let source: Option<String> = sqlx::query_scalar(
+    let source: Option<String> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT source_type FROM finance_invoices WHERE id=$1 AND company_id=$2",
     )
     .bind(invoice)
     .bind(company)
     .fetch_optional(&mut *c)
-    .await?;
+    .await?
+    .flatten();
     Ok(source.as_deref() == Some("field_service"))
 }
 /// Whether a persisted native command receipt names a supported open generic

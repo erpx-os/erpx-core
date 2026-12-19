@@ -7,7 +7,7 @@ pub mod http;
 pub mod postgres;
 
 pub use http::{
-    TalentDetailTarget, router, router_for_holdings, router_for_holdings_with_purchases,
-    router_with_reader,
+    TalentDetailBrowserAuthorization, TalentDetailTarget, router, router_for_holdings,
+    router_for_holdings_with_purchases, router_with_reader,
 };
 pub use postgres::PgTalentDetailRead;

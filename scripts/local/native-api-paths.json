@@ -976,6 +976,26 @@
       "path": "iam/assignments"
     },
     {
+      "method": "GET",
+      "path": "iam/overview"
+    },
+    {
+      "method": "GET",
+      "path": "iam/my-access"
+    },
+    {
+      "method": "GET",
+      "path": "iam/audit"
+    },
+    {
+      "method": "GET",
+      "path": "iam/inspector"
+    },
+    {
+      "method": "GET",
+      "path": "iam/matrix/export"
+    },
+    {
       "method": "POST",
       "path": "iam/assignments/{id}/revoke"
     },
@@ -1584,6 +1604,10 @@
       "path": "finance/journals/batch-post"
     },
     {
+      "method": "GET",
+      "path": "finance/invoices/{id}"
+    },
+    {
       "method": "POST",
       "path": "finance/invoices/{id}"
     },
@@ -1710,6 +1734,14 @@
     {
       "method": "GET",
       "path": "finance/supplier-batches/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/supplier-batches"
+    },
+    {
+      "method": "GET",
+      "path": "finance/supplier-batches/{id}"
     },
     {
       "method": "POST",

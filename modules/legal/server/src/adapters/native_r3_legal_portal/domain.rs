@@ -260,7 +260,7 @@ fn decode_component(value: &str, form: bool) -> Option<String> {
 
 fn return_token_ok(value: &str, max: usize) -> bool {
     !value.is_empty()
-        && value.len() <= max
+        && value.chars().count() <= max
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -340,7 +340,7 @@ pub fn portal_continue_target(holding_slug: &str, source_id: &str) -> String {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_SLUG
+        && value.chars().count() <= MAX_SLUG
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -368,7 +368,7 @@ pub fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -483,7 +483,7 @@ pub(crate) const BUILT_ROLLOUT_ACTIVE_TEMPLATE: &str = r#"(CASE WHEN f.module_id
       AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)"#;
 
 fn roster_lower_hex(value: &str, len: usize) -> bool {
-    value.len() == len
+    value.chars().count() == len
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -492,7 +492,7 @@ fn roster_lower_hex(value: &str, len: usize) -> bool {
 fn roster_canonical(value: &str, min: u64, max: u64) -> Option<u64> {
     if value.is_empty()
         || !value.bytes().all(|b| b.is_ascii_digit())
-        || (value.len() > 1 && value.starts_with('0'))
+        || (value.chars().count() > 1 && value.starts_with('0'))
     {
         return None;
     }

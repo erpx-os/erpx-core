@@ -9,20 +9,22 @@ use crate::domain::target_pricing::{
     MAX_SAFE_INTEGER, TargetPrice, month_bounds, rate_target_ai, rate_target_base,
     rate_target_seats, rate_target_storage, target_service_window, union_seat_intervals,
 };
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn source_invalid() -> BusinessError {
-    BusinessError::invalid(
+    BusinessError::new(
+        FailureKind::Unavailable,
         "BILLING_TARGET_SOURCE_INVALID",
         "The Billing target source is invalid.",
     )
 }
 
 fn invalid_number() -> BusinessError {
-    BusinessError::invalid(
+    BusinessError::new(
+        FailureKind::Unavailable,
         "INVALID_TARGET_NUMBER",
         "The Billing target number is not a safe integer.",
     )
@@ -38,7 +40,7 @@ fn number(value: &str) -> Result<i64, BusinessError> {
     if !parsed.is_finite()
         || parsed.fract() != 0.0
         || parsed < 0.0
-        || parsed > MAX_SAFE_INTEGER as f64
+        || parsed >= 9_007_199_254_740_992.0
     {
         return Err(invalid_number());
     }
@@ -66,7 +68,7 @@ fn safe_sum(values: impl IntoIterator<Item = i128>) -> Result<i64, BusinessError
         .into_iter()
         .try_fold(0_i128, |sum, value| sum.checked_add(value))
         .ok_or_else(invalid_number)?;
-    if total > i128::from(MAX_SAFE_INTEGER) {
+    if total > MAX_SAFE_INTEGER {
         return Err(invalid_number());
     }
     Ok(total as i64)
@@ -657,6 +659,8 @@ pub fn measured_evidence(
             "simulation"
         } else if funding == "byok" {
             "byok"
+        } else if funding == "local" {
+            "local"
         } else if funding == "erpx" && valid_success && reconciled {
             "verified_cost"
         } else {
@@ -1309,16 +1313,21 @@ pub fn calculate_target_period(
         let excluded =
             status == Some("failed") || funding == "simulation" || status == Some("simulation");
         let byok = funding == "byok";
-        let mut amount_satang = if excluded || byok { Some(0) } else { None };
+        let local = funding == "local";
+        let mut amount_satang = if excluded || byok || local {
+            Some(0)
+        } else {
+            None
+        };
         let mut verified_cost = None;
         let mut evidence_id = None;
         let mut statement_id = None;
-        let mut reconciliation_status = if excluded || byok {
+        let mut reconciliation_status = if excluded || byok || local {
             "not_required"
         } else {
             "missing"
         };
-        if !excluded && !byok {
+        if !excluded && !byok && !local {
             if status != Some("succeeded") || funding != "erpx" {
                 missing_once(&mut missing, format!("ai_attribution_missing:{source_key}"));
             } else {
@@ -1364,6 +1373,8 @@ pub fn calculate_target_period(
                 "AI request excluded".into()
             } else if byok {
                 "Customer-paid AI (BYOK)".into()
+            } else if local {
+                "Local AI (customer machine)".into()
             } else {
                 "Platform-paid AI usage".into()
             },
@@ -1438,7 +1449,7 @@ pub fn calculate_target_period(
                 sum.checked_add(i128::from(line.amount_satang.unwrap_or(0)))
             })
             .ok_or_else(source_invalid)?;
-        if total > i128::from(MAX_SAFE_INTEGER) {
+        if total > MAX_SAFE_INTEGER {
             return Err(source_invalid());
         }
         view.total_satang = Some(total as i64);
@@ -1860,5 +1871,243 @@ process.stdout.write(JSON.stringify(outputs));"#;
         assert_eq!(view.sources.len(), 6);
         assert_eq!(view.statement_reconciliation.len(), 1);
         assert_eq!(view.statement_reconciliation[0].status, "verified");
+    }
+
+    fn ai_line<'a>(view: &'a TargetBillingPeriodView, key: &str) -> &'a TargetRatedLine {
+        view.lines
+            .iter()
+            .find(|line| line.source_key.as_deref() == Some(key))
+            .unwrap()
+    }
+
+    fn calculate(source: &TargetPeriodSource) -> TargetBillingPeriodView {
+        let (_, end) = month_bounds("2026-10").unwrap();
+        calculate_target_period("h001", "2026-10", end, source).unwrap()
+    }
+
+    #[test]
+    fn erpx_ai_line_rates_verified_cost_plus_markup_and_caps_markup() {
+        let view = calculate(&ready_source());
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, Some(1_100));
+        assert_eq!(line.verified_provider_cost_satang, Some(1_000));
+        assert_eq!(line.reconciliation_status, "verified");
+        assert_eq!(line.funding_source.as_deref(), Some("erpx"));
+        assert_eq!(line.evidence_id.as_deref(), Some("evidence-1"));
+        assert_eq!(line.statement_id.as_deref(), Some("statement-1"));
+        assert_eq!(line.provider.as_deref(), Some("openai"));
+        assert_eq!(line.request_status.as_deref(), Some("succeeded"));
+
+        let mut rounding = ready_source();
+        for meter in [&mut rounding.rating_meters[0], &mut rounding.measured_meters[0].meter] {
+            meter.verified_cost_satang = Some("5".into());
+        }
+        rounding.provider_costs[0].provider_cost_satang = "5".into();
+        rounding.provider_costs[0].original_minor = "5".into();
+        rounding.provider_statements[0].provider_total_minor = "5".into();
+        rounding.provider_statements[0].reconciled_total_minor = "5".into();
+        assert_eq!(ai_line(&calculate(&rounding), &ai_key()).amount_satang, Some(6));
+
+        let mut capped = ready_source();
+        capped.assigned_price.as_mut().unwrap().ai_markup_percent = 100;
+        assert_eq!(ai_line(&calculate(&capped), &ai_key()).amount_satang, Some(2_000));
+
+        let mut over_cap = ready_source();
+        over_cap.assigned_price.as_mut().unwrap().ai_markup_percent = 101;
+        let (_, end) = month_bounds("2026-10").unwrap();
+        assert!(calculate_target_period("h001", "2026-10", end, &over_cap).is_err());
+    }
+
+    #[test]
+    fn byok_ai_line_is_zero_not_required() {
+        let view = calculate(&ready_source());
+        let line = ai_line(&view, &byok_key());
+        assert_eq!(line.amount_satang, Some(0));
+        assert_eq!(line.reconciliation_status, "not_required");
+        assert_eq!(line.verified_provider_cost_satang, None);
+        assert_eq!(line.evidence_id, None);
+        assert_eq!(line.statement_id, None);
+        assert_eq!(line.funding_source.as_deref(), Some("byok"));
+        assert_eq!(line.description, "Customer-paid AI (BYOK)");
+        let source = view
+            .measured_evidence
+            .ai
+            .sources
+            .iter()
+            .find(|source| source.source_key == byok_key())
+            .unwrap();
+        assert_eq!(source.billable_status, "byok");
+        assert_eq!(source.verified_provider_cost_satang, None);
+        assert!(view.completeness.ready);
+    }
+
+    #[test]
+    fn local_ai_line_is_zero_not_required() {
+        let mut source = ready_source();
+        source.rating_meters[1].funding_source = "local".into();
+        source.measured_meters[1].meter.funding_source = "local".into();
+        let view = calculate(&source);
+        let line = ai_line(&view, &byok_key());
+        assert_eq!(line.amount_satang, Some(0));
+        assert_eq!(line.reconciliation_status, "not_required");
+        assert_eq!(line.verified_provider_cost_satang, None);
+        assert_eq!(line.evidence_id, None);
+        assert_eq!(line.statement_id, None);
+        assert_eq!(line.funding_source.as_deref(), Some("local"));
+        assert_eq!(line.description, "Local AI (customer machine)");
+        let measured = view
+            .measured_evidence
+            .ai
+            .sources
+            .iter()
+            .find(|source| source.source_key == byok_key())
+            .unwrap();
+        assert_eq!(measured.billable_status, "local");
+        assert_eq!(measured.verified_provider_cost_satang, None);
+        assert_eq!(view.measured_evidence.ai.total_provider_cost_satang, Some(1_000));
+        assert!(!view
+            .completeness
+            .missing
+            .iter()
+            .any(|missing| missing.contains(&byok_key())));
+        assert!(view.completeness.ready);
+    }
+
+    #[test]
+    fn unreconciled_erpx_ai_line_is_missing_without_amount() {
+        let mut unreconciled = ready_source();
+        for meter in [
+            &mut unreconciled.rating_meters[0],
+            &mut unreconciled.measured_meters[0].meter,
+        ] {
+            meter.cost_status = Some("verified".into());
+            meter.cost_reconciled_at = None;
+        }
+        let view = calculate(&unreconciled);
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, None);
+        assert_eq!(line.reconciliation_status, "missing");
+        assert_eq!(line.verified_provider_cost_satang, None);
+        assert_eq!(line.evidence_id, None);
+        assert_eq!(line.statement_id, None);
+        assert!(view
+            .completeness
+            .missing
+            .contains(&format!("provider_cost_missing:{}", ai_key())));
+
+        let mut unverified_statement = ready_source();
+        unverified_statement.provider_statements[0].reconciled_total_minor = "999".into();
+        let view = calculate(&unverified_statement);
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, None);
+        assert_eq!(line.reconciliation_status, "missing");
+        assert_eq!(line.verified_provider_cost_satang, None);
+        assert!(view
+            .completeness
+            .missing
+            .contains(&format!("statement_mismatch:{}", ai_key())));
+    }
+
+    #[test]
+    fn failed_simulation_ai_attempt_is_not_rated() {
+        let mut failed = ready_source();
+        for meter in [&mut failed.rating_meters[0], &mut failed.measured_meters[0].meter] {
+            meter.funding_source = "simulation".into();
+            meter.request_status = Some("failed".into());
+            meter.gateway_status = Some("failed".into());
+            meter.cost_status = Some("not_applicable".into());
+            meter.verified_cost_satang = None;
+            meter.cost_reconciled_at = None;
+        }
+        let view = calculate(&failed);
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, Some(0));
+        assert_eq!(line.reconciliation_status, "not_required");
+        assert_eq!(line.verified_provider_cost_satang, None);
+        assert_eq!(line.funding_source.as_deref(), Some("simulation"));
+        assert_eq!(view.measured_evidence.ai.failed, 1);
+        assert_eq!(view.measured_evidence.ai.simulation, 1);
+        let source = view
+            .measured_evidence
+            .ai
+            .sources
+            .iter()
+            .find(|source| source.source_key == ai_key())
+            .unwrap();
+        assert_eq!(source.billable_status, "excluded_failed");
+
+        let mut succeeded = ready_source();
+        for meter in [&mut succeeded.rating_meters[0], &mut succeeded.measured_meters[0].meter] {
+            meter.funding_source = "simulation".into();
+            meter.cost_status = Some("not_applicable".into());
+            meter.verified_cost_satang = None;
+            meter.cost_reconciled_at = None;
+        }
+        let view = calculate(&succeeded);
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, Some(0));
+        assert_eq!(line.reconciliation_status, "not_required");
+        assert_eq!(line.verified_provider_cost_satang, None);
+    }
+
+    #[test]
+    fn rated_ai_line_carries_no_prompt_credential_or_url_material() {
+        let mut source = ready_source();
+        source.rating_meters[0].model =
+            Some("https://provider.example/v1/chat?api_key=sk-secret-sentinel".into());
+        source.measured_meters[0].meter.model =
+            Some("https://provider.example/v1/chat?api_key=sk-secret-sentinel".into());
+        let view = calculate(&source);
+        let line = ai_line(&view, &ai_key());
+        let value = serde_json::to_value(line).unwrap();
+        let text = value.to_string();
+        assert!(!text.contains("sk-secret-sentinel"));
+        assert!(!text.contains("provider.example"));
+        assert!(!text.contains("https://"));
+        assert!(!text.contains("prompt"));
+        let mut keys = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "amountSatang",
+                "description",
+                "evidenceId",
+                "fundingSource",
+                "kind",
+                "measuredQuantity",
+                "provider",
+                "providerUnits",
+                "reconciliationStatus",
+                "requestStatus",
+                "sourceKey",
+                "statementId",
+                "verifiedProviderCostSatang",
+            ]
+        );
+        assert_eq!(line.provider_units, Some(json!({"input": 100, "output": 50})));
+    }
+
+    #[test]
+    fn number_rejects_two_pow_53_and_source_errors_are_unavailable() {
+        assert_eq!(number("9007199254740991").unwrap(), 9_007_199_254_740_991);
+        let error = number("9007199254740992").unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "INVALID_TARGET_NUMBER");
+        let error = source_invalid();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "BILLING_TARGET_SOURCE_INVALID");
+        let mut source = ready_source();
+        source.rating_meters[2].quantity = "9007199254740992".into();
+        source.measured_meters[2].meter.quantity = "9007199254740992".into();
+        let (_, end) = month_bounds("2026-10").unwrap();
+        let error = calculate_target_period("h001", "2026-10", end, &source).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "INVALID_TARGET_NUMBER");
     }
 }

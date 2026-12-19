@@ -119,6 +119,7 @@ describe('explicit native worker compiler lane',()=>{
   const job=readFileSync('.github/workflows/nextjs.yml','utf8').split('  native-worker:')[1].split('  verification:')[0];
   // GitHub permits runner context at step scope, not jobs.<id>.env.
   expect(job.split('    steps:')[0]).not.toContain('runner.');expect(job).toContain('"$RUNNER_TEMP" >> "$GITHUB_ENV"');
+  expect(job).toContain('rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy');
   for(const mode of ['check','clippy','build'])expect(job).toContain(`run: bun scripts/testing/native-worker-toolchain.ts ${mode}`);
   expect(job).not.toContain('services:');expect(job).not.toContain('secrets.');expect(job).not.toContain('release:acceptance');
 
@@ -148,11 +149,15 @@ it('plans from the exact actual global Cargo feature union, including an unselec
 });
 it('persists the real selected compiler and provider environment before affected verification',()=>{
  const workflow=readFileSync('.github/workflows/nextjs.yml','utf8'),job=workflow.split('  verification:')[1].split('  acceptance:')[0];
- const stages=['Resolve the exact event candidate','Plan actual selected native compiler prerequisites','Install selected native development packages','Select actual affected-job native paths','Provision the selected hash-pinned native prefix','Persist selected compiler link configuration for quality and provider rebuilds','Preflight and link the selected actual preview executable','Inspect selected actual ELF RUNPATH and isolated startup','Run affected checks and development smoke'];
- for(let index=1;index<stages.length;index++)expect(job.indexOf(stages[index])).toBeGreaterThan(job.indexOf(stages[index-1]));
- expect(job.match(/if: steps.selected-native.outputs.required == 'true'/g)).toHaveLength(6);
- for(const variable of ['ERPX_NATIVE_VIPS_PREFIX','PKG_CONFIG_PATH','ERPX_FILES_PREVIEW_BIN','CARGO_TARGET_DIR'])expect(job).toContain(`printf '${variable}=`);
+ const runtime=readFileSync('.github/actions/test-runtime/action.yml','utf8');
+ const stages=['Install preview development packages','Select shared preview native paths','provision-native-worker.ts','native-worker-toolchain.ts export-env','native-worker-toolchain.ts build','native-worker-toolchain.ts inspect-linked','ci-attachment-prerequisites.ts'];
+ for(const stage of stages)expect(runtime).toContain(stage);
+ for(let i=1;i<stages.length;i++)expect(runtime.indexOf(stages[i])).toBeGreaterThan(runtime.indexOf(stages[i-1]));
+ for(const variable of ['ERPX_NATIVE_VIPS_PREFIX','PKG_CONFIG_PATH','ERPX_FILES_PREVIEW_BIN','CARGO_TARGET_DIR'])expect(runtime).toContain(`printf '${variable}=`);
+ for(const source of [workflow,runtime])expect(source).toMatch(/apt-get install -y [^\n]*\bsccache\b/);
  expect(job).toContain('native-worker-plan.ts --base="$ERPX_CI_BASE" --head="$ERPX_CI_HEAD"');
+ expect(job.indexOf('uses: ./.github/actions/test-runtime')).toBeGreaterThan(0);
+ expect(job.indexOf('Run affected checks')).toBeGreaterThan(job.indexOf('uses: ./.github/actions/test-runtime'));
  const provider:Suite={id:'files.selected.provider',lane:'provider',owner:'files',modules:['finance'],files:[],fixture:'provider',requires:{jobs:false,scanner:false},provider:{environment:{},required:['PKG_CONFIG_PATH','ERPX_FILES_PREVIEW_BIN']}};
  const env=cargoChildEnvironment(provider,{NODE_ENV:'test',PATH:'/usr/bin',PKG_CONFIG_PATH:'/qualified/lib/pkgconfig',ERPX_FILES_PREVIEW_BIN:'/owned/target/debug/erpx-render-preview',STRIPE_SECRET_KEY:'must-not-reach-child',ERPX_TEST_ADMIN_URL:'must-not-reach-child'});
  expect(env.PKG_CONFIG_PATH).toBe('/qualified/lib/pkgconfig');expect(env.ERPX_FILES_PREVIEW_BIN).toBe('/owned/target/debug/erpx-render-preview');expect(env.STRIPE_SECRET_KEY).toBeUndefined();expect(env.ERPX_TEST_ADMIN_URL).toBeUndefined();
@@ -200,5 +205,5 @@ it('exports only verified compiler configuration and requires real ELF RUNPATH p
  const dynamic='0x1 (NEEDED) Shared library: [libvips.so.42]\n0x1d (RUNPATH) Library runpath: [/opt/owned libs,checked/lib]';
  expect(nativeElfRunpath(dynamic,'/opt/owned libs,checked/lib')).toBe('/opt/owned libs,checked/lib');
  for(const output of [dynamic.replace('RUNPATH','RPATH'),dynamic.replace('/opt/owned libs,checked/lib','/wrong/lib'),dynamic.replace('libvips.so.42','libc.so.6')])expect(()=>nativeElfRunpath(output,'/opt/owned libs,checked/lib')).toThrow('EXACT_ELF_RUNPATH_REQUIRED');
- const workflow=readFileSync('.github/workflows/nextjs.yml','utf8');expect(workflow.match(/run: bun scripts\/testing\/native-worker-toolchain.ts export-env/g)).toHaveLength(2);expect(workflow.match(/run: bun scripts\/testing\/native-worker-toolchain.ts inspect-linked/g)).toHaveLength(2);
+ const workflow=[readFileSync('.github/workflows/nextjs.yml','utf8'),readFileSync('.github/actions/test-runtime/action.yml','utf8')].join('\n');expect(workflow.match(/run: bun scripts\/testing\/native-worker-toolchain.ts export-env/g)).toHaveLength(2);expect(workflow.match(/run: bun scripts\/testing\/native-worker-toolchain.ts inspect-linked/g)).toHaveLength(2);
 });

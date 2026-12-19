@@ -116,11 +116,11 @@ fn valid_identifier(value: &str) -> bool {
 
 
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn valid_text(value: &str, minimum: usize, limit: usize) -> bool {
-    let length = value.encode_utf16().count();
+    let length = value.chars().count();
     let trimmed = value.trim_matches(|c: char| {
         matches!(
             c,
@@ -141,7 +141,7 @@ fn valid_text(value: &str, minimum: usize, limit: usize) -> bool {
 }
 
 fn valid_supplier_text(value: &str, minimum: usize, limit: usize) -> bool {
-    let length = value.encode_utf16().count();
+    let length = value.chars().count();
     // Retained Zod uses JavaScript String.trim: U+FEFF is whitespace, while
     // U+0085 is not. Rust's Unicode whitespace set differs on both points.
     let trimmed = value.trim_matches(|c: char| matches!(c,
@@ -168,11 +168,8 @@ fn valid_order_state(value: &str) -> bool {
     )
 }
 
-/// Database-origin display text. Unlike the supplier-input validators this
-/// only bounds UTF-16 length, because retained rows are not re-trimmed by the
-/// reader.
 fn bounded_text(value: &str, minimum: usize, limit: usize) -> bool {
-    (minimum..=limit).contains(&value.encode_utf16().count())
+    (minimum..=limit).contains(&value.chars().count())
 }
 
 fn optional_identifier(value: Option<&str>) -> bool {
@@ -231,7 +228,7 @@ impl SupplierPromiseOrderRow {
             || !self
                 .source_id
                 .as_deref()
-                .is_none_or(|value| valid_identifier(value))
+                .is_none_or(valid_identifier)
             || !bounded_text(&self.number, 1, TEXT_LIMIT)
             || !bounded_text(&self.supplier_name, 1, NAME_LIMIT)
             || !bounded_text(&self.note, 0, NOTE_LIMIT)

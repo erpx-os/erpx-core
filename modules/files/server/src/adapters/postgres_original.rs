@@ -192,7 +192,7 @@ impl<
             .policy
             .authorize(self.connection, actor, query, facts)
             .await?;
-        if authority.is_empty() || authority.len() > 200 {
+        if authority.is_empty() || authority.chars().count() > 200 {
             return Err(changed().into());
         }
         Ok(authority)

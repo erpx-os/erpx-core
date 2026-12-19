@@ -80,7 +80,7 @@ export async function nativeWorkflowCommit<Result>(
     branchId: (eventScope ?? actor).branchId,
     departmentId: (eventScope ?? actor).departmentId,
   };
-  const context = { db: database, companyId: actor.companyId, key, now };
+  const context = { db: database, companyId: actor.companyId, userId: actor.userId, assignmentId: actor.assignmentId, key, now };
   const recordType = operation.split('.')[0] || operation;
   const ledger = (kind: string, values: readonly unknown[]) => nativeWorkflowWrite(kind, values).withContext(context);
   try {

@@ -7,11 +7,11 @@
 //! composition responsibilities supplied through the backend trait; the
 //! router never mints a session, actor, Company scope or permission.
 use crate::adapters::sales_receipts_list::{
-    SalesReceiptsList, SalesReceiptsListPage, SalesReceiptsListQuery,
+    SalesReceiptsList, SalesReceiptsListQuery,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    get, header, serde_json, to_bytes,
+    get, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,7 +122,7 @@ fn parse_query(raw: Option<&str>) -> Result<SalesReceiptsListQuery, BusinessErro
         let (key, value) = pair.split_once('=').ok_or_else(query_invalid)?;
         let key = percent_decode(key).ok_or_else(query_invalid)?;
         let value = percent_decode(value).ok_or_else(query_invalid)?;
-        if value.len() > 2000
+        if value.chars().count() > 2000
             || value.chars().any(char::is_control)
             || key.chars().any(char::is_control)
             || !seen.insert(key.clone())
@@ -218,7 +218,7 @@ impl FinanceSalesReceiptsListHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -335,6 +335,8 @@ pub fn finance_sales_receipts_list_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::sales_receipts_list::SalesReceiptsListPage;
+    use erpx_platform_runtime_server::public::http_support::to_bytes;
 
     #[test]
     fn parse_query_defaults_to_receipts_tab() {

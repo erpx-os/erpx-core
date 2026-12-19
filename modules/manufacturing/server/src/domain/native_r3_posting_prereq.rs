@@ -29,7 +29,7 @@ fn period(row: &Value) -> Result<Value, BusinessError> {
     let object = row.as_object().ok_or_else(data_invalid)?;
     let start = object.get("startDate").and_then(Value::as_str).ok_or_else(data_invalid)?;
     let end = object.get("endDate").and_then(Value::as_str).ok_or_else(data_invalid)?;
-    if start.len() < 10 || end.len() < 10 {
+    if start.chars().count() < 10 || end.chars().count() < 10 {
         return Err(data_invalid());
     }
     Ok(serde_json::json!({
@@ -56,7 +56,7 @@ fn currency_per_usd(raw: &str) -> String {
 fn rate(row: &Value) -> Result<Value, BusinessError> {
     let object = row.as_object().ok_or_else(data_invalid)?;
     let effective = object.get("effectiveDate").and_then(Value::as_str).ok_or_else(data_invalid)?;
-    if effective.len() < 10 {
+    if effective.chars().count() < 10 {
         return Err(data_invalid());
     }
     let raw = object.get("currencyPerUsd").and_then(Value::as_str).ok_or_else(data_invalid)?;

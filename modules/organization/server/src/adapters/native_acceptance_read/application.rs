@@ -6,7 +6,7 @@
 //! without changing a payload field or a decision.
 
 use crate::adapters::native_acceptance_read::domain::{
-    AcceptanceEnvelope, AcceptanceFacts, AcceptanceQuery, AcceptanceResult, Check, EventRow,
+    AcceptanceEnvelope, AcceptanceFacts, AcceptanceQuery, AcceptanceResult, Check,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::{future::Future, pin::Pin};
@@ -160,7 +160,7 @@ pub async fn handle<R: AcceptanceRead + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_acceptance_read::domain::{AcceptanceRow, CompanyRow};
+    use crate::adapters::native_acceptance_read::domain::{AcceptanceRow, CompanyRow, EventRow};
     use erpx_platform_shared_server::public::FailureKind;
 
     struct Stub {

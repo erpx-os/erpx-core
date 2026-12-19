@@ -50,7 +50,7 @@ fn request_invalid() -> BusinessError {
     )
 }
 
-fn header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<&'a str, BusinessError> {
+fn header(headers: &HeaderMap, name: HeaderName) -> Result<&str, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -150,6 +150,10 @@ impl RfqNoticePort for RfqNoticeAdapter {
         key: &'a str,
     ) -> RfqFuture<'a, (), Error> {
         Box::pin(async move {
+            erpx_procurement_server::public::rfq_notification_source::lock_rfq_notification_source(
+                connection,
+            )
+            .await?;
             lock_rfq_notifications(connection).await?;
             let version: i64 = sqlx::query_scalar(
                 "SELECT version FROM procurement_rfqs WHERE id=$1 AND company_id=$2",

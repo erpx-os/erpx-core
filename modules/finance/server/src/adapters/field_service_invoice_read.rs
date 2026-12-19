@@ -193,7 +193,7 @@ async fn read(
     let source = FinanceServiceInvoiceSource {
         release_id: get("release_id")?,
         order_id: get("order_id")?,
-        command_key: key.into(),
+        command_key: key,
         actor_id: get("actor_id")?,
         currency: get("currency")?,
         amount_units: get("amount_units")?,

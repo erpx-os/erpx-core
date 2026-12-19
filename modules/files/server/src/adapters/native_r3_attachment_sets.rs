@@ -1,33 +1,10 @@
-//! R3 native transport: bare attachment-sets collection (`GET` list +
-//! `POST` create) for the generic Files owner.
-//!
-//! Owner-local successor of the retained public route
-//! `/api/v1/holdings/[holdingSlug]/attachment-sets` (L04 register entry).
-//! The retained handler resolved a work context, dispatched
-//! `project`/`finance_journal`/`finance_payment`/`field_service_visit`
-//! targets to their owning native services, and served every other target
-//! from the generic Files ledger: the list through the native reader and
-//! the create through the retained TS `createAttachmentSet` writer. This
-//! module owns the exact transport of that generic arm on the bare path —
-//! registered-target resolution, bounded list query, empty GET body,
-//! same-origin POST, strict JSON body + zod-schema bounds, command-key
-//! shape, and the `{data, context}` reply envelope with the mounted
-//! handler's cache/response headers — and delegates execution to the
-//! composition [`AttachmentReadHttpBackend`], which resolves the current
-//! WorkContext and the owning-record authority. No TypeScript SQL, no
-//! fallback: an unbound create stays fail-closed behind the backend seam
-//! until composition mounts the owner-local create engine there.
-//!
-//! The module is standalone: a lead mounts it with the exact `pub mod`
-//! lines in the worker handoff. It changes no composition, gateway, Cargo,
-//! status or ledger file.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, body::to_bytes, header, routing::get, routing::post, serde_json,
+    State, StatusCode, body::to_bytes, header, routing::get,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
@@ -38,16 +15,10 @@ use super::attachment_http::{
 };
 use crate::domain::native_r3_attachment_sets as sets;
 
-// ---------------------------------------------------------------------------
-// target + router
-// ---------------------------------------------------------------------------
 
-/// One exact registered Holding target with its composition backend.
 pub struct AttachmentSetsTarget {
     pub host: String,
     pub holding_slug: String,
-    /// Exact browser origin for this registered Holding, for example
-    /// `https://acme.jesadakorn.com`.
     pub origin: String,
     pub backend: Arc<dyn AttachmentReadHttpBackend>,
 }
@@ -56,11 +27,6 @@ struct AttachmentSetsState {
     targets: BTreeMap<(String, String), AttachmentSetsTarget>,
 }
 
-/// Consolidated bare-path router: `GET` list and `POST` create on
-/// [`sets::PATH`]. Exact distinct `(host, holding_slug)` targets only; an
-/// empty, duplicate or malformed target set is a configuration error,
-/// never a wildcard. Composition mounts the returned router; this module
-/// never edits composition.
 pub fn router(targets: Vec<AttachmentSetsTarget>) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
@@ -71,11 +37,11 @@ pub fn router(targets: Vec<AttachmentSetsTarget>) -> Result<Router, BusinessErro
                 .insert((target.host.clone(), target.holding_slug.clone()), target)
                 .is_some()
         {
-            return Err(sets::configuration_invalid());
+            return Err(configuration_invalid());
         }
     }
     if configured.is_empty() {
-        return Err(sets::configuration_invalid());
+        return Err(configuration_invalid());
     }
     Ok(Router::new()
         .route(sets::PATH, get(list_sets).post(create_set))
@@ -84,9 +50,6 @@ pub fn router(targets: Vec<AttachmentSetsTarget>) -> Result<Router, BusinessErro
         })))
 }
 
-// ---------------------------------------------------------------------------
-// transport helpers (mirror of the mounted attachment_http transport)
-// ---------------------------------------------------------------------------
 
 fn status(kind: FailureKind) -> StatusCode {
     match kind {
@@ -135,6 +98,36 @@ fn created(body: serde_json::Value) -> Response {
     response
 }
 
+fn missing() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn configuration_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "FILES_ATTACHMENT_SETS_ROUTE_CONFIG_INVALID",
+        "Use exact distinct registered Holding targets.",
+    )
+}
+
+fn command_key_required() -> BusinessError {
+    BusinessError::invalid(
+        "COMMAND_KEY_REQUIRED",
+        "A valid Idempotency-Key is required.",
+    )
+}
+
+fn origin_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ORIGIN_FORBIDDEN",
+        "Use the application origin.",
+    )
+}
+
+fn json_body_limit() -> BusinessError {
+    BusinessError::invalid("JSON_BODY_LIMIT", "The request body is too large.")
+}
+
 fn unique_header(
     headers: &HeaderMap,
     name: HeaderName,
@@ -156,11 +149,11 @@ fn target<'a>(
 ) -> Result<&'a AttachmentSetsTarget, BusinessError> {
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
-        .ok_or_else(sets::missing)?;
+        .ok_or_else(missing)?;
     state
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(sets::missing)
+        .ok_or_else(missing)
 }
 
 fn json_content_type(headers: &HeaderMap) -> Result<(), BusinessError> {
@@ -188,16 +181,13 @@ fn declared_body_too_large(headers: &HeaderMap, limit: usize) -> Result<bool, Bu
 
 fn command_key(headers: &HeaderMap) -> Result<String, BusinessError> {
     let key = unique_header(headers, HeaderName::from_static("idempotency-key"))?
-        .ok_or_else(sets::command_key_required)?;
+        .ok_or_else(command_key_required)?;
     if !sets::valid_key(key) {
-        return Err(sets::command_key_required());
+        return Err(command_key_required());
     }
     Ok(key.to_owned())
 }
 
-// ---------------------------------------------------------------------------
-// handlers
-// ---------------------------------------------------------------------------
 
 async fn list_sets(
     State(state): State<Arc<AttachmentSetsState>>,
@@ -228,8 +218,6 @@ async fn list_sets(
     }
 }
 
-/// Mirror of the retained route's zod `createSchema`: exact field set, no
-/// unknown fields, as the mounted transport handler enforces it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateBody {
@@ -253,18 +241,13 @@ async fn create_set(
         if request.uri().query().is_some_and(|value| !value.is_empty()) {
             return Err(sets::malformed());
         }
-        // Retained route: a present Origin must equal the public origin; an
-        // absent Origin is not rejected at the router (the backend still
-        // owns the current WorkContext resolution).
         let origin = unique_header(&headers, header::ORIGIN)?;
         if origin.is_some_and(|origin| origin != target.origin) {
-            return Err(sets::origin_forbidden());
+            return Err(origin_forbidden());
         }
         json_content_type(&headers)?;
-        // Retained route: `boundedJsonBody` rejects over-limit bodies with
-        // 413 JSON_BODY_LIMIT before parsing.
         if declared_body_too_large(&headers, sets::MAX_BODY_BYTES)? {
-            return Err(sets::json_body_limit());
+            return Err(json_body_limit());
         }
         let bytes = to_bytes(request.into_body(), sets::MAX_BODY_BYTES)
             .await
@@ -349,14 +332,14 @@ mod tests {
             &'a self,
             _: AttachmentReadHttpStatusRequest<'a>,
         ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
-            Box::pin(async { Err(sets::missing()) })
+            Box::pin(async { Err(missing()) })
         }
 
         fn withdraw<'a>(
             &'a self,
             _: AttachmentCommandHttpWithdrawRequest<'a>,
         ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
-            Box::pin(async { Err(sets::missing()) })
+            Box::pin(async { Err(missing()) })
         }
 
         fn create_set<'a>(
@@ -405,7 +388,6 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
         stream.write_all(raw.as_bytes()).await.expect("write");
-        let _ = stream.shutdown().await;
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).await.expect("read");
         let text = String::from_utf8_lossy(&bytes);
@@ -525,9 +507,6 @@ mod tests {
 
     #[tokio::test]
     async fn post_delegates_project_target_without_transport_refusal() {
-        // The retained handler routes `project` to the Projects owner; the
-        // generic transport forwards the validated target intact and the
-        // composition backend (or the generic create gates) dispatch-refuses.
         let backend = Arc::new(FakeBackend {
             calls: Mutex::new(Vec::new()),
         });

@@ -232,7 +232,7 @@ fn validate_native_receipt(
     result: &PosResult,
     company_id: &str,
 ) -> Result<(), BusinessError> {
-    if result.id.is_empty() || result.id.len() > 200 {
+    if result.id.is_empty() || result.id.chars().count() > 200 {
         return Err(response_invalid());
     }
     if result.version.is_some_and(|version| version < 1) {
@@ -303,7 +303,7 @@ where
         return Err(cash_request_invalid().into());
     };
     front_native_permission_gate(actor, operation).map_err(R::Error::from)?;
-    if raw_body.len() > 64 * 1024 {
+    if raw_body.chars().count() > 64 * 1024 {
         return Err(cash_request_invalid().into());
     }
     let value: Value = serde_json::from_slice(raw_body.as_bytes())
@@ -341,7 +341,7 @@ fn parse_front_cash_body(
     raw_body: &str,
     key: CommandKey,
 ) -> Result<CreateCashMovement, BusinessError> {
-    if raw_body.len() > CASH_BODY_LIMIT {
+    if raw_body.chars().count() > CASH_BODY_LIMIT {
         return Err(cash_request_invalid());
     }
     let value: Value =
@@ -360,7 +360,7 @@ fn parse_front_cash_body(
     let id = object
         .get("id")
         .and_then(Value::as_str)
-        .filter(|id| !id.is_empty() && id.len() <= 200)
+        .filter(|id| !id.is_empty() && id.chars().count() <= 200)
         .ok_or_else(cash_request_invalid)?;
     let shift_id = RecordId::new(id).map_err(|_| cash_request_invalid())?;
     let expected_version = object
@@ -376,7 +376,7 @@ fn parse_front_cash_body(
     let reason = object
         .get("reason")
         .and_then(Value::as_str)
-        .filter(|reason| reason.len() <= 1_000)
+        .filter(|reason| reason.chars().count() <= 1_000)
         .ok_or_else(cash_request_invalid)?;
     Ok(CreateCashMovement {
         key,
@@ -2153,6 +2153,14 @@ mod tests {
         ) -> PosFuture<'a, Option<PosRefund>, Self::Error> {
             Box::pin(async { Err(source_invalid().into()) })
         }
+        fn sale_open_refunds<'a>(
+            &'a mut self,
+            company: &'a CompanyId,
+            sale_id: &'a str,
+        ) -> PosFuture<'a, Vec<PosRefundDetail>, Self::Error> {
+            let _ = (company, sale_id);
+            Box::pin(async { Err(source_invalid().into()) })
+        }
         fn reject_refund<'a>(
             &'a mut self,
             refund_id: &'a str,
@@ -2337,5 +2345,33 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.code, "POS_COMMAND_INVALID");
+    }
+
+    #[tokio::test]
+    async fn refund_request_without_receipt_fails_closed_on_front() {
+        let mut repo = ReplayRepo { result_json: None };
+        let company = CompanyId::new("company-1").unwrap();
+        let error = repo.sale_open_refunds(&company, "s1").await.unwrap_err();
+        assert_eq!(error.code, "POS_SOURCE_INVALID");
+
+        let (mut pf, mut pi, mut ph, mut po) = (Ports, Ports, Ports, Ports);
+        let mut repo = ReplayRepo { result_json: None };
+        let error = execute_front_native_command(
+            &actor(&["pos.sell"], None),
+            "refund.request",
+            KEY,
+            r#"{"id":"s1","expectedVersion":1,"reason":"Duplicate check","lines":[{"lineId":"l1","quantityMilli":1000,"restock":false}]}"#,
+            None,
+            None,
+            &mut repo,
+            &mut pf,
+            &mut pi,
+            &mut ph,
+            &mut po,
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "POS_SOURCE_INVALID");
     }
 }

@@ -57,7 +57,7 @@ impl WorkModuleCatalog {
         } else {
             assigned.to_vec()
         };
-        if permissions
+        let mut modules = if permissions
             .iter()
             .any(|p| p == "module.people_payroll.read")
         {
@@ -65,6 +65,13 @@ impl WorkModuleCatalog {
             unique(modules)
         } else {
             modules.retain(|id| id != "people_payroll");
+            modules
+        };
+        if permissions.iter().any(|p| p == "catalogue.read") {
+            modules.push("catalogue".into());
+            unique(modules)
+        } else {
+            modules.retain(|id| id != "catalogue");
             modules
         }
     }
@@ -108,6 +115,7 @@ pub fn beta_destination_allowed(destination: &str, api: bool) -> bool {
         "expenses",
         "staff-tasks",
         "branding",
+        "pos",
     ]
     .iter()
     .any(|base| prefix(base))
@@ -116,7 +124,12 @@ pub fn beta_destination_allowed(destination: &str, api: bool) -> bool {
     }
     if matches!(
         destination,
-        "work/summary" | "work/card-preferences" | "assignments/active" | "companies/active"
+        "work/summary"
+            | "work/card-preferences"
+            | "assignments/active"
+            | "companies/active"
+            | "catalog/verify"
+            | "agent/supplementary-menus"
     ) {
         return true;
     }
@@ -142,5 +155,113 @@ pub fn beta_destination_allowed(destination: &str, api: bool) -> bool {
             !id.is_empty()
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BusinessRoleModules, WorkModuleCatalog, beta_destination_allowed};
+
+    fn stamp_catalog() -> WorkModuleCatalog {
+        WorkModuleCatalog::new(vec![
+            BusinessRoleModules {
+                id: "finance_preparer".into(),
+                modules: vec!["finance".into()],
+            },
+            BusinessRoleModules {
+                id: "counter".into(),
+                modules: vec!["inventory".into(), "finance".into()],
+            },
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn catalogue_read_stamps_catalogue_module() {
+        let catalog = stamp_catalog();
+        assert_eq!(
+            catalog.effective_modules(
+                "finance_preparer",
+                &["finance".to_owned()],
+                &["finance.read".to_owned(), "catalogue.read".to_owned()],
+                false,
+            ),
+            ["finance", "catalogue"]
+        );
+        assert_eq!(
+            catalog.effective_modules(
+                "custom_catalogue_reader",
+                &[],
+                &["catalogue.read".to_owned()],
+                false,
+            ),
+            ["catalogue"]
+        );
+    }
+
+    #[test]
+    fn without_catalogue_read_modules_are_unchanged() {
+        let catalog = stamp_catalog();
+        assert_eq!(
+            catalog.effective_modules(
+                "finance_preparer",
+                &["finance".to_owned()],
+                &["finance.read".to_owned()],
+                false,
+            ),
+            ["finance"]
+        );
+        assert_eq!(
+            catalog.effective_modules(
+                "counter",
+                &["inventory".to_owned(), "finance".to_owned()],
+                &["inventory.read".to_owned(), "finance.read".to_owned()],
+                false,
+            ),
+            ["inventory", "finance"]
+        );
+    }
+
+    #[test]
+    fn catalogue_module_without_catalogue_read_is_stripped() {
+        let catalog = stamp_catalog();
+        assert_eq!(
+            catalog.effective_modules(
+                "unknown_role",
+                &["finance".to_owned(), "catalogue".to_owned()],
+                &["finance.read".to_owned()],
+                false,
+            ),
+            ["finance"]
+        );
+    }
+
+    #[test]
+    fn beta_infrastructure_api_destinations_are_exact_only() {
+        for destination in ["catalog/verify", "agent/supplementary-menus"] {
+            assert!(beta_destination_allowed(destination, true), "{destination}");
+            assert!(!beta_destination_allowed(destination, false), "{destination}");
+        }
+        for destination in [
+            "catalog/verify/",
+            "catalog/verify/x",
+            "catalog/verifyx",
+            "catalog",
+            "x/catalog/verify",
+            "Catalog/verify",
+            "catalog/verify ",
+            "catalog/verify\n",
+            "agent/supplementary-menus/",
+            "agent/supplementary-menus/x",
+            "agent/supplementary-menusx",
+            "agent/supplementary-menu",
+            "agent",
+            "x/agent/supplementary-menus",
+            "Agent/supplementary-menus",
+            "",
+        ] {
+            assert!(!beta_destination_allowed(destination, true), "{destination:?}");
+            assert!(!beta_destination_allowed(destination, false), "{destination:?}");
+        }
     }
 }

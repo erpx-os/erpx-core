@@ -6,6 +6,10 @@
 
 use crate::private_development_api::DevelopmentApiConfiguration;
 use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::get;
 use erpx_identity_access_server::public::{
     SystemAccountClock, effective_authority::HoldingWorkAuthorizer,
 };
@@ -17,7 +21,10 @@ use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, RecordId,
     TimestampMillis, UserId,
 };
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Routine-template visibility scope operand: the canonical retained
 /// visibility head (published, creator, or holding-owner assignment)
@@ -316,6 +323,476 @@ impl erpx_collaboration_server::public::calendar_http::ClearanceInvoiceAccess
                     PgTransactionError::Persistence(_) => unavailable(),
                 })?;
             Ok(())
+        })
+    }
+}
+
+fn operations_read_exec_router(
+    targets: Vec<(
+        erpx_operations_server::public::native_operations_read_exec::OperationsReadExecTarget,
+        DatabasePool,
+    )>,
+) -> Result<Router, &'static str> {
+    erpx_operations_server::public::native_operations_read_exec::router_for_holdings(targets)
+        .map_err(|_| "PRIVATE_API_OPERATIONS_READ_EXECUTE_INVALID")
+}
+
+pub struct LearnerPageTarget {
+    pub host: String,
+    pub holding_slug: String,
+}
+
+struct LearnerPageState {
+    targets: BTreeSet<(String, String)>,
+}
+
+fn learner_page_valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.chars().count() <= 128
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn learner_page_valid_id(id: &str) -> bool {
+    id.trim() == id
+        && !id.is_empty()
+        && id.chars().count() <= 200
+        && !id.chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '/' || ch == '?' || ch == '#')
+}
+
+fn learner_page_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({"error": {"code": "NOT_FOUND", "message": "Not found."}})),
+    )
+        .into_response()
+}
+
+fn learner_page_ok(state: &LearnerPageState, headers: &HeaderMap, slug: &str) -> bool {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let Some(host) = hosts.next() else {
+        return false;
+    };
+    if hosts.next().is_some() {
+        return false;
+    }
+    let Ok(host) = host.to_str() else {
+        return false;
+    };
+    state
+        .targets
+        .contains(&(host.to_owned(), slug.to_owned()))
+}
+
+fn learner_page_descriptor(slug: &str, screen: &str, person_id: Option<&str>) -> Response {
+    let mut response = (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "holding_slug": slug,
+            "screen": screen,
+            "person_id": person_id,
+        })),
+    )
+        .into_response();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+async fn learning_learner_list(
+    State(state): State<Arc<LearnerPageState>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if learner_page_ok(&state, &headers, &slug) {
+        learner_page_descriptor(&slug, "LearnerSettings", None)
+    } else {
+        learner_page_not_found()
+    }
+}
+
+async fn learning_learner_detail(
+    State(state): State<Arc<LearnerPageState>>,
+    Path((slug, person_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if learner_page_ok(&state, &headers, &slug) && learner_page_valid_id(&person_id) {
+        learner_page_descriptor(&slug, "LearnerRecord", Some(person_id.as_str()))
+    } else {
+        learner_page_not_found()
+    }
+}
+
+fn learning_learner_pages_router(
+    targets: Vec<LearnerPageTarget>,
+) -> Result<Router, &'static str> {
+    let mut configured = BTreeSet::new();
+    for target in targets {
+        if target.host.is_empty()
+            || !learner_page_valid_slug(&target.holding_slug)
+            || !configured.insert((target.host, target.holding_slug))
+        {
+            return Err("PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID");
+        }
+    }
+    if configured.is_empty() {
+        return Err("PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID");
+    }
+    Ok(Router::new()
+        .route(
+            "/holdings/{holding_slug}/knowledge/learning/settings/learners",
+            get(learning_learner_list),
+        )
+        .route(
+            "/holdings/{holding_slug}/knowledge/learning/settings",
+            get(learning_learner_list),
+        )
+        .route(
+            "/holdings/{holding_slug}/knowledge/learning/settings/learners/{person_id}",
+            get(learning_learner_detail),
+        )
+        .with_state(Arc::new(LearnerPageState {
+            targets: configured,
+        })))
+}
+
+struct PeopleListBackend {
+    policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding_id: HoldingId,
+    clock: Arc<dyn Clock + Send + Sync>,
+}
+
+#[derive(Clone, Copy)]
+struct PeopleListSources;
+
+impl erpx_identity_access_server::public::effective_authority::HoldingWorkSourcePreparation
+    for PeopleListSources
+{
+    fn prepare<'c>(
+        &'c self,
+        _connection: &'c mut sqlx::PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+fn people_list_scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PEOPLE_PAYROLL_SCOPE_REQUIRED",
+        "Choose the current authorized Company workspace.",
+    )
+}
+
+fn people_list_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PEOPLE_PAYROLL_PEOPLE_LIST_READ_UNAVAILABLE",
+        "The native People Payroll people-list service is unavailable.",
+    )
+}
+
+fn people_list_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => people_list_unavailable(),
+    }
+}
+
+struct PeopleListPurchase {
+    holding: HoldingId,
+    company: CompanyId,
+    mode: erpx_commercial_server::public::purchases::PackageEnforcementMode,
+    now: TimestampMillis,
+}
+
+impl erpx_people_payroll_server::public::native_people_list::PgPeopleListPurchase
+    for PeopleListPurchase
+{
+    fn inspect<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        _scope: &'a erpx_people_payroll_server::public::native_people_list::PeopleListScope,
+    ) -> erpx_people_payroll_server::public::native_people_list::ListFuture<'a, ()> {
+        Box::pin(async move {
+            if self.mode
+                != erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled
+            {
+                let catalogue =
+                    erpx_commercial_server::public::purchases::current_package_catalogue()
+                        .map_err(|_| people_list_unavailable())?;
+                erpx_commercial_server::public::purchases::PgCompanyPurchaseReader::new(
+                    self.holding.clone(),
+                    self.company.clone(),
+                    connection,
+                    &catalogue,
+                )
+                .inspect(
+                    &erpx_commercial_server::public::purchases::PurchaseRequest {
+                        capabilities: vec!["people.directory".into()],
+                        purpose: erpx_commercial_server::public::purchases::CapabilityPurpose::History,
+                        mode: self.mode,
+                    },
+                    self.now,
+                )
+                .await
+                .map_err(people_list_business)?
+                .require_allowed()?;
+            }
+            Ok(())
+        })
+    }
+}
+
+impl erpx_people_payroll_server::public::native_people_list::PeopleListHttpBackend
+    for PeopleListBackend
+{
+    fn list<'a>(
+        &'a self,
+        request: erpx_people_payroll_server::public::native_people_list::PeopleListHttpRequest<'a>,
+    ) -> erpx_people_payroll_server::public::native_people_list::ListFuture<
+        'a,
+        Vec<erpx_people_payroll_server::public::native_people_list::PersonListRow>,
+    > {
+        Box::pin(async move {
+            use crate::http_scope::BusinessScopeSlugs;
+            let inbound =
+                erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                    &self.policy,
+                    request.headers,
+                )?;
+            if !matches!(
+                inbound.audience(),
+                erpx_identity_access_server::public::RequestAudience::Holding { .. }
+            ) {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ));
+            }
+            let (branch, department) =
+                crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders
+                    .slugs(request.headers)?;
+            let captured =
+                erpx_identity_access_server::public::account_inbound_http::CapturedHoldingMutation::capture(
+                    request.headers,
+                    branch,
+                    department,
+                );
+            let mode = crate::records::package_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?;
+            let holding_id = self.holding_id.clone();
+            let clock = self.clock.clone();
+            let host = request.host.to_owned();
+            let holding_slug = request.holding_slug.to_owned();
+            let claimed_company = request.company.to_owned();
+            let level = request.level.map(str::to_owned);
+            let filter_department = request.filter_department.map(str::to_owned);
+            let rows = self
+                .authorizer
+                .execute_with_sources_deferred(
+                    request.host,
+                    inbound.into_proof(),
+                    move || captured.resolve_rendered_read(),
+                    erpx_identity_access_server::public::effective_authority::WorkAuthorizationRequest {
+                        permission: erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement::Exact(
+                            "people.manage".into(),
+                        ),
+                        module: Some("people_payroll".into()),
+                        destination: "people/people-list".into(),
+                        api: true,
+                    },
+                    PeopleListSources,
+                    move |connection, current| {
+                        let holding_id = holding_id.clone();
+                        let clock = clock.clone();
+                        let host = host.clone();
+                        let holding_slug = holding_slug.clone();
+                        let claimed_company = claimed_company.clone();
+                        let level = level.clone();
+                        let filter_department = filter_department.clone();
+                        Box::pin(async move {
+                            if current.holding_id() != &holding_id {
+                                return Err(people_list_scope().into());
+                            }
+                            current.require_permission("people.manage")?;
+                            let selection = current.selection();
+                            let workspace = selection.workspace();
+                            if workspace.company_id.as_str() != claimed_company {
+                                return Err(people_list_scope().into());
+                            }
+                            let company = workspace.company_id.clone();
+                            let context = erpx_people_payroll_server::public::native_people_list::PeopleListScope {
+                                host,
+                                holding_slug,
+                                company_id: company.as_str().to_owned(),
+                                assignment_id: selection.assignment().id.as_str().to_owned(),
+                                revision: selection.revision(),
+                                assignment_version: selection.assignment().version,
+                                branch_slug: workspace.branch_slug.clone(),
+                                department_slug: workspace.department_slug.clone(),
+                            };
+                            let mut query = erpx_people_payroll_server::public::native_people_list::ListPeopleQuery::new(
+                                company.as_str(),
+                                workspace.branch_slug.as_deref(),
+                                workspace.department_slug.as_deref(),
+                                level.as_deref(),
+                                filter_department.as_deref(),
+                            );
+                            query.scope = Some(context.clone());
+                            let purchase = PeopleListPurchase {
+                                holding: holding_id.clone(),
+                                company: company.clone(),
+                                mode,
+                                now: clock.now(),
+                            };
+                            let rows =
+                                erpx_people_payroll_server::public::native_people_list::read_authorized_on_connection(
+                                    connection,
+                                    &context,
+                                    &query,
+                                    &purchase,
+                                )
+                                .await?;
+                            Ok(rows)
+                        })
+                    },
+                )
+                .await
+                .map_err(people_list_business)?;
+            Ok(rows)
+        })
+    }
+}
+
+struct LearningWorkerStartupBackend {
+    policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding_id: HoldingId,
+    company: CompanyId,
+}
+
+#[derive(Clone, Copy)]
+struct LearningWorkerStartupSources;
+
+impl erpx_identity_access_server::public::effective_authority::HoldingWorkSourcePreparation
+    for LearningWorkerStartupSources
+{
+    fn prepare<'c>(
+        &'c self,
+        _connection: &'c mut sqlx::PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+fn learning_worker_startup_scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "LEARNING_WORKER_SCOPE_REQUIRED",
+        "Choose the current authorized Company workspace.",
+    )
+}
+
+fn learning_worker_startup_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PEOPLE_PAYROLL_LEARNING_WORKER_STARTUP_UNAVAILABLE",
+        "The native People Payroll Learning worker-startup service is unavailable.",
+    )
+}
+
+fn learning_worker_startup_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => learning_worker_startup_unavailable(),
+    }
+}
+
+impl erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthority
+    for LearningWorkerStartupBackend
+{
+    fn authorize<'a>(
+        &'a self,
+        request: &'a erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthorityRequest,
+    ) -> erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupFuture<
+        'a,
+        erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupActor,
+    > {
+        Box::pin(async move {
+            use crate::http_scope::BusinessScopeSlugs;
+            let inbound =
+                erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                    &self.policy,
+                    &request.headers,
+                )?;
+            if !matches!(
+                inbound.audience(),
+                erpx_identity_access_server::public::RequestAudience::Holding { .. }
+            ) {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ));
+            }
+            let (branch, department) =
+                crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders
+                    .slugs(&request.headers)?;
+            let captured =
+                erpx_identity_access_server::public::account_inbound_http::CapturedHoldingMutation::capture(
+                    &request.headers,
+                    branch,
+                    department,
+                );
+            let holding_id = self.holding_id.clone();
+            let company = self.company.clone();
+            self.authorizer
+                .execute_with_sources_deferred(
+                    &request.host,
+                    inbound.into_proof(),
+                    move || captured.resolve_rendered_read(),
+                    erpx_identity_access_server::public::effective_authority::WorkAuthorizationRequest {
+                        permission: erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement::SelectedAssignment,
+                        module: Some("people_payroll".into()),
+                        destination: "people/learning-worker-startup".into(),
+                        api: true,
+                    },
+                    LearningWorkerStartupSources,
+                    move |_connection, current| {
+                        let holding_id = holding_id.clone();
+                        let company = company.clone();
+                        Box::pin(async move {
+                            if current.holding_id() != &holding_id {
+                                return Err(learning_worker_startup_scope().into());
+                            }
+                            let selected = current.selection();
+                            let workspace = selected.workspace();
+                            if workspace.company_id != company {
+                                return Err(learning_worker_startup_scope().into());
+                            }
+                            let assignment = selected.assignment();
+                            Ok(erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupActor {
+                                company_id: workspace.company_id.as_str().to_owned(),
+                                user_id: current.user_id().as_str().to_owned(),
+                                assignment_id: assignment.id.as_str().to_owned(),
+                                permissions: current.command_iam_metadata().permissions.clone(),
+                            })
+                        })
+                    },
+                )
+                .await
+                .map_err(learning_worker_startup_business)
         })
     }
 }
@@ -712,9 +1189,38 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_ORGANIZATION_LANE23_INVALID")?,
     );
 
+    let mut pos_actor_authorities = BTreeMap::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        pos_actor_authorities.insert(
+            (
+                holding.host.clone(),
+                holding.registration.slug.clone(),
+            ),
+            (
+                Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pools[i + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.account_policy()).clone(),
+                        Arc::new(SystemAccountClock),
+                        config.configured_holdings(),
+                    )
+                    .map_err(|_| "PRIVATE_API_POS_ACTOR_INVALID")?,
+                ),
+                holding.registration.holding_id.clone(),
+            ),
+        );
+    }
+    let pos_actor: Arc<dyn erpx_pos_server::public::actor_context::PosActorContextPort> =
+        Arc::new(crate::pos_owner_writes::SessionPosActorContextPort::new(
+            config.account_policy(),
+            pos_actor_authorities,
+        ));
+
     // POS lane 25: executive transaction evidence.
     router = router.merge(
-        erpx_pos_server::public::native_lane_25::router_for_holdings(
+        erpx_pos_server::public::native_lane_25::router_for_holdings_with_actor(
             config
                 .holdings
                 .iter()
@@ -729,6 +1235,7 @@ pub fn mount(
                     )
                 })
                 .collect(),
+            pos_actor.clone(),
         )
         .map_err(|_| "PRIVATE_API_POS_LANE25_INVALID")?,
     );
@@ -849,6 +1356,17 @@ pub fn mount(
         )
         .map_err(|_| "PRIVATE_API_LEARNING_LANE31_INVALID")?,
     );
+
+    router = router.merge(learning_learner_pages_router(
+        config
+            .holdings
+            .iter()
+            .map(|holding| LearnerPageTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+            })
+            .collect(),
+    )?);
 
     // Benefits lane 32: released payroll inputs.
     router = router.merge(
@@ -1333,6 +1851,23 @@ pub fn mount(
         )
         .map_err(|_| "PRIVATE_API_INVENTORY_LANE18_INVALID")?,
     );
+
+    router = router.merge(operations_read_exec_router(
+        config
+            .holdings
+            .iter()
+            .enumerate()
+            .map(|(i, holding)| {
+                (
+                    erpx_operations_server::public::native_operations_read_exec::OperationsReadExecTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                    },
+                    pools[i + 1].clone(),
+                )
+            })
+            .collect(),
+    )?);
 
     // Operations lane 28: staff-level acceptance facts.
     router = router.merge(
@@ -1823,22 +2358,35 @@ pub fn mount(
     );
 
     // People & Payroll: people-directory list read.
+    let mut people_list_targets = Vec::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        let authorizer = Arc::new(
+            HoldingWorkAuthorizer::new(
+                pools[0].clone(),
+                pools[i + 1].clone(),
+                holding.registration.holding_id.clone(),
+                (*config.account_policy()).clone(),
+                Arc::new(SystemAccountClock),
+                config.configured_holdings(),
+            )
+            .map_err(|_| "PRIVATE_API_PEOPLE_LIST_INVALID")?,
+        );
+        people_list_targets.push((
+            erpx_people_payroll_server::public::native_people_list::PeopleListTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+            },
+            Arc::new(PeopleListBackend {
+                policy: config.account_policy(),
+                authorizer,
+                holding_id: holding.registration.holding_id.clone(),
+                clock: Arc::new(SystemAccountClock),
+            }) as Arc<dyn erpx_people_payroll_server::public::native_people_list::PeopleListHttpBackend>,
+        ));
+    }
     router = router.merge(
-        erpx_people_payroll_server::public::native_people_list::router_for_holdings(
-            config
-                .holdings
-                .iter()
-                .enumerate()
-                .map(|(i, holding)| {
-                    (
-                        erpx_people_payroll_server::public::native_people_list::PeopleListTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                        },
-                        pools[i + 1].clone(),
-                    )
-                })
-                .collect(),
+        erpx_people_payroll_server::public::native_people_list::composed_people_list_router(
+            people_list_targets,
         )
         .map_err(|_| "PRIVATE_API_PEOPLE_LIST_INVALID")?,
     );
@@ -1848,8 +2396,9 @@ pub fn mount(
         crate::talent_lifecycle::TalentDetailPurchaseResolver::new()
             .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?,
     );
-    router = router.merge(
+    let talent_detail_router =
         erpx_talent_server::public::native_talent_detail::router_for_holdings_with_purchases(
+            erpx_talent_server::public::native_talent_detail::TalentDetailBrowserAuthorization::authorized_by_browser_layer(),
             config
                 .holdings
                 .iter()
@@ -1866,8 +2415,34 @@ pub fn mount(
                 .collect(),
             talent_purchases,
         )
-        .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?,
-    );
+        .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?;
+    let mut talent_browser_targets = Vec::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        talent_browser_targets.push((
+            holding.host.clone(),
+            holding.registration.slug.clone(),
+            crate::talent_detail_browser::TalentDetailBrowserTarget {
+                authorizer: Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pools[i + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.account_policy()).clone(),
+                        Arc::new(SystemAccountClock),
+                        config.configured_holdings(),
+                    )
+                    .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?,
+                ),
+                holding: holding.registration.holding_id.clone(),
+            },
+        ));
+    }
+    router = router.merge(crate::talent_detail_browser::talent_detail_browser_layer(
+        talent_detail_router,
+        config.account_policy(),
+        Arc::new(crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders),
+        talent_browser_targets,
+    ));
 
     // Finance: browser owner-write envelope. The same registered Holding
     // targets as the command-plan read, with the ledger-preserving backend.
@@ -2177,7 +2752,7 @@ pub fn mount(
 
     // POS: room-charge reversal queue read.
     router = router.merge(
-        erpx_pos_server::public::native_room_charges::router_for_holdings(
+        erpx_pos_server::public::native_room_charges::router_for_holdings_with_actor(
             config
                 .holdings
                 .iter()
@@ -2192,6 +2767,7 @@ pub fn mount(
                     )
                 })
                 .collect(),
+            pos_actor.clone(),
         )
         .map_err(|_| "PRIVATE_API_POS_ROOM_CHARGES_INVALID")?,
     );
@@ -2510,20 +3086,32 @@ pub fn mount(
     );
 
     // Projects: member roster read.
+    let mut project_member_targets = Vec::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        project_member_targets.push(crate::project_members::target(
+            holding.host.clone(),
+            holding.registration.slug.clone(),
+            pools[i + 1].clone(),
+            config.account_policy(),
+            Arc::new(crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders),
+            Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.account_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
+                .map_err(|_| "PRIVATE_API_PROJECTS_MEMBERS_INVALID")?,
+            ),
+            holding.registration.holding_id.clone(),
+            Arc::new(config.holding_companies(&holding.registration.holding_id)),
+        ));
+    }
     router = router.merge(
         erpx_projects_server::public::project_members_http::project_members_router(
-            config
-                .holdings
-                .iter()
-                .enumerate()
-                .map(|(i, holding)| {
-                    crate::project_members::target(
-                        holding.host.clone(),
-                        holding.registration.slug.clone(),
-                        pools[i + 1].clone(),
-                    )
-                })
-                .collect(),
+            project_member_targets,
         )
         .map_err(|_| "PRIVATE_API_PROJECTS_MEMBERS_INVALID")?,
     );
@@ -2593,7 +3181,7 @@ pub fn mount(
 
     // POS: customer search.
     router = router.merge(
-        erpx_pos_server::public::native_customer_search::router_for_holdings(
+        erpx_pos_server::public::native_customer_search::router_for_holdings_with_actor(
             config
                 .holdings
                 .iter()
@@ -2608,6 +3196,7 @@ pub fn mount(
                     )
                 })
                 .collect(),
+            pos_actor.clone(),
         )
         .map_err(|_| "PRIVATE_API_POS_CUSTOMER_SEARCH_INVALID")?,
     );
@@ -2627,8 +3216,31 @@ pub fn mount(
     );
 
     // Quality: executive inspection evidence search.
+    let mut evidence_authorities = BTreeMap::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        evidence_authorities.insert(
+            (
+                holding.host.clone(),
+                holding.registration.slug.clone(),
+            ),
+            (
+                Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pools[i + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.account_policy()).clone(),
+                        Arc::new(SystemAccountClock),
+                        config.configured_holdings(),
+                    )
+                    .map_err(|_| "PRIVATE_API_QUALITY_EVIDENCE_INVALID")?,
+                ),
+                holding.registration.holding_id.clone(),
+            ),
+        );
+    }
     router = router.merge(
-        erpx_quality_server::public::quality_evidence::router_for_holdings(
+        erpx_quality_server::public::quality_evidence::router_for_holdings_with_actor(
             config
                 .holdings
                 .iter()
@@ -2643,6 +3255,10 @@ pub fn mount(
                     )
                 })
                 .collect(),
+            Arc::new(QualityEvidenceActorPortImpl {
+                policy: config.account_policy(),
+                targets: evidence_authorities,
+            }),
         )
         .map_err(|_| "PRIVATE_API_QUALITY_EVIDENCE_INVALID")?,
     );
@@ -2800,6 +3416,80 @@ pub fn mount(
             )).collect(),
         ).map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_WORKER_PEOPLE_INVALID")?,
     );
+
+    {
+        let mut learning_worker_startup_targets = Vec::new();
+        for (i, holding) in config.holdings.iter().enumerate() {
+            let Some(company) = config.holding_company(&holding.registration.holding_id) else {
+                continue;
+            };
+            let company = CompanyId::new(&company)
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LEARNING_WORKER_STARTUP_INVALID")?;
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.account_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LEARNING_WORKER_STARTUP_INVALID")?,
+            );
+            let backend = Arc::new(
+                erpx_people_payroll_server::public::native_r3_learning_worker_startup::PgWsPoolBackend::new(
+                    pools[i + 1].clone(),
+                    pools[0].clone(),
+                    erpx_commercial_server::public::purchases::current_package_catalogue()
+                        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LEARNING_WORKER_STARTUP_INVALID")?,
+                    holding.registration.holding_id.as_str().to_owned(),
+                ),
+            );
+            let writes: Arc<
+                dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupStorePort,
+            > = Arc::new(
+                erpx_people_payroll_server::public::native_r3_learning_worker_startup::PgLearningWorkerStartupStore::new(
+                    pools[i + 1].clone(),
+                ),
+            );
+            let engine: Arc<
+                dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupEnginePort,
+            > = Arc::new(
+                erpx_people_payroll_server::public::native_r3_learning_worker_startup::WorkerStartupEngine::learn(
+                    backend,
+                    writes,
+                ),
+            );
+            let authority: Arc<
+                dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthority,
+            > = Arc::new(LearningWorkerStartupBackend {
+                policy: config.account_policy(),
+                authorizer,
+                holding_id: holding.registration.holding_id.clone(),
+                company,
+            });
+            learning_worker_startup_targets.push((
+                erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                },
+                erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupPorts::with_pg(
+                    pools[i + 1].clone(),
+                    engine,
+                ),
+                authority,
+            ));
+        }
+        if !learning_worker_startup_targets.is_empty() {
+            router = router.merge(
+                erpx_people_payroll_server::public::native_r3_learning_worker_startup::router_with_authority(
+                    learning_worker_startup_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LEARNING_WORKER_STARTUP_INVALID")?,
+            );
+        }
+    }
 
     // Inventory: POS initial physical stock detail read.
     router = router.merge(
@@ -3488,6 +4178,127 @@ impl erpx_pms_server::public::native_r3_hospitality_setup::SetupActorResolver
     }
 }
 
+struct QualityEvidenceActorPortImpl {
+    policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
+    targets: BTreeMap<(String, String), (Arc<HoldingWorkAuthorizer>, HoldingId)>,
+}
+
+fn quality_evidence_actor_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "QUALITY_EVIDENCE_ACTOR_UNAVAILABLE",
+        "The native Quality evidence actor is unavailable.",
+    )
+}
+
+fn quality_evidence_actor_unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "QUALITY_EVIDENCE_ACTOR_UNAUTHENTICATED",
+        "Use an authorized Quality assignment.",
+    )
+}
+
+impl erpx_quality_server::public::quality_evidence::QualityEvidenceActorPort
+    for QualityEvidenceActorPortImpl
+{
+    fn actor<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        host: &'a str,
+        holding_slug: &'a str,
+    ) -> erpx_quality_server::public::quality_evidence::QualityEvidenceActorFuture<'a> {
+        Box::pin(async move {
+            let (authorizer, holding_id) = self
+                .targets
+                .get(&(host.to_owned(), holding_slug.to_owned()))
+                .ok_or_else(quality_evidence_actor_unavailable)?;
+            let company_name = erpx_platform_runtime_server::public::http_support::HeaderName::from_static(
+                "x-erpx-context-company",
+            );
+            let mut companies = headers.get_all(company_name).iter();
+            let company = companies
+                .next()
+                .ok_or_else(quality_evidence_actor_unauthenticated)?;
+            if companies.next().is_some() {
+                return Err(quality_evidence_actor_unauthenticated());
+            }
+            let company = company
+                .to_str()
+                .map_err(|_| quality_evidence_actor_unauthenticated())?
+                .to_owned();
+            if company.is_empty()
+                || company.chars().count() > 200
+                || !company.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+                })
+            {
+                return Err(quality_evidence_actor_unauthenticated());
+            }
+            let inbound =
+                erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                    &self.policy,
+                    headers,
+                )?;
+            if !matches!(
+                inbound.audience(),
+                erpx_identity_access_server::public::RequestAudience::Holding { .. }
+            ) {
+                return Err(quality_evidence_actor_unauthenticated());
+            }
+            let holding = holding_id.clone();
+            let claimed = company.clone();
+            authorizer
+                .execute(
+                    host,
+                    inbound.into_proof(),
+                    erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest {
+                        company_id: CompanyId::new(company)?,
+                        branch_slug: None,
+                        department_slug: None,
+                        expected: None,
+                        mutation: false,
+                    },
+                    erpx_identity_access_server::public::effective_authority::WorkAuthorizationRequest {
+                        permission: "quality.read".into(),
+                        module: Some("quality".into()),
+                        destination: "quality".into(),
+                        api: true,
+                    },
+                    move |_connection, current| {
+                        let holding = holding.clone();
+                        let claimed = claimed.clone();
+                        Box::pin(async move {
+                            let workspace = current.selection().workspace();
+                            if current.holding_id() != &holding
+                                || workspace.company_id.as_str() != claimed
+                            {
+                                return Err(BusinessError::new(
+                                    FailureKind::Forbidden,
+                                    "QUALITY_EVIDENCE_SCOPE_REQUIRED",
+                                    "Choose the current authorized Company workspace.",
+                                )
+                                .into());
+                            }
+                            Ok(erpx_quality_server::public::quality_read::QualityActor {
+                                user_id: current.user_id().clone(),
+                                company_id: workspace.company_id.clone(),
+                                branch_id: workspace.branch_id.clone(),
+                                department_id: workspace.department_id.clone(),
+                                permissions: current.command_iam_metadata().permissions.clone(),
+                            })
+                        })
+                    },
+                )
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => quality_evidence_actor_unavailable(),
+                })
+        })
+    }
+}
+
 struct WorkflowNativeCommandBackend {
     pool: DatabasePool,
 }
@@ -3532,18 +4343,69 @@ impl erpx_workflow_server::public::native_command::NativeCommandHttpBackend
         &'a self,
         request: erpx_workflow_server::public::native_command::NativeCommandHttpRequest<'a>,
     ) -> erpx_workflow_server::public::native_command::NativeCommandHttpFuture<'a> {
+        use erpx_workflow_server::public::commands::{
+            CommandActor, CommandField, WorkAuthority,
+        };
         Box::pin(async move {
             let company = workflow_native_header(request.headers, "x-erpx-context-company")?;
-            let actor = request
-                .headers
-                .get("x-erpx-context-user")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("system");
-            let assignment = request
-                .headers
-                .get("x-erpx-context-assignment")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("");
+            let user = workflow_native_header(request.headers, "x-erpx-context-user")?;
+            let assignment =
+                workflow_native_header(request.headers, "x-erpx-context-assignment")?;
+            let role = workflow_native_header(request.headers, "x-erpx-context-role")?;
+            let branch = workflow_native_header(request.headers, "x-erpx-context-branch-id")?;
+            let department =
+                workflow_native_header(request.headers, "x-erpx-context-department-id")?;
+            let optional_header = |name: &str| {
+                request
+                    .headers
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            };
+            let scope_kind = optional_header("x-erpx-context-scope-kind")
+                .unwrap_or_else(|| "holding".to_owned());
+            let scope_node = optional_header("x-erpx-context-scope-node");
+            let authority = match (
+                optional_header("x-erpx-context-session"),
+                optional_header("x-erpx-context-revision"),
+                optional_header("x-erpx-context-assignment-version"),
+            ) {
+                (Some(session_id), Some(revision), Some(assignment_version)) => {
+                    CommandField::Value(WorkAuthority {
+                        session_id,
+                        revision: revision
+                            .parse()
+                            .map_err(|_| workflow_native_invalid())?,
+                        assignment_version: assignment_version
+                            .parse()
+                            .map_err(|_| workflow_native_invalid())?,
+                    })
+                }
+                (None, None, None) => CommandField::Omitted,
+                _ => return Err(workflow_native_invalid()),
+            };
+            let field = |value: &str| {
+                if value == "-" {
+                    CommandField::Null
+                } else {
+                    CommandField::Value(value.to_owned())
+                }
+            };
+            let actor = CommandActor {
+                user_id: UserId::new(user.to_owned()).map_err(|_| workflow_native_invalid())?,
+                assignment_id: AssignmentId::new(assignment.to_owned())
+                    .map_err(|_| workflow_native_invalid())?,
+                role: role.to_owned(),
+                company_id: CompanyId::new(company.to_owned())
+                    .map_err(|_| workflow_native_invalid())?,
+                branch_id: field(branch),
+                department_id: field(department),
+                authority,
+                iam: CommandField::Omitted,
+                assignment_scope_kind: scope_kind,
+                assignment_scope_node_id: scope_node,
+            };
             let command = request.command.clone();
             let key = request.key.as_str().to_owned();
             let now = if request.command.now > 0 {
@@ -3552,25 +4414,14 @@ impl erpx_workflow_server::public::native_command::NativeCommandHttpBackend
                 SystemAccountClock.now().get()
             };
             let pool = self.pool.clone();
-            let company = company.to_owned();
-            let actor = actor.to_owned();
-            let assignment = assignment.to_owned();
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let command = command.clone();
                     let key = key.clone();
                     let actor = actor.clone();
-                    let assignment = assignment.clone();
-                    let company = company.clone();
                     Box::pin(async move {
                         erpx_workflow_server::public::native_command::execute_native_command(
-                            connection,
-                            &command,
-                            &key,
-                            &actor,
-                            &assignment,
-                            &company,
-                            now,
+                            connection, &command, &key, &actor, now,
                         )
                         .await
                     })
@@ -4335,4 +5186,277 @@ pub fn mount_people_org_readiness(
         )
         .map_err(|_| "PRIVATE_API_PEOPLE_ORGANIZATION_READINESS_INVALID")?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LearnerPageTarget, learning_learner_pages_router, operations_read_exec_router};
+    use axum::Router;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use erpx_operations_server::public::native_operations_read::{
+        RD_FIELD_POLICY, RD_STAFF_TASK_READ_ROW_FRAG,
+    };
+    use erpx_operations_server::public::native_operations_read_exec::OperationsReadExecTarget;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, DatabasePool, PoolLimits, connect_pool_lazy,
+    };
+    use tower::ServiceExt;
+
+    fn pool() -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:5432/postgres")
+                .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn target() -> OperationsReadExecTarget {
+        OperationsReadExecTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+        }
+    }
+
+    fn router() -> Router {
+        operations_read_exec_router(vec![(target(), pool())]).expect("router")
+    }
+
+    async fn post(router: Router, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/holdings/acme/operations/read-execute")
+                    .header("host", "acme.example.test")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn operations_read_exec_router_rejects_empty_and_duplicate_targets() {
+        assert_eq!(
+            operations_read_exec_router(vec![]).map(|_| ()).unwrap_err(),
+            "PRIVATE_API_OPERATIONS_READ_EXECUTE_INVALID"
+        );
+        assert_eq!(
+            operations_read_exec_router(vec![(target(), pool()), (target(), pool())])
+                .map(|_| ())
+                .unwrap_err(),
+            "PRIVATE_API_OPERATIONS_READ_EXECUTE_INVALID"
+        );
+    }
+
+    #[tokio::test]
+    async fn operations_read_execute_rejects_unknown_kind_in_rust() {
+        let (status, body) = post(
+            router(),
+            serde_json::json!({"kind": "operations_rd_unknown", "values": []}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "OPERATIONS_REQUEST_INVALID");
+    }
+
+    #[tokio::test]
+    async fn operations_read_execute_rejects_bind_mismatch_before_pool() {
+        let (status, body) = post(
+            router(),
+            serde_json::json!({"kind": RD_FIELD_POLICY, "values": []}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "OPERATIONS_REQUEST_INVALID");
+    }
+
+    #[tokio::test]
+    async fn operations_read_execute_refuses_fragment_kinds_to_plan_route() {
+        let values: Vec<serde_json::Value> = (0..11)
+            .map(|index| serde_json::json!(format!("value-{index}")))
+            .collect();
+        let (status, body) = post(
+            router(),
+            serde_json::json!({
+                "kind": RD_STAFF_TASK_READ_ROW_FRAG,
+                "values": values,
+                "runtimePredicate": "TRUE",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "OPERATIONS_REQUEST_INVALID");
+    }
+
+    fn page_target() -> LearnerPageTarget {
+        LearnerPageTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+        }
+    }
+
+    fn page_router() -> Router {
+        learning_learner_pages_router(vec![page_target()]).expect("router")
+    }
+
+    async fn get_page(
+        router: Router,
+        uri: &str,
+        host: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header("host", host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[test]
+    fn learning_learner_pages_rejects_empty_duplicate_and_invalid_targets() {
+        assert_eq!(
+            learning_learner_pages_router(vec![]).map(|_| ()).unwrap_err(),
+            "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID"
+        );
+        assert_eq!(
+            learning_learner_pages_router(vec![page_target(), page_target()])
+                .map(|_| ())
+                .unwrap_err(),
+            "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID"
+        );
+        assert_eq!(
+            learning_learner_pages_router(vec![LearnerPageTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "ACME".into(),
+            }])
+            .map(|_| ())
+            .unwrap_err(),
+            "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID"
+        );
+        assert_eq!(
+            learning_learner_pages_router(vec![LearnerPageTarget {
+                host: String::new(),
+                holding_slug: "acme".into(),
+            }])
+            .map(|_| ())
+            .unwrap_err(),
+            "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID"
+        );
+    }
+
+    #[tokio::test]
+    async fn learning_learner_list_page_resolves_to_learner_settings() {
+        let (status, body) = get_page(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings/learners",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["holding_slug"], "acme");
+        assert_eq!(body["screen"], "LearnerSettings");
+        assert_eq!(body["person_id"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn learning_settings_alias_resolves_to_learner_settings() {
+        let (status, body) = get_page(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["screen"], "LearnerSettings");
+        assert_eq!(body["person_id"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn learning_learner_detail_page_extracts_person_id() {
+        let (status, body) = get_page(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings/learners/person-1",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["screen"], "LearnerRecord");
+        assert_eq!(body["person_id"], "person-1");
+    }
+
+    #[tokio::test]
+    async fn learning_learner_detail_unknown_person_still_resolves() {
+        let (status, body) = get_page(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings/learners/no-such-person",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["screen"], "LearnerRecord");
+        assert_eq!(body["person_id"], "no-such-person");
+    }
+
+    #[tokio::test]
+    async fn learning_learner_pages_deny_unknown_holding_and_host() {
+        let (status, body) = get_page(
+            page_router(),
+            "/holdings/northstar/knowledge/learning/settings/learners",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        let (status, body) = get_page(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings/learners",
+            "northstar.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn learning_learner_detail_rejects_extra_segment_and_overlong_id() {
+        let (status, _) = get_page(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings/learners/person-1/extra",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let long_id = "x".repeat(201);
+        let (status, body) = get_page(
+            page_router(),
+            &format!(
+                "/holdings/acme/knowledge/learning/settings/learners/{long_id}"
+            ),
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+    }
 }

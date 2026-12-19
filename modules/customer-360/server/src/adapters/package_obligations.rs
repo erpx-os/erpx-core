@@ -10,7 +10,7 @@
 //! execution the mounted route and Rust composition callers use.
 use crate::adapters::native_360_read_sql::{RD_PORTAL_PACKAGE_OBLIGATIONS, plan_for};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::BusinessError;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
@@ -37,7 +37,7 @@ fn invalid() -> BusinessError {
 /// kind with its sole placeholder rebound as `$1`. Fails closed on an empty
 /// Company or any registry drift (bind count, placeholder count).
 fn obligations_query(company_id: &str) -> Result<String, BusinessError> {
-    if company_id.is_empty() || company_id.len() > 200 {
+    if company_id.is_empty() || company_id.chars().count() > 200 {
         return Err(invalid());
     }
     let plan = plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 1)?;
@@ -54,7 +54,7 @@ pub async fn portal_package_obligations(
     company_id: &str,
 ) -> Result<Vec<PortalPackageObligationFact>, Error> {
     let sql = obligations_query(company_id)
-        .map_err(|error| PgTransactionError::<BusinessError>::Business(error))?;
+        .map_err(PgTransactionError::<BusinessError>::Business)?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(company_id)
         .fetch_all(&mut *connection)
@@ -75,6 +75,7 @@ pub async fn portal_package_obligations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_shared_server::public::FailureKind;
 
     #[test]
     fn query_rebinds_the_single_registry_placeholder() {
@@ -99,6 +100,8 @@ mod tests {
         );
         assert!(obligations_query(&"x".repeat(201)).is_err());
         assert!(obligations_query("company").is_ok());
+        assert!(obligations_query(&"é".repeat(200)).is_ok());
+        assert!(obligations_query(&"é".repeat(201)).is_err());
     }
 
     #[test]

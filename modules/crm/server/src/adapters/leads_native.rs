@@ -1,5 +1,8 @@
 //! PostgreSQL adapter for native CRM lead / opportunity commands.
-use crate::application::leads_native::{LeadFacts, LeadRepository, LeadsFuture, OpportunityFacts};
+use crate::application::leads_native::{
+    LeadFacts, LeadRepository, LeadsFuture, OpportunityFacts, UpdateLeadArgs,
+    UpdateOpportunityArgs,
+};
 use crate::domain::leads_native::{
     LeadChangeInput, LeadChangePlan, LeadCreateInput, OpportunityChangeInput,
     OpportunityChangePlan, native_lead_action, native_opportunity_action, not_native,
@@ -12,6 +15,16 @@ use crate::adapters::activity_source::CurrentCrmReviewedAccountLink;
 use crate::domain::leads_native::{LeadActor, validate_lead_change};
 
 type Error = PgTransactionError<BusinessError>;
+
+pub struct CrmQualificationArgs<'a> {
+    pub actor: &'a LeadActor,
+    pub lead_id: &'a str,
+    pub command_key: &'a str,
+    pub input: &'a LeadChangeInput,
+    pub currency: &'a str,
+    pub link: &'a CurrentCrmReviewedAccountLink,
+    pub now: i64,
+}
 
 /// Persisted CRM lead facts for a downstream owner effect; these are not an
 /// authorization, entitlement, Finance or currency witness.
@@ -115,21 +128,36 @@ async fn qualification_lead_preimage(
 /// caller resolves Workflow replay first and retains external proofs separately.
 pub async fn apply_crm_qualification_retained<'a>(
     c: &mut PgConnection,
-    actor: &LeadActor,
-    lead_id: &str,
-    command_key: &str,
-    input: &LeadChangeInput,
-    currency: &str,
-    link: &'a CurrentCrmReviewedAccountLink,
-    now: i64,
+    args: CrmQualificationArgs<'a>,
 ) -> Result<RetainedCrmQualification<'a>, Error> {
+    let CrmQualificationArgs {
+        actor,
+        lead_id,
+        command_key,
+        input,
+        currency,
+        link,
+        now,
+    } = args;
     serializable(c).await?;
     let mut savepoint = c.begin().await?;
     let staged: Result<RetainedCrmQualification<'a>, Error> = async {
         link.require_current(&mut savepoint).await?;
         let preimage = qualification_lead_preimage(&mut savepoint, &actor.company_id, lead_id).await?
             .ok_or_else(|| BusinessError::new(erpx_platform_shared_server::public::FailureKind::Conflict,"CRM_SOURCE_CHANGED","The original CRM source changed."))?;
-        let opportunity_id = apply_crm_qualification_inner(&mut savepoint, actor, lead_id, command_key, input, currency, link, now).await?;
+        let opportunity_id = apply_crm_qualification_inner(
+            &mut savepoint,
+            CrmQualificationArgs {
+                actor,
+                lead_id,
+                command_key,
+                input,
+                currency,
+                link,
+                now,
+            },
+        )
+        .await?;
         let (branch_id, department_id): (String, Option<String>) = sqlx::query_as(
             "SELECT branch_id,department_id FROM public.crm_leads WHERE id=$1 AND company_id=$2",
         )
@@ -145,7 +173,7 @@ pub async fn apply_crm_qualification_retained<'a>(
         let expected = plan.expected_value.as_deref().ok_or_else(|| BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "An expected value is required."))?;
         let (whole, fraction) = expected.split_once('.').unwrap_or((expected, ""));
         let whole: i64 = whole.parse().map_err(|_| BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Use a valid expected value."))?;
-        let fraction: i64 = if fraction.is_empty() { 0 } else { fraction.parse::<i64>().map_err(|_| BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Use a valid expected value."))? * if fraction.len()==1 { 10 } else { 1 } };
+        let fraction: i64 = if fraction.is_empty() { 0 } else { fraction.parse::<i64>().map_err(|_| BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Use a valid expected value."))? * if fraction.chars().count()==1 { 10 } else { 1 } };
         let amount=whole.checked_mul(100).and_then(|v|v.checked_add(fraction)).ok_or_else(|| BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Expected value is too large."))?;
         let version = input.expected_version.checked_add(1).ok_or_else(|| BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Lead version is too large."))?;
         let snapshot = serde_json::json!({"action":"qualify","expectedVersion":input.expected_version,"customerId":party,"expectedValue":expected,"closeDate":plan.close_date,"reason":plan.reason});
@@ -174,42 +202,28 @@ pub async fn apply_crm_qualification_retained<'a>(
 /// this same transaction. Neither this function nor its inputs grant access.
 pub async fn apply_crm_qualification(
     c: &mut PgConnection,
-    actor: &LeadActor,
-    lead_id: &str,
-    command_key: &str,
-    input: &LeadChangeInput,
-    currency: &str,
-    link: &CurrentCrmReviewedAccountLink,
-    now: i64,
+    args: CrmQualificationArgs<'_>,
 ) -> Result<String, Error> {
-    Ok(
-        apply_crm_qualification_retained(
-            c,
-            actor,
-            lead_id,
-            command_key,
-            input,
-            currency,
-            link,
-            now,
-        )
+    Ok(apply_crm_qualification_retained(c, args)
         .await?
         .facts
         .opportunity_id
-        .clone(),
-    )
+        .clone())
 }
 
 async fn apply_crm_qualification_inner(
     c: &mut PgConnection,
-    actor: &LeadActor,
-    lead_id: &str,
-    command_key: &str,
-    input: &LeadChangeInput,
-    currency: &str,
-    link: &CurrentCrmReviewedAccountLink,
-    now: i64,
+    args: CrmQualificationArgs<'_>,
 ) -> Result<String, Error> {
+    let CrmQualificationArgs {
+        actor,
+        lead_id,
+        command_key,
+        input,
+        currency,
+        link,
+        now,
+    } = args;
     let plan = validate_lead_change(actor, input)?;
     if plan.action != "qualify" || command_key.is_empty() {
         return Err(BusinessError::invalid(
@@ -242,7 +256,7 @@ async fn apply_crm_qualification_inner(
     } else {
         fraction.parse::<i64>().map_err(|_| {
             BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Use a valid expected value.")
-        })? * if fraction.len() == 1 { 10 } else { 1 }
+        })? * if fraction.chars().count() == 1 { 10 } else { 1 }
     };
     let amount = whole
         .checked_mul(100)
@@ -755,17 +769,17 @@ impl<'a> PgCrmLeadCommands<'a> {
         Ok(())
     }
 
-    pub async fn update_lead(
-        &mut self,
-        company_id: &str,
-        record_id: &str,
-        command_key: &str,
-        actor_id: &str,
-        record: &LeadFacts,
-        input: &LeadChangeInput,
-        plan: &crate::domain::leads_native::LeadChangePlan,
-        now: i64,
-    ) -> Result<(), Error> {
+    pub async fn update_lead(&mut self, args: UpdateLeadArgs<'_>) -> Result<(), Error> {
+        let UpdateLeadArgs {
+            company_id,
+            record_id,
+            command_key,
+            actor_id,
+            record,
+            input,
+            plan,
+            now,
+        } = args;
         serializable(&mut *self.connection).await?;
         match plan.action.as_str() {
             "reassign" => {
@@ -813,17 +827,20 @@ impl<'a> PgCrmLeadCommands<'a> {
 
     pub async fn update_opportunity(
         &mut self,
-        company_id: &str,
-        opportunity_id: &str,
-        lead_id: &str,
-        command_key: &str,
-        actor_id: &str,
-        record: &OpportunityFacts,
-        lead: &LeadFacts,
-        input: &OpportunityChangeInput,
-        plan: &crate::domain::leads_native::OpportunityChangePlan,
-        now: i64,
+        args: UpdateOpportunityArgs<'_>,
     ) -> Result<(), Error> {
+        let UpdateOpportunityArgs {
+            company_id,
+            opportunity_id,
+            lead_id,
+            command_key,
+            actor_id,
+            record,
+            lead,
+            input,
+            plan,
+            now,
+        } = args;
         serializable(&mut *self.connection).await?;
         match plan.action.as_str() {
             "link-quote" => {
@@ -1583,60 +1600,16 @@ impl LeadRepository for PgCrmLeadCommands<'_> {
 
     fn update_lead<'a>(
         &'a mut self,
-        company_id: &'a str,
-        record_id: &'a str,
-        command_key: &'a str,
-        actor_id: &'a str,
-        record: &'a LeadFacts,
-        input: &'a LeadChangeInput,
-        plan: &'a crate::domain::leads_native::LeadChangePlan,
-        now: i64,
+        args: UpdateLeadArgs<'a>,
     ) -> LeadsFuture<'a, (), Self::Error> {
-        Box::pin(async move {
-            PgCrmLeadCommands::update_lead(
-                self,
-                company_id,
-                record_id,
-                command_key,
-                actor_id,
-                record,
-                input,
-                plan,
-                now,
-            )
-            .await
-        })
+        Box::pin(async move { PgCrmLeadCommands::update_lead(self, args).await })
     }
 
     fn update_opportunity<'a>(
         &'a mut self,
-        company_id: &'a str,
-        opportunity_id: &'a str,
-        lead_id: &'a str,
-        command_key: &'a str,
-        actor_id: &'a str,
-        record: &'a OpportunityFacts,
-        lead: &'a LeadFacts,
-        input: &'a OpportunityChangeInput,
-        plan: &'a crate::domain::leads_native::OpportunityChangePlan,
-        now: i64,
+        args: UpdateOpportunityArgs<'a>,
     ) -> LeadsFuture<'a, (), Self::Error> {
-        Box::pin(async move {
-            PgCrmLeadCommands::update_opportunity(
-                self,
-                company_id,
-                opportunity_id,
-                lead_id,
-                command_key,
-                actor_id,
-                record,
-                lead,
-                input,
-                plan,
-                now,
-            )
-            .await
-        })
+        Box::pin(async move { PgCrmLeadCommands::update_opportunity(self, args).await })
     }
 }
 

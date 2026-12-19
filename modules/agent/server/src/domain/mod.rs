@@ -6,3 +6,7 @@ pub mod owner_write_registry;
 pub mod assistant_view;
 pub mod assistant_ask;
 pub mod transport;
+pub mod supplementary_menu;
+pub mod menu_impact;
+pub mod schema_projection;
+pub mod synthetic_rows;

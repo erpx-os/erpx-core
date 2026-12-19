@@ -7,6 +7,9 @@ use crate::domain::eligibility_facts::{
     EligibilityCertificateRow, EligibilityQuery, EligibilityScope, eligibility_facts_json,
 };
 use crate::domain::learning::LearningActor;
+use crate::domain::purchase_controls::{
+    LearningPurchaseControls, LearningPurchasePurpose, require_learning_purchase,
+};
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use std::future::Future;
@@ -23,6 +26,14 @@ pub trait EligibilityReadRepository {
         person_id: &'a str,
         eligibility_code: &'a str,
     ) -> EligibilityFuture<'a, Vec<EligibilityCertificateRow>, Self::Error>;
+
+    fn purchases<'a>(
+        &'a mut self,
+        _actor: &'a LearningActor,
+        _now: i64,
+    ) -> EligibilityFuture<'a, Option<LearningPurchaseControls>, Self::Error> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub async fn learning_eligibility_facts<R: EligibilityReadRepository>(
@@ -32,6 +43,12 @@ pub async fn learning_eligibility_facts<R: EligibilityReadRepository>(
     now: i64,
 ) -> Result<Value, R::Error> {
     actor.require_read(now)?;
+    let purchases = repository.purchases(actor, now).await?;
+    require_learning_purchase(
+        &purchases,
+        "learn.certificates",
+        LearningPurchasePurpose::History,
+    )?;
     let scope = EligibilityScope::from_learning_actor(actor);
     let query = query.validate()?;
     let rows = repository
@@ -128,6 +145,14 @@ pub trait BenefitConsumptionRepository {
         &'a mut self,
         key: &'a str,
     ) -> EligibilityFuture<'a, Option<ReceiptSnapshot>, Self::Error>;
+
+    fn purchases<'a>(
+        &'a mut self,
+        _actor: &'a BenefitConsumptionActor,
+        _now: i64,
+    ) -> EligibilityFuture<'a, Option<LearningPurchaseControls>, Self::Error> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 fn request_from_plan(
@@ -320,6 +345,12 @@ pub async fn consume_benefit<R: BenefitConsumptionRepository>(
     now: i64,
 ) -> Result<Value, R::Error> {
     actor.require_consume(now)?;
+    let purchases = repository.purchases(actor, now).await?;
+    require_learning_purchase(
+        &purchases,
+        "learn.certificates",
+        LearningPurchasePurpose::SettleExisting,
+    )?;
     let scope = actor.scope()?;
     let request = BenefitConsumptionRequest {
         company_id: actor.company_id.as_str().to_owned(),
@@ -334,7 +365,7 @@ pub async fn consume_benefit<R: BenefitConsumptionRepository>(
     .validate()?;
     let identity = benefit_consume_identity(actor, key.as_str(), &request);
     let request_hash = repository.digest(&identity).await?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = repository.command_receipt(key.as_str()).await? {
@@ -390,4 +421,263 @@ pub async fn consume_benefit<R: BenefitConsumptionRepository>(
         .await?;
     require_certificate_current(&scope, &request, &prepared.plan.certificate_id, rows)?;
     Ok(receipt.to_json())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::purchase_controls::{LEARNING_CAPABILITIES, LearningPurchaseControl};
+    use erpx_platform_shared_server::public::{
+        AssignmentId, CommandKey, CompanyId, FailureKind, HoldingId, UserId,
+    };
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn controls(history: bool, settle_existing: bool) -> LearningPurchaseControls {
+        LEARNING_CAPABILITIES
+            .iter()
+            .map(|code| {
+                (
+                    (*code).to_owned(),
+                    LearningPurchaseControl {
+                        new_work: true,
+                        settle_existing,
+                        history,
+                        revision: "rev-1".to_owned(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn learning_actor() -> LearningActor {
+        LearningActor {
+            user_id: UserId::new("user-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            role: Some("employee".to_owned()),
+            authority_revision: Some(3),
+            assignment_version: Some(1),
+            permissions: vec!["records.read".to_owned()],
+            modules: vec!["learning".to_owned()],
+            expires_at: NOW + 60_000,
+        }
+    }
+
+    fn benefit_actor() -> BenefitConsumptionActor {
+        BenefitConsumptionActor {
+            user_id: UserId::new("user-1").unwrap(),
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: None,
+            department_id: None,
+            permissions: vec!["records.write".to_owned()],
+            modules: vec!["benefits".to_owned()],
+            expires_at: NOW + 60_000,
+        }
+    }
+
+    fn query() -> EligibilityQuery {
+        EligibilityQuery {
+            person_id: "person-1".to_owned(),
+            eligibility_code: "benefit-code".to_owned(),
+            effective_date: "2026-12-18".to_owned(),
+        }
+    }
+
+    fn command() -> BenefitConsumptionCommand {
+        BenefitConsumptionCommand {
+            person_id: "person-1".to_owned(),
+            required_code: "benefit-code".to_owned(),
+            effective_date: "2026-12-18".to_owned(),
+            election_id: "election-1".to_owned(),
+        }
+    }
+
+    struct ReadStub {
+        purchases: Option<LearningPurchaseControls>,
+        loaded: bool,
+    }
+
+    impl EligibilityReadRepository for ReadStub {
+        type Error = BusinessError;
+
+        fn eligibility_certificates<'a>(
+            &'a mut self,
+            _scope: &'a EligibilityScope,
+            _person_id: &'a str,
+            _eligibility_code: &'a str,
+        ) -> EligibilityFuture<'a, Vec<EligibilityCertificateRow>, Self::Error> {
+            self.loaded = true;
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn purchases<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _now: i64,
+        ) -> EligibilityFuture<'a, Option<LearningPurchaseControls>, Self::Error> {
+            let purchases = self.purchases.clone();
+            Box::pin(async move { Ok(purchases) })
+        }
+    }
+
+    struct BenefitStub {
+        purchases: Option<LearningPurchaseControls>,
+        receipt_checked: bool,
+    }
+
+    impl BenefitConsumptionRepository for BenefitStub {
+        type Error = BusinessError;
+
+        fn purchases<'a>(
+            &'a mut self,
+            _actor: &'a BenefitConsumptionActor,
+            _now: i64,
+        ) -> EligibilityFuture<'a, Option<LearningPurchaseControls>, Self::Error> {
+            let purchases = self.purchases.clone();
+            Box::pin(async move { Ok(purchases) })
+        }
+
+        fn benefit_certificate_rows<'a>(
+            &'a mut self,
+            _scope: &'a EligibilityScope,
+            _person_id: &'a str,
+            _eligibility_code: &'a str,
+        ) -> EligibilityFuture<'a, Vec<EligibilityCertificateRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn lock_benefit_certificate<'a>(
+            &'a mut self,
+            _scope: &'a EligibilityScope,
+            _certificate_id: &'a str,
+        ) -> EligibilityFuture<'a, Option<CertificateRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn benefit_consumption<'a>(
+            &'a mut self,
+            _scope: &'a EligibilityScope,
+            _election_id: &'a str,
+        ) -> EligibilityFuture<'a, Option<BenefitConsumptionReceipt>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn benefit_consumption_by_command<'a>(
+            &'a mut self,
+            _scope: &'a EligibilityScope,
+            _command_id: &'a str,
+        ) -> EligibilityFuture<'a, Option<BenefitConsumptionReceipt>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn retained_election_certificate<'a>(
+            &'a mut self,
+            _scope: &'a EligibilityScope,
+            _election_id: &'a str,
+        ) -> EligibilityFuture<'a, Option<String>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn digest<'a>(
+            &'a mut self,
+            _value: &'a str,
+        ) -> EligibilityFuture<'a, String, Self::Error> {
+            Box::pin(async { Ok("a".repeat(64)) })
+        }
+
+        fn insert_benefit_consumption<'a>(
+            &'a mut self,
+            _plan: &'a BenefitConsumptionPlan,
+            _envelope: Option<&'a BenefitCommandEnvelope>,
+        ) -> EligibilityFuture<'a, bool, Self::Error> {
+            Box::pin(async { Ok(false) })
+        }
+
+        fn command_receipt<'a>(
+            &'a mut self,
+            _key: &'a str,
+        ) -> EligibilityFuture<'a, Option<ReceiptSnapshot>, Self::Error> {
+            self.receipt_checked = true;
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[tokio::test]
+    async fn eligibility_gate_refuses_without_certificates_history() {
+        let mut stub = ReadStub {
+            purchases: Some(controls(false, true)),
+            loaded: false,
+        };
+        let error = learning_eligibility_facts(&mut stub, &learning_actor(), &query(), NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "LEARNING_PURCHASE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(!stub.loaded);
+    }
+
+    #[tokio::test]
+    async fn eligibility_gate_passes_with_history_and_when_disabled() {
+        let mut stub = ReadStub {
+            purchases: Some(controls(true, false)),
+            loaded: false,
+        };
+        let error = learning_eligibility_facts(&mut stub, &learning_actor(), &query(), NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "LEARNING_ELIGIBILITY_NOT_FOUND");
+        assert!(stub.loaded);
+        let mut stub = ReadStub {
+            purchases: None,
+            loaded: false,
+        };
+        let error = learning_eligibility_facts(&mut stub, &learning_actor(), &query(), NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "LEARNING_ELIGIBILITY_NOT_FOUND");
+        assert!(stub.loaded);
+    }
+
+    #[tokio::test]
+    async fn consume_gate_refuses_before_replay_without_settle_existing() {
+        let mut stub = BenefitStub {
+            purchases: Some(controls(true, false)),
+            receipt_checked: false,
+        };
+        let key = CommandKey::new("command-1").unwrap();
+        let error = consume_benefit(&mut stub, &benefit_actor(), &key, &command(), NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "LEARNING_PURCHASE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(!stub.receipt_checked);
+    }
+
+    #[tokio::test]
+    async fn consume_gate_passes_with_settle_existing_and_when_disabled() {
+        let key = CommandKey::new("command-1").unwrap();
+        let mut stub = BenefitStub {
+            purchases: Some(controls(false, true)),
+            receipt_checked: false,
+        };
+        let error = consume_benefit(&mut stub, &benefit_actor(), &key, &command(), NOW)
+            .await
+            .unwrap_err();
+        assert_ne!(error.code, "LEARNING_PURCHASE_REQUIRED");
+        assert!(stub.receipt_checked);
+        let mut stub = BenefitStub {
+            purchases: None,
+            receipt_checked: false,
+        };
+        let error = consume_benefit(&mut stub, &benefit_actor(), &key, &command(), NOW)
+            .await
+            .unwrap_err();
+        assert_ne!(error.code, "LEARNING_PURCHASE_REQUIRED");
+        assert!(stub.receipt_checked);
+    }
 }

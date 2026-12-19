@@ -590,7 +590,9 @@ impl ThaiProfileWriteStore for PgThaiProfileWriteStore<'_> {
                 Ok(ReceiptRow {
                     record_id: row.try_get("record_id").map_err(|_| unavailable())?,
                     request_hash: row.try_get("request_hash").map_err(|_| unavailable())?,
-                    result_json: row.try_get("result_json").map_err(|_| unavailable())?,
+                    result_json: row
+                        .try_get::<Option<String>, _>("result_json")
+                        .map_err(|_| unavailable())?,
                 })
             })
             .transpose()
@@ -608,7 +610,7 @@ impl ThaiProfileWriteStore for PgThaiProfileWriteStore<'_> {
             .bind(&request.user_id)
             .bind(&request.request_hash)
             .bind(&request.record_id)
-            .bind(&request.result.to_string())
+            .bind(request.result.to_string())
             .bind(request.now)
             .bind(&request.authority_json)
             .execute(&mut *self.connection)

@@ -118,10 +118,7 @@ fn bounded(value: Value) -> Response {
     }
     response
 }
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
-    name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -142,7 +139,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -150,7 +147,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -159,7 +156,7 @@ fn valid_slug(slug: &str) -> bool {
 /// (non-empty, no `/` or `\`); control characters are also refused.
 fn valid_order_id(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 2 * 1024 * 1024
+        && id.chars().count() <= 2 * 1024 * 1024
         && !id.contains('/')
         && !id.contains('\\')
         && !id.chars().any(char::is_control)
@@ -196,7 +193,7 @@ impl FieldWorkspaceDetailState {
             if target.host.is_empty()
                 || !valid_slug(&target.holding_slug)
                 || target.holding_id.is_empty()
-                || target.holding_id.len() > 200
+                || target.holding_id.chars().count() > 200
                 || !valid_origin(&target.origin)
                 || configured
                     .insert((target.host.clone(), target.holding_slug.clone()), target)
@@ -393,6 +390,29 @@ mod tests {
         assert!(!valid_order_id("a/b"));
         assert!(!valid_order_id("a\\b"));
         assert!(!valid_order_id("a\nb"));
+    }
+
+    #[test]
+    fn order_and_holding_bounds_count_unicode_scalars() {
+        assert!(valid_order_id(&"😀".repeat(1024 * 1024)));
+        assert!(valid_order_id(&"ก".repeat(2 * 1024 * 1024)));
+        assert!(!valid_order_id(&"ก".repeat(2 * 1024 * 1025)));
+        assert!(FieldWorkspaceDetailState::new(vec![FieldWorkspaceDetailTarget {
+            host: "acme.jesadakorn.com".into(),
+            holding_slug: "acme".into(),
+            holding_id: "ก".repeat(200),
+            origin: "https://acme.jesadakorn.com".into(),
+            backend: Arc::new(Noop),
+        }])
+        .is_ok());
+        assert!(FieldWorkspaceDetailState::new(vec![FieldWorkspaceDetailTarget {
+            host: "acme.jesadakorn.com".into(),
+            holding_slug: "acme".into(),
+            holding_id: "ก".repeat(201),
+            origin: "https://acme.jesadakorn.com".into(),
+            backend: Arc::new(Noop),
+        }])
+        .is_err());
     }
 
     #[test]

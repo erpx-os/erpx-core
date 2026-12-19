@@ -25,7 +25,7 @@ fn not_found() -> BusinessError {
 }
 
 fn identifier(value: &str) -> Result<(), BusinessError> {
-    if value.is_empty() || value.len() > 200 || value.chars().any(char::is_control) {
+    if value.is_empty() || value.chars().count() > 200 || value.chars().any(char::is_control) {
         return Err(invalid(
             "AGENT_WORKSPACE_READ_INVALID",
             "Use one bounded Agent workspace read.",

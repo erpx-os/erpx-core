@@ -51,8 +51,10 @@ pub struct ExtrasTarget {
     pub origin: String,
 }
 
+type Targets = BTreeMap<(String, String), (ExtrasTarget, Arc<ExtrasPorts>)>;
+
 struct ExtrasState {
-    targets: BTreeMap<(String, String), (ExtrasTarget, Arc<ExtrasPorts>)>,
+    targets: Targets,
 }
 
 fn missing() -> BusinessError {
@@ -133,7 +135,7 @@ fn actor(headers: &HeaderMap) -> Result<super::domain::ExtrasActor, BusinessErro
 
 fn configure(
     entries: impl IntoIterator<Item = (ExtrasTarget, Arc<ExtrasPorts>)>,
-) -> Result<BTreeMap<(String, String), (ExtrasTarget, Arc<ExtrasPorts>)>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -156,7 +158,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), (ExtrasTarget, Arc<ExtrasPorts>)>) -> Router {
+fn finish(configured: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/templates/publish",

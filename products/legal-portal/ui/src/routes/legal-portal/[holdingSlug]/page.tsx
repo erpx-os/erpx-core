@@ -7,15 +7,6 @@ import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {nativeRequest} from "@erpx/platform-runtime-server/public/native-http";
-// Strict fail-closed page bridge for the mounted native Legal portal snapshot
-// route (GET /api/legal-portal/{holdingSlug}/presentation-snapshot?share=,
-// native_r3_legal_portal router_with_snapshot). Mirrors the nativeLegalPortalDetail
-// transport in ../api/legal-portal/[holdingSlug]/native-portal exactly: same
-// ERPX_NATIVE_LEGAL_PORTAL_CONFIG settings validation, Holding target by
-// host+slug, host/origin/cookie forwarding, {error:{code,message}} -> ApiError
-// mapping and {data} envelope. The native owner runs the list+selected-detail
-// snapshot transaction (portal.view audit, purchase controls) and the
-// preference read; this page emits no SQL and has no TypeScript fallback.
 type Holding={origin:string;holdingSlug:string;holdingId:string};
 type Settings={privateBaseUrl:string;timeoutMs:number;holdings:Holding[]};
 const unavailable=()=>new ApiError(503,'NATIVE_LEGAL_PORTAL_UNAVAILABLE','The native Legal portal service is unavailable.');
@@ -63,9 +54,6 @@ const DETAIL_ROWS=(v:unknown)=>Array.isArray(v)&&v.every(DETAIL_ROW);
 function snapshotDetail(value:unknown,selectedShareId:string|undefined):value is Record<string,unknown>{
  if(!DETAIL_ROW(value))return false;
  const d=value as Record<string,unknown>,keys=Object.keys(d);
- // Exact native snapshot-detail keys: portalDetail fields plus
- // signingEnabled:false, plus purchase only when the native owner includes
- // it (omitted, never null, at disabled enforcement).
  if(!DETAIL_KEYS.every(key=>keys.includes(key))||!keys.every(key=>DETAIL_KEYS.includes(key)||key==='signingEnabled'||key==='purchase'))return false;
  if(d.signingEnabled!==false)return false;
  if(selectedShareId!==undefined?d.shareId!==selectedShareId:!text(d.shareId))return false;
@@ -77,17 +65,15 @@ function snapshotDetail(value:unknown,selectedShareId:string|undefined):value is
  return Object.keys(p).sort().join(',')==='history,revision,settleExisting'&&typeof p.settleExisting==='boolean'&&typeof p.history==='boolean'&&text(p.revision);
 }
 type NativeSnapshot={initial:Record<string,unknown>[];initialDetail?:Record<string,unknown>;preferences:{pinnedIds:string[]|null;version:number};commandScope:string};
+
 function snapshot(value:unknown,selectedShareId:string|undefined):value is NativeSnapshot{
  if(!DETAIL_ROW(value))return false;
  const s=value as Record<string,unknown>,keys=Object.keys(s);
  if(!keys.every(key=>key==='initial'||key==='initialDetail'||key==='preferences'||key==='commandScope'))return false;
  if(!keys.includes('initial')||!keys.includes('preferences')||!keys.includes('commandScope'))return false;
- // initialDetail is present exactly when a share was selected.
  if(selectedShareId===undefined?keys.includes('initialDetail'):!keys.includes('initialDetail'))return false;
  return shares(s.initial)&&preference(s.preferences)&&typeof s.commandScope==='string'&&/^[0-9a-f]{64}$/.test(s.commandScope)&&(!keys.includes('initialDetail')||snapshotDetail(s.initialDetail,selectedShareId));
 }
-/** Exact native presentation snapshot {initial, initialDetail?, preferences,
- * commandScope} for the verified Holding actor; never a TS substitute. */
 async function nativeLegalPortalSnapshot(holdingSlug:string,selectedShareId?:string):Promise<NativeSnapshot>{
  const config=settings(),incoming=await headers(),host=incoming.get('host');
  const target=config.holdings.find(h=>new URL(h.origin).host===host&&h.holdingSlug===holdingSlug);

@@ -343,14 +343,13 @@ fn target<'a, T>(
     Ok((t, host))
 }
 fn ct(h: &HeaderMap) -> Result<(), BusinessError> {
-    if unique(h, "content-type")?
+    if !unique(h, "content-type")?
         .ok_or_else(request_invalid)?
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
-        .to_ascii_lowercase()
-        != "application/json"
+        .eq_ignore_ascii_case("application/json")
     {
         return Err(request_invalid());
     }
@@ -361,7 +360,7 @@ fn ck(h: &HeaderMap) -> Result<String, BusinessError> {
         .filter(|v| !v.is_empty())
         .ok_or_else(key_required)?;
     let k = CommandKey::new(raw)?;
-    if k.as_str().len() > KEY_MAX {
+    if k.as_str().chars().count() > KEY_MAX {
         return Err(request_invalid());
     }
     Ok(k.as_str().to_owned())
@@ -372,7 +371,7 @@ impl StaffState {
         for t in targets {
             if t.host.is_empty()
                 || t.holding_slug.is_empty()
-                || t.holding_slug.len() > 128
+                || t.holding_slug.chars().count() > 128
                 || !t.holding_slug.bytes().all(|b| {
                     b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
                 })
@@ -454,7 +453,7 @@ impl CustomerState {
         for t in targets {
             if t.host.is_empty()
                 || t.holding_slug.is_empty()
-                || t.holding_slug.len() > 128
+                || t.holding_slug.chars().count() > 128
                 || !t.holding_slug.bytes().all(|b| {
                     b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
                 })

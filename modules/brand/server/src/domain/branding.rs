@@ -203,14 +203,14 @@ impl UpdateStorefrontInput {
             .map(|value| value.trim().to_owned());
         if let Some(value) = &short_name {
             let units = value.chars().count();
-            if units < 1 || units > 40 {
+            if !(1..=40).contains(&units) {
                 return Err(invalid("STOREFRONT_NAME_INVALID", "Use a storefront name between 1 and 40 characters."));
             }
         }
         let accent_color = optional_text(object.get("accentColor"), "STOREFRONT_COLOR_INVALID")?;
         if let Some(value) = &accent_color {
             let bytes = value.as_bytes();
-            if bytes.len() != 7 || bytes[0] != b'#' || !bytes[1..].iter().all(u8::is_ascii_hexdigit) {
+            if value.chars().count() != 7 || bytes[0] != b'#' || !bytes[1..].iter().all(u8::is_ascii_hexdigit) {
                 return Err(invalid("STOREFRONT_COLOR_INVALID", "Use a six-digit hex color such as #3659c9."));
             }
         }
@@ -443,15 +443,15 @@ fn invalid_presentation() -> BusinessError {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
 }
 
 fn valid_workspace_base(value: &str) -> bool {
-    value.len() > 1
-        && value.len() <= 512
+    value.chars().count() > 1
+        && value.chars().count() <= 512
         && value.starts_with('/')
         && !value.ends_with('/')
         && value.bytes().all(|byte| {
@@ -873,6 +873,27 @@ mod tests {
         assert_eq!(DocumentMode::parse("both"), Some(DocumentMode::Both));
         assert_eq!(DocumentMode::Both.as_str(), "both");
         assert_eq!(DocumentMode::parse(""), None);
+    }
+
+    #[test]
+    fn storefront_accent_bound_counts_unicode_scalars() {
+        let with_accent = |accent: &str| {
+            UpdateStorefrontInput::parse(&serde_json::json!({"accentColor": accent}))
+        };
+        assert!(with_accent("#3659c9").is_ok());
+        assert_eq!(
+            with_accent("#3659ก").unwrap_err().code,
+            "STOREFRONT_COLOR_INVALID"
+        );
+        assert_eq!(
+            with_accent("#😀😀😀😀😀😀").unwrap_err().code,
+            "STOREFRONT_COLOR_INVALID"
+        );
+        assert!(with_accent("#3659c90").is_err());
+        let long_name = UpdateStorefrontInput::parse(&serde_json::json!({
+            "shortName": "😀".repeat(40)
+        }));
+        assert!(long_name.is_ok());
     }
 
     #[test]

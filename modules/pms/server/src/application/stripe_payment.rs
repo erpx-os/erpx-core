@@ -740,14 +740,12 @@ where
     if now >= row.expires_at || intent.status == "requires_payment_method" {
         provider.cancel_intent(&row).await?;
         // One bounded recursion mirrors TS: re-read once after cancel.
-        if let Some(fresh) = repository.by_id(id).await? {
-            if fresh.state == "pending" || fresh.state == "requested" {
-                if let Ok(intent) = provider.intent(&fresh).await {
-                    if intent.status == "canceled" {
-                        repository.mark_cancelled(id, now).await?;
-                    }
-                }
-            }
+        if let Some(fresh) = repository.by_id(id).await?
+            && (fresh.state == "pending" || fresh.state == "requested")
+            && let Ok(intent) = provider.intent(&fresh).await
+            && intent.status == "canceled"
+        {
+            repository.mark_cancelled(id, now).await?;
         }
     }
     Ok(CounterReconcileOutcome::default())
@@ -1016,22 +1014,34 @@ where
 }
 
 /// Recover one independently approved provider refund (TS recovery leg).
+pub struct CounterRecovery<'a> {
+    pub actor: &'a PmsBoardActor,
+    pub person_ids: &'a [String],
+    pub id: &'a str,
+    pub reason: &'a str,
+    pub payer_email: Option<&'a str>,
+    pub now: i64,
+}
+
 pub async fn recover_counter_refund<R, P, G>(
     repository: &mut R,
     provider: &P,
     guard: &G,
-    actor: &PmsBoardActor,
-    person_ids: &[String],
-    id: &str,
-    reason: &str,
-    payer_email: Option<&str>,
-    now: i64,
+    recovery: CounterRecovery<'_>,
 ) -> Result<(String, String), R::Error>
 where
     R: CounterPaymentRepository,
     P: CounterPaymentProvider,
     G: CounterPurchaseGuard,
 {
+    let CounterRecovery {
+        actor,
+        person_ids,
+        id,
+        reason,
+        payer_email,
+        now,
+    } = recovery;
     let found = repository.by_id_company(id, &actor.company_id).await?;
     require_recoverable(actor, person_ids, found.as_ref(), reason)?;
     let found = found.ok_or_else(|| {

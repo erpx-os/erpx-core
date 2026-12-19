@@ -38,6 +38,7 @@ pub trait AccountAccessRead: Send + Sync {
         &'a self,
         user_id: &'a str,
     ) -> AccountAccessReadFuture<'a, Option<String>>;
+    fn actor_exists<'a>(&'a self, user_id: &'a str) -> AccountAccessReadFuture<'a, bool>;
 }
 
 /// Closed wire request. Unknown kinds and extra fields are rejected before any
@@ -126,7 +127,7 @@ pub async fn execute(
         AccountAccessReadRequest::InvitationByToken { token_hash, now } => reader
             .invitation_by_token(&token_hash, now)
             .await
-            .map(AccountAccessReadResult::Invitation),
+            .map(|value| AccountAccessReadResult::Invitation(value.map(Box::new))),
         AccountAccessReadRequest::RecoveryAccountEmail { user_id } => reader
             .recovery_account_email(&user_id)
             .await
@@ -198,6 +199,9 @@ mod tests {
                 .unwrap()
                 .push(format!("recovery-job:{user_id}"));
             Box::pin(async { Ok(Some("job_1".into())) })
+        }
+        fn actor_exists<'a>(&'a self, _user_id: &'a str) -> AccountAccessReadFuture<'a, bool> {
+            Box::pin(async { Ok(true) })
         }
     }
 

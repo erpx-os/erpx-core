@@ -76,10 +76,10 @@ fn valid_name(value: &str) -> Option<String> {
     // The retained Zod schema does not reject control characters, but the
     // strict onboarding read does. Reject them here so a command can never
     // persist a slot that the native reader must refuse.
-    if length < NAME_MINIMUM || length > NAME_MAXIMUM || trimmed.chars().any(char::is_control) {
+    if !(NAME_MINIMUM..=NAME_MAXIMUM).contains(&length) || trimmed.chars().any(char::is_control) {
         return None;
     }
-    if value.len() > 4096 {
+    if cp_len(value) > 4096 {
         return None;
     }
     Some(trimmed.to_owned())
@@ -94,7 +94,7 @@ fn valid_slug(value: &str) -> bool {
         return false;
     }
     let tail = &bytes[1..];
-    (SLUG_TAIL_MINIMUM..=SLUG_TAIL_MAXIMUM).contains(&tail.len())
+    (SLUG_TAIL_MINIMUM..=SLUG_TAIL_MAXIMUM).contains(&value[1..].chars().count())
         && tail
             .iter()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
@@ -183,7 +183,7 @@ fn source_invalid() -> BusinessError {
 }
 
 fn valid_holding_id(value: &str) -> bool {
-    (HOLDING_ID_MINIMUM..=HOLDING_ID_MAXIMUM).contains(&value.len())
+    (HOLDING_ID_MINIMUM..=HOLDING_ID_MAXIMUM).contains(&value.chars().count())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
@@ -219,7 +219,7 @@ fn valid_binding(value: &str) -> bool {
         return false;
     };
     first.is_ascii_uppercase()
-        && (BINDING_MINIMUM - 1..=BINDING_MAXIMUM - 1).contains(&bytes[1..].len())
+        && (BINDING_MINIMUM - 1..=BINDING_MAXIMUM - 1).contains(&value[1..].chars().count())
         && bytes[1..]
             .iter()
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || *byte == b'_')
@@ -493,6 +493,16 @@ pub enum OnboardingClaimOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_name_bound_counts_unicode_scalars() {
+        let at_limit = format!("{}{}", " ".repeat(4000), "ก".repeat(96));
+        assert!(valid_name(&at_limit).is_some());
+        let emoji = format!("{}{}", " ".repeat(4000), "😀".repeat(96));
+        assert!(valid_name(&emoji).is_some());
+        let over = format!("{}{}", " ".repeat(4001), "ก".repeat(96));
+        assert!(valid_name(&over).is_none());
+    }
 
     #[test]
     fn command_schema_matches_the_retained_trim_and_codepoint_boundaries() {

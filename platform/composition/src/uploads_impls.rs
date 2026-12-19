@@ -2,46 +2,64 @@
 //! Draft of `platform/composition/src/uploads_impls.rs` per r16w112
 //! REPORT §§2–5, re-verified r17w19 (see lane REPORT for drift fixes).
 
+#[cfg(feature = "private-field-api")]
 use erpx_files_server::public::attachment_dispatcher::AttachmentDispatchActor;
+#[cfg(feature = "private-field-api")]
 use erpx_files_server::public::field_visit_intake::{FieldIntakeAuthority, IntakeOwner};
+#[cfg(feature = "private-field-api")]
 use erpx_files_server::public::field_visit_upload::{
     FieldPublicationPin, FieldQuarantineReceipt, FieldUploadCompletion, FieldUploadPreparation,
     LocalFieldQuarantineWriter, complete_field_upload, prepare_field_upload,
     publish_pinned_field_upload, verify_field_completion_pin,
 };
+#[cfg(feature = "private-field-api")]
 use erpx_files_server::public::generic_attachment_bind::AuthorizeGenericBindVersions;
+#[cfg(feature = "private-field-api")]
 use erpx_files_server::public::native_r3_uploads::{
     CompatBindFactory, CompatReceiptScope, PeelLeg, PeelLegService, UnboundPeelDispatch,
     UploadsActorResolver, UploadsContext, UploadsDispatchActor, UploadsFuture, UploadsPeelDispatch,
     UploadsSessionResolver,
 };
+#[cfg(feature = "private-field-api")]
 use erpx_files_server::public::quality_hold_policy::QualityHoldOperation;
+#[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::DeviceProof;
+#[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::effective_authority::{
     AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
     WorkAuthorizationRequest, effective_authority_permissions,
 };
+#[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::selected_command_authority::require_selected_actor_current;
+#[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::work_context::{
     HoldingWorkspaceRequest, WorkAssignmentFact, WorkspaceLineageFact, assignment_applies,
 };
+#[cfg(feature = "private-field-api")]
 use erpx_organization_server::public::lock_hierarchy_sources;
+#[cfg(feature = "private-field-api")]
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+#[cfg(feature = "private-field-api")]
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
+#[cfg(feature = "private-field-api")]
 use erpx_workflow_server::public::commands::{
     CommandActor, CommandDisposition, CommandField, PgCommandAuthority, WorkflowRequest,
     command_fingerprint,
 };
+#[cfg(feature = "private-field-api")]
 use sqlx::{PgConnection, PgPool, Row};
+#[cfg(feature = "private-field-api")]
 use std::collections::BTreeMap;
+#[cfg(feature = "private-field-api")]
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // §2 UploadsSessionResolverImpl
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "private-field-api")]
 fn uploads_unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -50,6 +68,7 @@ fn uploads_unavailable() -> BusinessError {
     )
 }
 
+#[cfg(feature = "private-field-api")]
 fn uploads_scope() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -58,20 +77,24 @@ fn uploads_scope() -> BusinessError {
     )
 }
 
+#[cfg(feature = "private-field-api")]
 #[derive(Clone, Copy)]
 struct UploadsSources;
 
+#[cfg(feature = "private-field-api")]
 impl HoldingWorkSourcePreparation for UploadsSources {
     fn prepare<'c>(&'c self, _: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async { Ok(()) })
     }
 }
 
+#[cfg(feature = "private-field-api")]
 pub struct UploadsSessionResolverImpl {
     authorizer: Arc<HoldingWorkAuthorizer>,
     holding: HoldingId,
 }
 
+#[cfg(feature = "private-field-api")]
 impl UploadsSessionResolverImpl {
     pub fn new(authorizer: Arc<HoldingWorkAuthorizer>, holding: HoldingId) -> Self {
         Self {
@@ -90,6 +113,7 @@ impl UploadsSessionResolverImpl {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 impl UploadsSessionResolver for UploadsSessionResolverImpl {
     fn resolve<'a>(
         &'a self,
@@ -153,6 +177,7 @@ impl UploadsSessionResolver for UploadsSessionResolverImpl {
 // §3 UploadsActorResolverImpl
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "private-field-api")]
 fn actor_unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -161,6 +186,7 @@ fn actor_unavailable() -> BusinessError {
     )
 }
 
+#[cfg(feature = "private-field-api")]
 fn actor_assignment_not_found() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
@@ -171,13 +197,16 @@ fn actor_assignment_not_found() -> BusinessError {
 
 // New lead-owned query (no landed precedent binds assignment by
 // user+company): `SQL_ENRICH_ASSIGNMENT` minus the id bind.
+#[cfg(feature = "private-field-api")]
 const SQL_UPLOAD_ACTOR_ASSIGNMENTS: &str = "SELECT a.id::text AS id,a.role,a.scope_kind,a.scope_node_id::text AS scope_node_id,a.modules_json::text AS modules_json,a.version::bigint version,a.valid_from,a.valid_until,a.revoked_at, COALESCE((SELECT v.permissions_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=a.role AND r.company_id IN ('*',a.company_id) AND r.status='active' ORDER BY (r.company_id=a.company_id) DESC LIMIT 1),'[]'::jsonb)::text role_permissions FROM assignments a WHERE a.user_id=$1 AND a.company_id=$2 AND iam_assignment_active(a.id,$3) AND iam_principal_active(a.user_id,a.company_id,$3) FOR SHARE OF a";
 
+#[cfg(feature = "private-field-api")]
 pub struct UploadsActorResolverImpl {
     pool: PgPool,
     holding: HoldingId,
 }
 
+#[cfg(feature = "private-field-api")]
 impl UploadsActorResolverImpl {
     pub fn new(pool: PgPool, holding: HoldingId) -> Self {
         Self { pool, holding }
@@ -213,7 +242,7 @@ impl UploadsActorResolverImpl {
         .execute(&mut *tx)
         .await
         .map_err(|_| actor_unavailable())?;
-        lock_hierarchy_sources(&mut *tx)
+        lock_hierarchy_sources(&mut tx)
             .await
             .map_err(|_| actor_unavailable())?;
         let rows = sqlx::query(SQL_UPLOAD_ACTOR_ASSIGNMENTS)
@@ -273,11 +302,11 @@ impl UploadsActorResolverImpl {
         let permissions = effective_authority_permissions(
             &fact.role,
             &crate::attachment_dispatcher_ports::string_list(&role_permissions)?,
-            crate::attachment_dispatcher_ports::hr_appointment(&mut *tx, company_id, user_id, now)
+            crate::attachment_dispatcher_ports::hr_appointment(&mut tx, company_id, user_id, now)
                 .await?,
         );
         let person_user_ids =
-            crate::attachment_dispatcher_ports::person_user_ids(&mut *tx, company_id, user_id)
+            crate::attachment_dispatcher_ports::person_user_ids(&mut tx, company_id, user_id)
                 .await?;
         Ok(UploadsDispatchActor {
             actor: AttachmentDispatchActor {
@@ -301,6 +330,7 @@ impl UploadsActorResolverImpl {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 impl UploadsActorResolver for UploadsActorResolverImpl {
     #[allow(clippy::too_many_arguments)]
     fn dispatch_actor<'a>(
@@ -356,6 +386,7 @@ impl UploadsActorResolver for UploadsActorResolverImpl {
 // §4 Peel legs
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "private-field-api")]
 fn peel_unavailable() -> BusinessError {
     BusinessError::new(
         erpx_platform_shared_server::public::FailureKind::Unavailable,
@@ -364,10 +395,12 @@ fn peel_unavailable() -> BusinessError {
     )
 }
 
+#[cfg(feature = "private-field-api")]
 fn peel_invalid() -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", "Invalid file request.")
 }
 
+#[cfg(feature = "private-field-api")]
 fn peel_business(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -375,6 +408,15 @@ fn peel_business(error: PgTransactionError<BusinessError>) -> BusinessError {
     }
 }
 
+#[cfg(feature = "private-field-api")]
+struct PeelPrepare<'a> {
+    upload_id: &'a str,
+    media: &'a str,
+    bytes: &'a [u8],
+    now: i64,
+}
+
+#[cfg(feature = "private-field-api")]
 pub struct PeelTarget {
     holding: HoldingId,
     pool: PgPool,
@@ -382,6 +424,7 @@ pub struct PeelTarget {
     catalogue: Arc<erpx_commercial_server::public::purchases::CommercialCatalogue>,
 }
 
+#[cfg(feature = "private-field-api")]
 impl PeelTarget {
     pub fn new(
         holding: HoldingId,
@@ -398,6 +441,7 @@ impl PeelTarget {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 pub struct NativePeelLeg<C: Clock + Send + Sync + 'static> {
     owner: IntakeOwner,
     targets: Arc<BTreeMap<String, PeelTarget>>,
@@ -410,6 +454,7 @@ pub struct NativePeelLeg<C: Clock + Send + Sync + 'static> {
     clock: Arc<C>,
 }
 
+#[cfg(feature = "private-field-api")]
 impl<C: Clock + Send + Sync + 'static> NativePeelLeg<C> {
     pub fn new(
         owner: IntakeOwner,
@@ -469,10 +514,7 @@ impl<C: Clock + Send + Sync + 'static> NativePeelLeg<C> {
         target: &PeelTarget,
         authority: &A,
         actor: &AuthorizedWorkContext,
-        upload_id: &str,
-        media: &str,
-        bytes: &[u8],
-        now: i64,
+        input: PeelPrepare<'_>,
     ) -> Result<FieldUploadPreparation, BusinessError> {
         let mut tx = target.pool.begin().await.map_err(|_| peel_unavailable())?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
@@ -484,10 +526,10 @@ impl<C: Clock + Send + Sync + 'static> NativePeelLeg<C> {
             &mut tx,
             authority,
             actor,
-            upload_id,
-            media,
-            bytes.to_vec(),
-            now,
+            input.upload_id,
+            input.media,
+            input.bytes.to_vec(),
+            input.now,
         )
         .await
         .map_err(peel_business)?;
@@ -580,16 +622,19 @@ impl<C: Clock + Send + Sync + 'static> NativePeelLeg<C> {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 enum PeelAuthority<'a, C> {
     Visit(crate::field_attachment_intake::FieldAttachmentIntakeAuthority<'a, C>),
     Payment(crate::finance_service_receipt_files::FinancePaymentIntakeAuthority<'a, C>),
     Journal(crate::finance_field_journal_files::FinanceFieldJournalIntakeAuthority<'a, C>),
 }
 
+#[cfg(feature = "private-field-api")]
 fn peel_completion(value: FieldUploadCompletion) -> serde_json::Value {
     serde_json::json!({"uploadIntentId":value.upload_intent_id,"attachmentLinkId":value.attachment_link_id,"sourceId":value.source_id,"state":value.source_state,"status":"scan_pending"})
 }
 
+#[cfg(feature = "private-field-api")]
 impl<C: Clock + Send + Sync + 'static> PeelLegService for NativePeelLeg<C> {
     fn upload<'a>(
         &'a self,
@@ -624,16 +669,46 @@ impl<C: Clock + Send + Sync + 'static> PeelLegService for NativePeelLeg<C> {
             // Unit 1: prepare (mirror Action::Prepare).
             let prepared = match self.authority(target, actor, &company)? {
                 PeelAuthority::Visit(authority) => {
-                    self.prepare_unit(target, &authority, actor, upload_id, &media, bytes, now)
-                        .await?
+                    self.prepare_unit(
+                        target,
+                        &authority,
+                        actor,
+                        PeelPrepare {
+                            upload_id,
+                            media: &media,
+                            bytes,
+                            now,
+                        },
+                    )
+                    .await?
                 }
                 PeelAuthority::Payment(authority) => {
-                    self.prepare_unit(target, &authority, actor, upload_id, &media, bytes, now)
-                        .await?
+                    self.prepare_unit(
+                        target,
+                        &authority,
+                        actor,
+                        PeelPrepare {
+                            upload_id,
+                            media: &media,
+                            bytes,
+                            now,
+                        },
+                    )
+                    .await?
                 }
                 PeelAuthority::Journal(authority) => {
-                    self.prepare_unit(target, &authority, actor, upload_id, &media, bytes, now)
-                        .await?
+                    self.prepare_unit(
+                        target,
+                        &authority,
+                        actor,
+                        PeelPrepare {
+                            upload_id,
+                            media: &media,
+                            bytes,
+                            now,
+                        },
+                    )
+                    .await?
                 }
             };
             let (publication, pin) = match prepared {
@@ -684,6 +759,7 @@ impl<C: Clock + Send + Sync + 'static> PeelLegService for NativePeelLeg<C> {
 // §5 Compat factory + identifiers
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "private-field-api")]
 fn catalogue_refs() -> &'static Vec<&'static str> {
     static REFS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     REFS.get_or_init(|| {
@@ -694,12 +770,14 @@ fn catalogue_refs() -> &'static Vec<&'static str> {
     })
 }
 
+#[cfg(feature = "private-field-api")]
 pub struct UploadsSelected<'a> {
     context: Option<&'a AuthorizedWorkContext>,
     clock: &'a (dyn Clock + Sync),
     receipt_scope: Option<CompatReceiptScope>,
 }
 
+#[cfg(feature = "private-field-api")]
 impl UploadsSelected<'_> {
     async fn require_current(
         &self,
@@ -719,6 +797,7 @@ impl UploadsSelected<'_> {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 impl PgCommandAuthority for UploadsSelected<'_> {
     async fn lock_sources(
         &mut self,
@@ -780,6 +859,7 @@ impl PgCommandAuthority for UploadsSelected<'_> {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 pub struct UploadsCompatFactory {
     ports: crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts,
     portal: crate::generic_bind_family_versions::StaffPortalCollaborationVersions,
@@ -788,6 +868,7 @@ pub struct UploadsCompatFactory {
     clock: Arc<dyn Clock + Send + Sync>,
 }
 
+#[cfg(feature = "private-field-api")]
 impl UploadsCompatFactory {
     pub fn new(clock: Arc<dyn Clock + Send + Sync>) -> Self {
         Self {
@@ -800,6 +881,7 @@ impl UploadsCompatFactory {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 impl CompatBindFactory for UploadsCompatFactory {
     type Authority<'a> = UploadsSelected<'a>;
     type Versions<'a> = AuthorizeGenericBindVersions<
@@ -835,8 +917,10 @@ impl CompatBindFactory for UploadsCompatFactory {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 pub struct UploadIdentifiers;
 
+#[cfg(feature = "private-field-api")]
 impl erpx_platform_shared_server::public::IdentifierSource for UploadIdentifiers {
     fn next(&mut self) -> erpx_platform_shared_server::public::RecordId {
         erpx_platform_shared_server::public::RecordId::new(uuid::Uuid::new_v4().to_string())

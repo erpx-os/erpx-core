@@ -1,0 +1,28 @@
+name: erpx-foundation-${ERPX_FOUNDATION_KEY:?Set ERPX_FOUNDATION_KEY to checkout-arch-rust1.99.1}
+services:
+  workspace:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: erpx-foundation-rust1.99.1:local
+    working_dir: /workspace/erpx
+    command: ["sleep", "infinity"]
+    environment:
+      ERPX_FOUNDATION_KEY: ${ERPX_FOUNDATION_KEY:?Set ERPX_FOUNDATION_KEY to checkout-arch-rust1.99.1}
+      SCCACHE_DIR: /sccache
+      CARGO_INCREMENTAL: "0"
+    volumes:
+      - ../..:/workspace/erpx
+      - cargo-target:/workspace/erpx/target
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-git:/usr/local/cargo/git
+      - sccache-cache:/sccache
+volumes:
+  cargo-target:
+    name: erpx-foundation-${ERPX_FOUNDATION_KEY:?Set ERPX_FOUNDATION_KEY to checkout-arch-rust1.99.1}-rust1.99.1-target
+  cargo-registry:
+    name: erpx-foundation-${ERPX_FOUNDATION_KEY:?Set ERPX_FOUNDATION_KEY to checkout-arch-rust1.99.1}-rust1.99.1-registry
+  cargo-git:
+    name: erpx-foundation-${ERPX_FOUNDATION_KEY:?Set ERPX_FOUNDATION_KEY to checkout-arch-rust1.99.1}-rust1.99.1-git
+  sccache-cache:
+    name: erpx-foundation-${ERPX_FOUNDATION_KEY:?Set ERPX_FOUNDATION_KEY to checkout-arch-rust1.99.1}-rust1.99.1-sccache

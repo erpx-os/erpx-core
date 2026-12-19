@@ -55,18 +55,19 @@ pub async fn execute_on_unit(
 
 /// Executor owned by composition: receives a resolved Company/actor and runs
 /// the owner-selected statement inside the serializable unit.
+pub struct PmsOwnerWriteCall<'a> {
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub assignment_id: &'a str,
+    pub authority_json: &'a str,
+    pub kind: &'a str,
+    pub values: &'a [Value],
+    pub now: i64,
+    pub key: &'a str,
+}
+
 pub trait PmsOwnerWriteExecutor: Send + Sync {
-    fn execute<'a>(
-        &'a self,
-        company_id: &'a str,
-        user_id: &'a str,
-        assignment_id: &'a str,
-        authority_json: &'a str,
-        kind: &'a str,
-        values: &'a [Value],
-        now: i64,
-        key: &'a str,
-    ) -> OwnerFuture<'a, Value>;
+    fn execute<'a>(&'a self, call: &'a PmsOwnerWriteCall<'a>) -> OwnerFuture<'a, Value>;
 }
 
 pub struct PmsOwnerWriteBackendAdapter {
@@ -83,16 +84,16 @@ impl PmsOwnerWriteBackend for PmsOwnerWriteBackendAdapter {
     fn execute<'a>(&'a self, request: PmsOwnerWriteRequest<'a>) -> OwnerFuture<'a, Value> {
         Box::pin(async move {
             self.executor
-                .execute(
-                    request.company_id,
-                    request.user_id,
-                    request.assignment_id,
-                    request.authority_json,
-                    request.kind,
-                    request.values,
-                    request.now,
-                    request.key,
-                )
+                .execute(&PmsOwnerWriteCall {
+                    company_id: request.company_id,
+                    user_id: request.user_id,
+                    assignment_id: request.assignment_id,
+                    authority_json: request.authority_json,
+                    kind: request.kind,
+                    values: request.values,
+                    now: request.now,
+                    key: request.key,
+                })
                 .await
         })
     }

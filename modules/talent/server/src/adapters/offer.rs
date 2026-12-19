@@ -4,22 +4,22 @@
 //! `talent_hire_handoffs`) plus read-only application/requisition/candidate and
 //! IAM facts, the immutable People consumption receipt (read only) and the
 //! shared command receipt, audit and outbox tables. The Finance Money snapshot
-//! is a composed producer port: absent a producer every offer create fails
-//! closed with `TALENT_OFFER_MONEY_SNAPSHOT_UNAVAILABLE` before any row is
-//! written. The caller's serializable Holding transaction is required and no
-//! commit is performed here.
 use crate::application::offer::{
     OfferFuture, TalentHireHandoffReadRepository, TalentOfferCommandRepository,
 };
 use crate::domain::offer::{
-    CREATE_OPERATION, CreateOfferPlan, HireHandoffSource, OfferAction, OfferApplicationFact,
-    OfferChangePlan, OfferMoneyRequest, OfferMoneySnapshot, OfferReceipt, OfferRow, TalentActor,
-    idempotency_conflict, money_snapshot_unavailable, offer_changed, readback_invalid,
-    source_invalid_error,
+    CREATE_OPERATION, CreateOfferPlan, HireHandoffSource, MONEY_AMOUNT_KIND, MONEY_SOURCE_TYPE,
+    OfferAction, OfferApplicationFact, OfferChangePlan, OfferMoneyEvidence, OfferMoneyRequest,
+    OfferMoneySnapshot, OfferReceipt, OfferRow, TalentActor, idempotency_conflict,
+    money_snapshot_unavailable, offer_changed, readback_invalid, source_invalid_error,
 };
 use crate::domain::receipt::ReceiptSnapshot;
+use erpx_finance_server::public::money_snapshot::{
+    MoneySnapshotEvidence, MoneySnapshotInput, lock_money_snapshot_sources,
+    prepare_money_snapshot,
+};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, TimestampMillis};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::future::Future;
@@ -122,14 +122,119 @@ pub trait PgOfferMoneySnapshotCapture: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<OfferMoneySnapshot, BusinessError>> + Send + 'a>>;
 }
 
+fn money_business(error: Error) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => money_snapshot_unavailable(),
+    }
+}
+
+struct CommandClock(TimestampMillis);
+
+impl Clock for CommandClock {
+    fn now(&self) -> TimestampMillis {
+        self.0
+    }
+}
+
+fn capture_input(
+    actor: &TalentActor,
+    request: &OfferMoneyRequest,
+    now: i64,
+) -> Result<(CompanyId, MoneySnapshotInput, TimestampMillis), BusinessError> {
+    if request.source_type != MONEY_SOURCE_TYPE
+        || request.amount_kind != MONEY_AMOUNT_KIND
+        || request.currency_scale != 2
+        || request.source_id.is_empty()
+        || request.currency.is_empty()
+        || request.transaction_date.is_empty()
+        || now < 0
+    {
+        return Err(readback_invalid());
+    }
+    Ok((
+        actor.company_id.clone(),
+        MoneySnapshotInput {
+            source_type: request.source_type.to_owned(),
+            source_id: request.source_id.clone(),
+            amount_kind: request.amount_kind.to_owned(),
+            transaction_date: request.transaction_date.clone(),
+            currency: request.currency.clone(),
+            currency_scale: Some(request.currency_scale),
+            amount_units: request.amount_units,
+        },
+        TimestampMillis::new(now),
+    ))
+}
+
+fn snapshot_from_evidence(
+    evidence: &MoneySnapshotEvidence,
+    request: &OfferMoneyRequest,
+    now: i64,
+) -> Result<OfferMoneySnapshot, BusinessError> {
+    OfferMoneySnapshot::from_evidence(
+        OfferMoneyEvidence {
+            currency_scale: evidence.currency_scale,
+            amount_units: &evidence.amount_units,
+            usd_units: &evidence.usd_units,
+            rate_id: evidence.rate_id.clone(),
+            used_latest_fallback: evidence.used_latest_fallback,
+            captured_at: evidence.captured_at,
+        },
+        request.amount_units,
+        now,
+    )
+}
+
+pub struct PgTalentOfferMoneyCapture;
+
+impl PgOfferMoneySnapshotCapture for PgTalentOfferMoneyCapture {
+    fn capture<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a TalentActor,
+        request: &'a OfferMoneyRequest,
+        now: i64,
+    ) -> Pin<Box<dyn Future<Output = Result<OfferMoneySnapshot, BusinessError>> + Send + 'a>> {
+        Box::pin(async move {
+            let (company, input, captured) = capture_input(actor, request, now)?;
+            lock_money_snapshot_sources(&mut *connection)
+                .await
+                .map_err(money_business)?;
+            let prepared = prepare_money_snapshot(
+                &mut *connection,
+                &company,
+                input,
+                &CommandClock(captured),
+            )
+            .await
+            .map_err(money_business)?;
+            let retained = prepared
+                .persist(&mut *connection)
+                .await
+                .map_err(money_business)?;
+            snapshot_from_evidence(retained.evidence(), request, now)
+        })
+    }
+}
+
+static FINANCE_CAPTURE: PgTalentOfferMoneyCapture = PgTalentOfferMoneyCapture;
+
+fn finance_capture() -> &'static dyn PgOfferMoneySnapshotCapture {
+    &FINANCE_CAPTURE
+}
+
 pub struct PgTalentOffers<'c> {
     connection: &'c mut PgConnection,
     capture: Option<&'c dyn PgOfferMoneySnapshotCapture>,
 }
 
 impl<'c> PgTalentOffers<'c> {
-    /// Without a Finance producer port the offer command fails closed.
     pub fn new(connection: &'c mut PgConnection) -> Self {
+        Self::with_finance_money_snapshot(connection)
+    }
+
+    pub fn without_money_snapshot(connection: &'c mut PgConnection) -> Self {
         Self {
             connection,
             capture: None,
@@ -143,6 +248,13 @@ impl<'c> PgTalentOffers<'c> {
         Self {
             connection,
             capture: Some(capture),
+        }
+    }
+
+    pub fn with_finance_money_snapshot(connection: &'c mut PgConnection) -> Self {
+        Self {
+            connection,
+            capture: Some(finance_capture()),
         }
     }
 
@@ -827,5 +939,169 @@ impl TalentHireHandoffReadRepository for PgTalentOffers<'_> {
             }
             Ok(out)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::offer::{ValidatedOffer, money_request};
+    use erpx_platform_shared_server::public::{AssignmentId, HoldingId, RecordId, UserId};
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn actor(company: &str) -> TalentActor {
+        TalentActor {
+            user_id: UserId::new("user-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new(company).unwrap(),
+            branch_id: Some(RecordId::new("branch-1").unwrap()),
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            role: Some("people_manager".into()),
+            authority_revision: Some(3),
+            assignment_version: Some(1),
+            permissions: vec![
+                "records.read".into(),
+                "records.write".into(),
+                "records.review".into(),
+            ],
+            expires_at: NOW + 60_000,
+        }
+    }
+
+    fn request() -> OfferMoneyRequest {
+        money_request(
+            "talent-offer-1",
+            &ValidatedOffer {
+                application_id: "talent-application-1".into(),
+                application_version: 3,
+                currency: "THB".into(),
+                amount_minor: 4_500_050,
+                start_date: "2026-12-01".into(),
+                expires_on: "2026-12-15".into(),
+                terms: "Twelve-month contract".into(),
+            },
+        )
+    }
+
+    fn evidence() -> MoneySnapshotEvidence {
+        MoneySnapshotEvidence {
+            source_type: MONEY_SOURCE_TYPE.into(),
+            source_id: "talent-offer-1".into(),
+            amount_kind: MONEY_AMOUNT_KIND.into(),
+            transaction_date: "2026-12-01".into(),
+            currency: "THB".into(),
+            currency_scale: 2,
+            amount_units: "4500050".into(),
+            usd_units: "128571".into(),
+            rate_id: Some("fx-rate-1".into()),
+            used_latest_fallback: false,
+            captured_at: NOW,
+        }
+    }
+
+    #[test]
+    fn finance_capture_input_binds_the_actor_company() {
+        let actor = actor("company-a");
+        let (company, input, captured) = capture_input(&actor, &request(), NOW).unwrap();
+        assert_eq!(company.as_str(), "company-a");
+        assert_eq!(company.as_str(), actor.company_id.as_str());
+        assert_eq!(input.source_type, MONEY_SOURCE_TYPE);
+        assert_eq!(input.source_id, "talent-offer-1");
+        assert_eq!(input.amount_kind, MONEY_AMOUNT_KIND);
+        assert_eq!(input.transaction_date, "2026-12-01");
+        assert_eq!(input.currency, "THB");
+        assert_eq!(input.currency_scale, Some(2));
+        assert_eq!(input.amount_units, 4_500_050);
+        assert_eq!(captured.get(), NOW);
+    }
+
+    #[test]
+    fn finance_capture_input_rejects_forged_facts() {
+        let actor = actor("company-a");
+        let mut forged = request();
+        forged.source_type = "finance_invoice";
+        assert_eq!(
+            capture_input(&actor, &forged, NOW).unwrap_err().code,
+            "TALENT_OFFER_READBACK_INVALID"
+        );
+        let mut forged = request();
+        forged.amount_kind = "unit_price";
+        assert_eq!(
+            capture_input(&actor, &forged, NOW).unwrap_err().code,
+            "TALENT_OFFER_READBACK_INVALID"
+        );
+        let mut forged = request();
+        forged.currency_scale = 0;
+        assert_eq!(
+            capture_input(&actor, &forged, NOW).unwrap_err().code,
+            "TALENT_OFFER_READBACK_INVALID"
+        );
+        let mut forged = request();
+        forged.source_id = String::new();
+        assert_eq!(
+            capture_input(&actor, &forged, NOW).unwrap_err().code,
+            "TALENT_OFFER_READBACK_INVALID"
+        );
+        assert_eq!(
+            capture_input(&actor, &request(), -1).unwrap_err().code,
+            "TALENT_OFFER_READBACK_INVALID"
+        );
+    }
+
+    #[test]
+    fn finance_capture_maps_retained_evidence() {
+        let snapshot = snapshot_from_evidence(&evidence(), &request(), NOW).unwrap();
+        assert_eq!(
+            snapshot,
+            OfferMoneySnapshot {
+                currency_scale: 2,
+                amount_units: 4_500_050,
+                usd_units: 128_571,
+                rate_id: Some("fx-rate-1".into()),
+                used_latest_fallback: false,
+                captured_at: NOW,
+            }
+        );
+        let mut mismatched = evidence();
+        mismatched.amount_units = "1".into();
+        assert_eq!(
+            snapshot_from_evidence(&mismatched, &request(), NOW)
+                .unwrap_err()
+                .code,
+            "TALENT_OFFER_READBACK_INVALID"
+        );
+        let mut mismatched = evidence();
+        mismatched.currency_scale = 0;
+        assert_eq!(
+            snapshot_from_evidence(&mismatched, &request(), NOW)
+                .unwrap_err()
+                .code,
+            "TALENT_OFFER_READBACK_INVALID"
+        );
+        let mut mismatched = evidence();
+        mismatched.captured_at = NOW + 1;
+        assert_eq!(
+            snapshot_from_evidence(&mismatched, &request(), NOW)
+                .unwrap_err()
+                .code,
+            "TALENT_OFFER_READBACK_INVALID"
+        );
+    }
+
+    #[test]
+    fn default_money_capture_is_the_finance_producer() {
+        let capture: &'static dyn PgOfferMoneySnapshotCapture = finance_capture();
+        let finance: &'static dyn PgOfferMoneySnapshotCapture = &FINANCE_CAPTURE;
+        assert!(std::ptr::addr_eq(capture, finance));
+    }
+
+    #[test]
+    fn finance_capture_input_binds_each_actor_company() {
+        let (company, input, _) = capture_input(&actor("company-b"), &request(), NOW).unwrap();
+        assert_eq!(company.as_str(), "company-b");
+        assert_eq!(input.source_id, "talent-offer-1");
+        assert_eq!(input.amount_units, 4_500_050);
     }
 }

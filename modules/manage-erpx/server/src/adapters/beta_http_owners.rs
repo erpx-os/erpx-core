@@ -23,9 +23,9 @@
 //!   replicated owner-locally.
 use super::beta_http_backend::{
     BRANCHES_SQL, BetaAgentReplyRetryPort, BetaAudiencePort, BetaHttpActor, BetaHttpPortFuture,
-    BetaSuggestionsPort, BetaTaskListPort,
+    BetaPostDraftsPort, BetaStaffPeoplePort, BetaSuggestionsPort, BetaTaskListPort,
 };
-use super::beta_http_owners_sql::{GUARD_SQL, TAGS_SQL};
+use super::beta_http_owners_sql::{GUARD_SQL, POST_DRAFTS_SQL, STAFF_PEOPLE_SQL, TAGS_SQL};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -312,12 +312,153 @@ impl BetaTaskListPort for PgBetaTaskList {
                         let mut out = Vec::with_capacity(images.len());
                         for image in &images {
                             let row: Value = serde_json::from_str(image).map_err(|_| err())?;
-                            if let Some(post) = row.get("source_post_id").and_then(Value::as_str) {
-                                if readable_version(connection, &actor, post, now).await?.is_none() {
-                                    continue;
-                                }
+                            if let Some(post) = row.get("source_post_id").and_then(Value::as_str)
+                                && readable_version(connection, &actor, post, now).await?.is_none()
+                            {
+                                continue;
                             }
                             out.push(row);
+                        }
+                        Ok::<_, PgTransactionError<BusinessError>>(json!(out))
+                    })
+                })
+                .await)
+        })
+    }
+}
+
+fn person_json(user_id: &str, legal_name: &str, branch_id: Option<&str>) -> Value {
+    json!({"user_id": user_id, "legal_name": legal_name, "branch_id": branch_id})
+}
+
+pub struct PgBetaStaffPeople {
+    pool: DatabasePool,
+}
+impl PgBetaStaffPeople {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+impl BetaStaffPeoplePort for PgBetaStaffPeople {
+    fn staff_people<'a>(&'a self, company: &'a str) -> BetaHttpPortFuture<'a, Vec<Value>> {
+        let unit = unit(self.pool.clone());
+        let company = company.to_owned();
+        Box::pin(async move {
+            tx(unit
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let company = company.clone();
+                    Box::pin(async move {
+                        let err = || unavailable("BETA_HTTP_OWNER_UNAVAILABLE", "The native beta owner service is unavailable.");
+                        let now = now_ms();
+                        let rows = sqlx::query(STAFF_PEOPLE_SQL)
+                            .bind(company.as_str())
+                            .bind(now)
+                            .bind(now)
+                            .bind(Option::<&str>::None)
+                            .bind(Option::<&str>::None)
+                            .bind(Option::<&str>::None)
+                            .bind(Option::<&str>::None)
+                            .bind(Option::<&str>::None)
+                            .fetch_all(&mut *connection)
+                            .await
+                            .map_err(|_| err())?;
+                        let mut out = Vec::with_capacity(rows.len());
+                        for row in &rows {
+                            out.push(person_json(
+                                &row.try_get::<String, _>("user_id").map_err(|_| err())?,
+                                &row.try_get::<String, _>("legal_name").map_err(|_| err())?,
+                                row.try_get::<Option<String>, _>("branch_id")
+                                    .map_err(|_| err())?
+                                    .as_deref(),
+                            ));
+                        }
+                        Ok::<_, PgTransactionError<BusinessError>>(out)
+                    })
+                })
+                .await)
+        })
+    }
+}
+
+struct DraftRow {
+    id: String,
+    body: String,
+    branch_id: Option<String>,
+    department_id: Option<String>,
+    audience_kind: Option<String>,
+    audience_id: Option<String>,
+    participants_json: String,
+    sources_json: String,
+    purpose: String,
+    version: i64,
+    mentions_json: String,
+    content_json: Option<String>,
+    rich_content_json: Option<String>,
+}
+
+fn draft_json(row: &DraftRow) -> Value {
+    json!({
+        "id": &row.id,
+        "body": &row.body,
+        "branch_id": row.branch_id.as_deref(),
+        "department_id": row.department_id.as_deref(),
+        "audience_kind": row.audience_kind.as_deref(),
+        "audience_id": row.audience_id.as_deref(),
+        "participants_json": &row.participants_json,
+        "sources_json": &row.sources_json,
+        "purpose": &row.purpose,
+        "version": row.version,
+        "mentions_json": &row.mentions_json,
+        "content_json": row.content_json.as_deref(),
+        "rich_content_json": row.rich_content_json.as_deref(),
+    })
+}
+
+pub struct PgBetaPostDrafts {
+    pool: DatabasePool,
+}
+impl PgBetaPostDrafts {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+impl BetaPostDraftsPort for PgBetaPostDrafts {
+    fn post_drafts<'a>(&'a self, actor: &'a BetaHttpActor) -> BetaHttpPortFuture<'a, Value> {
+        let unit = unit(self.pool.clone());
+        let actor = actor.clone();
+        Box::pin(async move {
+            tx(unit
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let actor = actor.clone();
+                    Box::pin(async move {
+                        let err = || unavailable("BETA_HTTP_OWNER_UNAVAILABLE", "The native beta owner service is unavailable.");
+                        let rows = sqlx::query(POST_DRAFTS_SQL)
+                            .bind(&actor.user_id)
+                            .bind(&actor.company_id)
+                            .fetch_all(&mut *connection)
+                            .await
+                            .map_err(|_| err())?;
+                        let mut out = Vec::with_capacity(rows.len());
+                        for row in &rows {
+                            out.push(draft_json(&DraftRow {
+                                id: row.try_get("id").map_err(|_| err())?,
+                                body: row.try_get("body").map_err(|_| err())?,
+                                branch_id: row.try_get("branch_id").map_err(|_| err())?,
+                                department_id: row.try_get("department_id").map_err(|_| err())?,
+                                audience_kind: row.try_get("audience_kind").map_err(|_| err())?,
+                                audience_id: row.try_get("audience_id").map_err(|_| err())?,
+                                participants_json: row
+                                    .try_get("participants_json")
+                                    .map_err(|_| err())?,
+                                sources_json: row.try_get("sources_json").map_err(|_| err())?,
+                                purpose: row.try_get("purpose").map_err(|_| err())?,
+                                version: row.try_get("version").map_err(|_| err())?,
+                                mentions_json: row.try_get("mentions_json").map_err(|_| err())?,
+                                content_json: row.try_get("content_json").map_err(|_| err())?,
+                                rich_content_json: row
+                                    .try_get("rich_content_json")
+                                    .map_err(|_| err())?,
+                            }));
                         }
                         Ok::<_, PgTransactionError<BusinessError>>(json!(out))
                     })
@@ -804,5 +945,94 @@ mod tests {
         assert_eq!(a, retry_fingerprint(&actor(None, None), "post-1", "r1"));
         assert_ne!(a, retry_fingerprint(&actor(None, None), "post-1", "r2"));
         assert_eq!(a.len(), 64);
+    }
+
+    #[test]
+    fn staff_people_sql_pins_tenant_binds() {
+        assert!(STAFF_PEOPLE_SQL.starts_with("SELECT p.id person_id,p.user_id,p.legal_name"));
+        assert!(STAFF_PEOPLE_SQL.contains("WHERE p.company_id=$1"));
+        assert!(STAFF_PEOPLE_SQL.contains("e.company_id=p.company_id"));
+        assert!(STAFF_PEOPLE_SQL.contains("a.company_id=p.company_id"));
+        assert!(STAFF_PEOPLE_SQL.contains("iam_assignment_active(a.id"));
+        assert!(STAFF_PEOPLE_SQL.contains("iam_principal_active(a.user_id,a.company_id"));
+        assert!(STAFF_PEOPLE_SQL.contains("a.valid_from<=$2"));
+        assert!(STAFF_PEOPLE_SQL.contains("a.valid_until>$3"));
+        assert!(STAFF_PEOPLE_SQL.contains("e.department_id=$5"));
+        assert!(STAFF_PEOPLE_SQL.contains("e.level_id=$8"));
+        assert!(STAFF_PEOPLE_SQL.contains("ORDER BY p.legal_name,e.start_date DESC,e.id"));
+        assert!(!STAFF_PEOPLE_SQL.contains('?'));
+    }
+
+    #[test]
+    fn post_drafts_sql_pins_author_and_company_binds() {
+        assert_eq!(
+            POST_DRAFTS_SQL,
+            "SELECT id,body,branch_id,department_id,audience_kind,audience_id,participants_json,sources_json,purpose,version,mentions_json,content_json,rich_content_json FROM social_post_drafts WHERE author_id=$1 AND company_id=$2 AND published_post_id IS NULL AND comment_parent_post_id IS NULL AND edit_post_id IS NULL ORDER BY updated_at DESC LIMIT 20"
+        );
+    }
+
+    #[test]
+    fn person_json_projects_meta_row_shape() {
+        assert_eq!(
+            person_json("u2", "Ada Lovelace", Some("b1")),
+            json!({"user_id": "u2", "legal_name": "Ada Lovelace", "branch_id": "b1"})
+        );
+        assert_eq!(
+            person_json("u3", "Grace Hopper", None),
+            json!({"user_id": "u3", "legal_name": "Grace Hopper", "branch_id": null})
+        );
+    }
+
+    #[test]
+    fn draft_json_projects_lane15_wire_shape() {
+        let row = DraftRow {
+            id: "d1".into(),
+            body: "hello".into(),
+            branch_id: None,
+            department_id: Some("dept".into()),
+            audience_kind: Some("company".into()),
+            audience_id: None,
+            participants_json: "[]".into(),
+            sources_json: "[]".into(),
+            purpose: "update".into(),
+            version: 2,
+            mentions_json: "[]".into(),
+            content_json: None,
+            rich_content_json: None,
+        };
+        let value = draft_json(&row);
+        assert_eq!(value.as_object().unwrap().len(), 13);
+        assert_eq!(
+            value,
+            json!({
+                "id": "d1",
+                "body": "hello",
+                "branch_id": null,
+                "department_id": "dept",
+                "audience_kind": "company",
+                "audience_id": null,
+                "participants_json": "[]",
+                "sources_json": "[]",
+                "purpose": "update",
+                "version": 2,
+                "mentions_json": "[]",
+                "content_json": null,
+                "rich_content_json": null,
+            })
+        );
+    }
+
+    #[test]
+    fn tags_sql_pins_company_and_assignment_binds() {
+        assert!(TAGS_SQL.contains("lower(t.tag) LIKE $1"));
+        assert!(TAGS_SQL.contains("p.company_id=$2"));
+        assert!(TAGS_SQL.contains("a.user_id=$3 AND a.company_id=p.company_id"));
+        assert!(TAGS_SQL.contains("a.valid_from<=$4 AND a.valid_until>$5"));
+        assert!(TAGS_SQL.ends_with("ORDER BY t.tag LIMIT 12"));
+        assert!(!TAGS_SQL.contains('?'));
+        assert_eq!(
+            MENTION_ACCOUNTS_SQL,
+            "SELECT DISTINCT user_id FROM assignments WHERE company_id=$1 AND revoked_at IS NULL AND valid_from<=$2 AND valid_until>$3"
+        );
     }
 }

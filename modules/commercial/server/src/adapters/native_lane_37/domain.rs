@@ -346,12 +346,12 @@ pub struct SeatSummaryFacts {
 }
 
 pub fn valid_month(value: &str) -> bool {
-    let b = value.as_bytes();
-    b.len() == 7
-        && b[4] == b'-'
-        && b[..4].iter().all(u8::is_ascii_digit)
+    let chars: Vec<char> = value.chars().collect();
+    chars.len() == 7
+        && chars[4] == '-'
+        && chars[..4].iter().all(|c| c.is_ascii_digit())
         && matches!(
-            &value[5..7],
+            chars[5..7].iter().collect::<String>().as_str(),
             "01" | "02" | "03" | "04" | "05" | "06" | "07" | "08" | "09" | "10" | "11" | "12"
         )
 }
@@ -369,7 +369,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -377,7 +377,7 @@ pub fn valid_slug(slug: &str) -> bool {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -411,11 +411,11 @@ fn canonical(intervals: &[SeatInterval]) -> Vec<SeatInterval> {
     sorted.sort_unstable();
     let mut result: Vec<SeatInterval> = Vec::new();
     for interval in sorted {
-        if let Some(prior) = result.last_mut() {
-            if interval[0] <= prior[1] {
-                prior[1] = prior[1].max(interval[1]);
-                continue;
-            }
+        if let Some(prior) = result.last_mut()
+            && interval[0] <= prior[1]
+        {
+            prior[1] = prior[1].max(interval[1]);
+            continue;
         }
         result.push(interval);
     }
@@ -444,10 +444,11 @@ fn parse<T: serde::de::DeserializeOwned>(json: Option<&str>) -> Option<T> {
     json.and_then(|raw| serde_json::from_str(raw).ok())
 }
 
-fn event_spans<T: Clone>(events: &[SeatEvent], start: i64, end: i64) -> Vec<Span<T>>
-where
-    T: serde::de::DeserializeOwned,
-{
+fn event_spans<T: Clone + serde::de::DeserializeOwned>(
+    events: &[SeatEvent],
+    start: i64,
+    end: i64,
+) -> Vec<Span<T>> {
     let mut sorted: Vec<SeatEvent> = events.to_vec();
     sorted.sort_unstable_by(|a, b| {
         a.captured_at
@@ -514,15 +515,12 @@ fn group<'a, T: 'a>(
     groups
 }
 
-fn status_intervals<T: Clone>(
+fn status_intervals<T: Clone + serde::de::DeserializeOwned>(
     events: Option<&[&SeatEvent]>,
     start: i64,
     end: i64,
     active: impl Fn(&Option<T>) -> bool,
-) -> Vec<SeatInterval>
-where
-    T: serde::de::DeserializeOwned,
-{
+) -> Vec<SeatInterval> {
     let Some(events) = events else {
         return vec![[start, end]];
     };
@@ -644,10 +642,11 @@ pub fn derive_holding_seat_intervals(
                 let owned_roles: Vec<SeatEvent> =
                     role_rows.iter().map(|row| row.event.clone()).collect();
                 for part in event_spans::<RoleState>(&owned_roles, start, end) {
-                    if let Some(value) = part.state.as_ref() {
-                        if value.status == "active" && value.published_revision > 0 {
-                            role_intervals.push([part.start, part.end]);
-                        }
+                    if let Some(value) = part.state.as_ref()
+                        && value.status == "active"
+                        && value.published_revision > 0
+                    {
+                        role_intervals.push([part.start, part.end]);
                     }
                 }
             }

@@ -9,6 +9,7 @@ pub mod owner_write_wave3;
 pub mod planning;
 pub mod posting_setup_family;
 pub mod production_order_command;
+pub mod production_order_read;
 pub mod production_profiles;
 pub mod production_root;
 pub mod production_subtrees;

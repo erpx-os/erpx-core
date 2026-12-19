@@ -117,7 +117,7 @@ fn configuration_invalid() -> BusinessError {
 }
 fn valid_holding(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= HOLDING_LIMIT
+        && value.chars().count() <= HOLDING_LIMIT
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
@@ -133,7 +133,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -190,7 +190,7 @@ fn host(headers: &HeaderMap) -> Result<String, BusinessError> {
         return Err(malformed());
     }
     let value = value.to_str().map_err(|_| malformed())?;
-    if value.is_empty() || value.len() > 255 {
+    if value.is_empty() || value.chars().count() > 255 {
         return Err(malformed());
     }
     Ok(value.to_owned())
@@ -228,13 +228,13 @@ fn required_holding(value: &str) -> Result<HoldingId, BusinessError> {
     if !valid_holding(value) {
         return Err(holding_required());
     }
-    Ok(HoldingId::new(value)?)
+    HoldingId::new(value)
 }
 fn query_holding(request: &Request) -> Result<HoldingId, BusinessError> {
     let Some(raw) = request.uri().query() else {
         return Err(holding_required());
     };
-    if raw.len() > 512 {
+    if raw.chars().count() > 512 {
         return Err(malformed());
     }
     let mut holding = None;
@@ -303,7 +303,7 @@ struct ReconcileBody {
 }
 
 fn statement_id(value: String) -> Result<String, BusinessError> {
-    if value.is_empty() || value.len() > 200 || value.chars().any(char::is_control) {
+    if value.is_empty() || value.chars().count() > 200 || value.chars().any(char::is_control) {
         return Err(malformed());
     }
     Ok(value)
@@ -444,7 +444,7 @@ pub fn ai_gateway_http_router(targets: Vec<AiGatewayHttpTarget>) -> Result<Route
     let mut map = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
-            || target.host.len() > 255
+            || target.host.chars().count() > 255
             || !valid_origin(&target.origin)
             || map.insert(target.host.clone(), target).is_some()
         {

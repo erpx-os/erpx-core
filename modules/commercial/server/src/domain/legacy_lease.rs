@@ -3,7 +3,6 @@
 //! legacy module compatibility evidence. DB-backed snapshot reads stay with
 //! their native owner kinds; these functions are the pure composition layer.
 use crate::domain::legacy_packages::LegacyModuleCompatibility;
-use std::collections::BTreeSet;
 
 /// TS `effectiveAuthorityPermissions`: hr_admin without an HR appointment
 /// loses the appointment permission set; with one, every role gains it.
@@ -223,10 +222,10 @@ fn has_permission(
     if !definition.available {
         return false;
     }
-    if let (Some(scope), Some(permitted)) = (assignment_scope, &definition.permitted_scopes) {
-        if !permitted.iter().any(|allowed| allowed == scope) {
-            return false;
-        }
+    if let (Some(scope), Some(permitted)) = (assignment_scope, &definition.permitted_scopes)
+        && !permitted.iter().any(|allowed| allowed == scope)
+    {
+        return false;
     }
     if definition.identity_based {
         return false;

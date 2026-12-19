@@ -269,8 +269,8 @@ where
         .into());
     }
     let plan = plan_property(actor, &facts, &effective)?;
-    if let PmsPropertyInput::BookingSave(settings) = &effective.input {
-        if settings.published {
+    if let PmsPropertyInput::BookingSave(settings) = &effective.input
+        && settings.published {
             ports
                 .booking_publish_gates(
                     repository.connection(),
@@ -282,7 +282,6 @@ where
                 )
                 .await?;
         }
-    }
     let planned: serde_json::Value =
         serde_json::from_str(&plan.config_json).unwrap_or(serde_json::Value::Null);
     ports

@@ -84,11 +84,12 @@ pub async fn read_maintenance_finance_lineage(
         unit,
     }))
 }
+const WORK_ASSET_SQL:&str="SELECT CASE WHEN char_length(asset_id)<=200 THEN asset_id END asset_id,version FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 AND branch_id=$3 AND department_id IS NOT DISTINCT FROM $4 AND version>=$5 FOR SHARE";
 async fn read_work(
     c: &mut PgConnection,
     r: &MaintenanceFinanceLineageRequest,
 ) -> Result<Option<Work>, Error> {
-    let row=sqlx::query("SELECT CASE WHEN octet_length(asset_id)<=200 THEN asset_id END asset_id,version FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 AND branch_id=$3 AND department_id IS NOT DISTINCT FROM $4 AND version>=$5 FOR SHARE")
+    let row=sqlx::query(WORK_ASSET_SQL)
         .bind(r.work_id.as_str()).bind(r.company_id.as_str()).bind(r.branch_id.as_str()).bind(r.department_id.as_ref().map(RecordId::as_str)).bind(r.minimum_consumption_version).fetch_optional(c).await?;
     let Some(row) = row else { return Ok(None) };
     let asset = row
@@ -125,4 +126,13 @@ fn changed() -> Error {
         "The original Work or physical Asset lineage changed.",
     )
     .into()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn work_asset_sql_counts_bound_in_unicode_scalars() {
+        assert!(WORK_ASSET_SQL.contains("char_length(asset_id)<=200"));
+        assert!(!WORK_ASSET_SQL.contains("octet_length"));
+    }
 }

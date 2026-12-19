@@ -4,7 +4,7 @@ import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/re
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 
 import {readPurchasedAccess} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {appsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {appsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 
 export async function authority(actor:WorkContext){return currentAssignmentReadScope(actor,'workforce_actor_scope');}
 /** Ordinary-task visibility is Rust-owned (embedded in the native

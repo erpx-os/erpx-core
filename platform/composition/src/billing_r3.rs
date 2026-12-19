@@ -42,6 +42,7 @@ fn target_hosts() -> Vec<String> {
 struct ForecastSpec {
     host: String,
     holding_slug: String,
+    company_id: String,
     holding_id: HoldingId,
     origin: String,
 }
@@ -53,6 +54,9 @@ fn forecast_specs(config: &DevelopmentApiConfiguration) -> Vec<ForecastSpec> {
         .map(|holding| ForecastSpec {
             host: holding.host.clone(),
             holding_slug: holding.registration.slug.clone(),
+            company_id: config
+                .holding_company(&holding.registration.holding_id)
+                .unwrap_or_else(|| holding.registration.holding_id.as_str().to_owned()),
             holding_id: holding.registration.holding_id.clone(),
             origin: format!("https://{}", holding.host),
         })
@@ -119,6 +123,7 @@ pub fn mount(
         .map(|spec| BillingForecastHttpTarget {
             host: spec.host,
             holding_slug: spec.holding_slug,
+            company_id: spec.company_id,
             origin: spec.origin,
             backend: Arc::new(LazyForecastBackend {
                 holding: spec.holding_id,
@@ -173,6 +178,7 @@ mod tests {
         ForecastSpec {
             host: host.to_owned(),
             holding_slug: slug.to_owned(),
+            company_id: slug.to_owned(),
             holding_id: HoldingId::new(slug).unwrap(),
             origin: format!("https://{host}"),
         }

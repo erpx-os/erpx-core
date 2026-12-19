@@ -169,10 +169,10 @@ fn session_mismatch() -> BusinessError {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -185,7 +185,7 @@ fn unique_header<'a>(
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value.chars().any(char::is_control)
         && value
             .bytes()
@@ -194,7 +194,7 @@ fn valid_id(value: &str) -> bool {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -204,7 +204,7 @@ fn context_revision(value: Option<&str>) -> Result<Option<i64>, BusinessError> {
     let Some(value) = value else {
         return Ok(None);
     };
-    if value.is_empty() || value.len() > 19 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+    if value.is_empty() || value.chars().count() > 19 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(session_required());
     }
     value
@@ -213,16 +213,16 @@ fn context_revision(value: Option<&str>) -> Result<Option<i64>, BusinessError> {
         .map_err(|_| session_required())
 }
 
-fn required_id<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<&'a str, BusinessError> {
+fn required_id(headers: &HeaderMap, name: HeaderName) -> Result<&str, BusinessError> {
     unique_header(headers, name)?
         .filter(|value| valid_id(value))
         .ok_or_else(session_required)
 }
 
-fn optional_slug<'a>(
-    headers: &'a HeaderMap,
+fn optional_slug(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let value = unique_header(headers, name)?;
     match value {
         None => Ok(None),
@@ -239,14 +239,14 @@ fn session_context<'a>(
     headers: &'a HeaderMap,
 ) -> Result<FinanceChartAccountsSessionContext<'a>, BusinessError> {
     if host.is_empty()
-        || host.len() > 253
+        || host.chars().count() > 253
         || host.chars().any(char::is_control)
         || !valid_slug(holding_slug)
     {
         return Err(session_required());
     }
     let cookie = unique_header(headers, header::COOKIE)?;
-    if cookie.is_some_and(|value| value.len() > 8192) {
+    if cookie.is_some_and(|value| value.chars().count() > 8192) {
         return Err(session_required());
     }
     Ok(FinanceChartAccountsSessionContext {

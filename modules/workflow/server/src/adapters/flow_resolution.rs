@@ -12,10 +12,10 @@
 use crate::application::flow_resolution::{
     CommerceFlowPurchaseGuard, CommerceOrderFlowFactsPort, CompanyAuthorityReader,
     EnrichedFlowItemResolver, EnrichedFlowReads, ExpenseFlowFactsPort, ExpenseFlowGuard,
-    FlowItemResolver, FlowReads, InventoryFlowPurchaseGuard, InvoiceFlowFactsPort,
-    InvoiceFlowGuard, JournalFlowGuard, MarkedCountAuthorityPort, RequestFlowFactsPort,
-    WorkforceFlowPurchaseGuard, resolve_enriched_batch_with, resolve_enriched_one_with,
-    resolve_flow_batch_with,
+    ExpenseRouteInput, FlowItemResolver, FlowReads, InventoryFlowPurchaseGuard,
+    InvoiceFlowFactsPort, InvoiceFlowGuard, JournalFlowGuard, MarkedCountAuthorityPort,
+    RequestFlowFactsPort, RequestSpendingStepInput, WorkforceFlowPurchaseGuard,
+    resolve_enriched_batch_with, resolve_enriched_one_with, resolve_flow_batch_with,
 };
 use crate::domain::flow_resolution::{
     FlowResolutionActor, FlowResolutionRef, LeaveRouteStep, PurchasedAccess, RequestRouteStepFact,
@@ -51,16 +51,17 @@ impl CompanyAuthorityReader for PgCompanyAuthority {
         Box::pin(async move {
             let now = now.get();
             sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM assignments WHERE id=$1 AND company_id=$2 \
-                 AND iam_role_allows(role,company_id,$3) \
+                "SELECT EXISTS(SELECT 1 FROM assignments WHERE id=$1 AND company_id=$2 AND user_id=$3 \
+                 AND iam_role_allows(role,company_id,$4) \
                  AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
                  AND scope_kind='holding' AND revoked_at IS NULL \
                  AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
                  AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
-                 AND valid_from<=$4 AND valid_until>$5)",
+                 AND valid_from<=$5 AND valid_until>$6)",
             )
             .bind(&actor.assignment_id)
             .bind(&actor.company_id)
+            .bind(&actor.user_id)
             .bind(COMPANY_MANAGE_PERMISSION)
             .bind(now)
             .bind(now)
@@ -580,19 +581,23 @@ impl<G: CommerceFlowPurchaseGuard, F: CommerceOrderFlowFactsPort> PgOrderFlowRes
             FlowKind::Order,
             id,
             now,
-            None,
-            None,
-            None,
-            Some(&self.guard),
-            Some(&self.facts),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            true,
-            false,
+            DocPorts {
+                inventory_guard: None,
+                workforce_guard: None,
+                journal_guard: None,
+                order_guard: Some(&self.guard),
+                order_facts: Some(&self.facts),
+                invoice_guard: None,
+                invoice_facts: None,
+                expense_guard: None,
+                expense_facts: None,
+                request_facts: None,
+                marked_authority: None,
+            },
+            DocFlags {
+                steps: true,
+                history: false,
+            },
         )
         .await
         {
@@ -1212,7 +1217,7 @@ impl<F: RequestFlowFactsPort> EnrichedFlowItemResolver for PgRequestFlowResolver
 /// `order` behind the bound Commerce purchase guard + facts port,
 /// guarded `invoice` behind the bound Finance legacy-invoice fence
 /// + facts port, and guarded `expense` behind the bound People
-/// Payroll purchase guard + route-stack facts port.
+///   Payroll purchase guard + route-stack facts port.
 #[derive(Debug)]
 pub struct PgCombinedFlowResolver<I, W, J, G, F, V, S, E, FE, RF, A = ()> {
     inventory: PgInventoryFlowResolver<I, A>,
@@ -1223,6 +1228,18 @@ pub struct PgCombinedFlowResolver<I, W, J, G, F, V, S, E, FE, RF, A = ()> {
     expense: PgExpenseFlowResolver<E, FE>,
     payroll: PgPayrollFlowResolver<W>,
     request: PgRequestFlowResolver<RF>,
+}
+
+#[derive(Debug)]
+pub struct PgCombinedFlowResolvers<I, W, J, G, F, V, S, E, FE, RF, A = ()> {
+    pub inventory: PgInventoryFlowResolver<I, A>,
+    pub leave: PgLeaveFlowResolver<W>,
+    pub journal: PgJournalFlowResolver<J>,
+    pub order: PgOrderFlowResolver<G, F>,
+    pub invoice: PgInvoiceFlowResolver<V, S>,
+    pub expense: PgExpenseFlowResolver<E, FE>,
+    pub payroll: PgPayrollFlowResolver<W>,
+    pub request: PgRequestFlowResolver<RF>,
 }
 
 impl<
@@ -1239,25 +1256,16 @@ impl<
     A: MarkedCountAuthorityPort,
 > PgCombinedFlowResolver<I, W, J, G, F, V, S, E, FE, RF, A>
 {
-    pub fn new(
-        inventory: PgInventoryFlowResolver<I, A>,
-        leave: PgLeaveFlowResolver<W>,
-        journal: PgJournalFlowResolver<J>,
-        order: PgOrderFlowResolver<G, F>,
-        invoice: PgInvoiceFlowResolver<V, S>,
-        expense: PgExpenseFlowResolver<E, FE>,
-        payroll: PgPayrollFlowResolver<W>,
-        request: PgRequestFlowResolver<RF>,
-    ) -> Self {
+    pub fn new(resolvers: PgCombinedFlowResolvers<I, W, J, G, F, V, S, E, FE, RF, A>) -> Self {
         Self {
-            inventory,
-            leave,
-            journal,
-            order,
-            invoice,
-            expense,
-            payroll,
-            request,
+            inventory: resolvers.inventory,
+            leave: resolvers.leave,
+            journal: resolvers.journal,
+            order: resolvers.order,
+            invoice: resolvers.invoice,
+            expense: resolvers.expense,
+            payroll: resolvers.payroll,
+            request: resolvers.request,
         }
     }
 
@@ -1882,64 +1890,89 @@ impl EnrichedFlowReads<PgConnection> for PgEnrichedReads<'_> {
     }
 }
 
+struct DocPorts<'a> {
+    inventory_guard: Option<&'a dyn InventoryFlowPurchaseGuard>,
+    workforce_guard: Option<&'a dyn WorkforceFlowPurchaseGuard>,
+    journal_guard: Option<&'a dyn JournalFlowGuard>,
+    order_guard: Option<&'a dyn CommerceFlowPurchaseGuard>,
+    order_facts: Option<&'a dyn CommerceOrderFlowFactsPort>,
+    invoice_guard: Option<&'a dyn InvoiceFlowGuard>,
+    invoice_facts: Option<&'a dyn InvoiceFlowFactsPort>,
+    expense_guard: Option<&'a dyn ExpenseFlowGuard>,
+    expense_facts: Option<&'a dyn ExpenseFlowFactsPort>,
+    request_facts: Option<&'a dyn RequestFlowFactsPort>,
+    marked_authority: Option<&'a dyn MarkedCountAuthorityPort>,
+}
+
+struct DocFlags {
+    steps: bool,
+    history: bool,
+}
+
 async fn resolve_document_inner(
     connection: &mut PgConnection,
     actor: &FlowResolutionActor,
     kind: FlowKind,
     id: &str,
     now: TimestampMillis,
-    inventory_guard: Option<&dyn InventoryFlowPurchaseGuard>,
-    workforce_guard: Option<&dyn WorkforceFlowPurchaseGuard>,
-    journal_guard: Option<&dyn JournalFlowGuard>,
-    order_guard: Option<&dyn CommerceFlowPurchaseGuard>,
-    order_facts: Option<&dyn CommerceOrderFlowFactsPort>,
-    invoice_guard: Option<&dyn InvoiceFlowGuard>,
-    invoice_facts: Option<&dyn InvoiceFlowFactsPort>,
-    expense_guard: Option<&dyn ExpenseFlowGuard>,
-    expense_facts: Option<&dyn ExpenseFlowFactsPort>,
-    request_facts: Option<&dyn RequestFlowFactsPort>,
-    marked_authority: Option<&dyn MarkedCountAuthorityPort>,
-    want_steps: bool,
-    want_history: bool,
+    ports: DocPorts<'_>,
+    flags: DocFlags,
 ) -> TxResult<(
     ResolvedFlowFact,
     Vec<crate::domain::flow_resolution::OrderFlowStepFact>,
     crate::domain::flow_work::EnrichedFlowFact,
     crate::domain::flow_work::FlowViewFacts,
 )> {
+    let DocPorts {
+        inventory_guard,
+        workforce_guard,
+        journal_guard,
+        order_guard,
+        order_facts,
+        invoice_guard,
+        invoice_facts,
+        expense_guard,
+        expense_facts,
+        request_facts,
+        marked_authority,
+    } = ports;
+    let DocFlags {
+        steps: want_steps,
+        history: want_history,
+    } = flags;
     // Retained pre-guard order: purchase access (and its scoped
     // source read) runs before the flow record is read.
     let access: Option<PurchasedAccess> = match kind {
         FlowKind::StockCount => {
-            let guard = inventory_guard.ok_or_else(|| flow_kind_unavailable())?;
-            let authority = marked_authority.ok_or_else(|| flow_kind_unavailable())?;
+            let guard = inventory_guard.ok_or_else(flow_kind_unavailable)?;
+            let authority = marked_authority.ok_or_else(flow_kind_unavailable)?;
             guard
                 .count_access(connection, actor, id, authority, now)
                 .await?
         }
         FlowKind::Transfer => {
-            let guard = inventory_guard.ok_or_else(|| flow_kind_unavailable())?;
+            let guard = inventory_guard.ok_or_else(flow_kind_unavailable)?;
             guard.transfer_access(connection, actor, id, now).await?
         }
         FlowKind::Leave => {
-            let guard = workforce_guard.ok_or_else(|| flow_kind_unavailable())?;
+            let guard = workforce_guard.ok_or_else(flow_kind_unavailable)?;
             guard.leave_access(connection, actor, id, now).await?
         }
         FlowKind::Journal => {
-            let guard = journal_guard.ok_or_else(|| flow_kind_unavailable())?;
+            let guard = journal_guard.ok_or_else(flow_kind_unavailable)?;
             guard.journal_guard(connection, actor, id, now).await?;
             None
         }
         FlowKind::Order => {
-            let guard = order_guard.ok_or_else(|| flow_kind_unavailable())?;
+            let guard = order_guard.ok_or_else(flow_kind_unavailable)?;
             guard.order_access(connection, actor, id, now).await?
         }
         FlowKind::Invoice => {
-            let guard = invoice_guard.ok_or_else(|| flow_kind_unavailable())?;
+            let guard = invoice_guard.ok_or_else(flow_kind_unavailable)?;
             guard.invoice_access(connection, actor, id, now).await?
         }
         FlowKind::Expense => {
-            let guard = expense_guard.ok_or_else(|| flow_kind_unavailable())?;
+            let guard = expense_guard.ok_or_else(flow_kind_unavailable)?;
             guard.expense_access(connection, actor, id, now).await?
         }
         _ => None,
@@ -2175,7 +2208,7 @@ async fn resolve_document_inner(
                     people_request_route(connection, &scope.company, owner, now.get()).await?;
             }
             if kind == FlowKind::Expense {
-                let port = expense_facts.ok_or_else(|| flow_kind_unavailable())?;
+                let port = expense_facts.ok_or_else(flow_kind_unavailable)?;
                 if inputs.approval_steps.is_empty() {
                     let owner = first_truthy_field(
                         &row,
@@ -2194,11 +2227,13 @@ async fn resolve_document_inner(
                         port.expense_route(
                             connection,
                             actor,
-                            &scope.company,
-                            &owner,
-                            &excluded,
-                            field(&row, "request_kind") == "payment",
-                            now,
+                            &ExpenseRouteInput {
+                                company: &scope.company,
+                                owner_user_id: &owner,
+                                excluded: &excluded,
+                                payment: field(&row, "request_kind") == "payment",
+                                now,
+                            },
                         )
                         .await?,
                     );
@@ -2243,13 +2278,14 @@ async fn resolve_document_inner(
                 }
                 let journal_id = field(&row, "journal_id");
                 if !journal_id.is_empty() {
-                    inputs.expense_journal_posted_by = sqlx::query_scalar::<_, String>(
+                    inputs.expense_journal_posted_by = sqlx::query_scalar::<_, Option<String>>(
                         "SELECT posted_by FROM finance_journals WHERE id=$1 AND company_id=$2",
                     )
                     .bind(journal_id)
                     .bind(&scope.company)
                     .fetch_optional(&mut *connection)
-                    .await?;
+                    .await?
+                    .flatten();
                 }
             }
         }
@@ -2283,7 +2319,7 @@ async fn resolve_document_inner(
         }
         FlowKind::Request => {
             if field(&row, "kind") != "service" {
-                let port = request_facts.ok_or_else(|| flow_kind_unavailable())?;
+                let port = request_facts.ok_or_else(flow_kind_unavailable)?;
                 let approval = parse_request_approval(field(&row, "approval_json"))?;
                 let owner = first_truthy_field(
                     &row,
@@ -2356,13 +2392,15 @@ async fn resolve_document_inner(
                             .request_spending_step_candidates(
                                 connection,
                                 actor,
-                                scope.branch.as_deref(),
-                                scope.department.as_deref(),
-                                &owner,
-                                &excluded,
-                                step,
-                                &prior,
-                                now,
+                                &RequestSpendingStepInput {
+                                    branch_id: scope.branch.as_deref(),
+                                    department_id: scope.department.as_deref(),
+                                    owner: &owner,
+                                    preparers: &excluded,
+                                    step,
+                                    decisions: &prior,
+                                    now,
+                                },
                             )
                             .await?;
                         pools.insert(index, candidates);
@@ -2389,7 +2427,7 @@ async fn resolve_document_inner(
             inputs.request_team_name = team_name;
         }
         FlowKind::Order => {
-            let port = order_facts.ok_or_else(|| flow_kind_unavailable())?;
+            let port = order_facts.ok_or_else(flow_kind_unavailable)?;
             let Some(facts) = port.order_facts(connection, actor, id, now).await? else {
                 return Err(flow_not_found().into());
             };
@@ -2425,7 +2463,7 @@ async fn resolve_document_inner(
             }
         }
         FlowKind::Invoice => {
-            let port = invoice_facts.ok_or_else(|| flow_kind_unavailable())?;
+            let port = invoice_facts.ok_or_else(flow_kind_unavailable)?;
             if field(&row, "source_type") == "commerce_fulfillment" {
                 let source_id = field(&row, "source_id");
                 let request = port
@@ -2704,10 +2742,8 @@ async fn resolve_document_inner(
             selected.as_deref(),
             candidates.len(),
         );
-        if has_primary {
-            if let Some(principal) = selected_principal {
-                step_primary_user_ids.push(principal.to_owned());
-            }
+        if has_primary && let Some(principal) = selected_principal {
+            step_primary_user_ids.push(principal.to_owned());
         }
         if want_steps {
             // Retained `FlowStep.primary` rule: the selected user is
@@ -2765,18 +2801,16 @@ async fn resolve_document_inner(
             current_role = Some(step.role.clone());
             current_allowed_roles = step.allowed_roles.clone();
             current_step_team_name = step.team_name.clone();
-            if has_primary {
-                if let Some(principal) = selected_principal {
-                    let (name, team, _) = known_people
-                        .get(principal)
-                        .cloned()
-                        .unwrap_or_else(|| (principal.to_owned(), "Company".to_owned(), None));
-                    current_primary = Some(crate::domain::flow_work::EnrichedPrimary {
-                        user_id: principal.to_owned(),
-                        name,
-                    });
-                    current_primary_team_name = Some(team);
-                }
+            if has_primary && let Some(principal) = selected_principal {
+                let (name, team, _) = known_people
+                    .get(principal)
+                    .cloned()
+                    .unwrap_or_else(|| (principal.to_owned(), "Company".to_owned(), None));
+                current_primary = Some(crate::domain::flow_work::EnrichedPrimary {
+                    user_id: principal.to_owned(),
+                    name,
+                });
+                current_primary_team_name = Some(team);
             }
         }
     }
@@ -2893,7 +2927,7 @@ async fn resolve_document_inner(
         // Retained decoration order: the purchased-access read runs
         // after derivation, so a missing record 404s first and a
         // history refusal throws over the resolved fact.
-        let guard = workforce_guard.ok_or_else(|| flow_kind_unavailable())?;
+        let guard = workforce_guard.ok_or_else(flow_kind_unavailable)?;
         let payroll_access = guard.payroll_access(connection, actor, id, now).await?;
         if payroll_history_denied(payroll_access.as_ref()) {
             return Err(BusinessError::new(
@@ -3015,19 +3049,23 @@ async fn resolve_document(
         kind,
         id,
         now,
-        inventory_guard,
-        workforce_guard,
-        journal_guard,
-        order_guard,
-        order_facts,
-        invoice_guard,
-        invoice_facts,
-        expense_guard,
-        expense_facts,
-        request_facts,
-        marked_authority,
-        false,
-        false,
+        DocPorts {
+            inventory_guard,
+            workforce_guard,
+            journal_guard,
+            order_guard,
+            order_facts,
+            invoice_guard,
+            invoice_facts,
+            expense_guard,
+            expense_facts,
+            request_facts,
+            marked_authority,
+        },
+        DocFlags {
+            steps: false,
+            history: false,
+        },
     )
     .await?
     .0)
@@ -3061,19 +3099,23 @@ async fn resolve_document_enriched(
         kind,
         id,
         now,
-        inventory_guard,
-        workforce_guard,
-        journal_guard,
-        order_guard,
-        order_facts,
-        invoice_guard,
-        invoice_facts,
-        expense_guard,
-        expense_facts,
-        request_facts,
-        marked_authority,
-        false,
-        true,
+        DocPorts {
+            inventory_guard,
+            workforce_guard,
+            journal_guard,
+            order_guard,
+            order_facts,
+            invoice_guard,
+            invoice_facts,
+            expense_guard,
+            expense_facts,
+            request_facts,
+            marked_authority,
+        },
+        DocFlags {
+            steps: false,
+            history: true,
+        },
     )
     .await?
     .2)
@@ -3112,19 +3154,23 @@ async fn resolve_document_view(
         kind,
         id,
         now,
-        inventory_guard,
-        workforce_guard,
-        journal_guard,
-        order_guard,
-        order_facts,
-        invoice_guard,
-        invoice_facts,
-        expense_guard,
-        expense_facts,
-        request_facts,
-        marked_authority,
-        true,
-        true,
+        DocPorts {
+            inventory_guard,
+            workforce_guard,
+            journal_guard,
+            order_guard,
+            order_facts,
+            invoice_guard,
+            invoice_facts,
+            expense_guard,
+            expense_facts,
+            request_facts,
+            marked_authority,
+        },
+        DocFlags {
+            steps: true,
+            history: true,
+        },
     )
     .await?;
     Ok((enriched, steps, view))
@@ -4951,8 +4997,8 @@ mod tests {
                     ),
                 );
             let inventory = PgInventoryFlowResolver::new(guard);
-            let combined = PgCombinedFlowResolver::new(
-                PgInventoryFlowResolver::new(
+            let combined = PgCombinedFlowResolver::new(PgCombinedFlowResolvers {
+                inventory: PgInventoryFlowResolver::new(
                     FakeInventoryGuard::default()
                         .script(
                             true,
@@ -4974,23 +5020,23 @@ mod tests {
                             ),
                         ),
                 ),
-                PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
-                PgJournalFlowResolver::new(FakeJournalGuard::default()),
-                PgOrderFlowResolver::new(
+                leave: PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
+                journal: PgJournalFlowResolver::new(FakeJournalGuard::default()),
+                order: PgOrderFlowResolver::new(
                     FakeCommerceGuard::default(),
                     FakeCommerceFacts::default(),
                 ),
-                PgInvoiceFlowResolver::new(
+                invoice: PgInvoiceFlowResolver::new(
                     FakeInvoiceGuard::default(),
                     FakeInvoiceFacts::default(),
                 ),
-                PgExpenseFlowResolver::new(
+                expense: PgExpenseFlowResolver::new(
                     FakeExpenseGuard::default(),
                     FakeExpenseFacts::default(),
                 ),
-                PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
-                PgRequestFlowResolver::new(FakeRequestFacts::default()),
-            );
+                payroll: PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
+                request: PgRequestFlowResolver::new(FakeRequestFacts::default()),
+            });
 
             // Draft count: granted guard, owner primary, no block.
             let fact = inventory
@@ -5528,13 +5574,13 @@ mod tests {
             &'a self,
             _connection: &'a mut PgConnection,
             _actor: &'a FlowResolutionActor,
-            _company: &'a str,
-            owner: &'a str,
-            _excluded: &'a [&'a str],
-            _payment: bool,
-            _now: TimestampMillis,
+            input: &'a ExpenseRouteInput<'a>,
         ) -> PgWorkFuture<'a, ExpenseRouteFact, BusinessError> {
-            let fact = self.routes.get(owner).cloned().unwrap_or_default();
+            let fact = self
+                .routes
+                .get(input.owner_user_id)
+                .cloned()
+                .unwrap_or_default();
             Box::pin(async move { Ok(fact) })
         }
 
@@ -5647,14 +5693,9 @@ mod tests {
             &'a self,
             _connection: &'a mut PgConnection,
             _actor: &'a FlowResolutionActor,
-            _branch: Option<&'a str>,
-            _department: Option<&'a str>,
-            _owner: &'a str,
-            _preparers: &'a [&'a str],
-            step: &'a RequestRouteStepFact,
-            _decisions: &'a [&'a str],
-            _now: TimestampMillis,
+            input: &'a RequestSpendingStepInput<'a>,
         ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
+            let step = input.step;
             self.calls.lock().unwrap().push(format!(
                 "candidates:{}",
                 step.stage.as_deref().unwrap_or("")
@@ -5694,9 +5735,9 @@ mod tests {
                 )
                 .script("leave-decorated", GuardScript::Access(Some(settle_denied)));
             let leave = PgLeaveFlowResolver::new(guard);
-            let combined = PgCombinedFlowResolver::new(
-                PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
-                PgLeaveFlowResolver::new(
+            let combined = PgCombinedFlowResolver::new(PgCombinedFlowResolvers {
+                inventory: PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
+                leave: PgLeaveFlowResolver::new(
                     FakeWorkforceGuard::default()
                         .script(
                             "leave-denied",
@@ -5708,22 +5749,22 @@ mod tests {
                         )
                         .script("leave-decorated", GuardScript::Access(Some(settle_denied))),
                 ),
-                PgJournalFlowResolver::new(FakeJournalGuard::default()),
-                PgOrderFlowResolver::new(
+                journal: PgJournalFlowResolver::new(FakeJournalGuard::default()),
+                order: PgOrderFlowResolver::new(
                     FakeCommerceGuard::default(),
                     FakeCommerceFacts::default(),
                 ),
-                PgInvoiceFlowResolver::new(
+                invoice: PgInvoiceFlowResolver::new(
                     FakeInvoiceGuard::default(),
                     FakeInvoiceFacts::default(),
                 ),
-                PgExpenseFlowResolver::new(
+                expense: PgExpenseFlowResolver::new(
                     FakeExpenseGuard::default(),
                     FakeExpenseFacts::default(),
                 ),
-                PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
-                PgRequestFlowResolver::new(FakeRequestFacts::default()),
-            );
+                payroll: PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
+                request: PgRequestFlowResolver::new(FakeRequestFacts::default()),
+            });
 
             // Route-derived steps: owner -> mgr (named) -> prep (hr).
             let fact = leave
@@ -6024,30 +6065,30 @@ mod tests {
                 "Use the native Field journal workflow.",
             );
             let journal = PgJournalFlowResolver::new(guard);
-            let combined = PgCombinedFlowResolver::new(
-                PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
-                PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
-                PgJournalFlowResolver::new(FakeJournalGuard::default().script(
+            let combined = PgCombinedFlowResolver::new(PgCombinedFlowResolvers {
+                inventory: PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
+                leave: PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
+                journal: PgJournalFlowResolver::new(FakeJournalGuard::default().script(
                     "journal-field",
                     FailureKind::Unavailable,
                     "NATIVE_FIELD_JOURNAL_FLOW_REQUIRED",
                     "Use the native Field journal workflow.",
                 )),
-                PgOrderFlowResolver::new(
+                order: PgOrderFlowResolver::new(
                     FakeCommerceGuard::default(),
                     FakeCommerceFacts::default(),
                 ),
-                PgInvoiceFlowResolver::new(
+                invoice: PgInvoiceFlowResolver::new(
                     FakeInvoiceGuard::default(),
                     FakeInvoiceFacts::default(),
                 ),
-                PgExpenseFlowResolver::new(
+                expense: PgExpenseFlowResolver::new(
                     FakeExpenseGuard::default(),
                     FakeExpenseFacts::default(),
                 ),
-                PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
-                PgRequestFlowResolver::new(FakeRequestFacts::default()),
-            );
+                payroll: PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
+                request: PgRequestFlowResolver::new(FakeRequestFacts::default()),
+            });
 
             // Manual journal: two finance candidates, no saved
             // primary -> select-primary blocker.
@@ -6295,22 +6336,22 @@ mod tests {
                 )
             };
             let invoice = make_invoice();
-            let combined = PgCombinedFlowResolver::new(
-                PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
-                PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
-                PgJournalFlowResolver::new(FakeJournalGuard::default()),
-                PgOrderFlowResolver::new(
+            let combined = PgCombinedFlowResolver::new(PgCombinedFlowResolvers {
+                inventory: PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
+                leave: PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
+                journal: PgJournalFlowResolver::new(FakeJournalGuard::default()),
+                order: PgOrderFlowResolver::new(
                     FakeCommerceGuard::default(),
                     FakeCommerceFacts::default(),
                 ),
-                make_invoice(),
-                PgExpenseFlowResolver::new(
+                invoice: make_invoice(),
+                expense: PgExpenseFlowResolver::new(
                     FakeExpenseGuard::default(),
                     FakeExpenseFacts::default(),
                 ),
-                PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
-                PgRequestFlowResolver::new(FakeRequestFacts::default()),
-            );
+                payroll: PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
+                request: PgRequestFlowResolver::new(FakeRequestFacts::default()),
+            });
 
             // Non-strict draft: independent finance pool has two
             // candidates and no selection; a fully denied access fact
@@ -6683,22 +6724,22 @@ mod tests {
                     .script("order-nofacts", None)
             };
             let order = PgOrderFlowResolver::new(make_guard(), make_facts());
-            let combined = PgCombinedFlowResolver::new(
-                PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
-                PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
-                PgJournalFlowResolver::new(FakeJournalGuard::default()),
-                PgOrderFlowResolver::new(make_guard(), make_facts()),
-                PgInvoiceFlowResolver::new(
+            let combined = PgCombinedFlowResolver::new(PgCombinedFlowResolvers {
+                inventory: PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
+                leave: PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
+                journal: PgJournalFlowResolver::new(FakeJournalGuard::default()),
+                order: PgOrderFlowResolver::new(make_guard(), make_facts()),
+                invoice: PgInvoiceFlowResolver::new(
                     FakeInvoiceGuard::default(),
                     FakeInvoiceFacts::default(),
                 ),
-                PgExpenseFlowResolver::new(
+                expense: PgExpenseFlowResolver::new(
                     FakeExpenseGuard::default(),
                     FakeExpenseFacts::default(),
                 ),
-                PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
-                PgRequestFlowResolver::new(FakeRequestFacts::default()),
-            );
+                payroll: PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
+                request: PgRequestFlowResolver::new(FakeRequestFacts::default()),
+            });
 
             // Fulfilled + stock-GL witness remaps to stock_gl.
             let fact = order
@@ -7078,22 +7119,22 @@ mod tests {
                     .pool("exp-pool", 1, vec!["prep-user".into()])
             };
             let expense = PgExpenseFlowResolver::new(make_guard(), make_facts());
-            let combined = PgCombinedFlowResolver::new(
-                PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
-                PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
-                PgJournalFlowResolver::new(FakeJournalGuard::default()),
-                PgOrderFlowResolver::new(
+            let combined = PgCombinedFlowResolver::new(PgCombinedFlowResolvers {
+                inventory: PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
+                leave: PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
+                journal: PgJournalFlowResolver::new(FakeJournalGuard::default()),
+                order: PgOrderFlowResolver::new(
                     FakeCommerceGuard::default(),
                     FakeCommerceFacts::default(),
                 ),
-                PgInvoiceFlowResolver::new(
+                invoice: PgInvoiceFlowResolver::new(
                     FakeInvoiceGuard::default(),
                     FakeInvoiceFacts::default(),
                 ),
-                PgExpenseFlowResolver::new(make_guard(), make_facts()),
-                PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
-                PgRequestFlowResolver::new(FakeRequestFacts::default()),
-            );
+                expense: PgExpenseFlowResolver::new(make_guard(), make_facts()),
+                payroll: PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
+                request: PgRequestFlowResolver::new(FakeRequestFacts::default()),
+            });
 
             // Fresh route policy department (v1 in_review remap).
             let fact = expense
@@ -7392,25 +7433,25 @@ mod tests {
             assert_eq!(fact.blocker, None);
 
             // Batch alignment: settle denial zeroes can_manage only.
-            let combined = PgCombinedFlowResolver::new(
-                PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
-                PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
-                PgJournalFlowResolver::new(FakeJournalGuard::default()),
-                PgOrderFlowResolver::new(
+            let combined = PgCombinedFlowResolver::new(PgCombinedFlowResolvers {
+                inventory: PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
+                leave: PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
+                journal: PgJournalFlowResolver::new(FakeJournalGuard::default()),
+                order: PgOrderFlowResolver::new(
                     FakeCommerceGuard::default(),
                     FakeCommerceFacts::default(),
                 ),
-                PgInvoiceFlowResolver::new(
+                invoice: PgInvoiceFlowResolver::new(
                     FakeInvoiceGuard::default(),
                     FakeInvoiceFacts::default(),
                 ),
-                PgExpenseFlowResolver::new(
+                expense: PgExpenseFlowResolver::new(
                     FakeExpenseGuard::default(),
                     FakeExpenseFacts::default(),
                 ),
-                PgPayrollFlowResolver::new(make_guard(false, true)),
-                PgRequestFlowResolver::new(FakeRequestFacts::default()),
-            );
+                payroll: PgPayrollFlowResolver::new(make_guard(false, true)),
+                request: PgRequestFlowResolver::new(FakeRequestFacts::default()),
+            });
             let probe = PgFlowRouting::new(combined);
             let items = vec![
                 FlowResolutionRef {
@@ -7495,25 +7536,25 @@ mod tests {
                     .pool("accounts_review", vec!["prep-user".into()])
             };
             let request = PgRequestFlowResolver::new(make_facts());
-            let combined = PgCombinedFlowResolver::new(
-                PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
-                PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
-                PgJournalFlowResolver::new(FakeJournalGuard::default()),
-                PgOrderFlowResolver::new(
+            let combined = PgCombinedFlowResolver::new(PgCombinedFlowResolvers {
+                inventory: PgInventoryFlowResolver::new(FakeInventoryGuard::default()),
+                leave: PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
+                journal: PgJournalFlowResolver::new(FakeJournalGuard::default()),
+                order: PgOrderFlowResolver::new(
                     FakeCommerceGuard::default(),
                     FakeCommerceFacts::default(),
                 ),
-                PgInvoiceFlowResolver::new(
+                invoice: PgInvoiceFlowResolver::new(
                     FakeInvoiceGuard::default(),
                     FakeInvoiceFacts::default(),
                 ),
-                PgExpenseFlowResolver::new(
+                expense: PgExpenseFlowResolver::new(
                     FakeExpenseGuard::default(),
                     FakeExpenseFacts::default(),
                 ),
-                PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
-                PgRequestFlowResolver::new(make_facts()),
-            );
+                payroll: PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
+                request: PgRequestFlowResolver::new(make_facts()),
+            });
 
             // Fresh purchase route: awaiting_approval remaps to the
             // first purchase step by stage name.
@@ -7762,28 +7803,28 @@ mod tests {
             assert_eq!(fact.blocker, None);
 
             // Batch alignment with the authority bound.
-            let combined = PgCombinedFlowResolver::new(
-                PgInventoryFlowResolver::with_authority(
+            let combined = PgCombinedFlowResolver::new(PgCombinedFlowResolvers {
+                inventory: PgInventoryFlowResolver::with_authority(
                     marked_guard(),
                     FakeMarkedAuthority::default(),
                 ),
-                PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
-                PgJournalFlowResolver::new(FakeJournalGuard::default()),
-                PgOrderFlowResolver::new(
+                leave: PgLeaveFlowResolver::new(FakeWorkforceGuard::default()),
+                journal: PgJournalFlowResolver::new(FakeJournalGuard::default()),
+                order: PgOrderFlowResolver::new(
                     FakeCommerceGuard::default(),
                     FakeCommerceFacts::default(),
                 ),
-                PgInvoiceFlowResolver::new(
+                invoice: PgInvoiceFlowResolver::new(
                     FakeInvoiceGuard::default(),
                     FakeInvoiceFacts::default(),
                 ),
-                PgExpenseFlowResolver::new(
+                expense: PgExpenseFlowResolver::new(
                     FakeExpenseGuard::default(),
                     FakeExpenseFacts::default(),
                 ),
-                PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
-                PgRequestFlowResolver::new(FakeRequestFacts::default()),
-            );
+                payroll: PgPayrollFlowResolver::new(FakeWorkforceGuard::default()),
+                request: PgRequestFlowResolver::new(FakeRequestFacts::default()),
+            });
             let probe = PgFlowRouting::new(combined);
             let items = vec![
                 FlowResolutionRef {

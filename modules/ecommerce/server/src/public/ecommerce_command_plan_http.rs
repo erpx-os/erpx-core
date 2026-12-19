@@ -6,4 +6,9 @@
 pub use crate::adapters::ecommerce_command_plan_http::{
     ATTACHMENT_VERSION_STEP, EcommerceCommandPlanCommand, EcommerceCommandPlanHttpState,
     EcommerceCommandPlanTarget, ecommerce_command_plan_router,
+    ecommerce_command_plan_router_with_executor,
+};
+pub use crate::adapters::ecommerce_plan_execute::{
+    EcommercePlanExecuteFuture, EcommercePlanExecuteRequest, EcommercePlanExecutor,
+    PgEcommercePlanExecutor, command_plan_executes,
 };

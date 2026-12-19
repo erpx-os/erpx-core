@@ -95,7 +95,7 @@ fn type_error(value: Option<&RawJson>, expected: &str) -> BusinessError {
     shape(message)
 }
 
-fn string<'a>(value: Option<&'a RawJson>) -> Result<&'a JsString, BusinessError> {
+fn string(value: Option<&RawJson>) -> Result<&JsString, BusinessError> {
     value
         .and_then(RawJson::as_js_str)
         .ok_or_else(|| type_error(value, "string"))

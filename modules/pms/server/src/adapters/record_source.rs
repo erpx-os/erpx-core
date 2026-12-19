@@ -8,6 +8,7 @@ use erpx_platform_shared_server::public::{
 use sqlx::{Connection, PgConnection, Row};
 type Error = PgTransactionError<BusinessError>;
 type Unit = (String, i32, String, String);
+type VisibleRow = (String, Option<String>, Option<String>, Option<String>);
 fn missing() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
@@ -182,20 +183,33 @@ pub async fn read_record_source(
 
 /// Checks the selected work scope for a typed PMS origin without loading a display record.
 /// The caller applies the PMS purchase history and supplies selected context permissions.
-pub async fn pms_record_source_visible(
+pub struct PmsRecordVisible<'a, C> {
+    pub company: &'a CompanyId,
+    pub id: &'a RecordId,
+    pub branch: Option<&'a str>,
+    pub department: Option<&'a str>,
+    pub user: &'a UserId,
+    pub assignment: Option<&'a AssignmentId>,
+    pub can: C,
+}
+
+pub async fn pms_record_source_visible<C: Fn(&str) -> bool>(
     c: &mut PgConnection,
-    company: &CompanyId,
-    id: &RecordId,
-    branch: Option<&str>,
-    department: Option<&str>,
-    user: &UserId,
-    assignment: Option<&AssignmentId>,
-    can: impl Fn(&str) -> bool,
+    visible: PmsRecordVisible<'_, C>,
 ) -> Result<bool, Error> {
+    let PmsRecordVisible {
+        company,
+        id,
+        branch,
+        department,
+        user,
+        assignment,
+        can,
+    } = visible;
     if !c.is_in_transaction() {
         return Err(PersistenceError::new("PMS_SOURCE_TRANSACTION_REQUIRED").into());
     }
-    let row: Option<(String, Option<String>, Option<String>, Option<String>)> =
+    let row: Option<VisibleRow> =
         sqlx::query_as(PMS_SOURCE_VISIBLE_SQL)
             .bind(id.as_str())
             .bind(company.as_str())

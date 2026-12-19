@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 const MAX_BODY_BYTES: usize = 64 * 1024;
 
 /// Exact registered Holding target. Composition supplies these; the router
@@ -38,15 +39,17 @@ pub struct LaneTarget {
     pub holding_slug: String,
 }
 
+type Targets = BTreeMap<(String, String), Arc<dyn PersonIdentityQuery>>;
+
 struct LaneState {
-    targets: BTreeMap<(String, String), Arc<dyn PersonIdentityQuery>>,
+    targets: Targets,
 }
 
 /// Validate and map each `(host, holding_slug)` to its own reader. This is the
 /// single state construction shared by every constructor below.
 fn configured_targets(
     entries: impl IntoIterator<Item = (LaneTarget, Arc<dyn PersonIdentityQuery>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn PersonIdentityQuery>>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -64,7 +67,7 @@ fn configured_targets(
     Ok(configured)
 }
 
-fn routes(configured: BTreeMap<(String, String), Arc<dyn PersonIdentityQuery>>) -> Router {
+fn routes(configured: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/identity-access/person/identity-ids",
@@ -156,7 +159,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| !b.is_ascii_control() && b != b'\'' && b != b'"')
@@ -208,7 +211,7 @@ async fn identity_ids(
     request: Request,
 ) -> Response {
     let result = async {
-        let (host, company) = {
+        let (host, company, actor) = {
             let headers = request.headers();
             let host = unique_header(headers, header::HOST)?
                 .filter(|host| !host.is_empty())
@@ -218,7 +221,11 @@ async fn identity_ids(
                 .filter(|value| valid_company(value))
                 .ok_or_else(invalid)?
                 .to_owned();
-            (host, company)
+            let actor = unique_header(headers, CONTEXT_USER)?
+                .filter(|value| valid_id(value))
+                .ok_or_else(invalid)?
+                .to_owned();
+            (host, company, actor)
         };
         let reader = state
             .targets
@@ -229,7 +236,7 @@ async fn identity_ids(
         if body.ids.iter().any(|id| !valid_id(id)) {
             return Err(invalid());
         }
-        let result = load_identity_ids(reader.as_ref(), &company, &body.ids).await?;
+        let result = load_identity_ids(reader.as_ref(), &company, &actor, &body.ids).await?;
         serde_json::to_value(result).map_err(|_| unavailable())
     }
     .await;
@@ -245,7 +252,7 @@ async fn principals(
     request: Request,
 ) -> Response {
     let result = async {
-        let (host, company) = {
+        let (host, company, actor) = {
             let headers = request.headers();
             let host = unique_header(headers, header::HOST)?
                 .filter(|host| !host.is_empty())
@@ -255,7 +262,11 @@ async fn principals(
                 .filter(|value| valid_company(value))
                 .ok_or_else(invalid)?
                 .to_owned();
-            (host, company)
+            let actor = unique_header(headers, CONTEXT_USER)?
+                .filter(|value| valid_id(value))
+                .ok_or_else(invalid)?
+                .to_owned();
+            (host, company, actor)
         };
         let reader = state
             .targets
@@ -266,7 +277,8 @@ async fn principals(
         if body.ids.iter().any(|id| !valid_id(id)) {
             return Err(invalid());
         }
-        let result = load_principals(reader.as_ref(), &company, &body.ids, body.snapshot).await?;
+        let result =
+            load_principals(reader.as_ref(), &company, &actor, &body.ids, body.snapshot).await?;
         serde_json::to_value(result).map_err(|_| unavailable())
     }
     .await;
@@ -282,7 +294,7 @@ async fn directory_config(
     request: Request,
 ) -> Response {
     let result = async {
-        let (host, company) = {
+        let (host, company, actor) = {
             let headers = request.headers();
             let host = unique_header(headers, header::HOST)?
                 .filter(|host| !host.is_empty())
@@ -292,16 +304,19 @@ async fn directory_config(
                 .filter(|value| valid_company(value))
                 .ok_or_else(invalid)?
                 .to_owned();
-            (host, company)
+            let actor = unique_header(headers, CONTEXT_USER)?
+                .filter(|value| valid_id(value))
+                .ok_or_else(invalid)?
+                .to_owned();
+            (host, company, actor)
         };
         let reader = state
             .targets
             .get(&(host, slug))
             .ok_or_else(missing)?
             .clone();
-        let body: DirectoryConfigRequest = parse_body(request).await?;
-        let result =
-            load_directory_config(reader.as_ref(), &company, &kind, body.can_manage).await?;
+        let _body: DirectoryConfigRequest = parse_body(request).await?;
+        let result = load_directory_config(reader.as_ref(), &company, &actor, &kind).await?;
         serde_json::to_value(result).map_err(|_| unavailable())
     }
     .await;
@@ -317,7 +332,7 @@ async fn role(
     headers: HeaderMap,
 ) -> Response {
     let result = async {
-        let (host, company) = {
+        let (host, company, actor) = {
             let host = unique_header(&headers, header::HOST)?
                 .filter(|host| !host.is_empty())
                 .ok_or_else(missing)?
@@ -326,7 +341,11 @@ async fn role(
                 .filter(|value| valid_company(value))
                 .ok_or_else(invalid)?
                 .to_owned();
-            (host, company)
+            let actor = unique_header(&headers, CONTEXT_USER)?
+                .filter(|value| valid_id(value))
+                .ok_or_else(invalid)?
+                .to_owned();
+            (host, company, actor)
         };
         let reader = state
             .targets
@@ -336,7 +355,7 @@ async fn role(
         if !valid_id(&id) {
             return Err(invalid());
         }
-        let result = load_role(reader.as_ref(), &company, &id).await?;
+        let result = load_role(reader.as_ref(), &company, &actor, &id).await?;
         serde_json::to_value(result).map_err(|_| unavailable())
     }
     .await;
@@ -352,7 +371,7 @@ async fn roles(
     request: Request,
 ) -> Response {
     let result = async {
-        let (host, company) = {
+        let (host, company, actor) = {
             let headers = request.headers();
             let host = unique_header(headers, header::HOST)?
                 .filter(|host| !host.is_empty())
@@ -362,7 +381,11 @@ async fn roles(
                 .filter(|value| valid_company(value))
                 .ok_or_else(invalid)?
                 .to_owned();
-            (host, company)
+            let actor = unique_header(headers, CONTEXT_USER)?
+                .filter(|value| valid_id(value))
+                .ok_or_else(invalid)?
+                .to_owned();
+            (host, company, actor)
         };
         let reader = state
             .targets
@@ -373,7 +396,7 @@ async fn roles(
         if body.ids.iter().any(|id| !valid_id(id)) {
             return Err(invalid());
         }
-        let result = load_roles(reader.as_ref(), &company, &body.ids).await?;
+        let result = load_roles(reader.as_ref(), &company, &actor, &body.ids).await?;
         serde_json::to_value(result).map_err(|_| unavailable())
     }
     .await;
@@ -389,7 +412,7 @@ async fn role_ids(
     headers: HeaderMap,
 ) -> Response {
     let result = async {
-        let (host, company) = {
+        let (host, company, actor) = {
             let host = unique_header(&headers, header::HOST)?
                 .filter(|host| !host.is_empty())
                 .ok_or_else(missing)?
@@ -398,14 +421,18 @@ async fn role_ids(
                 .filter(|value| valid_company(value))
                 .ok_or_else(invalid)?
                 .to_owned();
-            (host, company)
+            let actor = unique_header(&headers, CONTEXT_USER)?
+                .filter(|value| valid_id(value))
+                .ok_or_else(invalid)?
+                .to_owned();
+            (host, company, actor)
         };
         let reader = state
             .targets
             .get(&(host, slug))
             .ok_or_else(missing)?
             .clone();
-        let result = load_role_ids(reader.as_ref(), &company).await?;
+        let result = load_role_ids(reader.as_ref(), &company, &actor).await?;
         serde_json::to_value(result).map_err(|_| unavailable())
     }
     .await;
@@ -514,6 +541,20 @@ mod tests {
         fn role_ids<'a>(&'a self, _company: &'a str) -> PersonIdentityFuture<'a, Vec<String>> {
             Box::pin(async { Ok(vec!["employee".into()]) })
         }
+
+        fn actor_scope<'a>(
+            &'a self,
+            _company: &'a str,
+            actor: &'a str,
+        ) -> PersonIdentityFuture<'a, crate::adapters::native_lane_11::domain::ActorScope> {
+            let can_manage = actor == "manager-1";
+            Box::pin(async move {
+                Ok(crate::adapters::native_lane_11::domain::ActorScope {
+                    active: true,
+                    can_manage,
+                })
+            })
+        }
     }
 
     fn probe_role(id: &str) -> Option<RoleRevision> {
@@ -575,6 +616,14 @@ mod tests {
         }
 
         fn role_ids<'a>(&'a self, _company: &'a str) -> PersonIdentityFuture<'a, Vec<String>> {
+            Box::pin(async { Err(unavailable()) })
+        }
+
+        fn actor_scope<'a>(
+            &'a self,
+            _company: &'a str,
+            _actor: &'a str,
+        ) -> PersonIdentityFuture<'a, crate::adapters::native_lane_11::domain::ActorScope> {
             Box::pin(async { Err(unavailable()) })
         }
     }
@@ -663,7 +712,7 @@ mod tests {
         let response = http(
             addr,
             format!(
-                "POST /api/v1/holdings/acme/identity-access/person/identity-ids HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{}",
+                "POST /api/v1/holdings/acme/identity-access/person/identity-ids HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\nx-erpx-context-user: user-1\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             ),
@@ -694,7 +743,7 @@ mod tests {
         let response = http(
             addr,
             format!(
-                "POST /api/v1/holdings/acme/identity-access/person/principals HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{}",
+                "POST /api/v1/holdings/acme/identity-access/person/principals HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\nx-erpx-context-user: user-1\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             ),
@@ -722,12 +771,23 @@ mod tests {
         let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
         let post = |kind: &str, payload: &str| {
             format!(
-                "POST /api/v1/holdings/acme/identity-access/directory/{kind} HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{payload}",
+                "POST /api/v1/holdings/acme/identity-access/directory/{kind} HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\nx-erpx-context-user: user-1\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{payload}",
                 payload.len()
             )
         };
         let body = r#"{"canManage":true}"#;
         let (status, value) = http(addr, post("connections", body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            value,
+            serde_json::json!({"rows":[{"id":"connections-restricted","name":"Directory"}]})
+        );
+        let manager = format!(
+            "POST /api/v1/holdings/acme/identity-access/directory/connections HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\nx-erpx-context-user: manager-1\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (status, value) = http(addr, manager).await;
         assert_eq!(status, 200);
         assert_eq!(
             value,
@@ -737,8 +797,11 @@ mod tests {
         assert_eq!(status, 422);
         let guard = captured.lock().unwrap();
         // The unknown-kind request is rejected before reaching the owner reader.
-        assert_eq!(guard.company, vec!["acme:co".to_owned()]);
-        assert_eq!(guard.ids, vec![None]);
+        assert_eq!(
+            guard.company,
+            vec!["acme:co".to_owned(), "acme:co".to_owned()]
+        );
+        assert_eq!(guard.ids, vec![None, None]);
         drop(guard);
         server.abort();
     }
@@ -753,7 +816,7 @@ mod tests {
         let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
         let post = |path: &str, payload: &str| {
             format!(
-                "POST /api/v1/holdings/acme/identity-access/{path} HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{payload}",
+                "POST /api/v1/holdings/acme/identity-access/{path} HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\nx-erpx-context-user: user-1\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{payload}",
                 payload.len()
             )
         };
@@ -821,7 +884,7 @@ mod tests {
         });
         let post = |host: &str, slug: &str, payload: &str| {
             format!(
-                "POST /api/v1/holdings/{slug}/identity-access/person/identity-ids HTTP/1.1\r\nHost: {host}\r\nx-erpx-context-company: {slug}:co\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{payload}",
+                "POST /api/v1/holdings/{slug}/identity-access/person/identity-ids HTTP/1.1\r\nHost: {host}\r\nx-erpx-context-company: {slug}:co\r\nx-erpx-context-user: user-1\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{payload}",
                 payload.len()
             )
         };
@@ -859,7 +922,7 @@ mod tests {
         let body = r#"{"ids":["user"]}"#;
         let request = |host: &str, company: Option<&str>, path: &str, payload: &str| {
             format!(
-                "POST /api/v1/holdings/acme/identity-access/person/{path} HTTP/1.1\r\nHost: {host}\r\n{}content-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{payload}",
+                "POST /api/v1/holdings/acme/identity-access/person/{path} HTTP/1.1\r\nHost: {host}\r\nx-erpx-context-user: user-1\r\n{}content-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{payload}",
                 company
                     .map(|value| format!("x-erpx-context-company: {value}\r\n"))
                     .unwrap_or_default(),

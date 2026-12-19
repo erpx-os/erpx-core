@@ -77,12 +77,12 @@ fn permission_granted(actor: &WorkContext, permission: &str) -> bool {
         "people.read" => (&[], &["holding_owner", "hr_admin", "people_manager"]),
         _ => return false,
     };
-    if !scopes.is_empty() {
-        if let Some(scope) = actor.assignment_scope.as_deref() {
-            if !scope.is_empty() && !scopes.contains(&scope) {
-                return false;
-            }
-        }
+    if !scopes.is_empty()
+        && let Some(scope) = actor.assignment_scope.as_deref()
+        && !scope.is_empty()
+        && !scopes.contains(&scope)
+    {
+        return false;
     }
     match &actor.permissions {
         Some(granted) => granted.iter().any(|p| p == permission),

@@ -49,13 +49,14 @@ pub trait BillingApproveTargetHttpBackend: Send + Sync {
 pub struct BillingApproveTargetHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding.
     pub origin: String,
     pub backend: Arc<dyn BillingApproveTargetHttpBackend>,
 }
 
 pub struct BillingApproveTargetHttpState {
-    targets: BTreeMap<(String, String), BillingApproveTargetHttpTarget>,
+    targets: BTreeMap<(String, String, String), BillingApproveTargetHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
@@ -114,7 +115,7 @@ fn valid_origin(origin: &str) -> bool {
     }) || origin
         .strip_prefix("http://127.0.0.1:")
         .is_some_and(|port| {
-            !port.is_empty() && port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
+            !port.is_empty() && port.chars().count() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -172,7 +173,8 @@ impl BillingApproveTargetHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.company_id.is_empty()
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -180,7 +182,14 @@ impl BillingApproveTargetHttpState {
                 })
                 || !valid_origin(&target.origin)
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(BusinessError::invalid(
@@ -200,11 +209,41 @@ impl BillingApproveTargetHttpState {
         holding_slug: &str,
     ) -> Result<ParsedTarget<'a>, BusinessError> {
         let host = unique_header(headers, "host")?.ok_or_else(missing)?;
-        let target = self
-            .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let selected = requested.and_then(|company| {
+            self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            ))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = self
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == host && s == holding_slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if candidates.next().is_some() {
+                    return Err(if requested.is_some() {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your work role changed. Reload and review before submitting.",
+                        )
+                    } else {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_COMPANY_REQUIRED",
+                            "Select the Company before reading this Holding workspace.",
+                        )
+                    });
+                }
+                target
+            }
+        };
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -247,7 +286,7 @@ impl BillingApproveTargetHttpState {
         let key = unique_header(headers, "idempotency-key")?
             .filter(|value| !value.is_empty())
             .ok_or_else(command_key_required)?;
-        if !(8..=180).contains(&key.len())
+        if !(8..=180).contains(&key.chars().count())
             || !key.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
             })
@@ -349,6 +388,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn routes_by_context_company_and_rejects_closed() {
+        fn company_target(company_id: &str) -> BillingApproveTargetHttpTarget {
+            BillingApproveTargetHttpTarget {
+                host: "holding.erpxbrowser.test:3102".into(),
+                holding_slug: "acme".into(),
+                company_id: company_id.into(),
+                origin: "http://127.0.0.1:3102".into(),
+                backend: Arc::new(Fake {
+                    seen: Mutex::new(Vec::new()),
+                    data: json!({"ok": true}),
+                    fail: None,
+                }),
+            }
+        }
+        fn company_headers(company: Option<&str>) -> HeaderMap {
+            let mut headers = headers(Some("http://127.0.0.1:3102"), None);
+            if let Some(company) = company {
+                headers.insert("x-erpx-context-company", company.parse().unwrap());
+            }
+            headers
+        }
+        let state = BillingApproveTargetHttpState::new(vec![
+            company_target("acme-co"),
+            company_target("beacon-co"),
+        ])
+        .unwrap();
+        let beacon_headers = company_headers(Some("beacon-co"));
+        let parsed = state.target(&beacon_headers, "acme").unwrap();
+        assert_eq!(parsed.target.company_id, "beacon-co");
+        let acme_headers = company_headers(Some("acme-co"));
+        let parsed = state.target(&acme_headers, "acme").unwrap();
+        assert_eq!(parsed.target.company_id, "acme-co");
+        let error = state
+            .target(&company_headers(Some("other-co")), "acme")
+            .err()
+            .unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        let error = state.target(&company_headers(None), "acme").err().unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_COMPANY_REQUIRED");
+    }
+
     fn state_with(
         data: Value,
         fail: Option<BusinessError>,
@@ -361,6 +444,7 @@ mod tests {
         let state = BillingApproveTargetHttpState::new(vec![BillingApproveTargetHttpTarget {
             host: "holding.erpxbrowser.test:3102".into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: "http://127.0.0.1:3102".into(),
             backend: fake.clone(),
         }])
@@ -376,6 +460,7 @@ mod tests {
         BillingApproveTargetHttpTarget {
             host: host.into(),
             holding_slug: slug.into(),
+            company_id: "acme-co".into(),
             origin: origin.into(),
             backend: Arc::new(Fake {
                 seen: Mutex::new(Vec::new()),
@@ -486,9 +571,18 @@ mod tests {
             ["holding.erpxbrowser.test:3102:acme:2027-01:2:billing:approve-target:1"]
         );
 
-        // An absent Origin and a charset parameter are also accepted.
         let (state2, fake2) = state();
-        let mut bounded = headers(None, Some("billing:approve-target:1"));
+        assert_error(
+            block_on(state2.approve(
+                &headers(None, Some("billing:approve-target:1")),
+                "acme",
+                None,
+                BODY,
+            )),
+            StatusCode::FORBIDDEN,
+            ORIGIN_FORBIDDEN,
+        );
+        let mut bounded = default_headers();
         bounded.insert(
             "content-type",
             "application/json; charset=utf-8".parse().unwrap(),
@@ -777,6 +871,7 @@ mod tests {
         let router = billing_approve_target_router(vec![BillingApproveTargetHttpTarget {
             host: "holding.erpxbrowser.test:3102".into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: "http://127.0.0.1:3102".into(),
             backend: fake.clone(),
         }])

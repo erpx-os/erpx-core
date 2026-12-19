@@ -104,7 +104,6 @@ impl ProjectTasksPort for ProjectCatchallTasks {
                             let mut sources = PgStaffTaskSources::new(StaffWorkFactDelegates {
                                 now,
                                 actor_user_id: actor.user_id.clone(),
-                                actor_assignment_id: actor.assignment_id.clone(),
                                 actor_company_id: actor.company_id.clone(),
                             });
                             let rows = list_tasks(

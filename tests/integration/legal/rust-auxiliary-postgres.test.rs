@@ -1254,6 +1254,7 @@ mod destruction {
         CurrentDestructionSource, DestructionLedgerEntry, LegalDestructionExecution,
         LegalDestructionJournal, LegalDestructionManifest, LegalQueuedIdentity, LegalRetentionUnit,
         LockedDestructionSource, PgLegalDestructionBridge, PgLegalDestructionManifestBridge,
+        RetirementRecord,
         execute_legal_destruction, execute_with_sources, journal_legal_destruction,
         prepare_legal_destruction_manifest, read_legal_queued_authority,
     };
@@ -1375,13 +1376,16 @@ mod destruction {
         async fn record_retirement(
             &mut self,
             c: &mut PgConnection,
-            company: &str,
-            source: &str,
-            action: &str,
-            event_id: &str,
-            details: &str,
-            now: i64,
+            req: RetirementRecord<'_>,
         ) -> Result<(), Error> {
+            let RetirementRecord {
+                company,
+                source,
+                action,
+                event_id,
+                details,
+                now,
+            } = req;
             sqlx::query(
                 "INSERT INTO attachment_events(id,company_id,attachment_id,actor_id,action,details_json,created_at) VALUES($1,$2,$3,'system:legal',$4,$5::jsonb,$6) ON CONFLICT(id) DO NOTHING",
             )
@@ -1415,13 +1419,18 @@ mod destruction {
                 for action in ["source.destroyed", "source.bytes_deleted"] {
                     self.record_retirement(
                         c,
-                        company,
-                        &source.id,
-                        action,
-                        &format!("legal-destruction-{destruction}-{}-{action}", source.id),
-                        &serde_json::json!({"destructionId": destruction, "checksum": source.checksum})
-                            .to_string(),
-                        now,
+                        RetirementRecord {
+                            company,
+                            source: &source.id,
+                            action,
+                            event_id: &format!(
+                                "legal-destruction-{destruction}-{}-{action}",
+                                source.id
+                            ),
+                            details: &serde_json::json!({"destructionId": destruction, "checksum": source.checksum})
+                                .to_string(),
+                            now,
+                        },
                     )
                     .await?;
                 }

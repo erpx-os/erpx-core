@@ -14,7 +14,7 @@
 //! intersection) or refused with the retained 404.
 
 pub use crate::application::current_attachment_actor::{
-    CurrentAssignmentFactsPort, current_attachment_actor,
+    CurrentActor, CurrentAssignmentFactsPort, current_attachment_actor,
 };
 pub use crate::domain::current_attachment_actor::{
     AttachmentActorView, CurrentAssignmentFacts, current_modules, effective_attachment_actor,

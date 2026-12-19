@@ -1,10 +1,13 @@
 //! Native Files wave-1b Postgres adapter. Executes owner SQL in the caller's
 //! serializable unit and writes receipt/audit/outbox rows in that same unit.
 use crate::application::files_wave1b::{
-    CommandResult, FilesCommandFuture, FilesCommandInput, FilesCommandPort, envelope, unit_error,
-    validate,
+    ActorContext, CommandResult, ExecuteCall, FilesCommandFuture, FilesCommandInput,
+    FilesCommandPort, actor_id_valid, command_fingerprint, company_binds_match, context_mismatch,
+    envelope, idempotency_conflict, resolve_company_binds, unit_error, validate,
 };
-use crate::domain::files_wave1b::{RD_FILES_ORPHAN_REFERENCE, invalid, orphan_reference_sql, sql};
+use crate::domain::files_wave1b::{
+    RD_FILES_ORPHAN_REFERENCE, company_bind_indexes, invalid, orphan_reference_sql, sql,
+};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::Value;
@@ -68,6 +71,13 @@ fn question_placeholders(
 /// pool, commits, retries or mints authority: validation and SQL ownership
 /// stay here, while source/authority rechecks stay in the owner's read and the
 /// transport headers only scope rows, never substitute for authority.
+fn receipt_assertion() -> PlannedStatement {
+    PlannedStatement {
+        sql: "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (NOT EXISTS(SELECT 1 FROM command_receipts existing WHERE existing.command_id=? AND NOT (existing.operation=? AND existing.actor_id=? AND existing.request_hash=? AND existing.record_id=?))) THEN 1 ELSE 0 END)".to_owned(),
+        values: vec![],
+    }
+}
+
 pub fn plan(
     company: &CompanyId,
     user_id: &str,
@@ -75,11 +85,23 @@ pub fn plan(
     key: &str,
     input: &FilesCommandInput,
 ) -> Result<Vec<PlannedStatement>, BusinessError> {
+    if input.company_id != company.as_str() {
+        return Err(context_mismatch());
+    }
     if let Some(guard) = crate::domain::files_wave1b::guard_statement(&input.kind) {
         let operation = input.operation.as_deref().ok_or_else(invalid)?;
         if input.values.len() != guard.bind_count {
             return Err(invalid());
         }
+        if !actor_id_valid(user_id) || !actor_id_valid(assignment_id) {
+            return Err(invalid());
+        }
+        let indexes = company_bind_indexes(guard.condition);
+        if !company_binds_match(&input.values, &indexes, company.as_str()) {
+            return Err(context_mismatch());
+        }
+        let mut resolved = input.values.clone();
+        resolve_company_binds(&mut resolved, &indexes, company.as_str());
         let statement = format!(
             "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)",
             guard.condition
@@ -88,25 +110,28 @@ pub fn plan(
             serde_json::Value::String(key.to_owned()),
             serde_json::Value::String(operation.to_owned()),
         ];
-        values.extend(input.values.iter().cloned());
+        values.extend(resolved.iter().cloned());
         return Ok(vec![PlannedStatement {
             sql: statement,
             values,
         }]);
     }
     if input.kind == RD_FILES_ORPHAN_REFERENCE {
-        // A pair enumerated by RD_FILES_ORPHAN_COLUMNS selects the exact
-        // reference probe. Identifiers are validated by the owner; the only
-        // caller value is the JSON key list, so the query and bind stay exact.
         if input.has_envelope() || input.values.len() != 3 {
             return Err(invalid());
         }
         let table = input.values[0].as_str().ok_or_else(invalid)?;
         let column = input.values[1].as_str().ok_or_else(invalid)?;
         let keys = input.values[2].as_str().ok_or_else(invalid)?;
-        let statement = orphan_reference_sql(table, column).ok_or_else(invalid)?;
-        let (statement, values) =
-            question_placeholders(&statement, &[Value::String(keys.to_owned())])?;
+        let statement =
+            orphan_reference_sql(table, column, company.as_str()).ok_or_else(invalid)?;
+        let (statement, values) = question_placeholders(
+            &statement,
+            &[
+                Value::String(keys.to_owned()),
+                Value::String(company.as_str().to_owned()),
+            ],
+        )?;
         return Ok(vec![PlannedStatement {
             sql: statement,
             values,
@@ -114,7 +139,13 @@ pub fn plan(
     }
     validate(input)?;
     let statement = sql(&input.kind).ok_or_else(invalid)?;
-    let (statement, statement_values) = question_placeholders(statement, &input.values)?;
+    let indexes = company_bind_indexes(statement);
+    if !company_binds_match(&input.values, &indexes, company.as_str()) {
+        return Err(context_mismatch());
+    }
+    let mut resolved_values = input.values.clone();
+    resolve_company_binds(&mut resolved_values, &indexes, company.as_str());
+    let (statement, statement_values) = question_placeholders(statement, &resolved_values)?;
     // Read kinds carry no write ledger: the statement is executed on the
     // caller's already-open unit, whose read scope is the authority. Returning
     // receipt/audit/outbox here would turn a pure read into a write.
@@ -123,6 +154,9 @@ pub fn plan(
             sql: statement,
             values: statement_values,
         }]);
+    }
+    if !actor_id_valid(user_id) || !actor_id_valid(assignment_id) {
+        return Err(invalid());
     }
     if input.has_envelope() {
         return plan_envelope(
@@ -137,23 +171,38 @@ pub fn plan(
     }
     let id = format!("files-{}", key);
     let operation = format!("files.command.{}", input.kind);
+    let fingerprint =
+        command_fingerprint(&input.kind, &resolved_values, company.as_str(), user_id);
+    let mut assertion = receipt_assertion();
+    assertion.values = vec![
+        Value::String(key.to_owned()),
+        Value::String(operation.clone()),
+        Value::String(id.clone()),
+        Value::String(operation.clone()),
+        Value::String(user_id.to_owned()),
+        Value::String(fingerprint.clone()),
+        Value::String(company.as_str().to_owned()),
+    ];
     let receipt = format!(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
-         VALUES({}, {}, 'system:files', {}, {}, jsonb_build_object('kind', {}, 'rows', 0), {}, '{{}}'::jsonb) \
+         VALUES({}, {}, {}, {}, {}, jsonb_build_object('kind', {}, 'rows', 0), {}, '{{}}'::jsonb) \
          ON CONFLICT(command_id) DO NOTHING",
         lit(&id),
         lit(&operation),
-        lit(key),
+        lit(user_id),
+        lit(&fingerprint),
         lit(company.as_str()),
         lit(&input.kind),
         input.now,
     );
     let audit = format!(
         "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
-         VALUES({}, {}, 'system:files', '', {}, 'files', {}, 1, 'files-command', {}, (SELECT authority_json FROM command_receipts WHERE command_id = {})) \
+         VALUES({}, {}, {}, {}, {}, 'files', {}, 1, 'files-command', {}, (SELECT authority_json FROM command_receipts WHERE command_id = {})) \
          ON CONFLICT(id) DO NOTHING",
         lit(&format!("files-audit-{}", key)),
         lit(&id),
+        lit(user_id),
+        lit(assignment_id),
         lit(&operation),
         lit(company.as_str()),
         input.now,
@@ -171,6 +220,7 @@ pub fn plan(
         input.now,
     );
     Ok(vec![
+        assertion,
         PlannedStatement {
             sql: statement,
             values: statement_values,
@@ -195,7 +245,7 @@ pub fn plan(
 /// assignment are the caller facts, and the receipt result/authority are the
 /// caller's envelope values. The owner statement stays first in the batch.
 fn plan_envelope(
-    _company: &CompanyId,
+    company: &CompanyId,
     user_id: &str,
     assignment_id: &str,
     key: &str,
@@ -204,6 +254,24 @@ fn plan_envelope(
     statement_values: Vec<Value>,
 ) -> Result<Vec<PlannedStatement>, BusinessError> {
     let receipt = envelope(input)?;
+    if let Some(authority_company) = receipt
+        .authority
+        .get("companyId")
+        .and_then(Value::as_str)
+        && authority_company != company.as_str()
+    {
+        return Err(context_mismatch());
+    }
+    let mut assertion = receipt_assertion();
+    assertion.values = vec![
+        Value::String(key.to_owned()),
+        Value::String(receipt.operation.clone()),
+        Value::String(key.to_owned()),
+        Value::String(receipt.operation.clone()),
+        Value::String(user_id.to_owned()),
+        Value::String(receipt.request_hash.clone()),
+        Value::String(receipt.record_id.clone()),
+    ];
     let result = serde_json::to_string(&receipt.result).map_err(|_| invalid())?;
     let authority = serde_json::to_string(&receipt.authority).map_err(|_| invalid())?;
     let version = receipt
@@ -257,6 +325,7 @@ fn plan_envelope(
         input.now,
     );
     Ok(vec![
+        assertion,
         PlannedStatement {
             sql: statement,
             values: statement_values,
@@ -281,13 +350,14 @@ pub struct PostgresFilesCommandPort;
 impl PostgresFilesCommandPort {
     pub async fn execute(
         connection: &mut PgConnection,
-        company: &CompanyId,
+        actor: &ActorContext,
         key: &str,
         operation: &str,
         kind: &str,
         values: &[Value],
         now: i64,
     ) -> Result<CommandResult, Error> {
+        let company = &actor.company;
         if !connection.is_in_transaction()
             || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
                 .fetch_one(&mut *connection)
@@ -302,9 +372,63 @@ impl PostgresFilesCommandPort {
             );
         }
         let statement = sql(kind).ok_or_else(invalid)?;
+        let indexes = company_bind_indexes(statement);
+        if !company_binds_match(values, &indexes, company.as_str()) {
+            return Err(PgTransactionError::Business(context_mismatch()));
+        }
+        let receipt_id = format!("files-{}", key);
+        let fingerprint = command_fingerprint(kind, values, company.as_str(), &actor.user_id);
+        let prior: Option<(String, String, String, String, Option<String>)> =
+            sqlx::query_as(
+                "SELECT operation,actor_id,request_hash,record_id,CAST(result_json AS text) FROM command_receipts WHERE command_id=$1 AND actor_id=$2 AND record_id=$3",
+            )
+            .bind(&receipt_id)
+            .bind(&actor.user_id)
+            .bind(company.as_str())
+            .fetch_optional(&mut *connection)
+            .await?;
+        if let Some((prior_operation, _, prior_hash, _, prior_result)) = prior {
+            if prior_operation != operation || prior_hash != fingerprint {
+                return Err(PgTransactionError::Business(idempotency_conflict()));
+            }
+            let prior_result = prior_result.ok_or_else(|| {
+                PgTransactionError::Business(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "FILES_COMMAND_UNAVAILABLE",
+                    "The native Files command unit is unavailable.",
+                ))
+            })?;
+            let parsed: Value = serde_json::from_str(&prior_result).map_err(|_| {
+                PgTransactionError::Business(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "FILES_COMMAND_UNAVAILABLE",
+                    "The native Files command unit is unavailable.",
+                ))
+            })?;
+            let rows = parsed
+                .get("rows")
+                .and_then(Value::as_u64)
+                .unwrap_or_default();
+            return Ok(CommandResult {
+                rows,
+                row: None,
+                rows_affected: Some(rows),
+                batch: None,
+            });
+        }
+        let foreign: Option<String> = sqlx::query_scalar(
+            "SELECT command_id FROM command_receipts WHERE command_id=$1",
+        )
+        .bind(&receipt_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+        if foreign.is_some() {
+            return Err(PgTransactionError::Business(idempotency_conflict()));
+        }
         let mut query = sqlx::query(statement);
         for value in values {
-            query = bind_value(query, value);
+            query = bind_value(query, value)
+                .map_err(|error| PgTransactionError::Business(error))?;
         }
         // Batch kinds are data-modifying CTEs that return one json text column
         // with every affected row, so multi-row RETURNING stays lossless.
@@ -326,9 +450,12 @@ impl PostgresFilesCommandPort {
             let rows = result.rows_affected();
             let returning = statement.contains("RETURNING");
             let row = if returning {
-                sqlx::query_scalar::<_, String>("SELECT company_id FROM attachments WHERE id=$1")
-                    .bind(values.first().and_then(|v| v.as_str()).unwrap_or_default())
-                    .fetch_optional(&mut *connection)
+                sqlx::query_scalar::<_, String>(
+                    "SELECT company_id FROM attachments WHERE id=$1 AND company_id=$2",
+                )
+                .bind(values.first().and_then(|v| v.as_str()).unwrap_or_default())
+                .bind(company.as_str())
+                .fetch_optional(&mut *connection)
                     .await?
                     .map(|company_id| serde_json::json!({"company_id": company_id}))
             } else {
@@ -344,8 +471,8 @@ impl PostgresFilesCommandPort {
         )
         .bind(&id)
         .bind(operation)
-        .bind("system:files")
-        .bind(key)
+        .bind(&actor.user_id)
+        .bind(&fingerprint)
         .bind(company.as_str())
         .bind(sqlx::types::Json(serde_json::json!({"kind":kind,"rows":rows})))
         .bind(now)
@@ -359,8 +486,8 @@ impl PostgresFilesCommandPort {
         )
         .bind(format!("files-audit-{}", key))
         .bind(&id)
-        .bind("system:files")
-        .bind("")
+        .bind(&actor.user_id)
+        .bind(&actor.assignment_id)
         .bind(operation)
         .bind("files")
         .bind(company.as_str())
@@ -396,14 +523,24 @@ impl PostgresFilesCommandPort {
 fn bind_value<'a>(
     query: sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments>,
     value: &'a Value,
-) -> sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments> {
+) -> Result<sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments>, BusinessError> {
     match value {
-        Value::Null => query.bind(Option::<String>::None),
-        Value::Bool(value) => query.bind(*value),
-        Value::Number(value) if value.is_i64() => query.bind(value.as_i64().unwrap_or_default()),
-        Value::Number(value) => query.bind(value.as_f64().unwrap_or_default()),
-        Value::String(value) => query.bind(value.clone()),
-        Value::Array(_) | Value::Object(_) => query.bind(value.to_string()),
+        Value::Null => Ok(query.bind(Option::<String>::None)),
+        Value::Bool(value) => Ok(query.bind(*value)),
+        Value::Number(value) if value.is_i64() => match value.as_i64() {
+            Some(integer) => Ok(query.bind(integer)),
+            None => Err(invalid()),
+        },
+        Value::Number(value) if value.is_u64() => match value.as_u64() {
+            Some(integer) if integer <= i64::MAX as u64 => Ok(query.bind(integer as i64)),
+            _ => Err(invalid()),
+        },
+        Value::Number(value) => match value.as_f64() {
+            Some(number) if number.is_finite() => Ok(query.bind(number)),
+            _ => Err(invalid()),
+        },
+        Value::String(value) => Ok(query.bind(value.clone())),
+        Value::Array(_) | Value::Object(_) => Ok(query.bind(value.to_string())),
     }
 }
 
@@ -411,13 +548,16 @@ impl FilesCommandPort for PostgresFilesCommandPort {
     fn execute<'a>(
         &'a mut self,
         unit: Option<&'a mut PgConnection>,
-        company: &'a CompanyId,
-        key: &'a str,
-        operation: &'a str,
-        kind: &'a str,
-        values: &'a [Value],
-        now: i64,
+        actor: &'a ActorContext,
+        call: ExecuteCall<'a>,
     ) -> FilesCommandFuture<'a, CommandResult> {
+        let ExecuteCall {
+            key,
+            operation,
+            kind,
+            values,
+            now,
+        } = call;
         Box::pin(async move {
             let Some(connection) = unit else {
                 return Err(BusinessError::new(
@@ -426,7 +566,7 @@ impl FilesCommandPort for PostgresFilesCommandPort {
                     "The native Files command unit is unavailable.",
                 ));
             };
-            Self::execute(connection, company, key, operation, kind, values, now)
+            Self::execute(connection, actor, key, operation, kind, values, now)
                 .await
                 .map_err(unit_error)
         })
@@ -474,6 +614,16 @@ mod tests {
     }
 
     #[test]
+    fn bind_value_rejects_numbers_it_cannot_bind_declared() {
+        let query = sqlx::query("SELECT $1");
+        assert!(bind_value(query, &serde_json::json!(i64::MAX)).is_ok());
+        let query = sqlx::query("SELECT $1");
+        assert!(bind_value(query, &serde_json::json!(u64::MAX)).is_err());
+        let query = sqlx::query("SELECT $1");
+        assert!(bind_value(query, &serde_json::json!(1.5)).is_ok());
+    }
+
+    #[test]
     fn orphan_reference_plan_binds_only_the_key_list() {
         let company = CompanyId::new("company").unwrap();
         let statements = plan(
@@ -494,11 +644,14 @@ mod tests {
         assert_eq!(statements.len(), 1);
         assert_eq!(
             statements[0].sql,
-            "SELECT candidate.key,COUNT(*)::int rows FROM \"attachments\" source JOIN jsonb_array_elements_text(?::jsonb) candidate(key) ON strpos(source.\"object_key\"::text,candidate.key)>0 GROUP BY candidate.key"
+            "SELECT candidate.key,COUNT(*)::int rows FROM \"attachments\" source JOIN jsonb_array_elements_text(?::jsonb) candidate(key) ON strpos(source.\"object_key\"::text,candidate.key)>0 WHERE source.company_id=? GROUP BY candidate.key"
         );
         assert_eq!(
             statements[0].values,
-            vec![Value::String("[\"key\"]".into())]
+            vec![
+                Value::String("[\"key\"]".into()),
+                Value::String("company".into())
+            ]
         );
         assert!(
             plan(
@@ -522,9 +675,7 @@ mod tests {
     #[test]
     fn beta_management_storage_plan_binds_six_company_values_without_ledger() {
         let company = CompanyId::new("company").unwrap();
-        let values: Vec<Value> = (1..=6)
-            .map(|n| serde_json::json!(format!("c{n}")))
-            .collect();
+        let values: Vec<Value> = vec![serde_json::json!("company"); 6];
         let statements = plan(
             &company,
             "user",

@@ -163,7 +163,7 @@ impl<'c> PgPeopleGrants<'c> {
              WHERE company_id=$1 AND revoked_at IS NULL ORDER BY user_id,id",
         )
         .bind(company)
-        .bind(actor.expires_at.min(i64::MAX))
+        .bind(actor.expires_at)
         .fetch_all(&mut *self.connection)
         .await?
         .into_iter()
@@ -271,7 +271,7 @@ impl<'c> PgPeopleGrants<'c> {
         let Some(node) = scope_node_id else {
             return Ok(None);
         };
-        let branch: Option<String> = sqlx::query_scalar(
+        let branch: Option<String> = sqlx::query_scalar::<_, Option<String>>(
             "SELECT CASE WHEN $2='branch' THEN id WHEN $2='department' THEN branch_id ELSE NULL END \
              FROM organization_nodes WHERE company_id=$1 AND id=$3 AND status='active'",
         )
@@ -279,7 +279,8 @@ impl<'c> PgPeopleGrants<'c> {
         .bind(scope_kind)
         .bind(node)
         .fetch_optional(&mut *self.connection)
-        .await?;
+        .await?
+        .flatten();
         Ok(branch)
     }
 
@@ -523,7 +524,7 @@ impl<'c> PgPeopleGrants<'c> {
                 return Err(directory_identity_review_required().into());
             }
         }
-        let assignment_id = format!("iam-assignment-{}", &digest_binding(key, &plan.id));
+        let assignment_id = format!("iam-assignment-{}", digest_binding(key, &plan.id));
         sqlx::query(
             "INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,\
              valid_until,scope_kind,scope_node_id,parent_id,source,version) \
@@ -785,8 +786,7 @@ impl PeopleGrantRepository for PgPeopleGrants<'_> {
                 result_json: row
                     .try_get::<Option<String>, _>("result_json")
                     .ok()
-                    .flatten()
-                    .unwrap_or_default(),
+                    .flatten(),
                 authority_json: row
                     .try_get::<Option<String>, _>("authority_json")
                     .ok()

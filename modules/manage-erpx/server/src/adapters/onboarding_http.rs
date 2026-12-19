@@ -75,7 +75,7 @@ pub(crate) fn unique_header(
 
 pub(crate) fn valid_host(host: &str) -> bool {
     !host.is_empty()
-        && host.len() <= 255
+        && host.chars().count() <= 255
         && host.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':' | b'[' | b']')
         })

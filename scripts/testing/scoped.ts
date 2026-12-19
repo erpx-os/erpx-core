@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { appDefinition } from '@erpx/platform-contracts/apps';
 import { verificationSources, loadCatalogue, validateCatalogue, repositoryRoot as root, type Suite } from './catalogue';
-import { dependencyClosure, workspaceInputFile, changedWorkspaceFiles, loadRevisionWorkspaceGraph, loadWorkspaceGraph, selectCandidateSuites, selectWorkspaceSuites, workspaceFingerprint } from './workspace-graph';
+import { dependencyClosure, workspaceInputFile, changedWorkspaceFiles, loadRevisionWorkspaceGraph, loadWorkspaceGraph, selectCandidateSuites, selectWorkspaceSuites, workspaceFingerprint, brokenBaseFallback } from './workspace-graph';
 import { pinnedNode } from '../local/app-task';
 import { refreshWorkspaceTaskInputs } from './workspace-tasks';
 import { cargoRootInputs, isCargoInput, cargoQualityFeatureArguments } from './cargo';
@@ -39,7 +39,21 @@ export function scopedPlan(options:Options){
  if(options.head){if(!options.list&&!options.json)requireCleanScopedCandidate(options.head);else execFileSync('git',['rev-parse','--verify',`${options.head}^{commit}`],{cwd:root,encoding:'utf8'});}
  const graph=options.head?loadRevisionWorkspaceGraph(options.head):current;
  const changed=options.apps.length?[]:changedWorkspaceFiles(root,options.base??'HEAD',options.head);
- const selection=options.apps.length?{...selectWorkspaceSuites(graph,catalogue.suites,{apps:options.apps}),changed,removed:[]}:selectCandidateSuites(graph,loadRevisionWorkspaceGraph(options.base??'HEAD'),catalogue.suites,changed);
+ function selectCandidate() {
+  const base = options.base ?? 'HEAD';
+  let baseline;
+  try {
+   baseline = loadRevisionWorkspaceGraph(base);
+  } catch (error) {
+   const fallback = brokenBaseFallback(error, base, options.head ?? 'HEAD', root);
+   if (!fallback) throw error;
+   return selectCandidateSuites(graph, null, catalogue.suites, changed, [], fallback);
+  }
+  return selectCandidateSuites(graph, baseline, catalogue.suites, changed);
+ }
+ const selection = options.apps.length
+  ? {...selectWorkspaceSuites(graph, catalogue.suites, {apps: options.apps}), changed, removed: []}
+  : selectCandidate();
  const native=selection.suites.filter(suite=>suite.lane==='unit'||suite.lane==='integration');
  const browser=selection.suites.filter(suite=>suite.lane==='e2e'||suite.lane==='journeys');
  return {graph,plan:{version:1,...selection,scope:options.mode==='ci'?'candidate-verification':'development',acceptance:false as const,base:options.base??'HEAD',candidate:options.head??null,native,browser,requiredAcceptance:'bun run release:acceptance --candidate=<clean-sha>'}};

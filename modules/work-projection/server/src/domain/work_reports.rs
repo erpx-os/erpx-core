@@ -235,7 +235,7 @@ pub fn decimal_to_minor(value: &str) -> Option<i64> {
     {
         return None;
     }
-    if fraction.len() > 2 && fraction[2..].bytes().any(|b| b != b'0') {
+    if fraction.chars().count() > 2 && fraction[2..].bytes().any(|b| b != b'0') {
         return None;
     }
     let padded = format!("{fraction:0<2}");
@@ -273,11 +273,11 @@ fn js_number_or_null(value: Option<&Value>) -> Value {
 /// fields match everything).
 pub fn candidate_passes(query: &ReportQuery, candidate: &Value) -> bool {
     !(query.kind != "all" && text(candidate, "type") != Some(&query.kind))
-        && !(query.status != "" && text(candidate, "status") != Some(&query.status))
-        && !(query.branch != "" && text(candidate, "branch") != Some(&query.branch))
-        && !(query.department != ""
+        && !(!query.status.is_empty() && text(candidate, "status") != Some(&query.status))
+        && !(!query.branch.is_empty() && text(candidate, "branch") != Some(&query.branch))
+        && !(!query.department.is_empty()
             && text(candidate, "department") != Some(&query.department))
-        && !(query.requester != ""
+        && !(!query.requester.is_empty()
             && text(candidate, "requester") != Some(&query.requester))
 }
 

@@ -142,7 +142,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -223,7 +223,7 @@ pub fn parse_trust_command(raw: &Value) -> Result<LegalTrustCommand, BusinessErr
                 .material_id
                 .as_deref()
                 .map(str::trim)
-                .filter(|value| !value.is_empty() && value.len() <= 200)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                 .ok_or_else(|| {
                     malformed(
                         "LEGAL_REQUEST_INVALID",
@@ -444,7 +444,7 @@ async fn command(
     };
     state
         .service
-        .command(&host, &holding_slug, &headers, &body)
+        .command(host, &holding_slug, &headers, &body)
         .await
 }
 

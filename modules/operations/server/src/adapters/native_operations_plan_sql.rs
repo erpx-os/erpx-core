@@ -23,6 +23,7 @@ pub const OPERATIONS_CALLER_UNIT_PLANS_JSON: &str =
 struct Plans {
     lock: BTreeMap<String, String>,
     write: BTreeMap<String, String>,
+    #[cfg(test)]
     fragment: BTreeMap<String, String>,
 }
 
@@ -57,12 +58,14 @@ pub fn write_plan_bind_count(kind: &str) -> Option<usize> {
 
 /// Resolve one allow-listed fragment kind to its exact owner SQL text. The
 /// embedding caller owns any `?` binds inside the fragment.
+#[cfg(test)]
 pub fn fragment_plan(kind: &str) -> Option<&'static str> {
     plans().fragment.get(kind).map(String::as_str)
 }
 
 /// Positional bind count of one allow-listed fragment kind. Binds inside a
 /// fragment are carried by the embedding caller's statement, in place.
+#[cfg(test)]
 pub fn fragment_plan_bind_count(kind: &str) -> Option<usize> {
     fragment_plan(kind).map(|sql| sql.matches('?').count())
 }

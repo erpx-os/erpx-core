@@ -4,7 +4,7 @@
 use crate::business_http::BusinessScopeSlugs;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
@@ -154,6 +154,13 @@ fn context(current: &AuthorizedWorkContext) -> Value {
     })
 }
 
+pub struct SalesDocumentsRequest {
+    pub kind: String,
+    pub search: String,
+    pub status: Option<String>,
+    pub cursor: Option<String>,
+}
+
 pub struct SalesService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: SalesConfiguration,
@@ -236,14 +243,17 @@ impl<C: Clock + Send + Sync + 'static> SalesService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        kind: String,
-        search: String,
-        status: Option<String>,
-        cursor: Option<String>,
+        request: SalesDocumentsRequest,
     ) -> Result<SalesDocumentsHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let SalesDocumentsRequest {
+            kind,
+            search,
+            status,
+            cursor,
+        } = request;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -411,7 +421,7 @@ impl<C: Clock + Send + Sync + 'static> SalesBackend<C> {
     fn context(
         &self,
         headers: &HeaderMap,
-    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
@@ -419,13 +429,7 @@ impl<C: Clock + Send + Sync + 'static> SalesBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            CapturedHoldingMutation::capture(headers, branch, department),
         ))
     }
 }
@@ -436,7 +440,8 @@ impl<C: Clock + Send + Sync + 'static> SalesDocumentsHttpBackend for SalesBacken
         request: SalesDocumentsHttpRequest<'a>,
     ) -> SalesDocumentsHttpFuture<'a, SalesDocumentsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             let kind = request.kind.to_owned();
             let search = request.search.to_owned();
             let status = request.status.map(str::to_owned);
@@ -445,11 +450,13 @@ impl<C: Clock + Send + Sync + 'static> SalesDocumentsHttpBackend for SalesBacken
                 .documents(
                     request.host,
                     proof,
-                    move || Ok(selection),
-                    kind,
-                    search,
-                    status,
-                    cursor,
+                    move || captured.resolve_read(company.clone()),
+                    SalesDocumentsRequest {
+                        kind,
+                        search,
+                        status,
+                        cursor,
+                    },
                 )
                 .await
                 .map_err(business)
@@ -463,10 +470,10 @@ impl<C: Clock + Send + Sync + 'static> PriceListHttpBackend for SalesBackend<C> 
         request: PriceListHttpRequest<'a>,
     ) -> PriceListHttpFuture<'a, PriceListHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
             let command = request.command.clone();
             self.service
-                .price_list(request.host, proof, move || Ok(selection), command)
+                .price_list(request.host, proof, move || captured.resolve(), command)
                 .await
                 .map_err(business)
         })

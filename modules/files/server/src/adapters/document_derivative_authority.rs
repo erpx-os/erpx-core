@@ -37,7 +37,7 @@ use erpx_identity_access_server::public::permission_catalog::{
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
-use erpx_workflow_server::public::approval_planning::owner_approval_view;
+use erpx_workflow_server::public::approval_planning::{ViewOwnerApproval, owner_approval_view};
 use erpx_workflow_server::public::commands::{CommandActor, CommandField, CommandJson};
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
@@ -136,14 +136,9 @@ fn iam_strings(iam: Option<&CommandJson>, key: &str) -> Vec<String> {
 
 fn actor_facts(actor: &CommandActor) -> AiActorFacts {
     let iam = iam_object(actor);
-    let permissions = match iam
+    let permissions = iam
         .as_ref()
-        .and_then(|iam| iam.property("permissions").ok().flatten())
-    {
-        // Key present at all (even empty/non-array): no role fallback.
-        Some(_) => Some(iam_strings(iam.as_ref(), "permissions")),
-        None => None,
-    };
+        .and_then(|iam| iam.property("permissions").ok().flatten()).map(|_| iam_strings(iam.as_ref(), "permissions"));
     AiActorFacts {
         user_id: actor.user_id.as_str().to_owned(),
         company_id: actor.company_id.as_str().to_owned(),
@@ -165,14 +160,13 @@ fn may_pay(actor: &AiActorFacts) -> bool {
     if definition.availability != PermissionAvailability::Live {
         return false;
     }
-    if let Some(scopes) = &definition.permitted_scopes {
-        if !scopes
+    if let Some(scopes) = &definition.permitted_scopes
+        && !scopes
             .iter()
             .any(|scope| scope == &actor.assignment_scope_kind)
         {
             return false;
         }
-    }
     if definition.identity_based {
         return true;
     }
@@ -502,18 +496,18 @@ impl ExpenseDerivativeAuthority for PgExpenseDerivativeAuthority {
                     {
                         let view = owner_approval_view(
                             c,
-                            company,
-                            facts.user_id.as_str(),
-                            actor.assignment_id.as_str(),
-                            facts.role.as_str(),
-                            claim.id.as_str(),
-                            now,
-                            "expense",
+                            ViewOwnerApproval {
+                                company_id: company,
+                                user_id: facts.user_id.as_str(),
+                                role: facts.role.as_str(),
+                                record_id: claim.id.as_str(),
+                                kind: "expense",
+                            },
                         )
                         .await?;
                         inputs.can_decide = view.can_decide;
-                    } else if claim.workflow_stage == "payment" {
-                        if let Some(payment_id) = payment_id {
+                    } else if claim.workflow_stage == "payment"
+                        && let Some(payment_id) = payment_id {
                             let draft: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(
                                 renumber(DRAFT_PAYMENT_SQL),
                             ))
@@ -535,7 +529,6 @@ impl ExpenseDerivativeAuthority for PgExpenseDerivativeAuthority {
                             inputs.treasury_users = treasury_users(c, &claim, now).await?;
                             inputs.may_pay = may_pay(&facts);
                         }
-                    }
                 }
                 expense_ai_allowed(&facts, &claim, payment_id, &inputs)
             };

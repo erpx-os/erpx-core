@@ -8268,9 +8268,11 @@ pub fn assembled_fragment_read(kind: &str, fragment: &str) -> Option<Result<Stri
 /// bytes. Renderers substitute only the record expressions and the
 /// actor-varying scopes, in caller order, byte-identically to the
 /// TypeScript adapter.
+#[cfg(test)]
 pub const ROSTER_NOTIFICATION_SOURCES_JSON: &str = include_str!("roster-notification-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct RosterNotificationSources {
     #[serde(rename = "rosterNotificationWeek")]
     roster_notification_week: String,
@@ -8282,9 +8284,11 @@ struct RosterNotificationSources {
     roster_notification_coverage_bind: String,
 }
 
+#[cfg(test)]
 static ROSTER_NOTIFICATION_SOURCES: std::sync::OnceLock<RosterNotificationSources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn roster_notification_sources() -> &'static RosterNotificationSources {
     ROSTER_NOTIFICATION_SOURCES.get_or_init(|| {
         serde_json::from_str(ROSTER_NOTIFICATION_SOURCES_JSON)
@@ -8292,22 +8296,27 @@ fn roster_notification_sources() -> &'static RosterNotificationSources {
     })
 }
 
+#[cfg(test)]
 pub fn roster_notification_week_template() -> &'static str {
     &roster_notification_sources().roster_notification_week
 }
 
+#[cfg(test)]
 pub fn roster_notification_request_template() -> &'static str {
     &roster_notification_sources().roster_notification_request
 }
 
+#[cfg(test)]
 pub fn roster_notification_coverage_clock_template() -> &'static str {
     &roster_notification_sources().roster_notification_coverage_clock
 }
 
+#[cfg(test)]
 pub fn roster_notification_coverage_bind_template() -> &'static str {
     &roster_notification_sources().roster_notification_coverage_bind
 }
 
+#[cfg(test)]
 fn render_roster_notification_template(template: &str, subs: &[(&str, &str)]) -> String {
     let mut sql = template.to_string();
     for (name, value) in subs {
@@ -8317,6 +8326,7 @@ fn render_roster_notification_template(template: &str, subs: &[(&str, &str)]) ->
 }
 
 /// Render the week branch byte-identically to the TypeScript adapter.
+#[cfg(test)]
 pub fn render_roster_notification_week(
     id: &str,
     company: &str,
@@ -8335,6 +8345,7 @@ pub fn render_roster_notification_week(
 }
 
 /// Render the request branch byte-identically to the TypeScript adapter.
+#[cfg(test)]
 pub fn render_roster_notification_request(
     id: &str,
     company: &str,
@@ -8355,6 +8366,7 @@ pub fn render_roster_notification_request(
 /// Render the coverage branch byte-identically to the TypeScript adapter.
 /// `bind_clock` selects the caller-bound coverage clock (two binds) over
 /// the statement clock subquery.
+#[cfg(test)]
 pub fn render_roster_notification_coverage(
     id: &str,
     company: &str,
@@ -8385,10 +8397,12 @@ pub fn render_roster_notification_coverage(
 /// scope shape. Renderers substitute only the record expressions, the
 /// purchase predicate and the actor-varying scopes, in caller order,
 /// byte-identically to the TypeScript adapter.
+#[cfg(test)]
 pub const EXPENSE_RECORD_PURCHASE_SOURCES_JSON: &str =
     include_str!("expense-record-purchase-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct ExpenseRecordPurchaseSources {
     #[serde(rename = "expenseClaimSource")]
     expense_claim_source: String,
@@ -8398,9 +8412,11 @@ struct ExpenseRecordPurchaseSources {
     expense_source_scope: String,
 }
 
+#[cfg(test)]
 static EXPENSE_RECORD_PURCHASE_SOURCES: std::sync::OnceLock<ExpenseRecordPurchaseSources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn expense_record_purchase_sources() -> &'static ExpenseRecordPurchaseSources {
     EXPENSE_RECORD_PURCHASE_SOURCES.get_or_init(|| {
         serde_json::from_str(EXPENSE_RECORD_PURCHASE_SOURCES_JSON)
@@ -8408,18 +8424,22 @@ fn expense_record_purchase_sources() -> &'static ExpenseRecordPurchaseSources {
     })
 }
 
+#[cfg(test)]
 pub fn expense_claim_source_template() -> &'static str {
     &expense_record_purchase_sources().expense_claim_source
 }
 
+#[cfg(test)]
 pub fn expense_record_scope_ids_template() -> &'static str {
     &expense_record_purchase_sources().expense_record_scope_ids
 }
 
+#[cfg(test)]
 pub fn expense_source_scope_template() -> &'static str {
     &expense_record_purchase_sources().expense_source_scope
 }
 
+#[cfg(test)]
 fn render_expense_record_purchase_template(template: &str, subs: &[(&str, &str)]) -> String {
     let mut sql = template.to_string();
     for (name, value) in subs {
@@ -8429,6 +8449,7 @@ fn render_expense_record_purchase_template(template: &str, subs: &[(&str, &str)]
 }
 
 /// Render the expense claim source byte-identically to the TypeScript adapter.
+#[cfg(test)]
 pub fn render_expense_claim_source(id: &str, company: &str) -> String {
     render_expense_record_purchase_template(
         expense_claim_source_template(),
@@ -8437,6 +8458,7 @@ pub fn render_expense_claim_source(id: &str, company: &str) -> String {
 }
 
 /// Render the expense source scope byte-identically to the TypeScript adapter.
+#[cfg(test)]
 pub fn render_expense_source_scope(
     actual: &str,
     purchase: &str,
@@ -8461,10 +8483,12 @@ pub fn render_expense_source_scope(
 /// scope shape. Policy composition stays in the adapter; renderers
 /// substitute only the can-act CASE, the record expressions and the
 /// actor-varying scopes, in caller order, byte-identically.
+#[cfg(test)]
 pub const WORKFORCE_RECORD_PURCHASE_SOURCES_JSON: &str =
     include_str!("workforce-record-purchase-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct WorkforceRecordPurchaseSources {
     #[serde(rename = "workforceSourceTime")]
     workforce_source_time: String,
@@ -8478,9 +8502,11 @@ struct WorkforceRecordPurchaseSources {
     workforce_actual: String,
 }
 
+#[cfg(test)]
 static WORKFORCE_RECORD_PURCHASE_SOURCES: std::sync::OnceLock<WorkforceRecordPurchaseSources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn workforce_record_purchase_sources() -> &'static WorkforceRecordPurchaseSources {
     WORKFORCE_RECORD_PURCHASE_SOURCES.get_or_init(|| {
         serde_json::from_str(WORKFORCE_RECORD_PURCHASE_SOURCES_JSON)
@@ -8488,26 +8514,32 @@ fn workforce_record_purchase_sources() -> &'static WorkforceRecordPurchaseSource
     })
 }
 
+#[cfg(test)]
 pub fn workforce_source_time_template() -> &'static str {
     &workforce_record_purchase_sources().workforce_source_time
 }
 
+#[cfg(test)]
 pub fn workforce_source_leave_template() -> &'static str {
     &workforce_record_purchase_sources().workforce_source_leave
 }
 
+#[cfg(test)]
 pub fn workforce_source_overtime_template() -> &'static str {
     &workforce_record_purchase_sources().workforce_source_overtime
 }
 
+#[cfg(test)]
 pub fn workforce_source_clock_template() -> &'static str {
     &workforce_record_purchase_sources().workforce_source_clock
 }
 
+#[cfg(test)]
 pub fn workforce_actual_template() -> &'static str {
     &workforce_record_purchase_sources().workforce_actual
 }
 
+#[cfg(test)]
 fn render_workforce_record_purchase_template(template: &str, subs: &[(&str, &str)]) -> String {
     let mut sql = template.to_string();
     for (name, value) in subs {
@@ -8516,6 +8548,7 @@ fn render_workforce_record_purchase_template(template: &str, subs: &[(&str, &str
     sql
 }
 
+#[cfg(test)]
 fn render_workforce_source(
     template: &str,
     can_act: &str,
@@ -8538,27 +8571,8 @@ fn render_workforce_source(
     )
 }
 
-/// Render the time source byte-identically to the TypeScript adapter.
-pub fn render_workforce_source_time(
-    can_act: &str,
-    id: &str,
-    company: &str,
-    current: &str,
-    policy: &str,
-    purchase: &str,
-) -> String {
-    render_workforce_source(
-        workforce_source_time_template(),
-        can_act,
-        id,
-        company,
-        current,
-        policy,
-        purchase,
-    )
-}
-
 /// Render the leave source byte-identically to the TypeScript adapter.
+#[cfg(test)]
 pub fn render_workforce_source_leave(
     can_act: &str,
     id: &str,
@@ -8578,27 +8592,8 @@ pub fn render_workforce_source_leave(
     )
 }
 
-/// Render the overtime source byte-identically to the TypeScript adapter.
-pub fn render_workforce_source_overtime(
-    can_act: &str,
-    id: &str,
-    company: &str,
-    current: &str,
-    policy: &str,
-    purchase: &str,
-) -> String {
-    render_workforce_source(
-        workforce_source_overtime_template(),
-        can_act,
-        id,
-        company,
-        current,
-        policy,
-        purchase,
-    )
-}
-
 /// Render one actual-source probe byte-identically to the TypeScript adapter.
+#[cfg(test)]
 pub fn render_workforce_actual(table: &str, id: &str) -> String {
     render_workforce_record_purchase_template(
         workforce_actual_template(),
@@ -8614,9 +8609,11 @@ pub fn render_workforce_actual(table: &str, id: &str) -> String {
 /// substitute only the record expressions, the purchase predicates and
 /// the actor-varying authority fragments, in caller order,
 /// byte-identically to the TypeScript adapter.
+#[cfg(test)]
 pub const RECORD_PURCHASE_SOURCES_JSON: &str = include_str!("record-purchase-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct RecordPurchaseSources {
     #[serde(rename = "payrollAuthority")]
     payroll_authority: String,
@@ -8658,9 +8655,11 @@ struct RecordPurchaseSources {
     people_work_operations: String,
 }
 
+#[cfg(test)]
 static RECORD_PURCHASE_SOURCES: std::sync::OnceLock<RecordPurchaseSources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn record_purchase_sources() -> &'static RecordPurchaseSources {
     RECORD_PURCHASE_SOURCES.get_or_init(|| {
         serde_json::from_str(RECORD_PURCHASE_SOURCES_JSON)
@@ -8668,82 +8667,102 @@ fn record_purchase_sources() -> &'static RecordPurchaseSources {
     })
 }
 
+#[cfg(test)]
 pub fn payroll_authority_template() -> &'static str {
     &record_purchase_sources().payroll_authority
 }
 
+#[cfg(test)]
 pub fn payroll_assignment_inline_template() -> &'static str {
     &record_purchase_sources().payroll_assignment_inline
 }
 
+#[cfg(test)]
 pub fn payroll_source_clock_template() -> &'static str {
     &record_purchase_sources().payroll_source_clock
 }
 
+#[cfg(test)]
 pub fn payroll_source_run_template() -> &'static str {
     &record_purchase_sources().payroll_source_run
 }
 
+#[cfg(test)]
 pub fn payroll_source_correction_template() -> &'static str {
     &record_purchase_sources().payroll_source_correction
 }
 
+#[cfg(test)]
 pub fn payroll_source_advance_template() -> &'static str {
     &record_purchase_sources().payroll_source_advance
 }
 
+#[cfg(test)]
 pub fn payroll_source_final_pay_template() -> &'static str {
     &record_purchase_sources().payroll_source_final_pay
 }
 
+#[cfg(test)]
 pub fn payroll_source_payment_template() -> &'static str {
     &record_purchase_sources().payroll_source_payment
 }
 
+#[cfg(test)]
 pub fn people_source_clock_template() -> &'static str {
     &record_purchase_sources().people_source_clock
 }
 
+#[cfg(test)]
 pub fn people_source_person_template() -> &'static str {
     &record_purchase_sources().people_source_person
 }
 
+#[cfg(test)]
 pub fn people_source_engagement_template() -> &'static str {
     &record_purchase_sources().people_source_engagement
 }
 
+#[cfg(test)]
 pub fn people_source_compensation_template() -> &'static str {
     &record_purchase_sources().people_source_compensation
 }
 
+#[cfg(test)]
 pub fn people_source_lifecycle_template() -> &'static str {
     &record_purchase_sources().people_source_lifecycle
 }
 
+#[cfg(test)]
 pub fn people_source_clearance_template() -> &'static str {
     &record_purchase_sources().people_source_clearance
 }
 
+#[cfg(test)]
 pub fn people_work_lifecycle_template() -> &'static str {
     &record_purchase_sources().people_work_lifecycle
 }
 
+#[cfg(test)]
 pub fn people_work_clearance_template() -> &'static str {
     &record_purchase_sources().people_work_clearance
 }
 
+#[cfg(test)]
 pub fn people_work_preparation_template() -> &'static str {
     &record_purchase_sources().people_work_preparation
 }
 
+#[cfg(test)]
 pub fn people_work_reviews_template() -> &'static str {
     &record_purchase_sources().people_work_reviews
 }
 
+#[cfg(test)]
 pub fn people_work_operations_template() -> &'static str {
     &record_purchase_sources().people_work_operations
 }
 
+#[cfg(test)]
 fn render_record_purchase_template(template: &str, subs: &[(&str, &str)]) -> String {
     let mut sql = template.to_string();
     for (name, value) in subs {
@@ -8753,6 +8772,7 @@ fn render_record_purchase_template(template: &str, subs: &[(&str, &str)]) -> Str
 }
 
 /// Render the payroll authority fragment byte-identically to the adapter.
+#[cfg(test)]
 pub fn render_payroll_authority(
     assignment: &str,
     company: &str,
@@ -8771,6 +8791,7 @@ pub fn render_payroll_authority(
 }
 
 /// Render the no-permission inline assignment byte-identically to the adapter.
+#[cfg(test)]
 pub fn render_payroll_assignment_inline(package_clock: &str) -> String {
     render_record_purchase_template(
         payroll_assignment_inline_template(),
@@ -8778,6 +8799,7 @@ pub fn render_payroll_assignment_inline(package_clock: &str) -> String {
     )
 }
 
+#[cfg(test)]
 fn render_record_source(
     template: &str,
     id: &str,
@@ -8796,12 +8818,8 @@ fn render_record_source(
     )
 }
 
-/// Render the payroll run source byte-identically to the TypeScript adapter.
-pub fn render_payroll_source_run(id: &str, company: &str, policy: &str, purchase: &str) -> String {
-    render_record_source(payroll_source_run_template(), id, company, policy, purchase)
-}
-
 /// Render the payroll correction source byte-identically to the adapter.
+#[cfg(test)]
 pub fn render_payroll_source_correction(
     id: &str,
     company: &str,
@@ -8817,87 +8835,8 @@ pub fn render_payroll_source_correction(
     )
 }
 
-/// Render the payroll advance source byte-identically to the adapter.
-pub fn render_payroll_source_advance(
-    id: &str,
-    company: &str,
-    policy: &str,
-    purchase: &str,
-) -> String {
-    render_record_source(
-        payroll_source_advance_template(),
-        id,
-        company,
-        policy,
-        purchase,
-    )
-}
-
-/// Render the payroll final-pay source byte-identically to the adapter.
-pub fn render_payroll_source_final_pay(
-    id: &str,
-    company: &str,
-    policy: &str,
-    purchase: &str,
-) -> String {
-    render_record_source(
-        payroll_source_final_pay_template(),
-        id,
-        company,
-        policy,
-        purchase,
-    )
-}
-
-/// Render the payroll payment source byte-identically to the adapter.
-pub fn render_payroll_source_payment(
-    id: &str,
-    company: &str,
-    policy: &str,
-    purchase: &str,
-) -> String {
-    render_record_source(
-        payroll_source_payment_template(),
-        id,
-        company,
-        policy,
-        purchase,
-    )
-}
-
-/// Render the people person source byte-identically to the adapter.
-pub fn render_people_source_person(
-    id: &str,
-    company: &str,
-    policy: &str,
-    purchase: &str,
-) -> String {
-    render_record_source(
-        people_source_person_template(),
-        id,
-        company,
-        policy,
-        purchase,
-    )
-}
-
-/// Render the people engagement source byte-identically to the adapter.
-pub fn render_people_source_engagement(
-    id: &str,
-    company: &str,
-    policy: &str,
-    purchase: &str,
-) -> String {
-    render_record_source(
-        people_source_engagement_template(),
-        id,
-        company,
-        policy,
-        purchase,
-    )
-}
-
 /// Render the people compensation source byte-identically to the adapter.
+#[cfg(test)]
 pub fn render_people_source_compensation(
     id: &str,
     company: &str,
@@ -8913,39 +8852,8 @@ pub fn render_people_source_compensation(
     )
 }
 
-/// Render the people lifecycle source byte-identically to the adapter.
-pub fn render_people_source_lifecycle(
-    id: &str,
-    company: &str,
-    policy: &str,
-    purchase: &str,
-) -> String {
-    render_record_source(
-        people_source_lifecycle_template(),
-        id,
-        company,
-        policy,
-        purchase,
-    )
-}
-
-/// Render the people clearance source byte-identically to the adapter.
-pub fn render_people_source_clearance(
-    id: &str,
-    company: &str,
-    policy: &str,
-    purchase: &str,
-) -> String {
-    render_record_source(
-        people_source_clearance_template(),
-        id,
-        company,
-        policy,
-        purchase,
-    )
-}
-
 /// Render the people-work lifecycle source byte-identically to the adapter.
+#[cfg(test)]
 pub fn render_people_work_lifecycle(
     purchase_settle: &str,
     purchase_new: &str,
@@ -8963,23 +8871,8 @@ pub fn render_people_work_lifecycle(
     )
 }
 
-/// Render the people-work clearance source byte-identically to the adapter.
-pub fn render_people_work_clearance(
-    purchase_settle: &str,
-    policy: &str,
-    purchase: &str,
-) -> String {
-    render_record_purchase_template(
-        people_work_clearance_template(),
-        &[
-            ("purchaseSettle", purchase_settle),
-            ("policy", policy),
-            ("purchase", purchase),
-        ],
-    )
-}
-
 /// Render the people-work preparation source byte-identically to the adapter.
+#[cfg(test)]
 pub fn render_people_work_preparation(
     foundation_settle: &str,
     lifecycle_settle: &str,
@@ -9005,40 +8898,6 @@ pub fn render_people_work_preparation(
     )
 }
 
-/// Render the people-work reviews source byte-identically to the adapter.
-pub fn render_people_work_reviews(
-    lifecycle_settle: &str,
-    lifecycle_new: &str,
-    review: &str,
-    lifecycle_history: &str,
-) -> String {
-    render_record_purchase_template(
-        people_work_reviews_template(),
-        &[
-            ("lifecycleSettle", lifecycle_settle),
-            ("lifecycleNew", lifecycle_new),
-            ("review", review),
-            ("lifecycleHistory", lifecycle_history),
-        ],
-    )
-}
-
-/// Render the people-work operations source byte-identically to the adapter.
-pub fn render_people_work_operations(
-    foundation_settle: &str,
-    directory: &str,
-    foundation_history: &str,
-) -> String {
-    render_record_purchase_template(
-        people_work_operations_template(),
-        &[
-            ("foundationSettle", foundation_settle),
-            ("directory", directory),
-            ("foundationHistory", foundation_history),
-        ],
-    )
-}
-
 /// Rust-owned expense payment cancellation source templates
 /// (`expense-payment-cancellation-sources`). Exact template bytes live in
 /// `expense-payment-cancellation-sources.json`, bound with `include_str!`;
@@ -9047,10 +8906,12 @@ pub fn render_people_work_operations(
 /// (record version steps, identity assignments, workflow approval sources)
 /// and the treasury alias, in caller order, byte-identically. The alias
 /// guard stays on the TypeScript side.
+#[cfg(test)]
 pub const EXPENSE_PAYMENT_CANCELLATION_SOURCES_JSON: &str =
     include_str!("expense-payment-cancellation-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct ExpensePaymentCancellationSources {
     #[serde(rename = "expensePaymentCancellations")]
     expense_payment_cancellations: String,
@@ -9058,9 +8919,11 @@ struct ExpensePaymentCancellationSources {
     expense_payment_treasury: String,
 }
 
+#[cfg(test)]
 static EXPENSE_PAYMENT_CANCELLATION_SOURCES: std::sync::OnceLock<ExpensePaymentCancellationSources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn expense_payment_cancellation_sources() -> &'static ExpensePaymentCancellationSources {
     EXPENSE_PAYMENT_CANCELLATION_SOURCES.get_or_init(|| {
         serde_json::from_str(EXPENSE_PAYMENT_CANCELLATION_SOURCES_JSON)
@@ -9068,14 +8931,17 @@ fn expense_payment_cancellation_sources() -> &'static ExpensePaymentCancellation
     })
 }
 
+#[cfg(test)]
 pub fn expense_payment_cancellations_template() -> &'static str {
     &expense_payment_cancellation_sources().expense_payment_cancellations
 }
 
+#[cfg(test)]
 pub fn expense_payment_treasury_template() -> &'static str {
     &expense_payment_cancellation_sources().expense_payment_treasury
 }
 
+#[cfg(test)]
 fn render_expense_payment_cancellation_template(template: &str, subs: &[(&str, &str)]) -> String {
     let mut sql = template.to_string();
     for (name, value) in subs {
@@ -9085,6 +8951,7 @@ fn render_expense_payment_cancellation_template(template: &str, subs: &[(&str, &
 }
 
 /// Render the cancellation source byte-identically to the TypeScript adapter.
+#[cfg(test)]
 pub fn render_expense_payment_cancellations(steps: &str) -> String {
     render_expense_payment_cancellation_template(
         expense_payment_cancellations_template(),
@@ -9094,6 +8961,7 @@ pub fn render_expense_payment_cancellations(steps: &str) -> String {
 
 /// Render the treasury fence for one alias byte-identically to the
 /// TypeScript adapter.
+#[cfg(test)]
 pub fn render_expense_payment_treasury(
     alias: &str,
     assignments: &str,
@@ -9117,9 +8985,11 @@ pub fn render_expense_payment_treasury(
 /// their exported names and shapes. The engagement renderer substitutes only
 /// the node/user expressions and the borrowed assignment fragment, in
 /// caller order, byte-identically.
+#[cfg(test)]
 pub const OWNER_PROJECTION_SOURCES_JSON: &str = include_str!("owner-projection-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct OwnerProjectionSources {
     #[serde(rename = "financeExpenses")]
     finance_expenses: String,
@@ -9129,9 +8999,11 @@ struct OwnerProjectionSources {
     technology_restoration_assignment: String,
 }
 
+#[cfg(test)]
 static OWNER_PROJECTION_SOURCES: std::sync::OnceLock<OwnerProjectionSources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn owner_projection_sources() -> &'static OwnerProjectionSources {
     OWNER_PROJECTION_SOURCES.get_or_init(|| {
         serde_json::from_str(OWNER_PROJECTION_SOURCES_JSON)
@@ -9139,18 +9011,22 @@ fn owner_projection_sources() -> &'static OwnerProjectionSources {
     })
 }
 
+#[cfg(test)]
 pub fn finance_expenses_template() -> &'static str {
     &owner_projection_sources().finance_expenses
 }
 
+#[cfg(test)]
 pub fn organization_channel_engagement_template() -> &'static str {
     &owner_projection_sources().organization_channel_engagement
 }
 
+#[cfg(test)]
 pub fn technology_restoration_assignment_template() -> &'static str {
     &owner_projection_sources().technology_restoration_assignment
 }
 
+#[cfg(test)]
 fn render_owner_projection_template(template: &str, subs: &[(&str, &str)]) -> String {
     let mut sql = template.to_string();
     for (name, value) in subs {
@@ -9161,6 +9037,7 @@ fn render_owner_projection_template(template: &str, subs: &[(&str, &str)]) -> St
 
 /// Render the organization channel engagement fence byte-identically to the
 /// TypeScript adapter.
+#[cfg(test)]
 pub fn render_organization_channel_engagement(node: &str, user: &str, assignment: &str) -> String {
     render_owner_projection_template(
         organization_channel_engagement_template(),
@@ -9174,6 +9051,7 @@ pub fn render_organization_channel_engagement(node: &str, user: &str, assignment
 /// `include_str!`; the TypeScript adapters carry no statement token and keep
 /// their export shapes. Renderers substitute caller fragments in argument
 /// order, byte-identically to the TypeScript adapters.
+#[cfg(test)]
 fn render_pp_template(template: &str, subs: &[(&str, &str)]) -> String {
     let mut sql = template.to_string();
     for (name, value) in subs {
@@ -9182,17 +9060,21 @@ fn render_pp_template(template: &str, subs: &[(&str, &str)]) -> String {
     sql
 }
 
+#[cfg(test)]
 pub const PP_READ_TAIL_R24_SOURCES_JSON: &str = include_str!("pp-read-tail-r24-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct PpReadTailR24Sources {
     #[serde(rename = "ppRd24TargetId")]
     pp_rd24_target_id: String,
 }
 
+#[cfg(test)]
 static PP_READ_TAIL_R24_SOURCES: std::sync::OnceLock<PpReadTailR24Sources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn pp_read_tail_r24_sources() -> &'static PpReadTailR24Sources {
     PP_READ_TAIL_R24_SOURCES.get_or_init(|| {
         serde_json::from_str(PP_READ_TAIL_R24_SOURCES_JSON)
@@ -9201,13 +9083,16 @@ fn pp_read_tail_r24_sources() -> &'static PpReadTailR24Sources {
 }
 
 /// The r24 target-id fragment, byte-identical to the former TS constant.
+#[cfg(test)]
 pub fn pp_rd24_target_id() -> &'static str {
     &pp_read_tail_r24_sources().pp_rd24_target_id
 }
 
+#[cfg(test)]
 pub const PP_READ_TAIL_R36_SOURCES_JSON: &str = include_str!("pp-read-tail-r36-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct PpReadTailR36Sources {
     #[serde(rename = "ppRd36SinglePred")]
     pp_rd36_single_pred: String,
@@ -9215,9 +9100,11 @@ struct PpReadTailR36Sources {
     pp_rd36_numbered_two_pred: String,
 }
 
+#[cfg(test)]
 static PP_READ_TAIL_R36_SOURCES: std::sync::OnceLock<PpReadTailR36Sources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn pp_read_tail_r36_sources() -> &'static PpReadTailR36Sources {
     PP_READ_TAIL_R36_SOURCES.get_or_init(|| {
         serde_json::from_str(PP_READ_TAIL_R36_SOURCES_JSON)
@@ -9226,6 +9113,7 @@ fn pp_read_tail_r36_sources() -> &'static PpReadTailR36Sources {
 }
 
 /// Render the r36 single-predicate projection byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd36_single_pred(cols: &str, table: &str, col: &str) -> String {
     render_pp_template(
         &pp_read_tail_r36_sources().pp_rd36_single_pred,
@@ -9234,6 +9122,7 @@ pub fn render_pp_rd36_single_pred(cols: &str, table: &str, col: &str) -> String 
 }
 
 /// Render the r36 numbered two-predicate projection byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd36_numbered_two_pred(cols: &str, table: &str, c1: &str, c2: &str) -> String {
     render_pp_template(
         &pp_read_tail_r36_sources().pp_rd36_numbered_two_pred,
@@ -9241,17 +9130,21 @@ pub fn render_pp_rd36_numbered_two_pred(cols: &str, table: &str, c1: &str, c2: &
     )
 }
 
+#[cfg(test)]
 pub const PP_READ_TAIL_R42_SOURCES_JSON: &str = include_str!("pp-read-tail-r42-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct PpReadTailR42Sources {
     #[serde(rename = "ppRd42FourColOwnerProjection")]
     pp_rd42_four_col_owner_projection: String,
 }
 
+#[cfg(test)]
 static PP_READ_TAIL_R42_SOURCES: std::sync::OnceLock<PpReadTailR42Sources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn pp_read_tail_r42_sources() -> &'static PpReadTailR42Sources {
     PP_READ_TAIL_R42_SOURCES.get_or_init(|| {
         serde_json::from_str(PP_READ_TAIL_R42_SOURCES_JSON)
@@ -9260,6 +9153,7 @@ fn pp_read_tail_r42_sources() -> &'static PpReadTailR42Sources {
 }
 
 /// Render the r42 four-column owner projection byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd42_four_col_owner_projection(cols: &str, table: &str) -> String {
     render_pp_template(
         &pp_read_tail_r42_sources().pp_rd42_four_col_owner_projection,
@@ -9267,9 +9161,11 @@ pub fn render_pp_rd42_four_col_owner_projection(cols: &str, table: &str) -> Stri
     )
 }
 
+#[cfg(test)]
 pub const PP_READ_TAIL_R44_SOURCES_JSON: &str = include_str!("pp-read-tail-r44-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct PpReadTailR44Sources {
     #[serde(rename = "ppRd44NamedSourceProjection")]
     pp_rd44_named_source_projection: String,
@@ -9277,9 +9173,11 @@ struct PpReadTailR44Sources {
     pp_rd44_purchase_clock_probe: String,
 }
 
+#[cfg(test)]
 static PP_READ_TAIL_R44_SOURCES: std::sync::OnceLock<PpReadTailR44Sources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn pp_read_tail_r44_sources() -> &'static PpReadTailR44Sources {
     PP_READ_TAIL_R44_SOURCES.get_or_init(|| {
         serde_json::from_str(PP_READ_TAIL_R44_SOURCES_JSON)
@@ -9288,6 +9186,7 @@ fn pp_read_tail_r44_sources() -> &'static PpReadTailR44Sources {
 }
 
 /// Render the r44 named source projection byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd44_named_source_projection(cols: &str, table: &str, alias: &str) -> String {
     render_pp_template(
         &pp_read_tail_r44_sources().pp_rd44_named_source_projection,
@@ -9296,6 +9195,7 @@ pub fn render_pp_rd44_named_source_projection(cols: &str, table: &str, alias: &s
 }
 
 /// Render the r44 purchase-clock probe byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd44_purchase_clock_probe(predicate: &str, clock: &str, alias: &str) -> String {
     render_pp_template(
         &pp_read_tail_r44_sources().pp_rd44_purchase_clock_probe,
@@ -9303,9 +9203,11 @@ pub fn render_pp_rd44_purchase_clock_probe(predicate: &str, clock: &str, alias: 
     )
 }
 
+#[cfg(test)]
 pub const PP_READ_TAIL_R45_SOURCES_JSON: &str = include_str!("pp-read-tail-r45-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct PpReadTailR45Sources {
     #[serde(rename = "ppRd45EngagementProjection")]
     pp_rd45_engagement_projection: String,
@@ -9313,9 +9215,11 @@ struct PpReadTailR45Sources {
     pp_rd45_comp_revision_projection: String,
 }
 
+#[cfg(test)]
 static PP_READ_TAIL_R45_SOURCES: std::sync::OnceLock<PpReadTailR45Sources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn pp_read_tail_r45_sources() -> &'static PpReadTailR45Sources {
     PP_READ_TAIL_R45_SOURCES.get_or_init(|| {
         serde_json::from_str(PP_READ_TAIL_R45_SOURCES_JSON)
@@ -9324,6 +9228,7 @@ fn pp_read_tail_r45_sources() -> &'static PpReadTailR45Sources {
 }
 
 /// Render the r45 engagement projection byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd45_engagement_projection(cols: &str) -> String {
     render_pp_template(
         &pp_read_tail_r45_sources().pp_rd45_engagement_projection,
@@ -9332,6 +9237,7 @@ pub fn render_pp_rd45_engagement_projection(cols: &str) -> String {
 }
 
 /// Render the r45 compensation-revision projection byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd45_comp_revision_projection(cols: &str) -> String {
     render_pp_template(
         &pp_read_tail_r45_sources().pp_rd45_comp_revision_projection,
@@ -9339,18 +9245,22 @@ pub fn render_pp_rd45_comp_revision_projection(cols: &str) -> String {
     )
 }
 
+#[cfg(test)]
 pub const PP_READ_TAIL_ROUND2B_SOURCES_JSON: &str =
     include_str!("pp-read-tail-round2b-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct PpReadTailRound2bSources {
     #[serde(rename = "ppRdRound2bNotExistsByOnePred")]
     pp_rd_round2b_not_exists_by_one_pred: String,
 }
 
+#[cfg(test)]
 static PP_READ_TAIL_ROUND2B_SOURCES: std::sync::OnceLock<PpReadTailRound2bSources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn pp_read_tail_round2b_sources() -> &'static PpReadTailRound2bSources {
     PP_READ_TAIL_ROUND2B_SOURCES.get_or_init(|| {
         serde_json::from_str(PP_READ_TAIL_ROUND2B_SOURCES_JSON)
@@ -9359,6 +9269,7 @@ fn pp_read_tail_round2b_sources() -> &'static PpReadTailRound2bSources {
 }
 
 /// Render the round2b not-exists guard byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd_round2b_not_exists_by_one_pred(
     table: &str,
     column: &str,
@@ -9370,18 +9281,22 @@ pub fn render_pp_rd_round2b_not_exists_by_one_pred(
     )
 }
 
+#[cfg(test)]
 pub const PP_READ_TAIL_ROUND2C_SOURCES_JSON: &str =
     include_str!("pp-read-tail-round2c-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct PpReadTailRound2cSources {
     #[serde(rename = "ppRdRound2cStarByOnePred")]
     pp_rd_round2c_star_by_one_pred: String,
 }
 
+#[cfg(test)]
 static PP_READ_TAIL_ROUND2C_SOURCES: std::sync::OnceLock<PpReadTailRound2cSources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn pp_read_tail_round2c_sources() -> &'static PpReadTailRound2cSources {
     PP_READ_TAIL_ROUND2C_SOURCES.get_or_init(|| {
         serde_json::from_str(PP_READ_TAIL_ROUND2C_SOURCES_JSON)
@@ -9390,6 +9305,7 @@ fn pp_read_tail_round2c_sources() -> &'static PpReadTailRound2cSources {
 }
 
 /// Render the round2c star row-list head byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd_round2c_star_by_one_pred(table: &str, column: &str, tail: &str) -> String {
     render_pp_template(
         &pp_read_tail_round2c_sources().pp_rd_round2c_star_by_one_pred,
@@ -9397,18 +9313,22 @@ pub fn render_pp_rd_round2c_star_by_one_pred(table: &str, column: &str, tail: &s
     )
 }
 
+#[cfg(test)]
 pub const PP_READ_TAIL_ROUND2D_SOURCES_JSON: &str =
     include_str!("pp-read-tail-round2d-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct PpReadTailRound2dSources {
     #[serde(rename = "ppRdRound2dExistsById")]
     pp_rd_round2d_exists_by_id: String,
 }
 
+#[cfg(test)]
 static PP_READ_TAIL_ROUND2D_SOURCES: std::sync::OnceLock<PpReadTailRound2dSources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn pp_read_tail_round2d_sources() -> &'static PpReadTailRound2dSources {
     PP_READ_TAIL_ROUND2D_SOURCES.get_or_init(|| {
         serde_json::from_str(PP_READ_TAIL_ROUND2D_SOURCES_JSON)
@@ -9417,6 +9337,7 @@ fn pp_read_tail_round2d_sources() -> &'static PpReadTailRound2dSources {
 }
 
 /// Render the round2d exists-by-id guard byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd_round2d_exists_by_id(table: &str, tail: &str) -> String {
     render_pp_template(
         &pp_read_tail_round2d_sources().pp_rd_round2d_exists_by_id,
@@ -9424,18 +9345,22 @@ pub fn render_pp_rd_round2d_exists_by_id(table: &str, tail: &str) -> String {
     )
 }
 
+#[cfg(test)]
 pub const PP_READ_TAIL_ROUND4_SOURCES_JSON: &str =
     include_str!("pp-read-tail-round4-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct PpReadTailRound4Sources {
     #[serde(rename = "ppRdRound4ByProjectionIdCompany")]
     pp_rd_round4_by_projection_id_company: String,
 }
 
+#[cfg(test)]
 static PP_READ_TAIL_ROUND4_SOURCES: std::sync::OnceLock<PpReadTailRound4Sources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn pp_read_tail_round4_sources() -> &'static PpReadTailRound4Sources {
     PP_READ_TAIL_ROUND4_SOURCES.get_or_init(|| {
         serde_json::from_str(PP_READ_TAIL_ROUND4_SOURCES_JSON)
@@ -9444,6 +9369,7 @@ fn pp_read_tail_round4_sources() -> &'static PpReadTailRound4Sources {
 }
 
 /// Render the round4 by-id/by-company probe byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd_round4_by_projection_id_company(projection: &str, table: &str) -> String {
     render_pp_template(
         &pp_read_tail_round4_sources().pp_rd_round4_by_projection_id_company,
@@ -9451,18 +9377,22 @@ pub fn render_pp_rd_round4_by_projection_id_company(projection: &str, table: &st
     )
 }
 
+#[cfg(test)]
 pub const PP_READ_TAIL_ROUND5_SOURCES_JSON: &str =
     include_str!("pp-read-tail-round5-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct PpReadTailRound5Sources {
     #[serde(rename = "ppRdRound5ExistsByIdAndStatus")]
     pp_rd_round5_exists_by_id_and_status: String,
 }
 
+#[cfg(test)]
 static PP_READ_TAIL_ROUND5_SOURCES: std::sync::OnceLock<PpReadTailRound5Sources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn pp_read_tail_round5_sources() -> &'static PpReadTailRound5Sources {
     PP_READ_TAIL_ROUND5_SOURCES.get_or_init(|| {
         serde_json::from_str(PP_READ_TAIL_ROUND5_SOURCES_JSON)
@@ -9471,6 +9401,7 @@ fn pp_read_tail_round5_sources() -> &'static PpReadTailRound5Sources {
 }
 
 /// Render the round5 by-id/status guard byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd_round5_exists_by_id_and_status(
     table: &str,
     column2: &str,
@@ -9482,18 +9413,22 @@ pub fn render_pp_rd_round5_exists_by_id_and_status(
     )
 }
 
+#[cfg(test)]
 pub const PP_READ_TAIL_ROUND9_SOURCES_JSON: &str =
     include_str!("pp-read-tail-round9-sources.json");
 
 #[derive(serde::Deserialize)]
+#[cfg(test)]
 struct PpReadTailRound9Sources {
     #[serde(rename = "ppRdRound9ProjectionFragment")]
     pp_rd_round9_projection_fragment: String,
 }
 
+#[cfg(test)]
 static PP_READ_TAIL_ROUND9_SOURCES: std::sync::OnceLock<PpReadTailRound9Sources> =
     std::sync::OnceLock::new();
 
+#[cfg(test)]
 fn pp_read_tail_round9_sources() -> &'static PpReadTailRound9Sources {
     PP_READ_TAIL_ROUND9_SOURCES.get_or_init(|| {
         serde_json::from_str(PP_READ_TAIL_ROUND9_SOURCES_JSON)
@@ -9502,6 +9437,7 @@ fn pp_read_tail_round9_sources() -> &'static PpReadTailRound9Sources {
 }
 
 /// Render the round9 quoted projection fragment byte-identically to the TS adapter.
+#[cfg(test)]
 pub fn render_pp_rd_round9_projection_fragment(
     keyword: &str,
     columns: &str,

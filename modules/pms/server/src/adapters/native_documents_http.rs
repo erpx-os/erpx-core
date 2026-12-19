@@ -7,12 +7,16 @@
 
 use crate::adapters::native_documents_postgres::PgDocumentRead;
 use crate::application::native_documents::{
-    DocumentFuture, DocumentQuery, DocumentRead, PostingQuery,
+    DocumentQuery, DocumentRead, PostingQuery,
 };
 use crate::domain::native_documents::{
-    DocumentRow, RelatedPosting, invalid_configuration, invalid_request, unavailable, valid_id,
+    invalid_configuration, invalid_request, unavailable, valid_id,
     valid_slug,
 };
+#[cfg(test)]
+use crate::application::native_documents::DocumentFuture;
+#[cfg(test)]
+use crate::domain::native_documents::{DocumentRow, RelatedPosting};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
@@ -34,11 +38,13 @@ pub struct DocumentTarget {
 }
 
 /// Deterministic reader used by unit tests. Production uses the Pg reader.
+#[cfg(test)]
 pub struct ProbeDocumentRead<L, P> {
     load: L,
     postings: P,
 }
 
+#[cfg(test)]
 impl<L, P> ProbeDocumentRead<L, P>
 where
     L: Fn(&str, &DocumentQuery) -> DocumentFuture<'static, Option<DocumentRow>> + Send + Sync,
@@ -51,6 +57,7 @@ where
     }
 }
 
+#[cfg(test)]
 impl<L, P> DocumentRead for ProbeDocumentRead<L, P>
 where
     L: Fn(&str, &DocumentQuery) -> DocumentFuture<'static, Option<DocumentRow>> + Send + Sync,
@@ -75,8 +82,10 @@ where
     }
 }
 
+type Readers = BTreeMap<(String, String), Arc<dyn DocumentRead>>;
+
 struct LaneState {
-    targets: BTreeMap<(String, String), Arc<dyn DocumentRead>>,
+    targets: Readers,
 }
 
 fn missing() -> BusinessError {
@@ -165,7 +174,7 @@ fn percent_decode(value: &str) -> Result<String, BusinessError> {
 /// extractor rejection body leaks onto the wire.
 fn query_param(request: &Request, name: &str) -> Result<String, BusinessError> {
     let raw = request.uri().query().ok_or_else(invalid_request)?;
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(invalid_request());
     }
     let mut found = None;
@@ -187,7 +196,7 @@ fn query_param(request: &Request, name: &str) -> Result<String, BusinessError> {
 
 fn reader_map(
     targets: Vec<(DocumentTarget, Arc<dyn DocumentRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn DocumentRead>>, BusinessError> {
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in targets {
         if target.host.is_empty()

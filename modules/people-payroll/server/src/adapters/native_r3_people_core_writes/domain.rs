@@ -980,7 +980,7 @@ pub struct CreateCompensationResult {
 pub struct ReceiptRow {
     pub record_id: String,
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
 }
 
 /// `people_payroll_rd_payroll_engagement_scoped` projection used by

@@ -3,11 +3,8 @@
 //! The two idempotent due-soon/overdue notification INSERTs are owned here and
 //! executed on caller-owned serializable units. This replaces the TS-only
 //! `escalateAccessReviews` scheduled writer.
-use erpx_identity_access_server::public::SystemAccountClock;
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PoolLimits};
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{Connection, PgConnection, PgPool};
-use std::time::Duration;
 
 const DUE_SOON: &str = "INSERT INTO staff_notifications(id,company_id,user_id,record_type,\
  record_id,record_version,message,created_at) \
@@ -107,6 +104,11 @@ pub(crate) async fn run(
     databases: Vec<crate::runtime_database::RuntimeDatabase>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) {
+    use erpx_identity_access_server::public::SystemAccountClock;
+    use erpx_platform_runtime_server::public::postgres::PoolLimits;
+    use erpx_platform_shared_server::public::Clock;
+    use std::time::Duration;
+
     let limits = PoolLimits {
         max_connections: 2,
         acquire_timeout: Duration::from_secs(5),

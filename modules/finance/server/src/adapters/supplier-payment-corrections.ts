@@ -1,13 +1,14 @@
 import "server-only";
 import {executeWithNativeEffects} from "@erpx/workflow-server/public/native-workflow-evidence";
 import {nativeFinanceReadAll,nativeFinanceReadFirst} from './native-finance-read';
+import type {SupplierInvoiceCorrections,SupplierPaymentCorrectionSource} from "@erpx/finance-ui/lib/supplier-payment-correction";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {isTransactionalSqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccesses, checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {financeSourceDocumentReadLocks,financeDocumentSourceGuards} from "@erpx/finance-server/adapters/document-purchases";
 import {requireFinanceCurrentAuthority,withFinancePurchasedCommand} from "@erpx/finance-server/adapters/purchase-boundary";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/adapters/finance-transactions";
@@ -81,6 +82,16 @@ export async function supplierPaymentCorrectionPurchase(database:SqlDatabase,act
  const mode=await financePackageEnforcementMode();if(mode==="disabled")return undefined;const value=await source(database,actor,target);if(!value)return undefined;
  await requireFinanceCurrentAuthority(database,actor,`supplier-correction-read:${crypto.randomUUID()}`);const access=(await readPurchasedAccesses(database,mode,actor.companyId,["finance.inventory-valuation"]))["finance.inventory-valuation"];
  return {capability:"finance.inventory-valuation" as const,settleExisting:access.settleExisting,history:access.history,revision:access.revision};
+}
+export async function supplierInvoiceCorrections(actor:WorkContext,invoiceId:string):Promise<SupplierInvoiceCorrections|undefined>{
+ const database=(await holdingResources(actor.holdingId)).write,mode=await financePackageEnforcementMode();if(mode==="disabled"||actor.branchId||actor.departmentId)return undefined;
+ await requireFinanceCurrentAuthority(database,actor,`supplier-invoice-correction:${crypto.randomUUID()}`);
+ const accesses=await readPurchasedAccesses(database,mode,actor.companyId,["finance.inventory-valuation","finance.banking"]),access=accesses["finance.inventory-valuation"];if(!access.history&&!accesses["finance.banking"].history)return undefined;
+ const candidates=(await nativeFinanceReadAll<{id:string;amount_minor:number;bank_account:string;payment_number:string;bank_account_label:string;bank_reference:string;eligible:boolean|null}>('finance_rd_supplier_correction_candidates',[invoiceId,actor.companyId],database)).results;
+ if(!candidates.length)return undefined;
+ const sources:SupplierPaymentCorrectionSource[]=candidates.filter(row=>row.eligible===true).map(row=>({paymentId:row.id,paymentNumber:row.payment_number,amountMinor:Number(row.amount_minor),bankAccountId:row.bank_account,bankAccountLabel:row.bank_account_label,bankReference:row.bank_reference}));
+ const prepared=(await nativeFinanceReadAll<{id:string;payment_number:string;status:string;original_id:string}>('finance_rd_supplier_correction_prepared',[actor.companyId,actor.companyId,invoiceId,candidates.map(row=>row.id).join(','),invoiceId],database)).results.map(row=>({paymentId:row.id,paymentNumber:row.payment_number,status:row.status,originalPaymentId:row.original_id}));
+ return {capability:"finance.inventory-valuation",settleExisting:access.settleExisting,history:access.history,revision:access.revision,sources,prepared};
 }
 /** Compatibility for the original single-anchor presentation contract. */
 

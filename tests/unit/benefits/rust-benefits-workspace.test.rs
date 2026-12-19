@@ -1116,14 +1116,14 @@ async fn disabled_enforcement_omits_purchase_controls() {
     assert!(wire["purchase"].is_null());
 }
 #[test]
-fn benefit_plan_eligibility_code_retains_exact_utf16_identity() {
-    for code in ["ช".repeat(120), "😀".repeat(60), "a\nb\u{0085}c".into()] {
+fn benefit_plan_eligibility_code_retains_exact_scalar_identity() {
+    for code in ["ช".repeat(120), "😀".repeat(120), "a\nb\u{0085}c".into()] {
         let mut value = plan("plan-code", 20);
         value.required_eligibility_code = Some(code);
         assert!(value.validate(&actor()).is_ok());
     }
     for code in [
-        format!("{}ก", "😀".repeat(60)),
+        format!("{}ก", "😀".repeat(120)),
         "ab\0c".into(),
         "\u{feff}ab".into(),
     ] {
@@ -1134,12 +1134,10 @@ fn benefit_plan_eligibility_code_retains_exact_utf16_identity() {
 }
 
 #[test]
-fn benefit_plan_name_retains_exact_utf16_and_js_trim_identity() {
-    // The retained TypeScript `text` validator measures UTF-16 code units and
-    // rejects exactly U+0000-U+001F and U+007F; names count code points.
+fn benefit_plan_name_retains_exact_scalar_and_js_trim_identity() {
     for name in [
         "ก".repeat(160),
-        "😀".repeat(80),
+        "😀".repeat(160),
         "a\u{0085}b".into(),
         "a\u{2028}b".into(),
         "\u{0085}ab".into(),
@@ -1150,7 +1148,7 @@ fn benefit_plan_name_retains_exact_utf16_and_js_trim_identity() {
     }
     for name in [
         "ก".repeat(161),
-        "😀".repeat(81),
+        "😀".repeat(161),
         "a\u{0000}b".into(),
         "a\u{007f}b".into(),
         "\u{feff}ab".into(),
@@ -1166,11 +1164,10 @@ fn benefit_plan_name_retains_exact_utf16_and_js_trim_identity() {
 
 #[test]
 fn benefit_name_bounds_apply_to_provider_dependent_and_relationship_rows() {
-    // Provider shares the 160 UTF-16 column bound; relationship uses 80.
     let mut value = plan("plan-provider", 20);
-    value.provider = "😀".repeat(80);
+    value.provider = "😀".repeat(160);
     assert!(value.validate(&actor()).is_ok());
-    value.provider = "😀".repeat(81);
+    value.provider = "😀".repeat(161);
     assert!(value.validate(&actor()).is_err());
     let mut row = dependent("dependent-one", "person-owner", 40);
     row.relationship = "ก".repeat(80);

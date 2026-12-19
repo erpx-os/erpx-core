@@ -497,7 +497,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -527,7 +527,7 @@ fn valid_decimal(value: &str, max_fraction: usize, signed: bool) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=max_fraction).contains(&fraction.len())
+            (1..=max_fraction).contains(&fraction.chars().count())
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
@@ -549,7 +549,7 @@ fn decimal_to_minor(value: &str) -> Result<i64, Error> {
     {
         return Err(invalid("INVALID_MONEY", "Money must be a decimal string."));
     }
-    if fraction.len() > 2 && fraction[2..].bytes().any(|byte| byte != b'0') {
+    if fraction.chars().count() > 2 && fraction[2..].bytes().any(|byte| byte != b'0') {
         return Err(invalid(
             "MONEY_SCALE",
             "Money supports at most 2 decimal places.",
@@ -856,7 +856,7 @@ pub fn validate_bank_evidence_input(
         .closing_fx_rate
         .as_ref()
         .is_none_or(|value| valid_decimal(value, 2, false));
-    let source_ok = input.source_hash.len() == 64
+    let source_ok = input.source_hash.chars().count() == 64
         && input
             .source_hash
             .bytes()
@@ -1215,21 +1215,35 @@ fn value_json(row: &Value, column: &str) -> String {
         .map_or_else(|| "null".to_owned(), |value| value.to_string())
 }
 
+struct RefundCommit<'a, T> {
+    kind: &'a str,
+    values: Vec<Value>,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 async fn commit<T>(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
-    kind: &str,
-    values: Vec<Value>,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    request_hash: &str,
-    result: &T,
+    arg: RefundCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let RefundCommit {
+        kind,
+        values,
+        key,
+        now,
+        operation,
+        record_id,
+        request_hash,
+        result,
+    } = arg;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1250,23 +1264,36 @@ where
     Ok(result.clone())
 }
 
+struct RefundReceipt<'a, T> {
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 /// Write the single workflow receipt for a multi-step commit through the
 /// ledger-only `finance_command_receipt` kind (ninth bind empty; ledger
 /// identity comes from the envelope).
 async fn commit_receipt<T>(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    result: &T,
+    arg: RefundReceipt<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let RefundReceipt {
+        key,
+        now,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        result,
+    } = arg;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1611,8 +1638,9 @@ pub async fn approve_refund_obligation(
     commit(
         c,
         actor,
-        APPROVE_KIND,
-        vec![
+        RefundCommit {
+            kind: APPROVE_KIND,
+            values: vec![
             json!(prepared.beneficiary_name),
             json!(prepared.beneficiary_account),
             json!(prepared.reason),
@@ -1620,13 +1648,14 @@ pub async fn approve_refund_obligation(
             json!(now),
             json!(now),
             json!(obligation_id),
-        ],
-        command,
-        now,
-        "finance.refund.approve",
-        obligation_id,
-        &request_hash,
-        &result,
+            ],
+            key: command,
+            now,
+            operation: "finance.refund.approve",
+            record_id: obligation_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1758,8 +1787,9 @@ pub async fn prepare_refund_instruction(
     commit(
         c,
         actor,
-        PREPARE_KIND,
-        vec![
+        RefundCommit {
+            kind: PREPARE_KIND,
+            values: vec![
             json!(instruction_id),
             json!(obligation_id),
             json!(actor.company_id),
@@ -1774,13 +1804,14 @@ pub async fn prepare_refund_instruction(
             json!(now),
             json!(now),
             json!(obligation_id),
-        ],
-        command,
-        now,
-        "finance.refund.prepare",
-        &instruction_id,
-        &request_hash,
-        &result,
+            ],
+            key: command,
+            now,
+            operation: "finance.refund.prepare",
+            record_id: &instruction_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1982,14 +2013,16 @@ pub async fn export_refund_instructions(
     commit(
         c,
         actor,
-        EXPORT_KIND,
-        values,
-        command,
-        now,
-        "finance.refund.export",
-        command.as_str(),
-        &request_hash,
-        &result,
+        RefundCommit {
+            kind: EXPORT_KIND,
+            values,
+            key: command,
+            now,
+            operation: "finance.refund.export",
+            record_id: command.as_str(),
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -2100,8 +2133,9 @@ pub async fn record_refund_exception(
     commit(
         c,
         actor,
-        EXCEPTION_KIND,
-        vec![
+        RefundCommit {
+            kind: EXCEPTION_KIND,
+            values: vec![
             json!(prepared.outcome),
             json!(prepared.evidence),
             json!(actor.user_id),
@@ -2109,13 +2143,14 @@ pub async fn record_refund_exception(
             json!(instruction_id),
             json!(now),
             json!(text(&owner, "id")?),
-        ],
-        command,
-        now,
-        "finance.refund.exception",
-        instruction_id,
-        &request_hash,
-        &result,
+            ],
+            key: command,
+            now,
+            operation: "finance.refund.exception",
+            record_id: instruction_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -2569,6 +2604,14 @@ fn proportional_carrying(base: i64, outstanding: i64, amount: i64) -> Result<i64
     )
 }
 
+struct ConfirmCore<'a> {
+    command: &'a CommandKey,
+    instruction_id: &'a str,
+    prepared: &'a PreparedRefundConfirmation,
+    strict: bool,
+    now: i64,
+}
+
 /// Confirm core (retained `confirmRefundInstruction`): treasury replay,
 /// bank evidence checks, optional proof binding, posted journals, money
 /// snapshot, row lock, guards, payment/bank/instruction/settlement/
@@ -2578,12 +2621,15 @@ async fn confirm_core(
     actor: &RefundCommandActor,
     facts: &RefundCommandFacts,
     ports: &RefundCommandPorts<'_>,
-    command: &CommandKey,
-    instruction_id: &str,
-    prepared: &PreparedRefundConfirmation,
-    strict: bool,
-    now: i64,
+    arg: ConfirmCore<'_>,
 ) -> Result<RefundConfirmResult, Error> {
+    let ConfirmCore {
+        command,
+        instruction_id,
+        prepared,
+        strict,
+        now,
+    } = arg;
     authorize_purchase(facts, strict)?;
     if !facts.has_read_permission {
         return Err(permission_required());
@@ -3020,13 +3066,15 @@ async fn confirm_core(
     commit_receipt(
         c,
         actor,
-        command,
-        now,
-        "finance.refund.confirm",
-        instruction_id,
-        prepared.expected_version + 1,
-        &request_hash,
-        &result,
+        RefundReceipt {
+            key: command,
+            now,
+            operation: "finance.refund.confirm",
+            record_id: instruction_id,
+            version: prepared.expected_version + 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -3035,16 +3083,26 @@ async fn confirm_core(
 /// take the retained fallback core; scoped rows take the strict marked
 /// path (provenance, retained proof, reference image, authority and
 /// post-state rechecks) exactly like the TS wrapper.
+pub struct RefundConfirm<'a> {
+    pub command: &'a CommandKey,
+    pub instruction_id: &'a str,
+    pub input: &'a RefundConfirmationInput,
+    pub now: i64,
+}
+
 pub async fn confirm_refund_instruction(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
     facts: &RefundCommandFacts,
     ports: &RefundCommandPorts<'_>,
-    command: &CommandKey,
-    instruction_id: &str,
-    input: &RefundConfirmationInput,
-    now: i64,
+    arg: RefundConfirm<'_>,
 ) -> Result<RefundConfirmResult, Error> {
+    let RefundConfirm {
+        command,
+        instruction_id,
+        input,
+        now,
+    } = arg;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -3061,11 +3119,13 @@ pub async fn confirm_refund_instruction(
                 actor,
                 facts,
                 ports,
-                command,
-                instruction_id,
-                &prepared,
-                false,
-                now,
+                ConfirmCore {
+                    command,
+                    instruction_id,
+                    prepared: &prepared,
+                    strict: false,
+                    now,
+                },
             )
             .await
         }
@@ -3087,11 +3147,13 @@ pub async fn confirm_refund_instruction(
                 actor,
                 facts,
                 ports,
-                command,
-                instruction_id,
-                &prepared,
-                true,
-                now,
+                ConfirmCore {
+                    command,
+                    instruction_id,
+                    prepared: &prepared,
+                    strict: true,
+                    now,
+                },
             )
             .await?;
             let after = source_proof(c, actor, instruction_id).await?;
@@ -3245,16 +3307,26 @@ fn bank_evidence_command_input_json(
 /// bank input, evidence validation, duplicate-marker refusal, port
 /// import, source/reference/retained/authority post-checks, then the
 /// public receipt shape (marker stripped).
+pub struct RefundEvidence<'a> {
+    pub command: &'a CommandKey,
+    pub instruction_id: &'a str,
+    pub input: &'a RefundBankEvidenceInput,
+    pub now: i64,
+}
+
 pub async fn import_refund_bank_evidence(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
     facts: &RefundCommandFacts,
     ports: &RefundCommandPorts<'_>,
-    command: &CommandKey,
-    instruction_id: &str,
-    input: &RefundBankEvidenceInput,
-    now: i64,
+    arg: RefundEvidence<'_>,
 ) -> Result<Value, Error> {
+    let RefundEvidence {
+        command,
+        instruction_id,
+        input,
+        now,
+    } = arg;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -3359,15 +3431,14 @@ pub async fn import_refund_bank_evidence(
         && opt_text(&after.account, "control_kind").as_deref() == Some("bank")
         && opt_num(&after.account, "version") == opt_num(&before.account, "version").map(|v| v + 1)
         && opt_num(&after.account, "is_control") == Some(1);
-    if promoted {
-        if let Value::Object(map) = &mut account_before {
+    if promoted
+        && let Value::Object(map) = &mut account_before {
             for field in ["control_kind", "is_control", "version", "updated_at"] {
                 if let Some(value) = after.account.get(field) {
                     map.insert(field.to_owned(), value.clone());
                 }
             }
         }
-    }
     let digest_before = digest_parts(&[
         &row_digest(&before.row),
         &row_digest(&before.owner),
@@ -3440,7 +3511,6 @@ mod tests {
             approval_input_json(&approval),
             "{\"expectedVersion\":1,\"reason\":\"Confirmed with beneficiary\",\
              \"beneficiaryName\":\"Somsri\",\"beneficiaryAccount\":\"123-456\"}"
-                .replace(" ", "")
         );
         assert!(
             validate_approval_input(&RefundApprovalInput {

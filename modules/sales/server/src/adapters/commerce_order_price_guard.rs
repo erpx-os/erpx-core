@@ -66,7 +66,7 @@ pub async fn observe_commerce_order_price_guard(
 ) -> Result<CurrentCommerceOrderPriceGuard, Error> {
     // The native Commerce request has an 8 KiB body cap; list id comes from
     // persisted source and is bounded separately, with no silent truncation.
-    if id.len() > 8192 || date.len() > 8192 {
+    if id.chars().count() > 8192 || date.chars().count() > 8192 {
         return Err(PersistenceError::new("COMMERCE_PRICE_SOURCE_INPUT_TOO_LARGE").into());
     }
     let identity = unit(&mut *c).await?;

@@ -51,13 +51,14 @@ pub trait BillingInvoiceHttpBackend: Send + Sync {
 pub struct BillingInvoiceHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding.
     pub origin: String,
     pub backend: Arc<dyn BillingInvoiceHttpBackend>,
 }
 
 pub struct BillingInvoiceHttpState {
-    targets: BTreeMap<(String, String), BillingInvoiceHttpTarget>,
+    targets: BTreeMap<(String, String, String), BillingInvoiceHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
@@ -119,7 +120,7 @@ fn valid_origin(origin: &str) -> bool {
     }) || origin
         .strip_prefix("http://127.0.0.1:")
         .is_some_and(|port| {
-            !port.is_empty() && port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
+            !port.is_empty() && port.chars().count() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -234,7 +235,8 @@ impl BillingInvoiceHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.company_id.is_empty()
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -242,7 +244,14 @@ impl BillingInvoiceHttpState {
                 })
                 || !valid_origin(&target.origin)
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(BusinessError::invalid(
@@ -262,11 +271,41 @@ impl BillingInvoiceHttpState {
         holding_slug: &str,
     ) -> Result<ParsedTarget<'a>, BusinessError> {
         let host = unique_header(headers, "host")?.ok_or_else(missing)?;
-        let target = self
-            .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let selected = requested.and_then(|company| {
+            self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            ))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = self
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == host && s == holding_slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if candidates.next().is_some() {
+                    return Err(if requested.is_some() {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your work role changed. Reload and review before submitting.",
+                        )
+                    } else {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_COMPANY_REQUIRED",
+                            "Select the Company before reading this Holding workspace.",
+                        )
+                    });
+                }
+                target
+            }
+        };
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -624,6 +663,7 @@ mod tests {
         let state = BillingInvoiceHttpState::new(vec![BillingInvoiceHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: "https://acme.example.test".into(),
             backend: fake.clone(),
         }])
@@ -743,10 +783,19 @@ mod tests {
         }
 
         // No action, no finalize and version 0 are the exact accepted defaults;
-        // an absent Origin and a charset parameter are also accepted.
         {
             let (state, fake) = state();
-            let mut bounded = headers(None, Some("billing-invoice-key-0001"));
+            assert_error(
+                block_on(state.create(
+                    &headers(None, Some("billing-invoice-key-0001")),
+                    "acme",
+                    None,
+                    CREATE_DEFAULTS,
+                )),
+                StatusCode::FORBIDDEN,
+                ORIGIN_FORBIDDEN,
+            );
+            let mut bounded = default_headers();
             bounded.insert(
                 "content-type",
                 "application/json; charset=utf-8".parse().unwrap(),
@@ -1059,6 +1108,53 @@ mod tests {
     }
 
     #[test]
+    fn routes_by_context_company_and_rejects_closed() {
+        fn fake() -> Arc<Fake> {
+            Arc::new(Fake {
+                seen: Mutex::new(Vec::new()),
+                data: json!({"ok": true}),
+                fail: None,
+            })
+        }
+        fn target(company_id: &str, backend: Arc<Fake>) -> BillingInvoiceHttpTarget {
+            BillingInvoiceHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                company_id: company_id.into(),
+                origin: "https://acme.example.test".into(),
+                backend,
+            }
+        }
+        fn company_headers(company: Option<&str>) -> HeaderMap {
+            let mut headers = headers(Some("https://acme.example.test"), None);
+            if let Some(company) = company {
+                headers.insert("x-erpx-context-company", company.parse().unwrap());
+            }
+            headers
+        }
+        let state = BillingInvoiceHttpState::new(vec![
+            target("acme-co", fake()),
+            target("beacon-co", fake()),
+        ])
+        .unwrap();
+        let beacon_headers = company_headers(Some("beacon-co"));
+        let parsed = state.target(&beacon_headers, "acme").unwrap();
+        assert_eq!(parsed.target.company_id, "beacon-co");
+        let acme_headers = company_headers(Some("acme-co"));
+        let parsed = state.target(&acme_headers, "acme").unwrap();
+        assert_eq!(parsed.target.company_id, "acme-co");
+        let error = state
+            .target(&company_headers(Some("other-co")), "acme")
+            .err()
+            .unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        let error = state.target(&company_headers(None), "acme").err().unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_COMPANY_REQUIRED");
+    }
+
+    #[test]
     fn invoice_configuration_invalid_exact() {
         let fake = Arc::new(Fake {
             seen: Mutex::new(Vec::new()),
@@ -1068,6 +1164,7 @@ mod tests {
         let target = || BillingInvoiceHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: "https://acme.example.test".into(),
             backend: fake.clone(),
         };

@@ -36,6 +36,12 @@ pub struct CountryPacksTarget {
     pub holding_slug: String,
 }
 
+pub type CountryPacksPorts = (
+    CountryPacksTarget,
+    Arc<dyn CountryPacksRead>,
+    Arc<dyn CountryPacksWrite>,
+);
+
 struct Pair {
     reader: Arc<dyn CountryPacksRead>,
     /// `None` only for the reader-only test constructor; POST handlers
@@ -170,7 +176,7 @@ pub fn router_with_reader(
 
 /// Reader+writer injection path used by owner-local contract tests.
 pub fn router_with_ports(
-    targets: Vec<(CountryPacksTarget, Arc<dyn CountryPacksRead>, Arc<dyn CountryPacksWrite>)>,
+    targets: Vec<CountryPacksPorts>,
 ) -> Result<Router, BusinessError> {
     Ok(finish(configure_pairs(targets.into_iter().map(
         |(target, reader, writer)| {

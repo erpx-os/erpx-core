@@ -191,7 +191,7 @@ impl erpx_finance_server::public::finance_group_edition_workspace_http::FinanceG
                             };
                             let facts = FinanceGroupEditionReadFacts {
                                 read: read_facts,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforced: mode == PackageEnforcementMode::Enforced,
                             };
                             erpx_finance_server::public::finance_group_edition_workspace::lock_finance_group_edition_workspace_sources(c).await?;

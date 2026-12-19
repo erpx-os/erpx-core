@@ -30,7 +30,7 @@ function nativeCrmWorkConfiguration(): NativeCrmWorkConfiguration {
     return value;
 }
 const crmWorkRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
-const crmWorkText = (value: unknown, max = 4096): value is string => typeof value === "string" && new TextEncoder().encode(value).length <= max;
+const crmWorkText = (value: unknown, max = 4096): value is string => typeof value === "string" && [...value].length <= max;
 const crmWorkIdentifier = (value: unknown): value is string => crmWorkText(value, 200) && value.length > 0;
 const crmWorkInteger = (value: unknown, min = 0): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= min;
 const CRM_WORK_KEYS = ["id", "type", "title", "detail", "href", "status", "updatedAt", "queue", "responsibleQueue", "nextAction", "dueAt", "blocker", "relationships"] as const;
@@ -107,8 +107,8 @@ function workSnapshotPorts(write: SqlDatabase): WorkSnapshotPorts {
                 case "incidentWork": return (await import("@erpx/support-server/public/support-incidents")).incidentWork(actor);
                 case "supportPolicyWork": return (await import("@erpx/support-server/public/support-sla")).supportPolicyWork(actor);
                 case "supportWork": return (await import("@erpx/support-server/public/support")).supportWork(actor);
-                case "maintenanceWork": return (await import("@erpx/maintenance-server/adapters/work")).maintenanceWork(actor);
-                case "preventivePlanWork": return (await import("../../../../maintenance/server/src/adapters/native-preventive-read")).preventivePlanWork(actor);
+                case "maintenanceWork": return (await import("@erpx/maintenance-server/public/work")).maintenanceWork(actor);
+                case "preventivePlanWork": return (await import("@erpx/maintenance-server/public/native-preventive-read")).preventivePlanWork(actor);
                 case "projectHandoffWork": return (await import("@erpx/projects-server/public/project-structure")).projectHandoffWork(actor);
                 case "fieldServiceWork": return []; // Rust work_snapshot owns Field work; no TS fallback (see retired-source note below).
                 case "collaborationActionWork": return (await import("@erpx/collaboration-server/public/collaboration-work")).collaborationActionWork(actor);

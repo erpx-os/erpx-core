@@ -138,12 +138,51 @@ pub struct NativeIamPresentation {
 #[derive(Serialize)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
+pub struct NativeSection {
+    pub id: String,
+    pub label: String,
+}
+#[derive(Serialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct NativeWorkPresentation {
     pub iam: NativeIamPresentation,
     pub modules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<NativeSection>,
     pub beta: bool,
     #[cfg_attr(feature = "contracts", ts(type = "number"))]
     pub expires_at: i64,
+}
+const MODULE_REGISTRY_JSON: &str = include_str!("../../catalogue/src/module-registry.json");
+fn registry_sections(modules: &[String]) -> Vec<NativeSection> {
+    static LABELS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    let labels = LABELS.get_or_init(|| {
+        serde_json::from_str::<serde_json::Value>(MODULE_REGISTRY_JSON)
+            .ok()
+            .and_then(|value| value.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|module| {
+                Some((
+                    module.get("id")?.as_str()?.to_owned(),
+                    module.get("name")?.as_str()?.to_owned(),
+                ))
+            })
+            .collect()
+    });
+    modules
+        .iter()
+        .filter_map(|id| {
+            labels
+                .iter()
+                .find(|(entry, _)| entry == id)
+                .map(|(entry, label)| NativeSection {
+                    id: entry.clone(),
+                    label: label.clone(),
+                })
+        })
+        .collect()
 }
 async fn render_view(
     c: &mut PgConnection,
@@ -179,6 +218,7 @@ async fn render_view(
         }
         result.context = Some(NativeWorkPresentation {
             modules: p.context.modules().to_vec(),
+            sections: registry_sections(p.context.modules()),
             beta: p.beta,
             expires_at: p.context.expires_at(),
             iam: NativeIamPresentation {
@@ -637,4 +677,27 @@ pub async fn execute_workspace<C: Clock + Send + Sync + 'static>(
             })
         })
         .await
+}
+#[cfg(test)]
+mod tests {
+    use super::registry_sections;
+    #[test]
+    fn granted_modules_become_sections_with_registry_labels() {
+        let sections = registry_sections(&[
+            "finance".to_owned(),
+            "people_payroll".to_owned(),
+            "unknown_module".to_owned(),
+        ]);
+        assert_eq!(
+            sections
+                .iter()
+                .map(|s| (s.id.as_str(), s.label.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("finance", "Finance"), ("people_payroll", "People & Payroll")]
+        );
+    }
+    #[test]
+    fn no_granted_modules_means_no_sections() {
+        assert!(registry_sections(&[]).is_empty());
+    }
 }

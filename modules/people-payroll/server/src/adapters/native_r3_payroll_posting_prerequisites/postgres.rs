@@ -648,7 +648,7 @@ impl PostingStore for PgPostingStore<'_> {
             );
             let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
             insert_ledger(
-                &mut self.connection,
+                self.connection,
                 &actor,
                 &key,
                 OP_CHART,
@@ -723,7 +723,7 @@ impl PostingStore for PgPostingStore<'_> {
             );
             let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
             insert_ledger(
-                &mut self.connection,
+                self.connection,
                 &actor,
                 &key,
                 OP_ACCOUNT,
@@ -781,7 +781,7 @@ impl PostingStore for PgPostingStore<'_> {
             );
             let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
             insert_ledger(
-                &mut self.connection,
+                self.connection,
                 &actor,
                 &key,
                 OP_PERIOD,
@@ -839,7 +839,7 @@ impl PostingStore for PgPostingStore<'_> {
             );
             let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
             insert_ledger(
-                &mut self.connection,
+                self.connection,
                 &actor,
                 &key,
                 OP_RATE,
@@ -1167,7 +1167,7 @@ impl PostingStore for PgPostingStore<'_> {
             );
             let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
             insert_ledger(
-                &mut self.connection,
+                self.connection,
                 &actor,
                 &key,
                 OP_FINAL_PAY_CANCEL,
@@ -1419,7 +1419,7 @@ impl PostingStore for PgPostingStore<'_> {
             );
             let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
             insert_ledger(
-                &mut self.connection,
+                self.connection,
                 &actor,
                 &key,
                 OP_ISSUE_PAYSLIPS,

@@ -14,7 +14,7 @@
 use crate::adapters::native_lane_2::domain::valid_calendar_date;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    get, header, serde_json, to_bytes,
+    get, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -182,16 +182,14 @@ fn parse_query(raw: Option<&str>) -> Result<ParsedAgingQuery, BusinessError> {
     if !matches!(kind.as_str(), "payable" | "receivable") {
         return Err(query_invalid());
     }
-    if let Some(value) = &as_of {
-        if !valid_calendar_date(value) {
+    if let Some(value) = &as_of
+        && !valid_calendar_date(value) {
             return Err(query_invalid());
         }
-    }
-    if let Some(value) = &chart_id {
-        if value.is_empty() || value.len() > 200 {
+    if let Some(value) = &chart_id
+        && (value.is_empty() || value.chars().count() > 200) {
             return Err(query_invalid());
         }
-    }
     Ok(ParsedAgingQuery {
         kind,
         as_of,
@@ -245,7 +243,7 @@ impl FinanceAgingHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -356,6 +354,7 @@ pub fn finance_aging_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_runtime_server::public::http_support::to_bytes;
 
     #[test]
     fn parse_query_accepts_valid_aging_selectors() {

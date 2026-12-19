@@ -53,6 +53,30 @@ runs:
         ERPX_CI_CLAMAV_VERSION=$(clamd --version | sed -E 's/^ClamAV ([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
         [[ "$ERPX_CI_CLAMAV_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
         echo "ERPX_CLAMAV_VERSION=$ERPX_CI_CLAMAV_VERSION" >> "$GITHUB_ENV"
+    - name: Install preview development packages
+      shell: bash
+      run: |
+        rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+        sudo apt-get install -y sccache libssl-dev build-essential binutils pkg-config python3-venv libglib2.0-dev libexpat1-dev libjpeg-dev libpng-dev libwebp-dev libheif-dev libexif-dev liblcms2-dev zlib1g-dev
+    - name: Select shared preview native paths
+      shell: bash
+      run: |
+        printf 'ERPX_NATIVE_VIPS_PREFIX=%s/erpx-preview-vips-8.18.7\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+        printf 'PKG_CONFIG_PATH=%s/erpx-preview-vips-8.18.7/lib/pkgconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+        printf 'ERPX_FILES_PREVIEW_BIN=%s/target/debug/erpx-render-preview\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+        printf 'CARGO_TARGET_DIR=%s/target\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+    - name: Provision the hash-pinned native prefix
+      shell: bash
+      run: bun scripts/testing/provision-native-worker.ts --prefix="$ERPX_NATIVE_VIPS_PREFIX"
+    - name: Persist compiler link configuration for quality and provider rebuilds
+      shell: bash
+      run: bun scripts/testing/native-worker-toolchain.ts export-env
+    - name: Preflight and link the actual preview executable
+      shell: bash
+      run: bun scripts/testing/native-worker-toolchain.ts build
+    - name: Inspect actual ELF RUNPATH and isolated startup
+      shell: bash
+      run: bun scripts/testing/native-worker-toolchain.ts inspect-linked
     - name: Prove the real scanner and decoder prerequisites
       shell: bash
       run: |

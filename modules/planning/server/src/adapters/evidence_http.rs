@@ -14,6 +14,10 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 16 * 1024;
+
+fn within_body_limit(body: &[u8]) -> bool {
+    std::str::from_utf8(body).is_ok_and(|text| text.chars().count() <= BODY_LIMIT)
+}
 const MAX_ROWS: usize = 51;
 const ORIGIN_HEADER: HeaderName = header::ORIGIN;
 
@@ -107,7 +111,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -116,7 +120,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
@@ -191,7 +195,7 @@ impl EvidenceHttpState {
         query: Option<&str>,
         body: &[u8],
     ) -> Result<serde_json::Value, BusinessError> {
-        if query.is_some() || body.len() > BODY_LIMIT {
+        if query.is_some() || !within_body_limit(body) {
             return Err(malformed());
         }
         let host = unique_header(headers, header::HOST)?
@@ -253,7 +257,7 @@ async fn search_evidence(
     let query = request.uri().query().map(ToOwned::to_owned);
     let result = async move {
         let headers = request.headers().clone();
-        let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+        let bytes = to_bytes(request.into_body(), BODY_LIMIT * 4)
             .await
             .map_err(|_| malformed())?;
         state
@@ -328,6 +332,15 @@ mod tests {
             ..target()
         }])
         .is_err());
+    }
+
+    #[test]
+    fn body_limit_counts_unicode_scalars_not_bytes() {
+        let at_limit = "ก".repeat(BODY_LIMIT);
+        assert!(at_limit.len() > BODY_LIMIT);
+        assert!(within_body_limit(at_limit.as_bytes()));
+        assert!(!within_body_limit("ก".repeat(BODY_LIMIT + 1).as_bytes()));
+        assert!(!within_body_limit(&[0xff, 0xfe]));
     }
 
     #[test]

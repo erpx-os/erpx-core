@@ -398,15 +398,19 @@ impl SettingsReceipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotificationReceiptSnapshot {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,
 }
 
 pub fn replay_settings(snapshot: &NotificationReceiptSnapshot) -> Result<SettingsReceipt, BusinessError> {
+    let result_json = snapshot
+        .result_json
+        .as_deref()
+        .ok_or_else(readback_invalid)?;
     let value: serde_json::Value =
-        serde_json::from_str(&snapshot.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
     let object = value.as_object().ok_or_else(readback_invalid)?;
     let company = object.get("companyId").and_then(serde_json::Value::as_str);
     let adapter = object.get("adapter").and_then(serde_json::Value::as_str);
@@ -428,8 +432,12 @@ pub fn replay_settings(snapshot: &NotificationReceiptSnapshot) -> Result<Setting
 }
 
 pub fn replay_notice(snapshot: &NotificationReceiptSnapshot) -> Result<NotificationReceipt, BusinessError> {
+    let result_json = snapshot
+        .result_json
+        .as_deref()
+        .ok_or_else(readback_invalid)?;
     let value: serde_json::Value =
-        serde_json::from_str(&snapshot.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
     let object = value.as_object().ok_or_else(readback_invalid)?;
     let id = object.get("id").and_then(serde_json::Value::as_str);
     let order = object.get("orderId").and_then(serde_json::Value::as_str);

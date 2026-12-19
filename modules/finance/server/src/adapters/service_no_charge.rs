@@ -279,7 +279,7 @@ pub fn normalize_service_no_charge(body: &[u8]) -> Result<ServiceNoChargeWire, B
     let context = member("contextKey")?
         .string_utf8_storage()?
         .ok_or_else(invalid)?;
-    if context.len() != 64
+    if context.chars().count() != 64
         || !context
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

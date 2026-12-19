@@ -30,6 +30,17 @@ pub trait AdvanceReads: Send + Sync {
     ) -> AdvanceFuture<'a, Option<AdvanceRow>>;
 }
 
+pub struct DecisionNotice<'a> {
+    pub actor: &'a AdvanceActor,
+    pub notice_id: &'a str,
+    pub company_id: &'a str,
+    pub requested_by: &'a str,
+    pub advance_id: &'a str,
+    pub version: i64,
+    pub approved: bool,
+    pub now_ms: i64,
+}
+
 /// Collaboration notification port: stages the advance request /
 /// decision notice statements for the commit transaction.
 pub trait AdvanceNoticePort: Send + Sync {
@@ -41,14 +52,7 @@ pub trait AdvanceNoticePort: Send + Sync {
     ) -> AdvanceFuture<'a, Vec<Stmt>>;
     fn decision_notice<'a>(
         &'a self,
-        actor: &'a AdvanceActor,
-        notice_id: &'a str,
-        company_id: &'a str,
-        requested_by: &'a str,
-        advance_id: &'a str,
-        version: i64,
-        approved: bool,
-        now_ms: i64,
+        notice: &'a DecisionNotice<'a>,
     ) -> AdvanceFuture<'a, Vec<Stmt>>;
 }
 
@@ -75,17 +79,31 @@ impl AdvanceNoticePort for FailClosedAdvanceNotice {
     }
     fn decision_notice<'a>(
         &'a self,
-        _a: &'a AdvanceActor,
-        _notice: &'a str,
-        _c: &'a str,
-        _by: &'a str,
-        _id: &'a str,
-        _v: i64,
-        _approved: bool,
-        _n: i64,
+        _n: &'a DecisionNotice<'a>,
     ) -> AdvanceFuture<'a, Vec<Stmt>> {
         Box::pin(async move { Err(port_unavailable()) })
     }
+}
+
+pub struct RequestCommit<'a> {
+    pub actor: &'a AdvanceActor,
+    pub engagement: &'a EngagementRow,
+    pub input: &'a RequestInput,
+    pub amount_minor: i64,
+    pub notice: &'a [Stmt],
+    pub key: &'a str,
+    pub now_ms: i64,
+}
+
+pub struct DecisionCommit<'a> {
+    pub actor: &'a AdvanceActor,
+    pub advance_id: &'a str,
+    pub input: &'a DecisionInput,
+    pub row: &'a AdvanceRow,
+    pub repayments: &'a [Repayment],
+    pub notice: &'a [Stmt],
+    pub key: &'a str,
+    pub now_ms: i64,
 }
 
 /// Replay reads + one-transaction staged commits. Implemented by
@@ -103,24 +121,11 @@ pub trait AdvanceUnit: Send + Sync {
     ) -> AdvanceFuture<'a, Option<DecisionResult>>;
     fn commit_request<'a>(
         &'a self,
-        actor: &'a AdvanceActor,
-        engagement: &'a EngagementRow,
-        input: &'a RequestInput,
-        amount_minor: i64,
-        notice: &'a [Stmt],
-        key: &'a str,
-        now_ms: i64,
+        commit: &'a RequestCommit<'a>,
     ) -> AdvanceFuture<'a, RequestResult>;
     fn commit_decide<'a>(
         &'a self,
-        actor: &'a AdvanceActor,
-        advance_id: &'a str,
-        input: &'a DecisionInput,
-        row: &'a AdvanceRow,
-        repayments: &'a [Repayment],
-        notice: &'a [Stmt],
-        key: &'a str,
-        now_ms: i64,
+        commit: &'a DecisionCommit<'a>,
     ) -> AdvanceFuture<'a, DecisionResult>;
 }
 
@@ -228,15 +233,15 @@ pub async fn request_advance(
     let notice = ports.notice.request_notice(actor, &id, now_ms).await?;
     ports
         .unit
-        .commit_request(
+        .commit_request(&RequestCommit {
             actor,
-            &engagement,
+            engagement: &engagement,
             input,
             amount_minor,
-            &notice,
+            notice: &notice,
             key,
             now_ms,
-        )
+        })
         .await
 }
 
@@ -303,16 +308,16 @@ pub async fn decide_advance(
     let notice_id = format!("payroll-advance-result-{key}");
     let notice = ports
         .notice
-        .decision_notice(
+        .decision_notice(&DecisionNotice {
             actor,
-            &notice_id,
-            &actor.company_id,
-            &row.requested_by,
+            notice_id: &notice_id,
+            company_id: &actor.company_id,
+            requested_by: &row.requested_by,
             advance_id,
-            input.expected_version + 1,
-            input.action == "approve",
+            version: input.expected_version + 1,
+            approved: input.action == "approve",
             now_ms,
-        )
+        })
         .await?;
     let repayments = if input.action == "approve" {
         repayment_plan(&row)
@@ -321,15 +326,15 @@ pub async fn decide_advance(
     };
     ports
         .unit
-        .commit_decide(
+        .commit_decide(&DecisionCommit {
             actor,
             advance_id,
             input,
-            &row,
-            &repayments,
-            &notice,
+            row: &row,
+            repayments: &repayments,
+            notice: &notice,
             key,
             now_ms,
-        )
+        })
         .await
 }

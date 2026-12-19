@@ -29,7 +29,7 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode,
     body::to_bytes,
     header,
-    routing::{get, post},
+    routing::get,
     serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -325,7 +325,7 @@ struct AppState {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -333,7 +333,7 @@ fn valid_slug(slug: &str) -> bool {
 
 fn valid_origin(origin: &str) -> bool {
     origin.starts_with("https://")
-        && origin.len() > 8
+        && origin.chars().count() > 8
         && !origin.ends_with('/')
         && !origin[8..].contains('/')
         && !origin.contains('@')
@@ -395,7 +395,7 @@ fn target_for<'a>(
     slug: &str,
 ) -> Result<&'a StaffApiTarget, BusinessError> {
     let host = unique_header(headers, header::HOST)?
-        .filter(|host| !host.is_empty() && host.len() <= 253)
+        .filter(|host| !host.is_empty() && host.chars().count() <= 253)
         .ok_or_else(missing)?;
     state
         .targets
@@ -447,11 +447,10 @@ async fn handle(
         .await;
     }
     // TS order after authority: Origin, then key, then JSON body.
-    if let Some(origin) = unique_header(&headers, header::ORIGIN)? {
-        if origin != target.origin {
+    if let Some(origin) = unique_header(&headers, header::ORIGIN)?
+        && origin != target.origin {
             return Err(origin_forbidden());
         }
-    }
     let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
         .filter(|value| !value.is_empty())
         .ok_or_else(command_key_required)?;
@@ -516,7 +515,7 @@ fn register_targets(
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
-            || target.host.len() > 253
+            || target.host.chars().count() > 253
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
             || configured
@@ -1059,10 +1058,10 @@ mod tests {
         assert_eq!(status, 404);
 
         // Retained reroute against the WP ports (no task intercept here).
-        let body = "{\"expectedVersion\":4,\"instanceVersion\":3,\"approverUserId\":\"u2\",\"reason\":\"Approver left\"}";
+        let raw = "{\"expectedVersion\":4,\"instanceVersion\":3,\"approverUserId\":\"u2\",\"reason\":\"Approver left\"}";
         let (status, body) = http(
             addr,
-            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute", body),
+            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute", raw),
         )
         .await;
         assert_eq!(status, 200);
@@ -1070,7 +1069,7 @@ mod tests {
         // Extra segments still hit the retained arm (TS checks p[1] only).
         let (status, _) = http(
             addr,
-            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute/extra", body),
+            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute/extra", raw),
         )
         .await;
         assert_eq!(status, 200);
@@ -1080,7 +1079,7 @@ mod tests {
             "/api/v1/holdings/acme/approvals/inst-1",
             "/api/v1/holdings/acme/approvals/inst-1/other",
         ] {
-            let (status, body) = http(addr, &post_raw(path, body)).await;
+            let (status, body) = http(addr, &post_raw(path, raw)).await;
             assert_eq!(status, 404, "{path}");
             assert_eq!(
                 body,

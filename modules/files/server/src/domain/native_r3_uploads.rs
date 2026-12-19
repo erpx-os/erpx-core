@@ -261,7 +261,7 @@ pub fn require_compat_context_ok(
 /// Holding slug grammar shared with the retained attachment transports.
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -272,7 +272,7 @@ pub fn valid_slug(value: &str) -> bool {
 /// only a transport bound, never an authority decision.
 pub fn valid_upload_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value
             .bytes()
             .any(|byte| byte.is_ascii_control() || matches!(byte, b'/' | b'\\' | b'?' | b'#'))

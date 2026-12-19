@@ -572,14 +572,14 @@ async fn handle(State(state): State<Arc<ExecutiveMcpState>>, request: Request) -
                 }
             }
         };
-        if let Some(body) = &dispatch.1 {
-            if body.len() > RESPONSE_LIMIT {
-                return Err(HttpFailure::new(
-                    413,
-                    "RESULT_TOO_LARGE",
-                    "The MCP response exceeds its size limit.",
-                ));
-            }
+        if let Some(body) = &dispatch.1
+            && body.len() > RESPONSE_LIMIT
+        {
+            return Err(HttpFailure::new(
+                413,
+                "RESULT_TOO_LARGE",
+                "The MCP response exceeds its size limit.",
+            ));
         }
         let current = principal.as_ref().expect("principal resolved");
         backend.recheck_principal(current, now_ms()).await?;

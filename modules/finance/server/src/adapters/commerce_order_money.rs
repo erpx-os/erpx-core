@@ -86,7 +86,7 @@ fn invalid(code: &'static str, message: &'static str) -> Error {
 
 fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value
             .chars()
             .any(|character| character.is_control() || matches!(character, '/' | '?' | '#'))
@@ -279,7 +279,7 @@ fn amount_usd(amount: i64, scale: u8, rate: &str) -> Result<String, Error> {
             )
         })?
         .to_string();
-    if usd.len() > 38 {
+    if usd.chars().count() > 38 {
         return Err(invalid(
             "MONEY_OVERFLOW",
             "Money evidence exceeds its numeric bounds.",
@@ -319,7 +319,7 @@ async fn validate_order_money_data(
     if !valid_identifier(&input.order_id)
         || input.version < 1
         || !valid_date(&input.transaction_date)
-        || input.currency.len() != 3
+        || input.currency.chars().count() != 3
         || !input.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         || !valid_amount(input.total)
         || input.lines.len() > 200
@@ -758,7 +758,7 @@ pub async fn snapshot_commerce_fulfillment_money(
 ) -> Result<Vec<CommerceOrderMoneyEvidence>, Error> {
     unit(c).await?;
     if !valid_date(transaction_date)
-        || currency.len() != 3
+        || currency.chars().count() != 3
         || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
         || lines.is_empty()
         || lines.len() > 200
@@ -828,7 +828,7 @@ pub async fn snapshot_commerce_fulfillment_money(
                     )
                 })?
                 .to_string();
-            if usd.len() > 38 {
+            if usd.chars().count() > 38 {
                 return Err(invalid(
                     "MONEY_OVERFLOW",
                     "Money evidence exceeds its numeric bounds.",

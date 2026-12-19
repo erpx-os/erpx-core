@@ -124,31 +124,24 @@ fn blocked(scope: TaskRouteScope, reason: String) -> TaskRoute {
 }
 
 /// Retained `taskRoute(scope, creator, assignee, phase, users,
-/// serviceTask)` over the caller's connection.
+/// serviceTask)` inputs over the caller's connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskRouteInput<'a> {
+    pub creator: &'a str,
+    pub assignee: &'a str,
+    pub phase: &'a str,
+    pub users: &'a [String],
+    pub service_task: bool,
+    pub now: i64,
+}
+
 pub async fn task_route<P: TaskDepartmentRoutePort>(
     connection: &mut PgConnection,
     port: &P,
     scope: TaskRouteScope,
-    creator: &str,
-    assignee: &str,
-    phase: &str,
-    users: &[String],
-    service_task: bool,
-    now: i64,
+    input: TaskRouteInput<'_>,
 ) -> TxResult<TaskRoute> {
-    match task_route_inner(
-        connection,
-        port,
-        &scope,
-        creator,
-        assignee,
-        phase,
-        users,
-        service_task,
-        now,
-    )
-    .await
-    {
+    match task_route_inner(connection, port, &scope, input).await {
         Ok(route) => Ok(route),
         Err(PgTransactionError::Business(error)) => Ok(blocked(scope, error.message.to_owned())),
         Err(other) => Err(other),
@@ -159,13 +152,16 @@ async fn task_route_inner<P: TaskDepartmentRoutePort>(
     connection: &mut PgConnection,
     port: &P,
     scope: &TaskRouteScope,
-    creator: &str,
-    assignee: &str,
-    phase: &str,
-    users: &[String],
-    service_task: bool,
-    now: i64,
+    input: TaskRouteInput<'_>,
 ) -> TxResult<TaskRoute> {
+    let TaskRouteInput {
+        creator,
+        assignee,
+        phase,
+        users,
+        service_task,
+        now,
+    } = input;
     active_staff(connection, &scope.company_id, assignee, now).await?;
     let duplicate = users.iter().collect::<std::collections::HashSet<_>>().len() != users.len();
     if users.len() > 20 || duplicate {
@@ -345,7 +341,17 @@ mod tests {
                 let phase = phase.clone();
                 Box::pin(async move {
                     task_route(
-                        c, &*port, scope, &creator, &assignee, &phase, &users, service, NOW,
+                        c,
+                        &*port,
+                        scope,
+                        TaskRouteInput {
+                            creator: &creator,
+                            assignee: &assignee,
+                            phase: &phase,
+                            users: &users,
+                            service_task: service,
+                            now: NOW,
+                        },
                     )
                     .await
                 })

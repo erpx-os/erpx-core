@@ -176,7 +176,7 @@ fn require_raw_lot_allocations(
 
 fn iso_date(date: &str) -> bool {
     let b = date.as_bytes();
-    if b.len() != 10
+    if date.chars().count() != 10
         || b[4] != b'-'
         || b[7] != b'-'
         || !b

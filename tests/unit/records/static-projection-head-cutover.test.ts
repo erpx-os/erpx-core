@@ -99,6 +99,13 @@ const pendingConfig = JSON.stringify({
   ],
 });
 
+const pendingActor = {
+  userId: 'user-1',
+  assignmentId: 'assignment-1',
+  branchId: null,
+  departmentId: null,
+};
+
 const pendingRow = {
   id: 'request:1',
   company_id: 'acme-co',
@@ -148,14 +155,17 @@ describe('native Records department override pending read', () => {
       const { nativeDepartmentOverridePendingRequests } = await import(
         '../../../modules/records/server/src/adapters/native-department-override-read/client'
       );
-      await expect(nativeDepartmentOverridePendingRequests('acme-co')).resolves.toMatchObject([
+      await expect(nativeDepartmentOverridePendingRequests('acme-co', pendingActor)).resolves.toMatchObject([
         { id: 'request:1', kind: 'purchase', version: 7, updated_at: 200, department_id: null },
       ]);
       const call = fetchMock.mock.calls[0]!;
       expect(String(call[0])).toContain(
         '/api/v1/holdings/acme/records/department-override-pending-requests',
       );
-      expect(JSON.parse(String(call[1]!.body))).toEqual({ companyId: 'acme-co' });
+      expect(JSON.parse(String(call[1]!.body))).toEqual({
+        companyId: 'acme-co',
+        actor: { userId: 'user-1', assignmentId: 'assignment-1', branchId: null, departmentId: null },
+      });
       expect(String(call[1]!.body)).not.toContain('SELECT');
       const headers = call[1]!.headers as Record<string, string>;
       expect(headers['x-erpx-context-company']).toBe('acme-co');
@@ -173,7 +183,7 @@ describe('native Records department override pending read', () => {
       const { nativeDepartmentOverridePendingRequests } = await import(
         '../../../modules/records/server/src/adapters/native-department-override-read/client'
       );
-      await expect(nativeDepartmentOverridePendingRequests('other-co')).rejects.toMatchObject({
+      await expect(nativeDepartmentOverridePendingRequests('other-co', pendingActor)).rejects.toMatchObject({
         status: 503,
         code: 'RECORDS_DEPARTMENT_OVERRIDE_PENDING_HOLDING_UNRESOLVED',
       });
@@ -191,7 +201,7 @@ describe('native Records department override pending read', () => {
       const { nativeDepartmentOverridePendingRequests } = await import(
         '../../../modules/records/server/src/adapters/native-department-override-read/client'
       );
-      await expect(nativeDepartmentOverridePendingRequests('acme-co')).rejects.toMatchObject({
+      await expect(nativeDepartmentOverridePendingRequests('acme-co', pendingActor)).rejects.toMatchObject({
         status: 503,
         code: 'RECORDS_DEPARTMENT_OVERRIDE_PENDING_UNAVAILABLE',
       });
@@ -205,7 +215,7 @@ describe('native Records department override pending read', () => {
       const { nativeDepartmentOverridePendingRequests } = await import(
         '../../../modules/records/server/src/adapters/native-department-override-read/client'
       );
-      await expect(nativeDepartmentOverridePendingRequests('acme-co')).rejects.toMatchObject({
+      await expect(nativeDepartmentOverridePendingRequests('acme-co', pendingActor)).rejects.toMatchObject({
         status: 503,
         code: 'RECORDS_DEPARTMENT_OVERRIDE_PENDING_RESPONSE_INVALID',
       });
@@ -222,7 +232,7 @@ describe('native Records department override pending read', () => {
       const { nativeDepartmentOverridePendingRequests } = await import(
         '../../../modules/records/server/src/adapters/native-department-override-read/client'
       );
-      await expect(nativeDepartmentOverridePendingRequests('acme-co')).rejects.toMatchObject({
+      await expect(nativeDepartmentOverridePendingRequests('acme-co', pendingActor)).rejects.toMatchObject({
         status: 503,
         code: 'RECORDS_DEPARTMENT_OVERRIDE_PENDING_CONFIGURATION_REQUIRED',
       });

@@ -33,7 +33,7 @@ pub fn unavailable() -> BusinessError {
 }
 
 fn bounded(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.contains('\0')
+    !value.is_empty() && value.chars().count() <= 200 && !value.contains('\0')
 }
 
 impl AccessSourcesQuery {
@@ -59,11 +59,11 @@ pub fn validate_rows(rows: Vec<AccessSourceRow>) -> Result<Vec<AccessSourceRow>,
     let mut seen = BTreeSet::new();
     for row in &rows {
         if row.id.is_empty()
-            || row.id.len() > 200
+            || row.id.chars().count() > 200
             || row.number.is_empty()
-            || row.number.len() > 200
+            || row.number.chars().count() > 200
             || row.name.is_empty()
-            || row.name.len() > 300
+            || row.name.chars().count() > 300
             || row.version < 1
             || !seen.insert(row.id.as_str())
         {

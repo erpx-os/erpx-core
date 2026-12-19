@@ -8,7 +8,7 @@
 use crate::{
     application::{
         account_auth::{AccountAuthentication, PresentedSecrets},
-        account_ports::{AccountFuture, DeviceProof, PasswordHashing},
+        account_ports::{AccountFuture, DeviceProof},
     },
     domain::account_auth::{
         OpaqueSecret, Password, PasswordHash, RequestAudience, SecretDigest, SecretPurpose,
@@ -136,7 +136,7 @@ mod tests {
     use crate::{
         application::account_ports::{
             AccountRepository, AuthenticationSecrets, CompleteSignIn, CompletedSignIn,
-            DeviceSelection, ReserveSignIn, SelectedDevice, SignInReservation,
+            DeviceSelection, PasswordHashing, ReserveSignIn, SelectedDevice, SignInReservation,
         },
         domain::account_auth::{
             AccountPolicy, AccountSession, AccountUser, DeviceAccounts, HoldingOrigin,

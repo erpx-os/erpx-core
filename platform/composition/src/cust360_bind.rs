@@ -8,6 +8,7 @@
 //! authority from W347). Preview bytes are read from the Holding local
 //! object root with the same sha256-directory/current.json layout the
 //! TS `LocalFileStore` and the Rust `LocalPreviewStore` publish into.
+#![cfg(feature = "private-field-api")]
 use erpx_customer_360_server::public::customer_portal_attachments_http::{
     PortalAttachmentCommands as Cust360Commands, PortalAttachmentObjectReader,
     PortalAttachmentWorkActor as CustWorkActor, PortalAttachmentsFuture,

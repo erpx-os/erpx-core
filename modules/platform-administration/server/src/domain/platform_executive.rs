@@ -257,14 +257,14 @@ fn format_date(year: i64, month: u32, day: u32) -> String {
 
 /// Parse one exact ISO calendar date at UTC midnight.
 pub fn parse_utc_date(value: &str) -> Result<i64, erpx_platform_shared_server::public::BusinessError> {
-    let bytes = value.as_bytes();
-    if bytes.len() != 10
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || !bytes
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() != 10
+        || chars[4] != '-'
+        || chars[7] != '-'
+        || !chars
             .iter()
             .enumerate()
-            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+            .all(|(index, character)| matches!(index, 4 | 7) || character.is_ascii_digit())
     {
         return Err(invalid(
             "PLATFORM_EXECUTIVE_FILTER_INVALID",
@@ -359,7 +359,7 @@ pub fn validate_source_request(
             "Choose a supported Executive metric.",
         )
     })?;
-    if label.is_empty() || label.len() > EXECUTIVE_LABEL_MAX {
+    if label.is_empty() || label.chars().count() > EXECUTIVE_LABEL_MAX {
         return Err(invalid(
             "PLATFORM_EXECUTIVE_SOURCE_INVALID",
             "Choose an Executive metric group.",
@@ -583,5 +583,33 @@ mod tests {
                 "PLATFORM_METRIC_INVALID"
             );
         }
+    }
+
+    #[test]
+    fn label_bound_counts_unicode_scalars() {
+        assert!(validate_source_request(
+            "abnormal-platform-services",
+            &"ก".repeat(EXECUTIVE_LABEL_MAX),
+            "2026-06-01",
+            "2026-06-30",
+            None,
+        )
+        .is_ok());
+        assert!(validate_source_request(
+            "abnormal-platform-services",
+            &"ก".repeat(EXECUTIVE_LABEL_MAX + 1),
+            "2026-06-01",
+            "2026-06-30",
+            None,
+        )
+        .is_err());
+        assert!(validate_source_request(
+            "abnormal-platform-services",
+            &"😀".repeat(EXECUTIVE_LABEL_MAX),
+            "2026-06-01",
+            "2026-06-30",
+            None,
+        )
+        .is_ok());
     }
 }

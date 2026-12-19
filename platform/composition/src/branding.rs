@@ -21,7 +21,7 @@ use erpx_identity_access_server::public::{
     account_inbound_http::{
         CapturedHoldingMutation, holding_mutation_request, parse_inbound_account_request,
     },
-    effective_authority::{AuthorizedWorkContext, HoldingWorkAuthorizer, WorkAuthorizationRequest},
+    effective_authority::{HoldingWorkAuthorizer, WorkAuthorizationRequest},
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
@@ -136,6 +136,16 @@ pub struct BrandingService<C> {
     clock: Arc<C>,
 }
 
+pub struct BrandingPresentationRead {
+    pub holding_slug: String,
+    pub holding_name: String,
+    pub kind: BrandingPresentationReadKind,
+    pub branch_id: Option<String>,
+    pub requested_mode: Option<String>,
+    pub record_kind: Option<String>,
+    pub record_id: Option<String>,
+}
+
 impl<C: Clock + Send + Sync + 'static> BrandingService<C> {
     pub fn new(
         authorizer: Arc<HoldingWorkAuthorizer>,
@@ -214,14 +224,17 @@ impl<C: Clock + Send + Sync + 'static> BrandingService<C> {
         host: &str,
         proof: DeviceProof,
         input: HoldingWorkspaceRequest,
-        holding_slug: String,
-        holding_name: String,
-        kind: BrandingPresentationReadKind,
-        branch_id: Option<String>,
-        requested_mode: Option<String>,
-        record_kind: Option<String>,
-        record_id: Option<String>,
+        read: BrandingPresentationRead,
     ) -> Result<Value, Error> {
+        let BrandingPresentationRead {
+            holding_slug,
+            holding_name,
+            kind,
+            branch_id,
+            requested_mode,
+            record_kind,
+            record_id,
+        } = read;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -521,13 +534,15 @@ impl<C: Clock + Send + Sync + 'static> BrandingHttpBackend for BrandingBackend<C
                     request.host,
                     proof,
                     selection,
-                    request.holding_slug.to_owned(),
-                    request.holding_name.to_owned(),
-                    request.kind,
-                    request.branch_id.map(str::to_owned),
-                    request.requested_mode.map(str::to_owned),
-                    request.record_kind.map(str::to_owned),
-                    request.record_id.map(str::to_owned),
+                    BrandingPresentationRead {
+                        holding_slug: request.holding_slug.to_owned(),
+                        holding_name: request.holding_name.to_owned(),
+                        kind: request.kind,
+                        branch_id: request.branch_id.map(str::to_owned),
+                        requested_mode: request.requested_mode.map(str::to_owned),
+                        record_kind: request.record_kind.map(str::to_owned),
+                        record_id: request.record_id.map(str::to_owned),
+                    },
                 )
                 .await
                 .map_err(business)

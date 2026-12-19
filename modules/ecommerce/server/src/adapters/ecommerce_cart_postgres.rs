@@ -96,8 +96,27 @@ fn context_header(headers: &HeaderMap, name: HeaderName) -> Option<String> {
     first
         .to_str()
         .ok()
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .map(str::to_owned)
+}
+
+fn scope_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(unavailable());
+    }
+    match first {
+        None => Ok(None),
+        Some(value) => match value
+            .to_str()
+            .ok()
+            .filter(|text| !text.is_empty() && text.chars().count() <= 200)
+        {
+            Some(text) => Ok(Some(text.to_owned())),
+            None => Err(unavailable()),
+        },
+    }
 }
 
 fn caller(headers: &HeaderMap) -> Result<Caller, BusinessError> {
@@ -112,8 +131,8 @@ fn caller(headers: &HeaderMap) -> Result<Caller, BusinessError> {
     Ok(Caller {
         user_id,
         company_id,
-        branch_id: context_header(headers, CONTEXT_BRANCH),
-        department_id: context_header(headers, CONTEXT_DEPARTMENT),
+        branch_id: scope_header(headers, CONTEXT_BRANCH)?,
+        department_id: scope_header(headers, CONTEXT_DEPARTMENT)?,
     })
 }
 
@@ -510,5 +529,44 @@ mod tests {
         assert_eq!(resolved.user_id, "user-1");
         assert_eq!(resolved.company_id, "company-1");
         assert_eq!(resolved.branch_id, None);
+    }
+
+    #[test]
+    fn caller_fails_closed_on_present_invalid_scope_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            CONTEXT_USER,
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static("user-1"),
+        );
+        headers.insert(
+            CONTEXT_COMPANY,
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "company-1",
+            ),
+        );
+        headers.insert(
+            CONTEXT_BRANCH,
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "branch-1",
+            ),
+        );
+        let resolved = caller(&headers).unwrap();
+        assert_eq!(resolved.branch_id.as_deref(), Some("branch-1"));
+        for (name, value) in [
+            (CONTEXT_BRANCH, "x".repeat(201)),
+            (CONTEXT_DEPARTMENT, String::new()),
+        ] {
+            let mut bad = headers.clone();
+            bad.insert(
+                name,
+                erpx_platform_runtime_server::public::http_support::HeaderValue::from_str(&value)
+                    .unwrap(),
+            );
+            assert_eq!(
+                caller(&bad).unwrap_err().code,
+                "ECOMMERCE_WAVE2_UNAVAILABLE",
+                "{value:?}"
+            );
+        }
     }
 }

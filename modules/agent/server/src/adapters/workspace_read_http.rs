@@ -28,7 +28,7 @@ pub enum AgentWorkspaceHttpKind<'a> {
 
 fn bounded(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value.chars().any(char::is_control)
 }
 
@@ -118,7 +118,7 @@ fn configuration_invalid() -> BusinessError {
 }
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -140,7 +140,7 @@ fn origin_host(value: &str) -> Option<&str> {
         return None;
     }
     if port.is_some_and(|port| {
-        !(1..=5).contains(&port.len())
+        !(1..=5).contains(&port.chars().count())
             || !port.bytes().all(|byte| byte.is_ascii_digit())
             || port.parse::<u16>().is_err()
     }) {
@@ -245,7 +245,7 @@ pub fn router_for_holdings(
     let mut holding_ids = BTreeSet::new();
     for target in targets {
         if target.host.is_empty()
-            || target.host.len() > 255
+            || target.host.chars().count() > 255
             || target.host != origin_host(&target.origin).unwrap_or("")
             || !valid_slug(&target.holding_slug)
             || !bounded(&target.holding_id)
@@ -368,6 +368,10 @@ mod tests {
         assert!(parse_kind(&serde_json::json!({"kind":"workspace","includeEvidence":"false"})).is_err());
         assert!(parse_kind(&serde_json::json!({"kind":"workspace","includeEvidence":true,"extra":1})).is_err());
         assert!(parse_kind(&serde_json::json!({"kind":"record","recordKind":"agent_session","id":"bad\nid"})).is_err());
+        let wide_id = "é".repeat(150);
+        assert!(parse_kind(&serde_json::json!({"kind":"record","recordKind":"agent_session","id":wide_id})).is_ok());
+        let too_wide = "é".repeat(201);
+        assert!(parse_kind(&serde_json::json!({"kind":"record","recordKind":"agent_session","id":too_wide})).is_err());
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, Value) {

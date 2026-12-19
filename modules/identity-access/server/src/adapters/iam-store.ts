@@ -113,7 +113,7 @@ export function iamMutationGuards(db: SqlDatabase, actor: PermissionActor & {
 }, key: string): SqlStatement[] {
     const iam = actor.iam;
     return [
-        planIdentityGuard(db, actor.companyId, key, "iam-current-authority", 'pc_iam_current_authority_guard', [actor.authority?.sessionId ?? null,actor.companyId,actor.userId,iam?.queuedAssignmentVersion ?? null,actor.assignmentId,iam?.queuedAssignmentVersion ?? null,actor.assignmentId,actor.companyId,actor.userId,iam?.identityVersion ?? null,iam?.identityVersion ?? null,iam?.emergencyUntil ?? null,iam?.emergencyUntil ?? null,iam?.identityVersion ?? null,actor.companyId,actor.userId,iam?.identityVersion ?? null,actor.role,actor.companyId,iam?.roleRevision ?? null,iam?.roleRevision ?? null]),
-        ...(iam?.hrAppointmentVersion === undefined ? [] : [planIdentityGuard(db, actor.companyId, key, "hr-appointment-current", 'pc_hr_appointment_guard', [actor.companyId,actor.companyId,iam.hrAppointmentVersion,actor.userId])]),
+        planIdentityGuard(db, actor.companyId, key, "iam-current-authority", 'pc_iam_current_authority_guard', [actor.authority?.sessionId ?? null,actor.companyId,actor.userId,iam?.queuedAssignmentVersion ?? null,actor.assignmentId,iam?.queuedAssignmentVersion ?? null,actor.assignmentId,actor.companyId,actor.userId,iam?.identityVersion ?? null,iam?.identityVersion ?? null,iam?.emergencyUntil ?? null,iam?.emergencyUntil ?? null,iam?.identityVersion ?? null,actor.companyId,actor.userId,iam?.identityVersion ?? null,actor.role,actor.companyId,iam?.roleRevision ?? null,iam?.roleRevision ?? null],{userId:actor.userId,assignmentId:actor.assignmentId}),
+        ...(iam?.hrAppointmentVersion === undefined ? [] : [planIdentityGuard(db, actor.companyId, key, "hr-appointment-current", 'pc_hr_appointment_guard', [actor.companyId,actor.companyId,iam.hrAppointmentVersion,actor.userId],{userId:actor.userId,assignmentId:actor.assignmentId})]),
     ];
 }

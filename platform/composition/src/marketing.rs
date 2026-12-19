@@ -16,9 +16,6 @@ use erpx_identity_access_server::public::{
     },
     work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
 };
-use erpx_marketing_server::public::campaign_attribution::{
-    MarketingCampaignEntitlement, MarketingCampaignEntitlementPort, MarketingCampaignFuture,
-};
 use erpx_marketing_server::public::campaign_attribution_http::{
     MarketingCampaignHttpBackend, MarketingCampaignHttpFuture, MarketingCampaignHttpReadRequest,
     MarketingCampaignHttpResponse,
@@ -91,22 +88,6 @@ impl HoldingWorkSourcePreparation for MarketingSources {
                 .map_err(business)?;
             Ok(())
         })
-    }
-}
-
-struct MarketingEntitlementImpl;
-
-impl MarketingCampaignEntitlementPort for MarketingEntitlementImpl {
-    type Error = BusinessError;
-
-    fn entitlement<'a>(
-        &'a mut self,
-        _company_id: &'a str,
-    ) -> MarketingCampaignFuture<'a, MarketingCampaignEntitlement, Self::Error> {
-        // The selected composition has not yet bound trusted Commercial
-        // enforcement and purchase facts. Do not treat their absence as the
-        // disabled mode: that could expose data while enforcement is active.
-        Box::pin(async { Err(unavailable()) })
     }
 }
 

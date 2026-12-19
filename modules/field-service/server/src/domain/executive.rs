@@ -86,7 +86,7 @@ impl FieldExecutiveQuery {
             || self
                 .before_id
                 .as_ref()
-                .is_some_and(|v| v.is_empty() || v.encode_utf16().count() > 200)
+                .is_some_and(|v| v.is_empty() || v.chars().count() > 200)
             || self.evidence_limit.is_some_and(|v| !(1..=100).contains(&v))
             || self.metric != FieldMetric::Completion
                 && (self.evidence_limit.is_some()
@@ -150,4 +150,33 @@ pub fn aggregate<'a>(
             denominator: (metric == FieldMetric::Completion).then(|| total.to_string()),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn completion_query(before_id: String) -> FieldExecutiveQuery {
+        FieldExecutiveQuery {
+            access_only: false,
+            metric: FieldMetric::Completion,
+            breakdown: FieldBreakdown::Default,
+            from_at: 0,
+            to_at: 0,
+            query: String::new(),
+            before_at: Some(1),
+            before_id: Some(before_id),
+            evidence_limit: None,
+        }
+    }
+
+    #[test]
+    fn cursor_id_bound_counts_unicode_scalars() {
+        assert!(completion_query("😀".repeat(200)).validate().is_ok());
+        assert!(completion_query("ก".repeat(200)).validate().is_ok());
+        assert_eq!(
+            completion_query("😀".repeat(201)).validate().unwrap_err().code,
+            "INVALID_FIELD_REPORT_QUERY"
+        );
+    }
 }

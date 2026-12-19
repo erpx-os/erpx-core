@@ -193,10 +193,10 @@ fn bounded(body: Value) -> Response {
     }
     response
 }
-fn unique<'a>(
-    headers: &'a HeaderMap,
+fn unique(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {

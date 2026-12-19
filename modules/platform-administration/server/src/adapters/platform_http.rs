@@ -206,7 +206,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
@@ -577,7 +577,7 @@ fn parse_public_provision(body: &[u8]) -> Result<PublicProvisionHoldingInput, Bu
         Err(malformed("VALIDATION_FAILED", message))
     };
     let holding = text("holdingId")?;
-    if !(3..=24).contains(&holding.len())
+    if !(3..=24).contains(&holding.chars().count())
         || !holding
             .bytes()
             .all(|value| value.is_ascii_lowercase() || value.is_ascii_digit())
@@ -588,7 +588,7 @@ fn parse_public_provision(body: &[u8]) -> Result<PublicProvisionHoldingInput, Bu
         ));
     }
     let slug = text("slug")?;
-    if !(3..=40).contains(&slug.len())
+    if !(3..=40).contains(&slug.chars().count())
         || !slug.as_bytes()[0].is_ascii_lowercase()
         || !slug
             .bytes()
@@ -600,7 +600,7 @@ fn parse_public_provision(body: &[u8]) -> Result<PublicProvisionHoldingInput, Bu
         ));
     }
     let display = text("displayName")?.trim_matches(js_space);
-    match display.encode_utf16().count() {
+    match display.chars().count() {
         0..2 => {
             return Err(malformed(
                 "VALIDATION_FAILED",
@@ -616,7 +616,7 @@ fn parse_public_provision(body: &[u8]) -> Result<PublicProvisionHoldingInput, Bu
         _ => {}
     }
     let reason = text("reason")?.trim_matches(js_space);
-    match reason.encode_utf16().count() {
+    match reason.chars().count() {
         0..10 => {
             return Err(malformed(
                 "VALIDATION_FAILED",
@@ -1165,5 +1165,24 @@ mod tests {
             ]
         );
         server.abort();
+    }
+
+    #[test]
+    fn provision_text_bounds_count_unicode_scalars() {
+        let body = |display_name: &str, reason: &str| {
+            serde_json::json!({
+                "holdingId": "h001",
+                "slug": "northstar",
+                "displayName": display_name,
+                "reason": reason,
+            })
+            .to_string()
+        };
+        assert!(parse_public_provision(body(&"ก".repeat(120), &"ก".repeat(1000)).as_bytes()).is_ok());
+        assert!(parse_public_provision(body(&"ก".repeat(121), &"ก".repeat(1000)).as_bytes()).is_err());
+        assert!(parse_public_provision(body(&"😀".repeat(120), &"😀".repeat(1000)).as_bytes()).is_ok());
+        assert!(parse_public_provision(body("Northstar", &"😀".repeat(9)).as_bytes()).is_err());
+        assert!(parse_public_provision(body("Northstar", &"😀".repeat(10)).as_bytes()).is_ok());
+        assert!(parse_public_provision(body("Northstar", &"ก".repeat(1001)).as_bytes()).is_err());
     }
 }

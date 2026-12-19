@@ -137,10 +137,10 @@ pub fn minor_to_decimal(value: i64) -> String {
     let negative = value < 0;
     let absolute = value.unsigned_abs();
     format!(
-        "{}{}.{}",
+        "{}{}.{:02}",
         if negative { "-" } else { "" },
         absolute / 100,
-        format!("{:02}", absolute % 100)
+        absolute % 100
     )
 }
 

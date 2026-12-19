@@ -193,11 +193,6 @@ pub fn record_id(company_id: &str, user_id: &str, date: &str) -> String {
     format!("daily-plan:{company_id}:{user_id}:{date}")
 }
 
-/// Owner-write audit id of the native read (`wp_daily_plan_read` arm).
-pub fn read_audit_id(company_id: &str, user_id: &str, date: &str) -> String {
-    format!("wp-daily-plan-read:{company_id}:{user_id}:{date}")
-}
-
 /// Owner-write audit id of the native write (`wp_daily_plan_write` arm).
 pub fn write_audit_id(key: &str) -> String {
     format!("wp-daily-plan:{key}")
@@ -346,11 +341,9 @@ pub fn parse_daily_plan_save(raw: &Value) -> Result<DailyPlanSave, BusinessError
         }
         if let (Some(start), Some(planned)) =
             (item.reference.start_minute, item.reference.planned_minutes)
-        {
-            if start + planned > 1440 {
+            && start + planned > 1440 {
                 return Err(validation("Finish the time block within the selected day."));
             }
-        }
     }
     Ok(DailyPlanSave {
         date,
@@ -562,10 +555,6 @@ mod tests {
         assert_eq!(
             record_id("company-1", "user-1", "2026-12-14"),
             "daily-plan:company-1:user-1:2026-12-14"
-        );
-        assert_eq!(
-            read_audit_id("company-1", "user-1", "2026-12-14"),
-            "wp-daily-plan-read:company-1:user-1:2026-12-14"
         );
         assert_eq!(write_audit_id("key-1"), "wp-daily-plan:key-1");
         assert_eq!(

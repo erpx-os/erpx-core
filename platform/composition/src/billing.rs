@@ -8,7 +8,7 @@ use erpx_billing_server::public::access_event_http::{
     BillingAccessEventHttpResponse, BillingOwnerWriteHttpRequest, BillingOwnerWriteHttpResponse,
 };
 use erpx_billing_server::public::admin_command::{
-    BillingAdminCommandRepository, PgBillingAdminCommand, execute_assign_target,
+    PgBillingAdminCommand, execute_assign_target,
     execute_revise_plan,
 };
 use erpx_billing_server::public::admin_command_http::{
@@ -22,7 +22,8 @@ use erpx_billing_server::public::billing_http::{
     BillingCommandHttpRequest, BillingHttpBackend, BillingHttpFuture, BillingHttpResponse,
     BillingWorkspaceHttpRequest,
 };
-use erpx_billing_server::public::billing_owner_write::build_owner_write;
+use erpx_billing_server::public::billing_owner_write::{BillingOwnerWriteInput, build_owner_write};
+use erpx_billing_server::public::owner_write_execute::PgBillingOwnerWriteExecutor;
 use erpx_billing_server::public::cost::PgBillingCostCommand;
 use erpx_billing_server::public::cost::{BillingCostCommand, execute_cost_command};
 use erpx_billing_server::public::enroll::{Enroll, execute_enroll_with_stripe_ports};
@@ -47,14 +48,14 @@ use erpx_billing_server::public::invoice::{
 };
 use erpx_billing_server::public::invoice_http::{
     BillingInvoiceHttpBackend, BillingInvoiceHttpFuture, BillingInvoiceHttpRequest,
-    BillingInvoiceHttpResponse, BillingInvoiceHttpTarget,
+    BillingInvoiceHttpResponse,
 };
 use erpx_billing_server::public::retry_job::{RetryJob, execute_retry_job};
 use erpx_billing_server::public::retry_job_http::{
     BillingRetryJobHttpBackend, BillingRetryJobHttpFuture, BillingRetryJobHttpRequest,
     BillingRetryJobHttpResponse,
 };
-use erpx_billing_server::public::target::read_target_billing_period;
+use erpx_billing_server::public::target::{PgTargetBillingRepository, read_target_billing_period};
 use erpx_billing_server::public::target_approve_http::{
     BillingApproveTargetHttpBackend, BillingApproveTargetHttpFuture,
     BillingApproveTargetHttpRequest, BillingApproveTargetHttpResponse,
@@ -73,7 +74,7 @@ use erpx_billing_server::public::target_provider_http::{
     BillingTargetProviderHttpBackend, BillingTargetProviderHttpFuture,
     BillingTargetProviderHttpRequest, BillingTargetProviderHttpResponse,
 };
-use erpx_billing_server::public::target_rate_command::{RateTarget, execute_rate_target};
+use erpx_billing_server::public::target_rate_command::{RateTarget, execute_rate_target_with};
 use erpx_billing_server::public::target_rate_http::{
     BillingRateTargetHttpBackend, BillingRateTargetHttpFuture, BillingRateTargetHttpRequest,
     BillingRateTargetHttpResponse,
@@ -83,7 +84,7 @@ use erpx_billing_server::public::target_rollout_http::{
     BillingTargetRolloutHttpRequest, BillingTargetRolloutHttpResponse,
 };
 use erpx_billing_server::public::workspace::PgBillingWorkspace;
-use erpx_billing_server::public::workspace::{BillingActor, BillingWorkspace, billing_workspace};
+use erpx_billing_server::public::workspace::{BillingActor, billing_workspace};
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
     account_inbound_http::parse_inbound_account_request,
@@ -132,6 +133,7 @@ where
     factories.insert(holding.to_owned(), Arc::new(factory));
 }
 
+#[cfg(feature = "private-field-api")]
 pub(crate) fn forecast_backend(
     holding: &str,
 ) -> Option<Arc<dyn erpx_billing_server::public::forecast_http::BillingForecastHttpBackend>> {
@@ -206,6 +208,17 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
         PgTransactionError::Business(error) => error,
         PgTransactionError::Persistence(_) => unavailable(),
     }
+}
+
+fn owner_write_system(headers: &HeaderMap) -> bool {
+    headers.get("x-erpx-owner-write-system").is_some()
+}
+
+fn owner_write_context(holding: &HoldingId, system: bool) -> Value {
+    serde_json::json!({
+        "holdingId": holding.as_str(),
+        "system": system,
+    })
 }
 
 /// The trusted Beta storage cap is deployment configuration, never request
@@ -715,7 +728,18 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                         current.require_permission("records.read")?;
                         let now = clock.now();
                         let actor = billing_actor(current, connection, now).await?;
-                        execute_rate_target(connection, &actor, &holding, &command, now).await?;
+                        let entitled = !actor.platform
+                            && actor.role == "holding_owner"
+                            && actor.holding_id.as_ref() == Some(&holding);
+                        let proof = PgTargetBillingRepository::license_proof(
+                            actor.user_id.clone(),
+                            holding.clone(),
+                            entitled,
+                        );
+                        let mut repository =
+                            PgTargetBillingRepository::new_with_license_proof(connection, proof);
+                        execute_rate_target_with(&actor, &holding, &command, &mut repository, now)
+                            .await?;
                         Ok(BillingHttpResponse {
                             data: serde_json::json!({"ok": true}),
                             context: actor_context(&actor, &holding)?,
@@ -1495,7 +1519,8 @@ impl<C: Clock + Send + Sync + 'static> BillingAccessEventHttpBackend for Billing
         request: BillingOwnerWriteHttpRequest<'a>,
     ) -> BillingAccessEventHttpFuture<'a, BillingOwnerWriteHttpResponse> {
         Box::pin(async move {
-            if request.headers.get("x-erpx-owner-write-system").is_none() {
+            let system = owner_write_system(request.headers);
+            if !system {
                 let _ = self.context(request.headers)?;
             }
             let holding = HoldingId::new(request.holding_slug).map_err(|_| unavailable())?;
@@ -1503,11 +1528,28 @@ impl<C: Clock + Send + Sync + 'static> BillingAccessEventHttpBackend for Billing
             let data = serde_json::to_value(&statement).map_err(|_| unavailable())?;
             Ok(BillingOwnerWriteHttpResponse {
                 data,
-                context: serde_json::json!({
-                    "holdingId": holding.as_str(),
-                    "system": request.headers.get("x-erpx-owner-write-system").is_some(),
-                }),
+                context: owner_write_context(&holding, system),
             })
+        })
+    }
+
+    fn execute_owner_write<'a>(
+        &'a self,
+        request: BillingOwnerWriteHttpRequest<'a>,
+    ) -> BillingAccessEventHttpFuture<'a, Option<BillingOwnerWriteHttpResponse>> {
+        Box::pin(async move {
+            let system = owner_write_system(request.headers);
+            if !system {
+                let _ = self.context(request.headers)?;
+            }
+            let holding = HoldingId::new(request.holding_slug).map_err(|_| unavailable())?;
+            let _ = build_owner_write(&holding, request.command)?;
+            let executor = PgBillingOwnerWriteExecutor::new(self.service.control.clone());
+            let data = executor.execute(&holding, request.command).await?;
+            Ok(Some(BillingOwnerWriteHttpResponse {
+                data,
+                context: owner_write_context(&holding, system),
+            }))
         })
     }
 }
@@ -1547,26 +1589,6 @@ impl<C: Clock + Send + Sync + 'static> BillingRateTargetHttpBackend for BillingB
                 })
                 .map_err(business)
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trusted_storage_limit_defaults_and_rejects_invalid_deployment_values() {
-        assert_eq!(parse_beta_storage_limit(None).unwrap(), 1_073_741_824);
-        assert_eq!(
-            parse_beta_storage_limit(Some(" 20000000000 ")).unwrap(),
-            20_000_000_000
-        );
-        for invalid in ["", "0", "-1", "abc", "1.5", "9007199254740992"] {
-            let error = parse_beta_storage_limit(Some(invalid))
-                .err()
-                .expect("invalid trusted storage caps fail closed");
-            assert_eq!(error.code, "BILLING_UNAVAILABLE");
-        }
     }
 }
 
@@ -1918,5 +1940,79 @@ impl<C: Clock + Send + Sync + 'static> BillingHoldingTargetHttpBackend for Billi
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_storage_limit_defaults_and_rejects_invalid_deployment_values() {
+        assert_eq!(parse_beta_storage_limit(None).unwrap(), 1_073_741_824);
+        assert_eq!(
+            parse_beta_storage_limit(Some(" 20000000000 ")).unwrap(),
+            20_000_000_000
+        );
+        for invalid in ["", "0", "-1", "abc", "1.5", "9007199254740992"] {
+            let error = parse_beta_storage_limit(Some(invalid))
+                .expect_err("invalid trusted storage caps fail closed");
+            assert_eq!(error.code, "BILLING_UNAVAILABLE");
+        }
+    }
+
+    #[test]
+    fn owner_write_system_proof_requires_the_exact_header() {
+        let mut headers = HeaderMap::new();
+        assert!(!owner_write_system(&headers));
+        headers.insert("x-erpx-owner-write-system", "1".parse().unwrap());
+        assert!(owner_write_system(&headers));
+    }
+
+    #[test]
+    fn owner_write_context_keeps_exact_holding_and_system_shape() {
+        let holding = HoldingId::new("h001").unwrap();
+        assert_eq!(
+            owner_write_context(&holding, true),
+            serde_json::json!({"holdingId": "h001", "system": true})
+        );
+        assert_eq!(
+            owner_write_context(&holding, false),
+            serde_json::json!({"holdingId": "h001", "system": false})
+        );
+    }
+
+    #[test]
+    fn owner_write_guard_rejects_erpx_and_unknown_kind_before_execution() {
+        let command = BillingOwnerWriteInput {
+            kind: "retain_customer".to_owned(),
+            values: vec![serde_json::json!("cust-1"), serde_json::json!("h003")],
+            now: 1,
+        };
+        let holding = HoldingId::new("h003").unwrap();
+        let error = build_owner_write(&holding, &command).unwrap_err();
+        assert_eq!(error.code, "ERPX_NOT_CUSTOMER");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        let unknown = BillingOwnerWriteInput {
+            kind: "not_a_kind".to_owned(),
+            values: vec![],
+            now: 1,
+        };
+        let holding = HoldingId::new("h001").unwrap();
+        let error = build_owner_write(&holding, &unknown).unwrap_err();
+        assert_eq!(error.code, "BILLING_OWNER_WRITE_INVALID");
+    }
+
+    #[tokio::test]
+    async fn owner_write_guard_accepts_allow_listed_kind_for_customer_holding() {
+        let command = BillingOwnerWriteInput {
+            kind: "retain_customer".to_owned(),
+            values: vec![serde_json::json!("h001"), serde_json::json!("cust-1")],
+            now: 1,
+        };
+        let holding = HoldingId::new("h001").unwrap();
+        let statement = build_owner_write(&holding, &command).unwrap();
+        assert!(statement.sql.starts_with("UPDATE billing_accounts"));
+        assert_eq!(statement.values.len(), 2);
     }
 }

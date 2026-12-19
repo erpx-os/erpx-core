@@ -457,7 +457,7 @@ impl<C: Clock + Send + Sync + 'static> QualityWorkContextService<C> {
                             .map(|access| {
                                 FnSourceAccess::new(move |_hold_id: &str| Some(access.clone()))
                             });
-                        let actor = actor(&current);
+                        let actor = actor(current);
                         let mut repository = PgQualityRead { connection };
                         let work = match access {
                             Some(access) => {
@@ -465,7 +465,7 @@ impl<C: Clock + Send + Sync + 'static> QualityWorkContextService<C> {
                                     &actor,
                                     &mut repository,
                                     &access,
-                                    same_person(&current),
+                                    same_person(current),
                                 )
                                 .await?
                             }
@@ -475,12 +475,12 @@ impl<C: Clock + Send + Sync + 'static> QualityWorkContextService<C> {
                                     &actor,
                                     &mut repository,
                                     &none,
-                                    same_person(&current),
+                                    same_person(current),
                                 )
                                 .await?
                             }
                         };
-                        let snapshot = context(&current);
+                        let snapshot = context(current);
                         Ok(json!({"data": {"items": work.items}, "context": snapshot}))
                     })
                 },
@@ -543,7 +543,7 @@ impl<C: Clock + Send + Sync + 'static> QualityWorkContextService<C> {
                                 .require_allowed()?
                                 .clone()
                         };
-                        let actor = actor(&current);
+                        let actor = actor(current);
                         let Some(source) = erpx_quality_server::public::quality_http::read_quality_detail_core(
                             connection,
                             &actor.company_id,
@@ -573,10 +573,10 @@ impl<C: Clock + Send + Sync + 'static> QualityWorkContextService<C> {
                         let core = quality_detail_core_with_same_person(
                             &actor,
                             source.data().clone(),
-                            &same_person(&current),
+                            &same_person(current),
                         )?;
                         let hold = hold_json(&core.hold);
-                        let snapshot = context(&current);
+                        let snapshot = context(current);
                         Ok(json!({
                             "data": {
                                 "hold": hold,

@@ -228,7 +228,7 @@ mod tests {
         let command = beta_task_command(&body(), "p1").expect("valid body");
         assert_eq!(command.title, "Follow up");
         assert_eq!(command.assignee_user_id, "u1");
-        let source = command.source.expect("source witness");
+        let source = command.source.as_ref().expect("source witness");
         assert_eq!(source.post_id, "p1");
         assert_eq!(source.source_version, 3);
         assert_eq!(source.comment_ids, vec!["c1".to_owned()]);

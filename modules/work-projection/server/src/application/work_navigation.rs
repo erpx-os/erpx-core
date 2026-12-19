@@ -67,13 +67,13 @@ impl MarkHomeReadCommand {
     /// Validate the key used to admit one cursor update per workspace and user.
     pub fn validate(&self) -> Result<(), BusinessError> {
         let key = &self.idempotency_key;
-        if !(8..=180).contains(&key.len())
+        if !(8..=180).contains(&key.chars().count())
             || !key.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
             })
             || self.read_through <= 0
             || self.workspace_base.is_empty()
-            || self.workspace_base.len() > 120
+            || self.workspace_base.chars().count() > 120
         {
             return Err(invalid());
         }

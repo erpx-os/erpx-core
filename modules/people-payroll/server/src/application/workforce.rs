@@ -497,38 +497,57 @@ fn currency_mismatch() -> BusinessError {
     )
 }
 
+pub struct SavePersonRequest<'a, R, P, A> {
+    pub actor: &'a WorkforceCommandActor,
+    pub person_id: Option<&'a str>,
+    pub raw: &'a Value,
+    pub key: &'a CommandKey,
+    pub repository: &'a mut R,
+    pub placement: &'a mut P,
+    pub account_link: &'a mut A,
+    pub now: TimestampMillis,
+}
+
 /// Directory create/update. `person_id` is `None` for a new person.
 pub async fn save_person<
     R: WorkforceCommandRepository,
     P: StaffPlacementPort,
     A: PersonAccountLinkPort,
 >(
-    actor: &WorkforceCommandActor,
-    person_id: Option<&str>,
-    raw: &Value,
-    key: &CommandKey,
-    repository: &mut R,
-    placement: &mut P,
-    account_link: &mut A,
-    now: TimestampMillis,
+    request: SavePersonRequest<'_, R, P, A>,
 ) -> Result<PersonWriteResult, R::Error> {
+    let SavePersonRequest {
+        actor,
+        person_id,
+        raw,
+        key,
+        repository,
+        placement,
+        account_link,
+        now,
+    } = request;
     actor.require_manage(now)?;
     if let Some(person_id) = person_id {
         let input = PersonUpdateInput::parse(raw)?;
         update_person(
-            actor,
             person_id,
             &input,
-            key,
+            PersonCommand { actor, key, now },
             repository,
             placement,
             account_link,
-            now,
         )
         .await
     } else {
         let input = PersonCreateInput::parse(raw)?;
-        create_person(actor, &input, key, repository, placement, account_link, now).await
+        create_person(
+            &input,
+            PersonCommand { actor, key, now },
+            repository,
+            placement,
+            account_link,
+        )
+        .await
     }
 }
 
@@ -537,14 +556,13 @@ async fn create_person<
     P: StaffPlacementPort,
     A: PersonAccountLinkPort,
 >(
-    actor: &WorkforceCommandActor,
     input: &PersonCreateInput,
-    key: &CommandKey,
+    command: PersonCommand<'_>,
     repository: &mut R,
     placement: &mut P,
     account_link: &mut A,
-    now: TimestampMillis,
 ) -> Result<PersonWriteResult, R::Error> {
+    let PersonCommand { actor, key, now } = command;
     input.profile.require_valid_placement(actor)?;
     let id = format!("person-{}", key.as_str());
     let engagement_id = format!("eng-{}", key.as_str());
@@ -559,7 +577,7 @@ async fn create_person<
     )
     .await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     if !repository
         .email_available(&actor.company_id, &input.profile.email, &id)
@@ -646,20 +664,25 @@ async fn create_person<
     Ok(PersonWriteResult { id, version: 1 })
 }
 
+struct PersonCommand<'a> {
+    actor: &'a WorkforceCommandActor,
+    key: &'a CommandKey,
+    now: TimestampMillis,
+}
+
 async fn update_person<
     R: WorkforceCommandRepository,
     P: StaffPlacementPort,
     A: PersonAccountLinkPort,
 >(
-    actor: &WorkforceCommandActor,
     person_id: &str,
     input: &PersonUpdateInput,
-    key: &CommandKey,
+    command: PersonCommand<'_>,
     repository: &mut R,
     placement: &mut P,
     account_link: &mut A,
-    now: TimestampMillis,
 ) -> Result<PersonWriteResult, R::Error> {
+    let PersonCommand { actor, key, now } = command;
     input.profile.require_valid_placement(actor)?;
     let (request_hash, prior) = prepared(
         actor,
@@ -671,7 +694,7 @@ async fn update_person<
     )
     .await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     let current = repository
         .person(
@@ -814,7 +837,7 @@ pub async fn create_person_record<R: WorkforceCommandRepository>(
     let (request_hash, prior) =
         prepared(actor, repository, key, PERSON_CREATE_OPERATION, &id, &input).await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     let result = PersonRecordResult {
         id: id.clone(),
@@ -858,20 +881,34 @@ pub struct PersonRecordResult {
     pub version: i64,
 }
 
+pub struct SetPersonStatusRequest<'a, R, P, A> {
+    pub actor: &'a WorkforceCommandActor,
+    pub person_id: &'a str,
+    pub raw: &'a Value,
+    pub key: &'a CommandKey,
+    pub repository: &'a mut R,
+    pub placement: &'a mut P,
+    pub account_link: &'a mut A,
+    pub now: TimestampMillis,
+}
+
 pub async fn set_person_status<
     R: WorkforceCommandRepository,
     P: StaffPlacementPort,
     A: PersonAccountLinkPort,
 >(
-    actor: &WorkforceCommandActor,
-    person_id: &str,
-    raw: &Value,
-    key: &CommandKey,
-    repository: &mut R,
-    placement: &mut P,
-    account_link: &mut A,
-    now: TimestampMillis,
+    request: SetPersonStatusRequest<'_, R, P, A>,
 ) -> Result<PersonStatusResult, R::Error> {
+    let SetPersonStatusRequest {
+        actor,
+        person_id,
+        raw,
+        key,
+        repository,
+        placement,
+        account_link,
+        now,
+    } = request;
     actor.require_manage(now)?;
     let input = PersonStatusInput::parse(raw)?;
     let (request_hash, prior) = prepared(
@@ -884,7 +921,7 @@ pub async fn set_person_status<
     )
     .await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     let facts = repository
         .person_status_facts(&actor.company_id, person_id)
@@ -990,7 +1027,7 @@ pub async fn create_engagement<R: WorkforceCommandRepository>(
     )
     .await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     if !repository
         .person_exists(&actor.company_id, input.person_id.as_str())
@@ -1053,7 +1090,7 @@ pub async fn transition_engagement<R: WorkforceCommandRepository, P: StaffPlacem
     )
     .await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     let row = repository
         .engagement(
@@ -1142,7 +1179,7 @@ pub async fn create_compensation<R: WorkforceCommandRepository, M: CompensationM
     )
     .await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     let engagement = repository
         .engagement(
@@ -1225,7 +1262,7 @@ pub async fn transition_compensation<R: WorkforceCommandRepository>(
     )
     .await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     let row = repository
         .compensation(

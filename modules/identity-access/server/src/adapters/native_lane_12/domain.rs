@@ -59,7 +59,7 @@ impl AttributeRead {
             }
             "groupReferences" => {
                 let value = value
-                    .filter(|value| !value.is_empty() && value.len() <= 200)
+                    .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                     .ok_or_else(invalid)?;
                 Ok(Self::GroupReferences {
                     company_id,
@@ -82,7 +82,7 @@ impl AttributeRead {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric()
                 || byte == b'-'

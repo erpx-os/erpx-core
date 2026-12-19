@@ -323,20 +323,33 @@ async fn retain(
     Ok(())
 }
 
+pub struct Schedule<'a> {
+    pub key: &'a CommandKey,
+    pub kind: &'a str,
+    pub source_id: &'a str,
+    pub run_on: &'a str,
+    pub payload_json: &'a str,
+    pub reason: &'a str,
+    pub now: i64,
+}
+
 /// Schedule one Finance due draft. `key` is the caller idempotency key; the
 /// draft id is the retained `finance-due-{key}` derivation and the receipt
 /// key is the idempotency key itself, exactly like the TypeScript commit.
 pub async fn schedule_due_draft(
     c: &mut PgConnection,
     actor: &DueDraftCommandActor,
-    key: &CommandKey,
-    kind: &str,
-    source_id: &str,
-    run_on: &str,
-    payload_json: &str,
-    reason: &str,
-    now: i64,
+    args: Schedule<'_>,
 ) -> Result<DueDraftScheduleResult, Error> {
+    let Schedule {
+        key,
+        kind,
+        source_id,
+        run_on,
+        payload_json,
+        reason,
+        now,
+    } = args;
     serializable(c).await?;
     if actor.scope_kind != "holding"
         || actor.company_id.is_empty()
@@ -440,6 +453,15 @@ pub async fn schedule_due_draft(
 /// `version=version+1` under the row lock and version gate above.
 const DECIDE_DUE_DRAFT_SQL: &str = "UPDATE finance_due_drafts SET status=$1,version=$2,next_attempt_at=0,last_code=NULL,last_message=NULL,updated_at=$3 WHERE id=$4 AND company_id=$5";
 
+pub struct Decide<'a> {
+    pub key: &'a CommandKey,
+    pub id: &'a str,
+    pub action: &'a str,
+    pub expected_version: i64,
+    pub reason: &'a str,
+    pub now: i64,
+}
+
 /// Decide a pending Finance due draft. `key` is the caller idempotency key;
 /// the receipt key is the idempotency key itself, exactly like the TypeScript
 /// commit. Retry reopens the draft as `scheduled`, cancel closes it as
@@ -448,13 +470,16 @@ const DECIDE_DUE_DRAFT_SQL: &str = "UPDATE finance_due_drafts SET status=$1,vers
 pub async fn decide_due_draft(
     c: &mut PgConnection,
     actor: &DueDraftCommandActor,
-    key: &CommandKey,
-    id: &str,
-    action: &str,
-    expected_version: i64,
-    reason: &str,
-    now: i64,
+    args: Decide<'_>,
 ) -> Result<DueDraftScheduleResult, Error> {
+    let Decide {
+        key,
+        id,
+        action,
+        expected_version,
+        reason,
+        now,
+    } = args;
     serializable(c).await?;
     if actor.scope_kind != "holding"
         || actor.company_id.is_empty()

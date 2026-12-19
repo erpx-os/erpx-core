@@ -87,6 +87,51 @@ impl RuleFacts {
     }
 }
 
+pub struct SaveRow<'a> {
+    pub company_id: &'a str,
+    pub id: &'a str,
+    pub version: i64,
+    pub definition_json: &'a str,
+    pub base_json: &'a str,
+    pub discard: bool,
+    pub now_ms: i64,
+}
+
+pub struct DeptRow<'a> {
+    pub actor: &'a DraftActor,
+    pub draft_id: &'a str,
+    pub request_id: &'a str,
+    pub item_key: &'a str,
+    pub definition_json: &'a str,
+    pub change_id: &'a str,
+    pub saved_actor_json: &'a str,
+    pub effective_at: i64,
+    pub now_ms: i64,
+}
+
+pub struct GroupRow<'a> {
+    pub actor: &'a DraftActor,
+    pub draft_id: &'a str,
+    pub request_id: &'a str,
+    pub item_keys_json: &'a str,
+    pub definition_json: &'a str,
+    pub baseline_json: &'a str,
+    pub dependencies_json: &'a str,
+    pub state: &'a str,
+    pub saved_actor_json: &'a str,
+    pub effective_at: i64,
+    pub now_ms: i64,
+}
+
+pub struct SaveInput<'a> {
+    pub id: &'a str,
+    pub expected_version: i64,
+    pub definition: &'a Value,
+    pub discard: bool,
+    pub rebase: bool,
+    pub now_ms: i64,
+}
+
 /// Draft persistence on the holding pool (organization owner
 /// statements). Each method mirrors one retained port call.
 pub trait DraftStore: Send + Sync {
@@ -104,16 +149,7 @@ pub trait DraftStore: Send + Sync {
         definition_json: &'a str,
         now_ms: i64,
     ) -> DraftFuture<'a, ()>;
-    fn save_draft<'a>(
-        &'a self,
-        company_id: &'a str,
-        id: &'a str,
-        version: i64,
-        definition_json: &'a str,
-        base_json: &'a str,
-        discard: bool,
-        now_ms: i64,
-    ) -> DraftFuture<'a, Option<StoredDraft>>;
+    fn save_draft<'a>(&'a self, row: SaveRow<'a>) -> DraftFuture<'a, Option<StoredDraft>>;
     fn policy_facts<'a>(&'a self, company_id: &'a str) -> DraftFuture<'a, RuleFacts>;
     fn lifecycle_cases<'a>(&'a self, company_id: &'a str) -> DraftFuture<'a, Vec<Value>>;
     fn pending_positions<'a>(&'a self, company_id: &'a str) -> DraftFuture<'a, Vec<String>>;
@@ -123,32 +159,8 @@ pub trait DraftStore: Send + Sync {
         company_id: &'a str,
         level_id: Option<&'a str>,
     ) -> DraftFuture<'a, bool>;
-    fn insert_department_request<'a>(
-        &'a self,
-        actor: &'a DraftActor,
-        draft_id: &'a str,
-        request_id: &'a str,
-        item_key: &'a str,
-        definition_json: &'a str,
-        change_id: &'a str,
-        saved_actor_json: &'a str,
-        effective_at: i64,
-        now_ms: i64,
-    ) -> DraftFuture<'a, ()>;
-    fn insert_group_request<'a>(
-        &'a self,
-        actor: &'a DraftActor,
-        draft_id: &'a str,
-        request_id: &'a str,
-        item_keys_json: &'a str,
-        definition_json: &'a str,
-        baseline_json: &'a str,
-        dependencies_json: &'a str,
-        state: &'a str,
-        saved_actor_json: &'a str,
-        effective_at: i64,
-        now_ms: i64,
-    ) -> DraftFuture<'a, ()>;
+    fn insert_department_request<'a>(&'a self, row: DeptRow<'a>) -> DraftFuture<'a, ()>;
+    fn insert_group_request<'a>(&'a self, row: GroupRow<'a>) -> DraftFuture<'a, ()>;
     fn reserve_entity<'a>(
         &'a self,
         actor: &'a DraftActor,
@@ -409,7 +421,6 @@ pub struct Prepared {
     pub policy_impact: Value,
     pub token: String,
     pub relocations: Vec<(String, RelocationPreview)>,
-    pub rules: RuleFacts,
 }
 
 /// Retained `prepare()` (blockers, legacy fence, reservations,
@@ -711,7 +722,6 @@ pub async fn prepare(
         policy_impact,
         token,
         relocations,
-        rules,
     })
 }
 
@@ -796,13 +806,16 @@ pub async fn open_draft(
 pub async fn save_draft(
     ports: &DraftPorts,
     actor: &DraftActor,
-    id: &str,
-    expected_version: i64,
-    definition: &Value,
-    discard: bool,
-    rebase: bool,
-    now_ms: i64,
+    input: SaveInput<'_>,
 ) -> Result<Value, BusinessError> {
+    let SaveInput {
+        id,
+        expected_version,
+        definition,
+        discard,
+        rebase,
+        now_ms,
+    } = input;
     require_draft_authority(actor)?;
     let draft = ports
         .store
@@ -830,15 +843,15 @@ pub async fn save_draft(
     }
     let updated = ports
         .store
-        .save_draft(
-            &actor.company_id,
+        .save_draft(SaveRow {
+            company_id: &actor.company_id,
             id,
-            expected_version,
-            &json_string(definition),
-            &json_string(&Value::Object(base)),
+            version: expected_version,
+            definition_json: &json_string(definition),
+            base_json: &json_string(&Value::Object(base)),
             discard,
             now_ms,
-        )
+        })
         .await?;
     let Some(updated) = updated else {
         return Err(changed(
@@ -1027,17 +1040,17 @@ pub async fn submit_draft(
         };
         ports
             .store
-            .insert_department_request(
+            .insert_department_request(DeptRow {
                 actor,
-                id,
-                &request_id,
-                &draft_key(item),
-                &json_string(&single),
-                &change_id,
-                &saved_actor,
+                draft_id: id,
+                request_id: &request_id,
+                item_key: &draft_key(item),
+                definition_json: &json_string(&single),
+                change_id: &change_id,
+                saved_actor_json: &saved_actor,
                 effective_at,
                 now_ms,
-            )
+            })
             .await?;
     }
     for group_items in components(&prepared.data, &definition) {
@@ -1101,24 +1114,24 @@ pub async fn submit_draft(
         };
         ports
             .store
-            .insert_group_request(
+            .insert_group_request(GroupRow {
                 actor,
-                id,
-                &request_id,
-                &json_string(&Value::Array(
+                draft_id: id,
+                request_id: &request_id,
+                item_keys_json: &json_string(&Value::Array(
                     item_keys
                         .iter()
                         .map(|key| Value::String(key.clone()))
                         .collect(),
                 )),
-                &json_string(&group),
-                &json_string(&baseline),
-                &json_string(&Value::Array(deps)),
+                definition_json: &json_string(&group),
+                baseline_json: &json_string(&baseline),
+                dependencies_json: &json_string(&Value::Array(deps)),
                 state,
-                &saved_actor,
+                saved_actor_json: &saved_actor,
                 effective_at,
                 now_ms,
-            )
+            })
             .await?;
         for entity in &keys.people {
             ports
@@ -1243,12 +1256,14 @@ pub async fn continue_draft(
     save_draft(
         ports,
         actor,
-        &opened_id,
-        opened_version,
-        &remapped,
-        false,
-        false,
-        now_ms,
+        SaveInput {
+            id: &opened_id,
+            expected_version: opened_version,
+            definition: &remapped,
+            discard: false,
+            rebase: false,
+            now_ms,
+        },
     )
     .await
 }
@@ -1277,12 +1292,14 @@ pub async fn api(
             save_draft(
                 ports,
                 actor,
-                &id,
-                version,
-                &definition,
-                action == "discard",
-                action == "rebase",
-                now_ms,
+                SaveInput {
+                    id: &id,
+                    expected_version: version,
+                    definition: &definition,
+                    discard: action == "discard",
+                    rebase: action == "rebase",
+                    now_ms,
+                },
             )
             .await
         }
@@ -1352,16 +1369,15 @@ mod tests {
             }
             Box::pin(async move { Ok(()) })
         }
-        fn save_draft<'a>(
-            &'a self,
-            _company_id: &'a str,
-            _id: &'a str,
-            version: i64,
-            definition_json: &'a str,
-            base_json: &'a str,
-            discard: bool,
-            now_ms: i64,
-        ) -> DraftFuture<'a, Option<StoredDraft>> {
+        fn save_draft<'a>(&'a self, row: SaveRow<'a>) -> DraftFuture<'a, Option<StoredDraft>> {
+            let SaveRow {
+                version,
+                definition_json,
+                base_json,
+                discard,
+                now_ms,
+                ..
+            } = row;
             let definition: Value = serde_json::from_str(definition_json).unwrap();
             let base_snapshot: Value = serde_json::from_str(base_json).unwrap();
             let mut slot = self.draft.lock().unwrap();
@@ -1403,34 +1419,10 @@ mod tests {
         ) -> DraftFuture<'a, bool> {
             Box::pin(async move { Ok(false) })
         }
-        fn insert_department_request<'a>(
-            &'a self,
-            _actor: &'a DraftActor,
-            _draft_id: &'a str,
-            _request_id: &'a str,
-            _item_key: &'a str,
-            _definition_json: &'a str,
-            _change_id: &'a str,
-            _saved_actor_json: &'a str,
-            _effective_at: i64,
-            _now_ms: i64,
-        ) -> DraftFuture<'a, ()> {
+        fn insert_department_request<'a>(&'a self, _row: DeptRow<'a>) -> DraftFuture<'a, ()> {
             Box::pin(async move { Ok(()) })
         }
-        fn insert_group_request<'a>(
-            &'a self,
-            _actor: &'a DraftActor,
-            _draft_id: &'a str,
-            _request_id: &'a str,
-            _item_keys_json: &'a str,
-            _definition_json: &'a str,
-            _baseline_json: &'a str,
-            _dependencies_json: &'a str,
-            _state: &'a str,
-            _saved_actor_json: &'a str,
-            _effective_at: i64,
-            _now_ms: i64,
-        ) -> DraftFuture<'a, ()> {
+        fn insert_group_request<'a>(&'a self, _row: GroupRow<'a>) -> DraftFuture<'a, ()> {
             *self.group_inserts.lock().unwrap() += 1;
             Box::pin(async move { Ok(()) })
         }
@@ -1623,12 +1615,14 @@ mod tests {
         let saved = save_draft(
             &ports,
             &actor(),
-            &draft_id,
-            1,
-            &definition,
-            false,
-            false,
-            now,
+            SaveInput {
+                id: &draft_id,
+                expected_version: 1,
+                definition: &definition,
+                discard: false,
+                rebase: false,
+                now_ms: now,
+            },
         )
         .await
         .unwrap();
@@ -1637,12 +1631,14 @@ mod tests {
         let error = save_draft(
             &ports,
             &actor(),
-            &draft_id,
-            1,
-            &definition,
-            false,
-            false,
-            now,
+            SaveInput {
+                id: &draft_id,
+                expected_version: 1,
+                definition: &definition,
+                discard: false,
+                rebase: false,
+                now_ms: now,
+            },
         )
         .await
         .unwrap_err();

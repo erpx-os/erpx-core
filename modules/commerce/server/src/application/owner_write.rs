@@ -1,7 +1,9 @@
 //! Native Commerce owner-write executor use case.
 //! The caller owns one serializable Holding transaction; the owner adapter
 //! holds all SQL. Receipt/audit/outbox are written in the same unit.
-use crate::domain::owner_write::{OWNER_WRITE_OPERATION, OwnerWrite, invalid, parse_owner_write};
+use crate::domain::owner_write::{
+    OWNER_WRITE_OPERATION, OwnerWrite, company_positions, parse_owner_write,
+};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -9,6 +11,44 @@ use std::future::Future;
 use std::pin::Pin;
 
 pub type OwnerWriteFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerWriteActor {
+    pub user_id: String,
+    pub company_id: String,
+    pub commerce: bool,
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
+}
+
+impl OwnerWriteActor {
+    pub fn new(user_id: &str, company_id: &str, commerce: bool) -> Self {
+        Self {
+            user_id: user_id.to_owned(),
+            company_id: company_id.to_owned(),
+            commerce,
+        }
+    }
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_id(&self.user_id) || !valid_id(&self.company_id) {
+            return Err(BusinessError::new(
+                FailureKind::Unauthenticated,
+                "COMMERCE_OWNER_WRITE_SESSION_REQUIRED",
+                "Use a current Commerce work session.",
+            ));
+        }
+        if !self.commerce {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission.",
+            ));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct StoredReceipt {
@@ -41,15 +81,6 @@ pub trait OwnerWriteRepository: Send {
         &'a mut self,
         key: &'a str,
     ) -> OwnerWriteFuture<'a, Option<StoredReceipt>, Self::Error>;
-    /// Receipt lookup for a write that carries a workflow command. The default
-    /// keeps the owner's ordinary receipt namespace; the Commerce owner stores
-    /// command receipts at the raw idempotency key instead.
-    fn command_receipt<'a>(
-        &'a mut self,
-        key: &'a str,
-    ) -> OwnerWriteFuture<'a, Option<StoredReceipt>, Self::Error> {
-        self.receipt(key)
-    }
     fn ledger<'a>(
         &'a mut self,
         entry: &'a LedgerEntry<'a>,
@@ -57,8 +88,14 @@ pub trait OwnerWriteRepository: Send {
     fn apply<'a>(&'a mut self, write: &'a OwnerWrite) -> OwnerWriteFuture<'a, (), Self::Error>;
 }
 
-fn identity(operation: &str, actor: &str, input: &Value) -> String {
-    serde_json::json!({"operation":operation,"actorId":actor,"input":input}).to_string()
+fn identity(actor: &OwnerWriteActor, input: &Value) -> String {
+    serde_json::json!({
+        "operation": OWNER_WRITE_OPERATION,
+        "actorId": actor.user_id,
+        "companyId": actor.company_id,
+        "input": input,
+    })
+    .to_string()
 }
 fn command_key(key: Option<&CommandKey>) -> Result<&CommandKey, BusinessError> {
     key.ok_or_else(|| {
@@ -67,26 +104,30 @@ fn command_key(key: Option<&CommandKey>) -> Result<&CommandKey, BusinessError> {
 }
 
 pub async fn execute_owner_write<R: OwnerWriteRepository>(
-    actor_id: &str,
+    actor: &OwnerWriteActor,
     raw: &Value,
     key: Option<&CommandKey>,
     repository: &mut R,
     now: TimestampMillis,
 ) -> Result<Value, R::Error> {
+    actor.validate().map_err(R::Error::from)?;
     let key = command_key(key).map_err(R::Error::from)?;
-    let write = parse_owner_write(raw).map_err(R::Error::from)?;
+    let mut write = parse_owner_write(raw).map_err(R::Error::from)?;
+    for position in company_positions(write.kind) {
+        if let Some(slot) = write.values.get_mut(*position) {
+            *slot = Value::String(actor.company_id.clone());
+        }
+    }
     repository.lock_command(key.as_str()).await?;
-    let operation = write.operation.as_deref().unwrap_or(OWNER_WRITE_OPERATION);
-    let request_hash = match write.request_hash.as_deref() {
-        Some(hash) => hash.to_owned(),
-        None => repository.request_hash(&identity(operation, actor_id, raw)).await?,
-    };
-    let stored = if write.operation.is_some() {
-        repository.command_receipt(key.as_str()).await?
-    } else {
-        repository.receipt(key.as_str()).await?
-    };
-    if let Some(receipt) = stored {
+    let canonical = serde_json::json!({
+        "kind": write.kind,
+        "recordId": write.record_id,
+        "values": write.values,
+    });
+    let request_hash = repository
+        .request_hash(&identity(actor, &canonical))
+        .await?;
+    if let Some(receipt) = repository.receipt(key.as_str()).await? {
         if receipt.request_hash != request_hash {
             return Err(BusinessError::new(
                 FailureKind::Conflict,
@@ -105,26 +146,19 @@ pub async fn execute_owner_write<R: OwnerWriteRepository>(
             .into()),
         };
     }
-    let result = write
-        .result
-        .clone()
-        .unwrap_or_else(|| serde_json::json!({ "id": write.record_id, "kind": write.kind }));
-    let command_id = if write.operation.is_some() {
-        key.as_str().to_owned()
-    } else {
-        format!("owner-write:{}", key.as_str())
-    };
+    let result = serde_json::json!({ "id": write.record_id, "kind": write.kind });
+    let authority = serde_json::json!({"companyId": actor.company_id});
     repository
         .ledger(&LedgerEntry {
             key: key.as_str(),
-            command_id,
-            operation,
+            command_id: format!("owner-write:{}", key.as_str()),
+            operation: OWNER_WRITE_OPERATION,
             record_type: write.record_type,
             record_id: &write.record_id,
-            actor_id,
+            actor_id: &actor.user_id,
             request_hash: &request_hash,
             result: &result,
-            authority: write.authority.as_ref(),
+            authority: Some(&authority),
             now: now.get(),
         })
         .await?;
@@ -140,5 +174,23 @@ mod tests {
         assert!(command_key(None).is_err());
         let key = CommandKey::new("commerce-owner-key-1").unwrap();
         assert!(command_key(Some(&key)).is_ok());
+    }
+
+    #[test]
+    fn actor_requires_validated_commerce_context() {
+        assert!(OwnerWriteActor::new("user-1", "company-1", true).validate().is_ok());
+        let denied = OwnerWriteActor::new("user-1", "company-1", false).validate().unwrap_err();
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        assert_eq!(denied.code, "PERMISSION_REQUIRED");
+        for actor in [
+            OwnerWriteActor::new("", "company-1", true),
+            OwnerWriteActor::new("user-1", "", true),
+            OwnerWriteActor::new("bad\nid", "company-1", true),
+            OwnerWriteActor::new("user-1", &"c".repeat(201), true),
+        ] {
+            let error = actor.validate().unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unauthenticated);
+            assert_eq!(error.code, "COMMERCE_OWNER_WRITE_SESSION_REQUIRED");
+        }
     }
 }

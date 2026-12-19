@@ -110,8 +110,10 @@ impl PmsWorkspaceChoicesKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub enum PmsWorkspaceView {
     /// No `view` parameter: the retained complete workspace payload.
+    #[default]
     Complete,
     Dashboard,
     Setup,
@@ -142,11 +144,6 @@ pub enum PmsWorkspaceView {
     },
 }
 
-impl Default for PmsWorkspaceView {
-    fn default() -> Self {
-        Self::Complete
-    }
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PmsWorkspaceSelection {
@@ -504,29 +501,25 @@ pub fn visible_workspace_records(
         if !pricing && record.kind == "rate" {
             continue;
         }
-        if !pricing && record.kind == "item" {
-            if let Some(data) = record.data.as_object_mut() {
+        if !pricing && record.kind == "item"
+            && let Some(data) = record.data.as_object_mut() {
                 data.insert("price".into(), serde_json::Value::from(0));
             }
-        }
-        if !guest && record.kind == "stay" {
-            if let Some(data) = record.data.as_object_mut() {
+        if !guest && record.kind == "stay"
+            && let Some(data) = record.data.as_object_mut() {
                 data.remove("upgrades");
                 data.remove("bookingPolicy");
             }
-        }
-        if !financial && record.kind == "stay" {
-            if let Some(data) = record.data.as_object_mut() {
+        if !financial && record.kind == "stay"
+            && let Some(data) = record.data.as_object_mut() {
                 data.insert("prices".into(), serde_json::Value::Array(Vec::new()));
             }
-        }
-        if !financial && record.kind == "guest_account" {
-            if let Some(data) = record.data.as_object_mut() {
+        if !financial && record.kind == "guest_account"
+            && let Some(data) = record.data.as_object_mut() {
                 for key in ["due", "advance", "advanceTax", "deposit"] {
                     data.insert(key.into(), serde_json::Value::from(0));
                 }
             }
-        }
         visible.push(record);
     }
     if visible.len() > MAX_RECORDS {
@@ -920,5 +913,28 @@ mod tests {
         assert_eq!(totals["receivable"], serde_json::json!(80.5));
         assert_eq!(totals["advance"], serde_json::json!(30.0));
         assert_eq!(totals["deposit"], serde_json::json!(0.0));
+    }
+
+    #[test]
+    fn visible_records_keep_full_choice_data_for_authorized_actors() {
+        let rows = vec![
+            record(
+                "guest",
+                serde_json::json!({"name": "Ann", "email": "ann@example.com", "phone": "+66810000000", "preferences": {"floor": "high"}}),
+            ),
+            record(
+                "block",
+                serde_json::json!({"name": "Rain Group", "kind": "group", "state": "active", "roomTypeId": "deluxe", "arrival": "2026-04-01", "departure": "2026-04-03"}),
+            ),
+        ];
+        let desk = actor(&["pms.read", "pms.frontdesk"]);
+        let visible = visible_workspace_records(&desk, rows.clone()).expect("visible");
+        assert_eq!(visible.len(), rows.len());
+        for (got, want) in visible.iter().zip(rows.iter()) {
+            assert_eq!(got.data, want.data);
+        }
+        let reader = actor(&["pms.read"]);
+        let visible = visible_workspace_records(&reader, rows).expect("visible");
+        assert!(visible.is_empty());
     }
 }

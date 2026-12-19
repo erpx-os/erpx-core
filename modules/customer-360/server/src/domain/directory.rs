@@ -34,7 +34,7 @@ impl CustomerDirectoryQuery {
     pub fn validate(&self) -> Result<(), BusinessError> {
         self.normalized_limit()?;
         if self.cursor.as_deref().is_some_and(|value| {
-            value.is_empty() || value.len() > CURSOR_LIMIT || value.chars().any(char::is_control)
+            value.is_empty() || value.chars().count() > CURSOR_LIMIT || value.chars().any(char::is_control)
         }) {
             return Err(cursor_invalid());
         }
@@ -106,7 +106,7 @@ pub(crate) fn encode_directory_cursor(
         })
         .map_err(|_| cursor_invalid())?,
     );
-    if encoded.len() > CURSOR_LIMIT {
+    if encoded.chars().count() > CURSOR_LIMIT {
         return Err(cursor_invalid());
     }
     Ok(encoded)
@@ -124,14 +124,14 @@ pub(crate) fn decode_directory_cursor(
         name: String,
         id: String,
     }
-    if value.is_empty() || value.len() > CURSOR_LIMIT {
+    if value.is_empty() || value.chars().count() > CURSOR_LIMIT {
         return Err(cursor_invalid());
     }
     let bytes = base64url_decode(value).ok_or_else(cursor_invalid)?;
     let wire: Wire = serde_json::from_slice(&bytes).map_err(|_| cursor_invalid())?;
     if wire.scope != directory_scope(actor, view)?
         || wire.name.is_empty()
-        || wire.name.len() > 300
+        || wire.name.chars().count() > 300
         || RecordId::new(wire.id.clone()).is_err()
         || wire.name.chars().any(char::is_control)
     {
@@ -176,7 +176,7 @@ fn base64url_value(byte: u8) -> Option<u8> {
 }
 
 fn base64url_decode(value: &str) -> Option<Vec<u8>> {
-    if value.is_empty() || value.len() % 4 == 1 {
+    if value.is_empty() || value.chars().count() % 4 == 1 {
         return None;
     }
     let bytes = value.as_bytes();
@@ -227,9 +227,9 @@ impl CustomerDirectoryEntry {
     pub fn validate(&self) -> Result<(), BusinessError> {
         if RecordId::new(self.id.clone()).is_err()
             || self.name.is_empty()
-            || self.name.len() > 300
+            || self.name.chars().count() > 300
             || self.code.is_empty()
-            || self.code.len() > 200
+            || self.code.chars().count() > 200
             || self.name.chars().any(char::is_control)
             || self.code.chars().any(char::is_control)
         {
@@ -278,5 +278,27 @@ pub fn directory_view(actor: &CustomerTimelineActor) -> CustomerDirectoryView {
         field_service: actor.field_service_visible(),
         finance: actor.finance_visible(),
         legal: actor.legal_visible(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: String, code: String) -> CustomerDirectoryEntry {
+        CustomerDirectoryEntry {
+            id: "customer-1".into(),
+            name,
+            code,
+        }
+    }
+
+    #[test]
+    fn entry_text_bounds_count_unicode_scalars() {
+        assert!(entry("ก".repeat(300), "C-001".into()).validate().is_ok());
+        assert!(entry("ก".repeat(301), "C-001".into()).validate().is_err());
+        assert!(entry("😀".repeat(300), "C-001".into()).validate().is_ok());
+        assert!(entry("Acme".into(), "ก".repeat(200)).validate().is_ok());
+        assert!(entry("Acme".into(), "ก".repeat(201)).validate().is_err());
     }
 }

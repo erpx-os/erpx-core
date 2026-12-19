@@ -47,7 +47,7 @@ pub fn unavailable() -> BusinessError {
 }
 
 fn bounded(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.contains('\0')
+    !value.is_empty() && value.chars().count() <= 200 && !value.contains('\0')
 }
 
 impl SalesReviewCountsQuery {

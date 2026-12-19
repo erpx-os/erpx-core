@@ -8,9 +8,9 @@
 //! guards re-run inside the commit transaction; guard failures map
 //! to the named conflicts (see lane report caveat).
 
-use super::application::{OrgFuture, OrgReads, OrgUnit};
+use super::application::{LeaveCommit, OrgFuture, OrgReads, OrgUnit, ReviewCommit};
 use super::domain::{
-    AcceptanceChecks, AcceptanceRow, DecisionInput, LeaveInput, OP_ACCEPT_REVIEW, OP_ACCEPT_REVOKE,
+    AcceptanceChecks, AcceptanceRow, OP_ACCEPT_REVIEW, OP_ACCEPT_REVOKE,
     OP_ACCEPT_SUBMIT, OP_LEAVE_SAVE, OrgActor, RevokeInput, SubmitInput, decision_input_json, err,
     invalid, leave_input_json, request_hash, revoke_input_json, submit_input_json, unavailable,
     valid_commit_key,
@@ -214,20 +214,37 @@ async fn guard_bool(
         .map_err(|_| biz(unavailable()))
 }
 
+struct Ledger<'a> {
+    actor: &'a OrgActor,
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    audit_stem: &'a str,
+    record_id: &'a str,
+    version: i64,
+    result: &'a Value,
+    state: &'a str,
+    hash: &'a str,
+    now_ms: i64,
+}
+
 async fn insert_ledger(
     connection: &mut sqlx::PgConnection,
-    actor: &OrgActor,
-    key: &str,
-    operation: &str,
-    record_type: &str,
-    audit_stem: &str,
-    record_id: &str,
-    version: i64,
-    result: &Value,
-    state: &str,
-    hash: &str,
-    now_ms: i64,
+    ledger: Ledger<'_>,
 ) -> Result<(), TxError> {
+    let Ledger {
+        actor,
+        key,
+        operation,
+        record_type,
+        audit_stem,
+        record_id,
+        version,
+        result,
+        state,
+        hash,
+        now_ms,
+    } = ledger;
     let authority = serde_json::json!({
         "role": "",
         "assignmentId": actor.assignment_id,
@@ -481,17 +498,17 @@ impl OrgUnit for PgOrgWrites {
         Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
     }
 
-    fn commit_leave<'a>(
-        &'a self,
-        actor: &'a OrgActor,
-        level_id: &'a str,
-        input: &'a LeaveInput,
-        level_number: i64,
-        types: &'a [(String, String)],
-        today: &'a str,
-        key: &'a str,
-        now_ms: i64,
-    ) -> OrgFuture<'a, Value> {
+    fn commit_leave<'a>(&'a self, commit: LeaveCommit<'a>) -> OrgFuture<'a, Value> {
+        let LeaveCommit {
+            actor,
+            level_id,
+            input,
+            level_number,
+            types,
+            today,
+            key,
+            now_ms,
+        } = commit;
         let actor = actor.clone();
         let level_id = level_id.to_owned();
         let input = input.clone();
@@ -520,7 +537,7 @@ impl OrgUnit for PgOrgWrites {
                         return Ok(prior);
                     }
                     sqlx::query(sqlx::AssertSqlSafe(SQL_POLICY_INSERT))
-                        .bind(&result["policyVersionId"].as_str().unwrap_or_default())
+                        .bind(result["policyVersionId"].as_str().unwrap_or_default())
                         .bind(&actor.company_id)
                         .bind(format!("level-{level_number}-default"))
                         .bind(version)
@@ -558,17 +575,19 @@ impl OrgUnit for PgOrgWrites {
                         .map_err(|_| biz(unavailable()))?;
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_LEAVE_SAVE,
-                        "level_leave_default",
-                        "org-level-leave",
-                        result["id"].as_str().unwrap_or_default(),
-                        version,
-                        &result,
-                        "saved",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_LEAVE_SAVE,
+                            record_type: "level_leave_default",
+                            audit_stem: "org-level-leave",
+                            record_id: result["id"].as_str().unwrap_or_default(),
+                            version,
+                            result: &result,
+                            state: "saved",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -655,17 +674,19 @@ impl OrgUnit for PgOrgWrites {
                         .map_err(|_| biz(unavailable()))?;
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_ACCEPT_SUBMIT,
-                        "company_business_acceptance",
-                        "org-acceptance",
-                        &actor.company_id,
-                        record_version,
-                        &result,
-                        "submitted",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_ACCEPT_SUBMIT,
+                            record_type: "company_business_acceptance",
+                            audit_stem: "org-acceptance",
+                            record_id: &actor.company_id,
+                            version: record_version,
+                            result: &result,
+                            state: "submitted",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -676,16 +697,16 @@ impl OrgUnit for PgOrgWrites {
         })
     }
 
-    fn commit_review<'a>(
-        &'a self,
-        actor: &'a OrgActor,
-        input: &'a DecisionInput,
-        requested_by: &'a str,
-        version: i64,
-        status: &'a str,
-        key: &'a str,
-        now_ms: i64,
-    ) -> OrgFuture<'a, Value> {
+    fn commit_review<'a>(&'a self, commit: ReviewCommit<'a>) -> OrgFuture<'a, Value> {
+        let ReviewCommit {
+            actor,
+            input,
+            requested_by,
+            version,
+            status,
+            key,
+            now_ms,
+        } = commit;
         let actor = actor.clone();
         let input = input.clone();
         let requested_by = requested_by.to_owned();
@@ -779,17 +800,19 @@ impl OrgUnit for PgOrgWrites {
                         .map_err(|_| biz(unavailable()))?;
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_ACCEPT_REVIEW,
-                        "company_business_acceptance",
-                        "org-acceptance",
-                        &actor.company_id,
-                        version,
-                        &result,
-                        &status,
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_ACCEPT_REVIEW,
+                            record_type: "company_business_acceptance",
+                            audit_stem: "org-acceptance",
+                            record_id: &actor.company_id,
+                            version,
+                            result: &result,
+                            state: &status,
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -865,17 +888,19 @@ impl OrgUnit for PgOrgWrites {
                         .map_err(|_| biz(unavailable()))?;
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_ACCEPT_REVOKE,
-                        "company_business_acceptance",
-                        "org-acceptance",
-                        &actor.company_id,
-                        version,
-                        &result,
-                        "revoked",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_ACCEPT_REVOKE,
+                            record_type: "company_business_acceptance",
+                            audit_stem: "org-acceptance",
+                            record_id: &actor.company_id,
+                            version,
+                            result: &result,
+                            state: "revoked",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)

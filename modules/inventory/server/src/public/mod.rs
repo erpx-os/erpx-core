@@ -1,5 +1,6 @@
 pub mod commerce_order_cancellation;
 pub mod native_command;
+pub mod inventory_plan_execute;
 pub mod native_command_http;
 pub mod quality_lineage_counts;
 pub mod quality_origin_allocation_join;
@@ -85,6 +86,7 @@ pub mod finance_record_head;
 pub mod native_count_reads;
 pub mod native_initial_physical_commands;
 pub mod native_initial_physical_reads;
+pub mod native_inventory_detail_reads;
 pub mod native_landed_cost_detail;
 pub mod native_landed_options;
 pub mod native_lane_17;

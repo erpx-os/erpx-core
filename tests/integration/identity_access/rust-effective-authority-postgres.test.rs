@@ -1191,7 +1191,7 @@ async fn selected_transport_typed_token_is_dropped_on_success_and_action_failure
         let(authorizer,_clock)=setup(&control,&holding).await;let attempts=Arc::new(AtomicUsize::new(0));let drops=Arc::new(AtomicUsize::new(0));let (send,_receive)=tokio::sync::mpsc::unbounded_channel();
         let prep=TypedCatalogPreparation{attempts:attempts.clone(),drops:drops.clone(),conflicts:send,conflict_release:None};
         let selected=authorizer.execute_with_selected_typed_transport_ingress_deferred(
-            "acme.example.test",proof(),||Ok(input()),access(),prep.clone(),
+            erpx_identity_access_server::public::effective_authority::SelectedTypedRequest{host:"acme.example.test",proof:proof(),input:||Ok(input()),access:access(),preparation:prep.clone()},
             |_selected|->SelectedIngressFuture<i64,BusinessError>{Box::pin(async{Ok(7)})},
             |_,error|Err(error),
             |c,_actor,value,token|Box::pin(async move {let actual:(String,i32,String,String)=sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text").fetch_one(c).await?;assert_eq!(actual,token.unit);Ok(Ok(value))}),
@@ -1200,7 +1200,7 @@ async fn selected_transport_typed_token_is_dropped_on_success_and_action_failure
         assert!(matches!(failed,Err(PgTransactionError::Business(ref e)) if e.code=="TEST_ABORT"));assert_eq!(attempts.load(Ordering::SeqCst),2);assert_eq!(drops.load(Ordering::SeqCst),2);
         let mut denied=access(); denied.permission="finance.pay".into();
         let denied_result:Result<(), &'static str>=authorizer.execute_with_selected_typed_transport_ingress_deferred(
-            "acme.example.test",proof(),||Ok(input()),denied,prep,
+            erpx_identity_access_server::public::effective_authority::SelectedTypedRequest{host:"acme.example.test",proof:proof(),input:||Ok(input()),access:denied,preparation:prep},
             |_selected|->SelectedIngressFuture<(), &'static str>{Box::pin(async {Ok(())})},
             |_,error| {assert_eq!(error.code,"PERMISSION_REQUIRED"); Ok("denied")},
             |_c,_actor,_value,_token|Box::pin(async {panic!("denied action must not run")}),
@@ -1282,7 +1282,7 @@ async fn typed_final_guard_rejects_deferred_trigger_fact_drift_and_rolls_back() 
             sqlx::query("INSERT INTO native_owner_effects VALUES ('deferred-action')").execute(c).await?; Ok(())
         })).await;
         assert!(matches!(normal, Err(PgTransactionError::Business(ref e)) if e.code == "TEST_DEFERRED_FACT_CHANGED"));
-        let selected = authorizer.execute_with_selected_typed_transport_ingress_deferred("acme.example.test", proof(), || Ok(input()), access(), prep,
+        let selected = authorizer.execute_with_selected_typed_transport_ingress_deferred(erpx_identity_access_server::public::effective_authority::SelectedTypedRequest{host:"acme.example.test",proof:proof(),input:||Ok(input()),access:access(),preparation:prep},
             |_| -> SelectedIngressFuture<(), &'static str> { Box::pin(async { Ok(()) }) }, |_, _| Ok("denied"),
             |c, _, _, _| Box::pin(async move { sqlx::query("INSERT INTO native_owner_effects VALUES ('deferred-action')").execute(c).await?; Ok(Ok::<(), &'static str>(())) })
         ).await;

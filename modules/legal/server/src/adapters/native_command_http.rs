@@ -112,10 +112,10 @@ fn ok(value: Value) -> Response {
     response
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -137,7 +137,8 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count())
+                    && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
@@ -241,25 +242,25 @@ fn no_query(raw: Option<&str>) -> Result<(), BusinessError> {
 /// authority byte bounds match the caller's workflow receipt contract.
 pub fn admit(command: &NativeLegalCommand) -> Result<(), BusinessError> {
     if command.operation.is_empty()
-        || command.operation.len() > 180
+        || command.operation.chars().count() > 180
         || !command
             .operation
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
         || command.record_id.is_empty()
-        || command.record_id.len() > 200
+        || command.record_id.chars().count() > 200
         || command
             .record_id
             .bytes()
             .any(|byte| byte.is_ascii_control())
-        || command.request_hash.len() != 64
+        || command.request_hash.chars().count() != 64
         || !command
             .request_hash
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit())
         || !command.authority.is_object()
-        || command.result.to_string().len() > 64 * 1024
-        || command.authority.to_string().len() > 16 * 1024
+        || command.result.to_string().chars().count() > 64 * 1024
+        || command.authority.to_string().chars().count() > 16 * 1024
         || command.now < 0
     {
         return Err(invalid());
@@ -268,7 +269,7 @@ pub fn admit(command: &NativeLegalCommand) -> Result<(), BusinessError> {
 }
 
 /// Read one required, unambiguous caller context header.
-pub(crate) fn context_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+pub(crate) fn context_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers
         .get(name)
         .and_then(|value| value.to_str().ok())
@@ -320,9 +321,7 @@ async fn native_command(
 ) -> Response {
     let result = async {
         let target = selected_target(&state.targets, request.headers(), &slug)?;
-        if let Err(error) = no_query(request.uri().query()) {
-            return Err(error);
-        }
+        no_query(request.uri().query())?;
         let parsed = parse_command(request, &target.origin, BODY_LIMIT).await?;
         require_context(&parsed.headers)?;
         let command: NativeLegalCommand =
@@ -443,6 +442,25 @@ mod tests {
         bad = command();
         bad.authority = serde_json::json!({"x": "y".repeat(16 * 1024 + 1)});
         assert!(admit(&bad).is_err());
+    }
+
+    #[test]
+    fn envelope_bounds_count_unicode_scalars() {
+        let mut wide = command();
+        wide.record_id = "\u{00e9}".repeat(200);
+        assert!(admit(&wide).is_ok());
+        wide.record_id = "\u{00e9}".repeat(201);
+        assert!(admit(&wide).is_err());
+        let mut wide_result = command();
+        wide_result.result = serde_json::json!({"note": "\u{00e9}".repeat(65_525)});
+        assert!(admit(&wide_result).is_ok());
+        wide_result.result = serde_json::json!({"note": "\u{00e9}".repeat(65_526)});
+        assert!(admit(&wide_result).is_err());
+        let mut wide_authority = command();
+        wide_authority.authority = serde_json::json!({"companyId": "\u{00e9}".repeat(16_368)});
+        assert!(admit(&wide_authority).is_ok());
+        wide_authority.authority = serde_json::json!({"companyId": "\u{00e9}".repeat(16_369)});
+        assert!(admit(&wide_authority).is_err());
     }
 
     #[test]

@@ -210,9 +210,7 @@ impl SalesCancellationRepository for PgSalesCancellation<'_> {
                     record_id: row.try_get("record_id")?,
                 })
             })
-            .transpose()
-            .map_err(Into::into)
-        })
+            .transpose()})
     }
 
     fn lock_order<'a>(

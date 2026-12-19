@@ -5,8 +5,9 @@
 //! port directly. Neither path owns the File or Legal read authorization.
 
 use crate::adapters::field_service_record_scope::{
-    FIELD_SERVICE_SOURCE_FRAGMENT_SQL, FIELD_WORKSPACE_RECORD_PROBE_SQL,
-    FRAG_FIELD_SERVICE_SOURCE_RECORDS, RD_FIELD_WORKSPACE_RECORD_PROBE,
+    FIELD_SERVICE_SOURCE_FRAGMENT_SQL, FIELD_SERVICE_SOURCE_SCOPE_BIND_COUNT,
+    FIELD_WORKSPACE_RECORD_PROBE_SQL, FRAG_FIELD_SERVICE_SOURCE_RECORDS,
+    RD_FIELD_WORKSPACE_RECORD_PROBE,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, RecordId};
@@ -28,6 +29,7 @@ pub struct NativeReadStatement {
 /// (`native-records-read.ts`): the exact fragment/point heads and bind
 /// counts the bridge checks on every planned statement. Byte-identical to
 /// the retired TypeScript literals; the bridge imports the same JSON.
+#[cfg(test)]
 pub const RECORDS_READ_GUARD_HEADS_JSON: &str = include_str!("records-read-guard-heads.json");
 
 /// Native successor of the TypeScript `legalRequestAttachmentSourceImage`
@@ -35,19 +37,8 @@ pub const RECORDS_READ_GUARD_HEADS_JSON: &str = include_str!("records-read-guard
 /// with the unchanged `[id, company_id]` bind, so the request, its children,
 /// events, approvals, steps and decisions come from one snapshot.
 pub const RD_LEGAL_REQUEST_SOURCE_IMAGE: &str = "records_rd_legal_request_source_image";
-/// One statement in two bind dialects: the retained `records/command-plan`
-/// route answers the `?` dialect for the remaining TypeScript callers, and
-/// native consumers execute the `$` dialect on their own connection.
-/// `both_bind_dialects_stay_one_statement` pins them together, and the
-/// TypeScript SHA-256 oracle reads the `?` literal byte-for-byte.
-const SQL_LEGAL_REQUEST_SOURCE_IMAGE: &str = r#"SELECT jsonb_build_object('request',to_jsonb(r),'events',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e.created_at,e.id) FROM employee_request_events e WHERE e.request_id=r.id AND e.company_id=r.company_id),'children',(SELECT jsonb_agg(to_jsonb(child) ORDER BY child.id) FROM employee_requests child WHERE child.parent_request_id=r.id AND child.company_id=r.company_id),'approvals',(SELECT jsonb_agg(jsonb_build_object('instance',to_jsonb(i),'steps',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM approval_steps s WHERE s.instance_id=i.id),'decisions',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM approval_decisions d WHERE d.instance_id=i.id)) ORDER BY i.id) FROM approval_instances i WHERE i.record_id=r.id AND i.company_id=r.company_id))::text image FROM employee_requests r WHERE r.id=? AND r.company_id=?"#;
 const PG_LEGAL_REQUEST_SOURCE_IMAGE: &str = r#"SELECT jsonb_build_object('request',to_jsonb(r),'events',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e.created_at,e.id) FROM employee_request_events e WHERE e.request_id=r.id AND e.company_id=r.company_id),'children',(SELECT jsonb_agg(to_jsonb(child) ORDER BY child.id) FROM employee_requests child WHERE child.parent_request_id=r.id AND child.company_id=r.company_id),'approvals',(SELECT jsonb_agg(jsonb_build_object('instance',to_jsonb(i),'steps',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM approval_steps s WHERE s.instance_id=i.id),'decisions',(SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM approval_decisions d WHERE d.instance_id=i.id)) ORDER BY i.id) FROM approval_instances i WHERE i.record_id=r.id AND i.company_id=r.company_id))::text image FROM employee_requests r WHERE r.id=$1 AND r.company_id=$2"#;
-const READ_LEGAL_REQUEST_SOURCE_IMAGE: NativeReadStatement = NativeReadStatement {
-    kind: RD_LEGAL_REQUEST_SOURCE_IMAGE,
-    sql: SQL_LEGAL_REQUEST_SOURCE_IMAGE,
-    bind_count: 2,
-    scope: "holding",
-};
+
 
 /// Native successors of the fixed Records employee-request point reads and
 /// their bounded detail aggregates. Each keeps the retired TypeScript literal
@@ -286,7 +277,7 @@ const READ_WORKSPACE_SEARCH_NOCLOCK_DEPARTMENT: NativeReadStatement = NativeRead
 const READ_FIELD_SERVICE_SOURCE_RECORDS: NativeReadStatement = NativeReadStatement {
     kind: FRAG_FIELD_SERVICE_SOURCE_RECORDS,
     sql: FIELD_SERVICE_SOURCE_FRAGMENT_SQL,
-    bind_count: 0,
+    bind_count: FIELD_SERVICE_SOURCE_SCOPE_BIND_COUNT,
     scope: "holding",
 };
 /// Field Service workspace-record point probe (`records_rd_field_*`):
@@ -300,7 +291,6 @@ const READ_FIELD_WORKSPACE_RECORD_PROBE: NativeReadStatement = NativeReadStateme
 };
 
 const READS: &[NativeReadStatement] = &[
-    READ_LEGAL_REQUEST_SOURCE_IMAGE,
     READ_EMPLOYEE_REQUEST_ROW,
     READ_EMPLOYEE_REQUEST_EVENTS,
     READ_EMPLOYEE_REQUEST_CHILDREN,
@@ -338,70 +328,6 @@ pub fn is_fragment_read(kind: &str) -> bool {
     })
 }
 
-/// Assemble a fragment-kind statement by splicing the caller-supplied
-/// fragment at the marker. Mirrors the Operations/Collaboration fragment
-/// planner guards, widened for owner purchase fragments: the fragment must
-/// be non-empty, at most 512 KiB, and contain no `;` or comment markers.
-/// Unknown kinds resolve to `None`; non-fragment kinds, unsafe fragments,
-/// and templates without exactly one marker fail closed as `Err`.
-pub fn assembled_fragment_read(kind: &str, fragment: &str) -> Option<Result<String, ()>> {
-    let statement = read_statement(kind)?;
-    if fragment.is_empty()
-        || fragment.len() > 512 * 1024
-        || fragment.contains(';')
-        || fragment.contains("--")
-        || fragment.contains("/*")
-        || fragment.contains("*/")
-        || statement.sql.matches(FRAGMENT_MARKER).count() != 1
-    {
-        return Some(Err(()));
-    }
-    Some(Ok(statement.sql.replace(FRAGMENT_MARKER, fragment)))
-}
-
-/// Whether a kind is a search fragment read whose template also carries
-/// exactly one module-list marker.
-pub fn is_search_read(kind: &str) -> bool {
-    read_statement(kind).is_some_and(|statement| {
-        statement.sql.matches(MODULE_LIST_MARKER).count() == 1
-    })
-}
-
-/// Assemble a search fragment-kind statement: splice the validated
-/// fragment at the fragment marker and generate the module IN-list
-/// placeholders (`?,?,…`, comma-joined with no spaces, matching the
-/// retained TypeScript composition) from the validated module count.
-/// The fragment guards are those of [`assembled_fragment_read`]; the
-/// module count must be in `1..=128`. Unknown kinds resolve to `None`;
-/// non-search kinds, unsafe fragments, invalid counts, and templates
-/// without exactly one of each marker fail closed as `Err`.
-pub fn assembled_search_fragment_read(
-    kind: &str,
-    fragment: &str,
-    module_count: usize,
-) -> Option<Result<String, ()>> {
-    let statement = read_statement(kind)?;
-    if fragment.is_empty()
-        || fragment.len() > 512 * 1024
-        || fragment.contains(';')
-        || fragment.contains("--")
-        || fragment.contains("/*")
-        || fragment.contains("*/")
-        || !(1..=128).contains(&module_count)
-        || statement.sql.matches(FRAGMENT_MARKER).count() != 1
-        || statement.sql.matches(MODULE_LIST_MARKER).count() != 1
-    {
-        return Some(Err(()));
-    }
-    let placeholders = std::iter::repeat("?")
-        .take(module_count)
-        .collect::<Vec<_>>()
-        .join(",");
-    Some(Ok(statement
-        .sql
-        .replace(FRAGMENT_MARKER, fragment)
-        .replace(MODULE_LIST_MARKER, &placeholders)))
-}
 
 /// Take the source leases on the caller's connection, in the established order,
 /// before it observes any protected source. Use the canonical Holding search
@@ -454,39 +380,36 @@ mod tests {
 
     #[test]
     fn legal_request_source_image_is_holding_scoped_and_ledger_free() {
-        let read = read_statement(RD_LEGAL_REQUEST_SOURCE_IMAGE).expect("read kind");
-        let upper = read.sql.to_ascii_uppercase();
-        assert!(upper.starts_with("SELECT"), "{}", read.kind);
+        assert!(read_statement(RD_LEGAL_REQUEST_SOURCE_IMAGE).is_none());
+        let upper = PG_LEGAL_REQUEST_SOURCE_IMAGE.to_ascii_uppercase();
+        assert!(upper.starts_with("SELECT"));
         assert!(!upper.contains("INSERT"));
         assert!(!upper.contains("UPDATE"));
         assert!(!upper.contains("DELETE"));
         assert!(!upper.contains("LOCK TABLE"));
         assert!(!upper.contains(";"));
-        assert_eq!(read.bind_count, 2);
-        assert_eq!(read.sql.matches('?').count(), 2);
-        assert_eq!(read.scope, "holding");
+        assert_eq!(PG_LEGAL_REQUEST_SOURCE_IMAGE.matches("$1").count(), 1);
+        assert_eq!(PG_LEGAL_REQUEST_SOURCE_IMAGE.matches("$2").count(), 1);
+        assert!(!PG_LEGAL_REQUEST_SOURCE_IMAGE.contains('?'));
         assert!(read_statement("records_rd_unknown").is_none());
     }
 
     #[test]
     fn legal_request_source_image_keeps_the_retired_projection_and_scope() {
-        let read = read_statement(RD_LEGAL_REQUEST_SOURCE_IMAGE).expect("read kind");
-        assert!(read
-            .sql
+        assert!(PG_LEGAL_REQUEST_SOURCE_IMAGE
             .contains("jsonb_build_object('request',to_jsonb(r)"));
-        assert!(read.sql.contains("ORDER BY e.created_at,e.id"));
-        assert!(read.sql.contains("child.parent_request_id=r.id"));
-        assert!(read
-            .sql
+        assert!(PG_LEGAL_REQUEST_SOURCE_IMAGE.contains("ORDER BY e.created_at,e.id"));
+        assert!(PG_LEGAL_REQUEST_SOURCE_IMAGE.contains("child.parent_request_id=r.id"));
+        assert!(PG_LEGAL_REQUEST_SOURCE_IMAGE
             .contains("FROM approval_instances i WHERE i.record_id=r.id"));
-        assert!(read.sql.contains("ORDER BY s.id"));
-        assert!(read.sql.contains("ORDER BY d.id"));
-        assert!(read.sql.contains("WHERE r.id=? AND r.company_id=?"));
+        assert!(PG_LEGAL_REQUEST_SOURCE_IMAGE.contains("ORDER BY s.id"));
+        assert!(PG_LEGAL_REQUEST_SOURCE_IMAGE.contains("ORDER BY d.id"));
+        assert!(PG_LEGAL_REQUEST_SOURCE_IMAGE.contains("WHERE r.id=$1 AND r.company_id=$2"));
     }
 
     #[test]
     fn every_registered_read_is_a_bounded_select() {
-        assert_eq!(READS.len(), 23);
+        assert_eq!(READS.len(), 22);
         for read in READS {
             let upper = read.sql.to_ascii_uppercase();
             if read.kind == FRAG_FIELD_SERVICE_SOURCE_RECORDS {
@@ -532,10 +455,6 @@ mod tests {
         assert_eq!(fragment.bind_count, FIELD_SERVICE_SOURCE_SCOPE_BIND_COUNT);
         assert_eq!(fragment.scope, "holding");
         assert!(!is_fragment_read(FRAG_FIELD_SERVICE_SOURCE_RECORDS));
-        assert_eq!(
-            assembled_fragment_read(FRAG_FIELD_SERVICE_SOURCE_RECORDS, "TRUE"),
-            Some(Err(()))
-        );
         let probe = read_statement(RD_FIELD_WORKSPACE_RECORD_PROBE).expect("probe kind");
         assert_eq!(probe.sql, FIELD_WORKSPACE_RECORD_PROBE_SQL);
         assert_eq!(probe.bind_count, FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT);
@@ -683,93 +602,11 @@ mod tests {
             assert_eq!(read.sql.matches('?').count(), binds, "{}", kind);
             assert_eq!(read.bind_count, binds, "{}", kind);
             assert!(is_fragment_read(kind), "{}", kind);
-            assert!(is_search_read(kind), "{}", kind);
         }
-        assert!(!is_search_read(RD_EMPLOYEE_REQUEST_ROW));
     }
 
-    #[test]
-    fn assembled_search_fragment_read_generates_the_module_list() {
-        let assembled = assembled_search_fragment_read(
-            RD_WORKSPACE_SEARCH_CLOCK_COMPANY,
-            "TRUE AND x=?",
-            3,
-        )
-        .expect("known kind")
-        .expect("safe fragment and count");
-        assert!(assembled.starts_with(
-            "WITH finance_search_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT module_id,id,title,status,version FROM workspace_records WHERE archived_at IS NULL AND company_id=?\n    AND TRUE AND x=? AND module_id IN (?,?,?) AND (module_id||'/'||id ILIKE ? OR title ILIKE ?) ORDER BY updated_at DESC LIMIT 12"
-        ));
-        assert!(!assembled.contains(FRAGMENT_MARKER));
-        assert!(!assembled.contains(MODULE_LIST_MARKER));
-        // Bind arithmetic: template + fragment + module placeholders.
-        let read = read_statement(RD_WORKSPACE_SEARCH_CLOCK_COMPANY).expect("search kind");
-        assert_eq!(
-            assembled.matches('?').count(),
-            read.bind_count + "TRUE AND x=?".matches('?').count() + 3
-        );
-        for count in [0usize, 129, usize::MAX] {
-            assert_eq!(
-                assembled_search_fragment_read(
-                    RD_WORKSPACE_SEARCH_CLOCK_COMPANY,
-                    "TRUE",
-                    count
-                ),
-                Some(Err(())),
-                "count={count}"
-            );
-        }
-        assert!(assembled_search_fragment_read(
-            RD_WORKSPACE_SEARCH_CLOCK_COMPANY,
-            "TRUE",
-            128
-        )
-        .expect("known kind")
-        .is_ok());
-        for unsafe_fragment in ["", "TRUE; DROP TABLE workspace_records", "x=1 -- y", "x/*y"] {
-            assert_eq!(
-                assembled_search_fragment_read(
-                    RD_WORKSPACE_SEARCH_CLOCK_COMPANY,
-                    unsafe_fragment,
-                    2
-                ),
-                Some(Err(())),
-                "{unsafe_fragment:?}"
-            );
-        }
-        // List/non-search and unknown kinds fail closed.
-        assert_eq!(
-            assembled_search_fragment_read(RD_WORKSPACE_RECORD_COMPANY, "TRUE", 2),
-            Some(Err(()))
-        );
-        assert_eq!(
-            assembled_search_fragment_read("records_rd_unknown", "TRUE", 2),
-            None
-        );
-    }
 
-    #[test]
-    fn both_bind_dialects_stay_one_statement() {
-        let legacy = read_statement(RD_LEGAL_REQUEST_SOURCE_IMAGE).expect("read kind");
-        let mut positional = String::with_capacity(legacy.sql.len());
-        let mut binds = 0usize;
-        for segment in legacy.sql.split('?') {
-            if binds > 0 {
-                positional.push('$');
-                positional.push_str(&binds.to_string());
-            }
-            binds += 1;
-            positional.push_str(segment);
-        }
-        assert_eq!(binds - 1, legacy.bind_count);
-        assert_eq!(positional, PG_LEGAL_REQUEST_SOURCE_IMAGE);
-        assert_eq!(legacy.sql, SQL_LEGAL_REQUEST_SOURCE_IMAGE);
-        assert!(!legacy.sql.contains('$'), "the planned dialect keeps `?`");
-        assert!(
-            !PG_LEGAL_REQUEST_SOURCE_IMAGE.contains('?'),
-            "the executed dialect keeps `$`"
-        );
-    }
+
 
     #[test]
     fn guard_heads_contract_matches_rust_renderers() {

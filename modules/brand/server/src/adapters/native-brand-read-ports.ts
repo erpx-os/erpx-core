@@ -35,13 +35,13 @@ const unavailable = (code = "NATIVE_BRAND_READ_UNAVAILABLE", status = 503): neve
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown, max = 512): value is string =>
-  typeof value === "string" && value.length > 0 && new TextEncoder().encode(value).length <= max;
+  typeof value === "string" && value.length > 0 && [...value].length <= max;
 const labelText = (value: unknown, max = 8192): value is string =>
-  typeof value === "string" && new TextEncoder().encode(value).length <= max;
+  typeof value === "string" && [...value].length <= max;
 const validId = (value: unknown): value is string =>
   typeof value === "string" &&
   value.length > 0 &&
-  value.length <= MAX_ID_LEN &&
+  [...value].length <= MAX_ID_LEN &&
   !/[\u0000-\u001f\u007f/\\]/.test(value);
 const invalidResponse = (): never => unavailable("NATIVE_BRAND_READ_RESPONSE_INVALID", 502);
 

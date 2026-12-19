@@ -13,7 +13,7 @@ use erpx_identity_access_server::public::portal_session::{
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof,
     account_holding_bindings::ConfiguredHoldingRegistry,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
@@ -55,7 +55,7 @@ use erpx_support_server::public::ticket_portal_http::{
     TicketPortalResponseHttpRequest, TicketPortalWorkspaceHttpRequest,
 };
 use serde_json::Value;
-use sqlx::{Connection, PgConnection};
+use sqlx::PgConnection;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -116,17 +116,29 @@ pub struct SupportWorkspaceService<C> {
     clock: Arc<C>,
 }
 
+pub struct SupportWorkspaceServiceInput<C> {
+    pub policy: Arc<AccountPolicy>,
+    pub scopes: Arc<dyn BusinessScopeSlugs>,
+    pub authorizer: Arc<HoldingWorkAuthorizer>,
+    pub configuration: SupportWorkspaceConfiguration,
+    pub control: DatabasePool,
+    pub holding_pool: DatabasePool,
+    pub holdings: Arc<ConfiguredHoldingRegistry>,
+    pub clock: Arc<C>,
+}
+
 impl<C: Clock + Send + Sync + 'static> SupportWorkspaceService<C> {
-    pub fn new(
-        policy: Arc<AccountPolicy>,
-        scopes: Arc<dyn BusinessScopeSlugs>,
-        authorizer: Arc<HoldingWorkAuthorizer>,
-        configuration: SupportWorkspaceConfiguration,
-        control: DatabasePool,
-        holding_pool: DatabasePool,
-        holdings: Arc<ConfiguredHoldingRegistry>,
-        clock: Arc<C>,
-    ) -> Self {
+    pub fn new(input: SupportWorkspaceServiceInput<C>) -> Self {
+        let SupportWorkspaceServiceInput {
+            policy,
+            scopes,
+            authorizer,
+            configuration,
+            control,
+            holding_pool,
+            holdings,
+            clock,
+        } = input;
         Self {
             policy,
             scopes,
@@ -146,19 +158,18 @@ impl<C: Clock + Send + Sync + 'static> SupportWorkspaceService<C> {
     fn context(
         &self,
         headers: &HeaderMap,
+        mutation: bool,
     ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         let (branch, department) = self.scopes.slugs(headers)?;
-        Ok((
-            inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.configuration.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
-        ))
+        let captured = CapturedHoldingMutation::capture(headers, branch, department);
+        let proof = inbound.into_proof();
+        let selection = if mutation {
+            captured.resolve()?
+        } else {
+            captured.resolve_read(self.configuration.company().clone())?
+        };
+        Ok((proof, selection))
     }
 
     async fn unit<Action, Output>(
@@ -170,7 +181,7 @@ impl<C: Clock + Send + Sync + 'static> SupportWorkspaceService<C> {
         action: Action,
     ) -> Result<Output, Error>
     where
-        Action: for<'a, 'c> Fn(
+        Action: for<'a> Fn(
                 &'a mut PgConnection,
                 &'a AuthorizedWorkContext,
                 &'a (dyn Clock + Sync),
@@ -302,7 +313,7 @@ impl<C: Clock + Send + Sync + 'static> ServiceTeamHttpBackend for SupportWorkspa
         request: ServiceTeamOptionsHttpRequest<'a>,
     ) -> SupportHttpFuture<'a, Value> {
         Box::pin(async move {
-            let (proof, selection) = self.service.context(request.headers)?;
+            let (proof, selection) = self.service.context(request.headers, false)?;
             self.service
                 .unit(
                     request.host,
@@ -329,7 +340,7 @@ impl<C: Clock + Send + Sync + 'static> ServiceTeamHttpBackend for SupportWorkspa
 
     fn list<'a>(&'a self, request: ServiceTeamListHttpRequest<'a>) -> SupportHttpFuture<'a, Value> {
         Box::pin(async move {
-            let (proof, selection) = self.service.context(request.headers)?;
+            let (proof, selection) = self.service.context(request.headers, false)?;
             self.service
                 .unit(
                     request.host,
@@ -359,7 +370,7 @@ impl<C: Clock + Send + Sync + 'static> ServiceTeamHttpBackend for SupportWorkspa
         request: ServiceTeamPreviewHttpRequest<'a>,
     ) -> SupportHttpFuture<'a, ServiceTeamPreview> {
         Box::pin(async move {
-            let (proof, selection) = self.service.context(request.headers)?;
+            let (proof, selection) = self.service.context(request.headers, false)?;
             let id = request.id.map(str::to_owned);
             let body = request.body.clone();
             self.service
@@ -395,8 +406,7 @@ impl<C: Clock + Send + Sync + 'static> ServiceTeamHttpBackend for SupportWorkspa
         request: ServiceTeamSaveHttpRequest<'a>,
     ) -> SupportHttpFuture<'a, ServiceTeamResult> {
         Box::pin(async move {
-            let (proof, mut selection) = self.service.context(request.headers)?;
-            selection.mutation = true;
+            let (proof, selection) = self.service.context(request.headers, true)?;
             let id = request.id.map(str::to_owned);
             let body = request.body.clone();
             let key = request.key.as_str().to_owned();
@@ -462,7 +472,7 @@ impl<C: Clock + Send + Sync + 'static> SupportAuxiliaryHttpBackend for SupportWo
         request: SupportAuxiliaryWorkspaceHttpRequest<'a>,
     ) -> SupportHttpFuture<'a, SupportSalesWorkspace> {
         Box::pin(async move {
-            let (proof, selection) = self.service.context(request.headers)?;
+            let (proof, selection) = self.service.context(request.headers, false)?;
             self.service
                 .unit(
                     request.host,
@@ -487,7 +497,7 @@ impl<C: Clock + Send + Sync + 'static> SupportAuxiliaryHttpBackend for SupportWo
         request: SupportAuxiliaryReadHttpRequest<'a>,
     ) -> SupportHttpFuture<'a, Option<SupportAuxiliarySourceReply>> {
         Box::pin(async move {
-            let (proof, selection) = self.service.context(request.headers)?;
+            let (proof, selection) = self.service.context(request.headers, false)?;
             let id = request.id.to_owned();
             let kind = request.kind;
             self.service
@@ -616,7 +626,7 @@ impl<C: Clock + Send + Sync + 'static> SupportWorkspaceService<C> {
         action: Action,
     ) -> Result<Output, Error>
     where
-        Action: for<'a, 'c> Fn(
+        Action: for<'a> Fn(
                 &'a mut PgConnection,
                 &'a AuthorizedWorkContext,
                 &'a (dyn Clock + Sync),
@@ -627,8 +637,7 @@ impl<C: Clock + Send + Sync + 'static> SupportWorkspaceService<C> {
             + 'static,
         Output: Send + 'static,
     {
-        let (proof, mut selection) = self.context(headers)?;
-        selection.mutation = mutation;
+        let (proof, selection) = self.context(headers, mutation)?;
         self.unit(host, proof, selection, permission, action).await
     }
 }

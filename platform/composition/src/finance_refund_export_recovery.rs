@@ -14,8 +14,7 @@
 
 use crate::http_scope::BusinessScopeSlugs;
 use erpx_commercial_server::public::purchases::{
-    CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
-    PurchaseRequest, lock_commercial_authority_sources,
+    CommercialCatalogue, PackageEnforcementMode, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::downstream_reads::ReadFacts;
 use erpx_finance_server::public::finance_refund_workspace::FinanceRefundReadFacts;
@@ -181,8 +180,8 @@ impl erpx_finance_server::public::finance_refund_export_recovery_http::FinanceRe
                     move |c, current| {
                         let holding = holding.clone();
                         let company = company.clone();
-                        let catalogue = catalogue.clone();
-                        let clock = clock.clone();
+                        let _catalogue = catalogue.clone();
+                        let _clock = clock.clone();
                         let export_history_port = export_history_port.clone();
                         let id = id.clone();
                         Box::pin(async move {
@@ -198,7 +197,7 @@ impl erpx_finance_server::public::finance_refund_export_recovery_http::FinanceRe
                             let purchased = export_history_port
                                 .refund_export_history(
                                     &mut *c,
-                                    &current,
+                                    current,
                                     &company,
                                     &id,
                                     mode,
@@ -211,7 +210,7 @@ impl erpx_finance_server::public::finance_refund_export_recovery_http::FinanceRe
                                 enforcement_disabled: mode
                                     == PackageEnforcementMode::Disabled,
                             };
-                            let facts = refund_facts(&current, read_facts);
+                            let facts = refund_facts(current, read_facts);
                             let rows = erpx_finance_server::public::finance_refund_export_recovery::read_finance_refund_export_recovery(
                                 c,
                                 company.as_str(),

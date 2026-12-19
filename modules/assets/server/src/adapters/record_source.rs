@@ -89,4 +89,16 @@ pub async fn lock_record_sources(c: &mut PgConnection) -> Result<(), Error> {
         .await?;
     Ok(())
 }
-const SQL: &str = "WITH s AS MATERIALIZED(SELECT * FROM operational_assets WHERE id=$1 AND company_id=$2 FOR SHARE),payload AS(SELECT jsonb_build_object('kind','asset','id',s.id,'company_id',s.company_id,'branch_id',s.branch_id,'department_id',s.department_id,'version',s.version,'title',s.name,'status',s.lifecycle_status)::text value,to_jsonb(s)::text image FROM s) SELECT CASE WHEN octet_length(value)<=2097152 AND octet_length(image)<=2097152 THEN value END payload,encode(sha256(convert_to(image,'UTF8')),'hex') digest FROM payload";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_source_sql_counts_payload_text_in_scalars() {
+        assert!(SQL.contains("char_length(value)<=2097152"));
+        assert!(SQL.contains("char_length(image)<=2097152"));
+        assert!(!SQL.contains("octet_length"));
+    }
+}
+const SQL: &str = "WITH s AS MATERIALIZED(SELECT * FROM operational_assets WHERE id=$1 AND company_id=$2 FOR SHARE),payload AS(SELECT jsonb_build_object('kind','asset','id',s.id,'company_id',s.company_id,'branch_id',s.branch_id,'department_id',s.department_id,'version',s.version,'title',s.name,'status',s.lifecycle_status)::text value,to_jsonb(s)::text image FROM s) SELECT CASE WHEN char_length(value)<=2097152 AND char_length(image)<=2097152 THEN value END payload,encode(sha256(convert_to(image,'UTF8')),'hex') digest FROM payload";

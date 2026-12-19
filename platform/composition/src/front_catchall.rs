@@ -7,7 +7,13 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use axum::http::{HeaderName, HeaderValue};
+use axum::{
+    Router,
+    extract::{Path, State},
+    http::{HeaderName, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
 use erpx_commercial_server::public::purchases::CommercialCatalogue;
 use erpx_finance_server::public::finance_money_http::{
     FinanceMoneyHttpBackend, FinanceMoneyHttpRequest,
@@ -78,11 +84,10 @@ fn valid_slug(slug: &str) -> bool {
 fn front_headers(facts: &FrontHeaderFacts) -> HeaderMap {
     let mut headers = HeaderMap::new();
     let mut put = |name: &'static str, value: &Option<String>| {
-        if let Some(value) = value {
-            if let Ok(value) = HeaderValue::from_str(value) {
+        if let Some(value) = value
+            && let Ok(value) = HeaderValue::from_str(value) {
                 headers.insert(HeaderName::from_static(name), value);
             }
-        }
     };
     put("host", &facts.host);
     put("origin", &facts.origin);
@@ -101,19 +106,17 @@ fn front_headers(facts: &FrontHeaderFacts) -> HeaderMap {
                 .map(|pair| pair[1])
                 .filter(|slug| valid_slug(slug))
         };
-        if let Some(branch) = slug_after("branches").or_else(|| slug_after("branch")) {
-            if let Ok(value) = HeaderValue::from_str(branch) {
+        if let Some(branch) = slug_after("branches").or_else(|| slug_after("branch"))
+            && let Ok(value) = HeaderValue::from_str(branch) {
                 headers.insert(HeaderName::from_static("x-erpx-workspace-branch"), value);
             }
-        }
-        if let Some(department) = slug_after("departments").or_else(|| slug_after("department")) {
-            if let Ok(value) = HeaderValue::from_str(department) {
+        if let Some(department) = slug_after("departments").or_else(|| slug_after("department"))
+            && let Ok(value) = HeaderValue::from_str(department) {
                 headers.insert(
                     HeaderName::from_static("x-erpx-workspace-department"),
                     value,
                 );
             }
-        }
     }
     headers
 }
@@ -205,7 +208,7 @@ impl FrontCatchAllCompositionBackend {
     ) -> Result<crate::finance_journal_detail_http::FinanceMoneyBackend<FrontClock>, BusinessError>
     {
         let configuration = crate::finance_journal_detail::FinanceJournalReadConfiguration::new(
-            self.environment.clone(),
+            self.environment,
             HoldingId::new(actor.holding_id.clone())?,
             CompanyId::new(actor.company_id.clone())?,
             self.catalogue.clone(),
@@ -320,7 +323,7 @@ impl FrontCatchAllBackend for FrontCatchAllCompositionBackend {
         headers: &'a FrontHeaderFacts,
     ) -> FrontCatchAllFuture<'a, Value> {
         Box::pin(async move {
-            let host = headers.host.as_deref().unwrap_or_default();
+            let _host = headers.host.as_deref().unwrap_or_default();
             let host = headers.host.as_deref().unwrap_or_default();
             let headers = front_headers(headers);
             let backend = self.finance_money_backend(actor)?;
@@ -350,7 +353,7 @@ impl FrontCatchAllBackend for FrontCatchAllCompositionBackend {
         headers: &'a FrontHeaderFacts,
     ) -> FrontCatchAllFuture<'a, Value> {
         Box::pin(async move {
-            let host = headers.host.as_deref().unwrap_or_default();
+            let _host = headers.host.as_deref().unwrap_or_default();
             let host = headers.host.as_deref().unwrap_or_default();
             let headers = front_headers(headers);
             let backend = self.finance_money_backend(actor)?;
@@ -505,4 +508,181 @@ impl FrontCatchAllBackend for FrontCatchAllCompositionBackend {
             executor.pms_command(&context, body, key).await
         })
     }
+}
+
+const FRONT_ICON_192: &[u8] = include_bytes!("../../../public/icon-192.png");
+const FRONT_ICON_512: &[u8] = include_bytes!("../../../public/icon-512.png");
+const FRONT_APPLE_ICON: &[u8] =
+    include_bytes!("../../../platform/workplace/src/routes/apple-icon.png");
+const FRONT_LOGO: &[u8] = include_bytes!("../../../public/brand/erpx-lockup.svg");
+
+struct FrontBrandAssetsState {
+    backend: Arc<dyn FrontCatchAllBackend>,
+}
+
+fn front_asset_404() -> Response {
+    (StatusCode::NOT_FOUND, "Not found").into_response()
+}
+
+fn front_asset(
+    body: &[u8],
+    content_type: &'static str,
+    cache_control: &'static str,
+    nosniff: bool,
+) -> Response {
+    let mut response = body.to_vec().into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(content_type),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    if nosniff {
+        headers.insert(
+            HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        );
+    }
+    response
+}
+
+async fn front_brand_known(
+    backend: &dyn FrontCatchAllBackend,
+    holding_slug: &str,
+    company_slug: &str,
+) -> bool {
+    backend
+        .brand(
+            holding_slug,
+            company_slug,
+            &FrontHeaderFacts::default(),
+        )
+        .await
+        .map(|brand| brand.is_some())
+        .unwrap_or(false)
+}
+
+fn front_app_valid(app: &str) -> bool {
+    matches!(app, "pos" | "pms")
+}
+
+async fn front_icon(
+    State(state): State<Arc<FrontBrandAssetsState>>,
+    Path((holding_slug, company_slug, app, size)): Path<(String, String, String, String)>,
+) -> Response {
+    let body = match size.as_str() {
+        "192" => FRONT_ICON_192,
+        "512" => FRONT_ICON_512,
+        _ => return front_asset_404(),
+    };
+    if !front_app_valid(&app)
+        || !front_brand_known(&*state.backend, &holding_slug, &company_slug).await
+    {
+        return front_asset_404();
+    }
+    front_asset(body, "image/png", "private, no-store", true)
+}
+
+async fn front_apple_icon(
+    State(state): State<Arc<FrontBrandAssetsState>>,
+    Path((holding_slug, company_slug, app)): Path<(String, String, String)>,
+) -> Response {
+    if !front_app_valid(&app)
+        || !front_brand_known(&*state.backend, &holding_slug, &company_slug).await
+    {
+        return front_asset_404();
+    }
+    front_asset(
+        FRONT_APPLE_ICON,
+        "image/png",
+        "private, no-store",
+        true,
+    )
+}
+
+async fn front_logo(
+    State(state): State<Arc<FrontBrandAssetsState>>,
+    Path((holding_slug, company_slug, _app)): Path<(String, String, String)>,
+) -> Response {
+    if !front_brand_known(&*state.backend, &holding_slug, &company_slug).await {
+        return front_asset_404();
+    }
+    front_asset(
+        FRONT_LOGO,
+        "image/svg+xml",
+        "private, no-store",
+        true,
+    )
+}
+
+async fn front_manifest(
+    State(state): State<Arc<FrontBrandAssetsState>>,
+    Path((holding_slug, company_slug, app)): Path<(String, String, String)>,
+) -> Response {
+    if !front_app_valid(&app)
+        || !front_brand_known(&*state.backend, &holding_slug, &company_slug).await
+    {
+        return front_asset_404();
+    }
+    let base = format!("/front/{holding_slug}/{company_slug}/{app}/");
+    let (name, description, theme_color) = if app == "pos" {
+        (
+            "POS Front",
+            "In-store sales and operations",
+            "#137c67",
+        )
+    } else {
+        (
+            "PMS Front",
+            "Hotel front desk and property management",
+            "#3659c9",
+        )
+    };
+    let manifest = serde_json::json!({
+        "id": base,
+        "name": name,
+        "short_name": name,
+        "description": description,
+        "lang": "th",
+        "start_url": base,
+        "scope": base,
+        "display": "standalone",
+        "background_color": "#f4f6fa",
+        "theme_color": theme_color,
+        "icons": [
+            {"src": format!("{base}icon/192"), "sizes": "192x192", "type": "image/png", "purpose": "any"},
+            {"src": format!("{base}icon/512"), "sizes": "512x512", "type": "image/png", "purpose": "any"},
+            {"src": format!("{base}icon/512"), "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+        ],
+    });
+    front_asset(
+        manifest.to_string().as_bytes(),
+        "application/manifest+json; charset=utf-8",
+        "private, no-store",
+        false,
+    )
+}
+
+pub fn front_brand_router(backend: Arc<dyn FrontCatchAllBackend>) -> Router {
+    Router::new()
+        .route(
+            "/front/{holding_slug}/{company_slug}/{app}/icon/{size}",
+            get(front_icon),
+        )
+        .route(
+            "/front/{holding_slug}/{company_slug}/{app}/apple-icon.png",
+            get(front_apple_icon),
+        )
+        .route(
+            "/front/{holding_slug}/{company_slug}/{app}/manifest.webmanifest",
+            get(front_manifest),
+        )
+        .route(
+            "/front/{holding_slug}/{company_slug}/{app}/logo",
+            get(front_logo),
+        )
+        .with_state(Arc::new(FrontBrandAssetsState { backend }))
 }

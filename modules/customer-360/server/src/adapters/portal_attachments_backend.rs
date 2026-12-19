@@ -112,7 +112,7 @@ const CONTEXT_HOLDING: HeaderName = HeaderName::from_static("x-erpx-context-hold
 
 /// The one value of a header, or `None` when it is absent, duplicated or
 /// not visible text, so callers fail closed on every drift shape.
-fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     if values.next().is_some() {
@@ -123,7 +123,7 @@ fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str
 
 fn valid_host(host: &str) -> bool {
     !host.is_empty()
-        && host.len() <= 253
+        && host.chars().count() <= 253
         && !host
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '@'))
@@ -131,14 +131,14 @@ fn valid_host(host: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
 }
 
 fn valid_email_header(email: &str) -> bool {
-    if email.is_empty() || email.len() > 320 || email.chars().any(char::is_control) {
+    if email.is_empty() || email.chars().count() > 320 || email.chars().any(char::is_control) {
         return false;
     }
     let mut parts = email.split('@');
@@ -168,7 +168,7 @@ pub(crate) fn actor_from_headers(
     }
     let user_id = unique_header(headers, CONTEXT_USER)
         .filter(|value| {
-            !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+            !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
         })
         .ok_or_else(session_invalid)?
         .to_owned();
@@ -287,10 +287,10 @@ impl PgCustomerPortalAttachmentsBackend {
     ) -> Result<PortalAttachmentActor, BusinessError> {
         let actor = self.session.actor(host, holding_slug, headers).await?;
         if actor.user_id.is_empty()
-            || actor.user_id.len() > 200
+            || actor.user_id.chars().count() > 200
             || actor.user_id.chars().any(char::is_control)
             || actor.email.is_empty()
-            || actor.email.len() > 320
+            || actor.email.chars().count() > 320
             || actor.email.chars().any(char::is_control)
         {
             return Err(session_invalid());

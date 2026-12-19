@@ -37,8 +37,6 @@ macro_rules! crm_projection_scope {
     };
 }
 
-const CRM_PROJECTION_SCOPE: &str = crm_projection_scope!();
-
 /// Legacy (non-enforced) owner option directory.
 const SQL_ANALYTICS_OWNER_OPTIONS: &str = r#"SELECT DISTINCT l.owner_id id,COALESCE(person.legal_name,l.owner_id) name FROM crm_leads l LEFT JOIN (SELECT "id","user_id","company_id","legal_name","preferred_name","email","phone","country_code","status","version","created_by","created_at","updated_at","merged_into_id","work_email","work_phone" FROM hr_people) person ON person.user_id=l.owner_id AND person.company_id=l.company_id AND person.merged_into_id IS NULL WHERE l.company_id=? AND (?::text IS NULL OR l.branch_id=?) AND TRUE ORDER BY name"#;
 /// Scoped owner option directory with the current assignment and purchased history.
@@ -3312,9 +3310,9 @@ mod tests {
 
     #[test]
     fn scoped_variants_share_one_current_authority_predicate() {
-        assert_eq!(CRM_PROJECTION_SCOPE.matches('?').count(), 3);
+        assert_eq!(crm_projection_scope!().matches('?').count(), 3);
         for read in READS.iter().filter(|read| read.kind.ends_with("_scoped")) {
-            assert!(read.sql.contains(CRM_PROJECTION_SCOPE), "{}", read.kind);
+            assert!(read.sql.contains(crm_projection_scope!()), "{}", read.kind);
         }
     }
 }

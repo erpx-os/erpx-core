@@ -247,7 +247,19 @@ pub(crate) fn row_value(row: &sqlx::postgres::PgRow) -> serde_json::Value {
                 let cell: Option<String> = row.try_get(name).ok().flatten();
                 cell.map_or(serde_json::Value::Null, serde_json::Value::String)
             }
-            "INT2" | "INT4" | "INT8" => {
+            "INT2" => {
+                let cell: Option<i16> = row.try_get(name).ok().flatten();
+                cell.map_or(serde_json::Value::Null, |value| {
+                    serde_json::Value::from(i64::from(value))
+                })
+            }
+            "INT4" => {
+                let cell: Option<i32> = row.try_get(name).ok().flatten();
+                cell.map_or(serde_json::Value::Null, |value| {
+                    serde_json::Value::from(i64::from(value))
+                })
+            }
+            "INT8" => {
                 let cell: Option<i64> = row.try_get(name).ok().flatten();
                 cell.map_or(serde_json::Value::Null, serde_json::Value::from)
             }
@@ -321,7 +333,17 @@ pub(crate) fn row_json(row: &sqlx::postgres::PgRow) -> String {
                                 .expect("a Rust string always serializes as JSON")
                         },
                     ),
-                "INT2" | "INT4" | "INT8" => row
+                "INT2" => row
+                    .try_get::<Option<i16>, _>(index)
+                    .ok()
+                    .flatten()
+                    .map_or_else(|| "null".to_owned(), |cell| cell.to_string()),
+                "INT4" => row
+                    .try_get::<Option<i32>, _>(index)
+                    .ok()
+                    .flatten()
+                    .map_or_else(|| "null".to_owned(), |cell| cell.to_string()),
+                "INT8" => row
                     .try_get::<Option<i64>, _>(index)
                     .ok()
                     .flatten()
@@ -575,7 +597,7 @@ impl PgStartupWorkspaceFactsRead {
         branch: Option<&str>,
     ) -> Result<MasterChoices, BusinessError> {
         let mut conn = self.conn().await?;
-        master_choices(&mut *conn, company, branch).await
+        master_choices(&mut conn, company, branch).await
     }
 
     pub async fn organization_nodes(
@@ -583,7 +605,7 @@ impl PgStartupWorkspaceFactsRead {
         company: &str,
     ) -> Result<Vec<RawOrgNode>, BusinessError> {
         let mut conn = self.conn().await?;
-        organization_nodes(&mut *conn, company).await
+        organization_nodes(&mut conn, company).await
     }
 
     pub async fn startup_facts(
@@ -592,7 +614,7 @@ impl PgStartupWorkspaceFactsRead {
         branch: Option<&str>,
     ) -> Result<WorkspaceFacts, BusinessError> {
         let mut conn = self.conn().await?;
-        startup_facts(&mut *conn, company, branch).await
+        startup_facts(&mut conn, company, branch).await
     }
 
     pub async fn finance_master_source(
@@ -602,7 +624,7 @@ impl PgStartupWorkspaceFactsRead {
         currency: &str,
     ) -> Result<FinanceMasterSource, BusinessError> {
         let mut conn = self.conn().await?;
-        finance_master_source(&mut *conn, company, chart_id, currency).await
+        finance_master_source(&mut conn, company, chart_id, currency).await
     }
 
     pub async fn bootstrap_refs(
@@ -611,7 +633,7 @@ impl PgStartupWorkspaceFactsRead {
         mapping: &PostingConfiguration,
     ) -> Result<BootstrapRefs, BusinessError> {
         let mut conn = self.conn().await?;
-        bootstrap_refs(&mut *conn, company, mapping).await
+        bootstrap_refs(&mut conn, company, mapping).await
     }
 }
 

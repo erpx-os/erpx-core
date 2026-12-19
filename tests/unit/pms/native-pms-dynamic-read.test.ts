@@ -58,17 +58,19 @@ const constant = (name: string) => {
 };
 const activeViaScheduled = () => {
   const saved = process.env.NODE_ENV;
-  process.env.NODE_ENV = 'production';
+  vi.stubEnv('NODE_ENV', 'production');
   try {
     const renderedSql = scheduledFeaturePredicate('c.id', 'legal');
     const prefix = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=c.id AND f.module_id='legal' AND ";
     if (!renderedSql.startsWith(prefix) || !renderedSql.endsWith(')')) throw new Error(`UNEXPECTED_SCHEDULED_SHAPE:${renderedSql}`);
     return renderedSql.slice(prefix.length, -1);
   } finally {
-    if (saved === undefined) delete process.env.NODE_ENV;
-    else process.env.NODE_ENV = saved;
+    vi.stubEnv('NODE_ENV', saved);
   }
 };
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe('native PMS dynamic read retirement', () => {
   it('removes the TypeScript prepares and routes the closed families through native kinds', async () => {
@@ -166,12 +168,6 @@ describe('native PMS dynamic read retirement', () => {
 });
 
 describe('native PMS scheduled feature fragment contract', () => {
-  const env = process.env as Record<string, string | undefined>;
-  const originalNodeEnv = env.NODE_ENV;
-  afterEach(() => {
-    if (originalNodeEnv === undefined) delete env.NODE_ENV;
-    else env.NODE_ENV = originalNodeEnv;
-  });
 
   it('shares byte-identical heads with the Rust registry', () => {
     expect(PMS_SCHEDULED_FEATURE_CONTRACT.exists).toBe(rustContract('PMS_SCHEDULED_FEATURE_EXISTS'));
@@ -187,11 +183,11 @@ describe('native PMS scheduled feature fragment contract', () => {
   });
 
   it('keeps the non-production TRUE shape and the unbuilt production shapes byte-identical', () => {
-    env.NODE_ENV = 'test';
+    vi.stubEnv('NODE_ENV', 'test');
     expect(scheduledFeaturePredicate('c.id', 'legal')).toBe('TRUE');
     expect(scheduledFeaturePredicate('x; DROP TABLE y', 'legal')).toBe('TRUE');
 
-    env.NODE_ENV = 'production';
+    vi.stubEnv('NODE_ENV', 'production');
     const active = activeViaScheduled();
     expect(active).toBe(
       fillScheduledFeatureFragment(PMS_SCHEDULED_FEATURE_CONTRACT.activeRollout, { alias: 'f', legal: 'FALSE', prod: 'FALSE' }),
@@ -212,7 +208,7 @@ describe('native PMS scheduled feature fragment contract', () => {
   });
 
   it('rejects caller SQL, quoted module ids and dotted aliases in production', async () => {
-    env.NODE_ENV = 'production';
+    vi.stubEnv('NODE_ENV', 'production');
     for (const expression of ['c.id OR TRUE', 'c.id; DROP TABLE x', '(SELECT 1)', "c.'id'", 'c.id--', '']) {
       expect(() => scheduledFeaturePredicate(expression, 'legal'), expression).toThrowError(
         expect.objectContaining({ status: 503, code: 'PMS_NATIVE_READ_UNAVAILABLE' }),

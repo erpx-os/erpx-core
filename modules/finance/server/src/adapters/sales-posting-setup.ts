@@ -13,7 +13,7 @@ import {holdingResources} from '../../../../../platform/runtime/server/src/publi
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {companyPurchaseReadLocks, readPurchasedAccesses, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {financePackageEnforcementMode, commercePackageEnforcementMode, type PackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {financePackageEnforcementMode, commercePackageEnforcementMode, type PackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {commerceCompleteOwnerSourceReadLocks} from '@erpx/commerce-server/public/owner-source-locks';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";

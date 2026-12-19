@@ -1,6 +1,6 @@
 # ERPX UI migration verification 2 October 2026
 
-> Dated UI migration evidence. Current component counts are regenerated in [the component inventory](component-inventory.md); these results do not reverify later source revisions.
+> Dated UI migration evidence. Current component counts are regenerated in [the component inventory](component-inventory.md); these results do not reverify later source revisions. The `src/components/ui` paths referenced below belonged to the legacy Next.js tree and may no longer resolve on `codex/erpx-dioxus-foundation`; treat this file as historical evidence only.
 
 The UI migration introduces a shared shadcn Base UI foundation with Tailwind v4 across console, platform, authentication, marketing, POS, PMS, booking and portal source files. The seven measured production pages download less data than the captured baseline: their combined median transfer is 14.3% lower, and compressed CSS is 11.7% smaller. Typecheck, lint, source detection, isolated production measurements and print inspection pass. All 432 selected route checks are verified across the full sweep and a targeted retry. The public Home page is loaded and interactive, and all required health endpoints return HTTP 200. This record establishes the results and limits below; it does not change the scope or release gates in the [current production plan](../production-plan.md).
 

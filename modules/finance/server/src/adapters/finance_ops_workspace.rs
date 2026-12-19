@@ -120,14 +120,14 @@ pub async fn lock_finance_ops_workspace_sources(c: &mut PgConnection) -> Result<
 }
 
 fn valid_company(company: &str) -> Result<(), Error> {
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())
 }
 
 fn valid_id(id: &str) -> Result<(), Error> {
-    if id.is_empty() || id.len() > 200 {
+    if id.is_empty() || id.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())
@@ -168,7 +168,7 @@ fn resolve_as_of(as_of: Option<&str>, today: &str) -> Result<String, Error> {
 }
 
 fn bounded(value: &str, max: usize, message: &'static str) -> Result<(), Error> {
-    if value.len() > max {
+    if value.chars().count() > max {
         return Err(invalid_query(message));
     }
     Ok(())
@@ -364,7 +364,7 @@ fn decode_cursor(raw: Option<&str>, scope: &str) -> Result<Option<Cursor>, Error
     let Some(raw) = raw.filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    if raw.len() > 4096 {
+    if raw.chars().count() > 4096 {
         return Err(invalid_cursor());
     }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -558,7 +558,7 @@ fn forecast_months(
         let mut invoice_ids = Vec::new();
         for row in exposures {
             let due_date = text_field(row, "due_date")?;
-            let due_month = if due_date.len() >= 7 && due_date.is_char_boundary(7) {
+            let due_month = if due_date.chars().count() >= 7 && due_date.is_char_boundary(7) {
                 &due_date[..7]
             } else {
                 return Err(unavailable());
@@ -724,11 +724,10 @@ fn suggestions(rows: &[Value], candidates: &[Value]) -> Result<(Vec<Value>, Vec<
         };
         if let Some(ids) = suggestion.get("journalLineIds").and_then(Value::as_array) {
             for target in ids {
-                if let Some(target) = target.as_str() {
-                    if !suggested_ids.iter().any(|seen| seen == target) {
+                if let Some(target) = target.as_str()
+                    && !suggested_ids.iter().any(|seen| seen == target) {
                         suggested_ids.push(target.to_owned());
                     }
-                }
             }
         }
         out.push(suggestion);

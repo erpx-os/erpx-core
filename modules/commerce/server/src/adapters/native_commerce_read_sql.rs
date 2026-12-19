@@ -337,12 +337,12 @@ const READ_EXPENSE_RECEIPT_IMAGE: NativeCommerceReadStatement = NativeCommerceRe
 /// binds `[command_id]`; the short `r.command_id=?` predicate stays byte-for-byte.
 pub const RD_EXPENSE_RECEIPT_SOURCE_IMAGE: &str = "commerce_rd_expense_receipt_source_image";
 const SQL_EXPENSE_RECEIPT_SOURCE_IMAGE: &str =
-    "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=?";
+    "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=? AND (r.authority_json::jsonb->>'companyId'=? OR (r.authority_json::jsonb->>'companyId' IS NULL AND r.actor_id=?))";
 const READ_EXPENSE_RECEIPT_SOURCE_IMAGE: NativeCommerceReadStatement =
     NativeCommerceReadStatement {
         kind: RD_EXPENSE_RECEIPT_SOURCE_IMAGE,
         sql: SQL_EXPENSE_RECEIPT_SOURCE_IMAGE,
-        bind_count: 1,
+        bind_count: 3,
     };
 
 /// Native successor of the r30 existing Manufacturing receipt-image read. The
@@ -1458,11 +1458,11 @@ const READ_POS_WAREHOUSES_ALL: NativeCommerceReadStatement = NativeCommerceReadS
 /// byte-exact with the retired literal.
 pub const RD_POS_WAREHOUSE_BY_ID_ACTIVE: &str = "commerce_rd_pos_warehouse_by_id_active";
 const SQL_POS_WAREHOUSE_BY_ID_ACTIVE: &str =
-    "SELECT * FROM commerce_warehouses WHERE id=? AND status='active'";
+    "SELECT * FROM commerce_warehouses WHERE id=? AND status='active' AND company_id=?";
 const READ_POS_WAREHOUSE_BY_ID_ACTIVE: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_POS_WAREHOUSE_BY_ID_ACTIVE,
     sql: SQL_POS_WAREHOUSE_BY_ID_ACTIVE,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 /// Native successor of the POS active-product count read. The caller binds
@@ -1729,11 +1729,12 @@ const READ_WORKSPACE_ORDER_EXISTS: NativeCommerceReadStatement = NativeCommerceR
 /// Native successor of the order-read source-id lookup. The caller binds
 /// `[source_id]`.
 pub const RD_ORDER_BY_SOURCE_ID: &str = "commerce_rd_order_by_source_id";
-const SQL_ORDER_BY_SOURCE_ID: &str = "SELECT id,number FROM commerce_orders WHERE source_id=?";
+const SQL_ORDER_BY_SOURCE_ID: &str =
+    "SELECT id,number FROM commerce_orders WHERE source_id=? AND company_id=?";
 const READ_ORDER_BY_SOURCE_ID: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_ORDER_BY_SOURCE_ID,
     sql: SQL_ORDER_BY_SOURCE_ID,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 /// Native successor of the r16 order-line point read. The caller binds
@@ -1864,11 +1865,11 @@ const READ_ORDER_LINE_FULFILLMENT_TOTALS: NativeCommerceReadStatement =
 /// Native successor of the r16 fulfillment point read. The caller binds
 /// `[fulfillment_id]`.
 pub const RD_FULFILLMENT: &str = "commerce_rd_fulfillment";
-const SQL_FULFILLMENT: &str = "SELECT * FROM commerce_fulfillments WHERE id=?";
+const SQL_FULFILLMENT: &str = "SELECT f.* FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE f.id=? AND o.company_id=?";
 const READ_FULFILLMENT: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_FULFILLMENT,
     sql: SQL_FULFILLMENT,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 /// Native successor of the r16 per-fulfillment totals read. The caller binds
@@ -2348,6 +2349,7 @@ const READ_STOCK_BY_WAREHOUSE_PRODUCT: NativeCommerceReadStatement = NativeComme
 /// literal once stops the owner contract from drifting between wrappers.
 macro_rules! service_refund_cash_sql {
     ($sources:literal) => {
+        #[cfg(test)]
         const SQL_SERVICE_REFUND_CASH_SOURCES: &str = $sources;
         const SQL_SERVICE_REFUND_CASH_ACCOUNTS: &str = concat!(
             "SELECT account_id id,code,name FROM (",
@@ -3261,7 +3263,6 @@ const READ_PURCHASE_STOCK_LINES: NativeCommerceReadStatement = NativeCommerceRea
 /// (`owner_write_postgres.rs`, ledger unit), and the four attachment
 /// owner-version steps via the separate WRITES registry below
 /// (caller-unit plans, no ledger), byte-identical to the retired literals.
-
 /// Native successor for `commerce_rd_service_parts_posting_entry`. The caller binds `[company_id, branch_id, assignment_id, user_id, role, assignment_version, then (assignment_id, user_id, role) x5]`.
 pub const RD_SERVICE_PARTS_POSTING_ENTRY: &str = "commerce_rd_service_parts_posting_entry";
 const SQL_SERVICE_PARTS_POSTING_ENTRY: &str = r#"WITH entry_scope AS(SELECT ?::text company_id,?::text branch_id,NULL::text department_id),entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT true FROM entry_scope CROSS JOIN entry_clock WHERE EXISTS(SELECT 1 FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) assignment WHERE id=? AND user_id=? AND company_id=entry_scope.company_id AND role=? AND version=?) AND ((EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=entry_scope.company_id
@@ -4157,6 +4158,10 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeCommerceReadStatement
         .or_else(|| source_fragment(kind))
 }
 
+pub fn is_guard_kind(kind: &str) -> bool {
+    kind.starts_with("commerce_rd_guard_")
+}
+
 /// Owner-owned caller-unit write plans for Commerce (run-20261209-g5-lead-r2
 /// commerce fix wave). Separate from the read registry above, exactly as the
 /// Projects `projects_write_attachment_version_step` precedent: the mounted
@@ -4234,6 +4239,7 @@ const WRITES: &[NativeWriteStatement] = &[
 ];
 
 /// Whether a kind is an allow-listed owner write (never a read).
+#[cfg(test)]
 pub fn is_write(kind: &str) -> bool {
     write_statement(kind).is_some()
 }
@@ -4715,7 +4721,7 @@ const TEMPLATE_SERVICE_PARTS_POSTING_ENTRY_ENG: &str = r#"WITH entry_scope AS(SE
       AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)) OR (__ENG_IDENTITY__ AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='__ENG_RUN__' AND engineering.source_fingerprint='__ENG_FP__' AND engineering.software_version='__COMMERCE_RELEASE__' AND engineering.release_manifest_sha256='__ENG_MANIFEST__' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT entry_scope.company_id::text company_id) engineering_subject)"#;
 
 fn is_lower_hex(value: &str, len: usize) -> bool {
-    value.len() == len
+    value.chars().count() == len
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -5101,7 +5107,7 @@ pub fn plan_commerce_dynamic(
     let company = values[0].as_str()?;
     let capability = values[1].as_str()?;
     let purpose = values[2].as_str()?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return None;
     }
     let predicate = dynamic_predicate(capability, purpose)?;
@@ -5203,7 +5209,7 @@ mod tests {
             (
                 RD_EXPENSE_RECEIPT_SOURCE_IMAGE,
                 SQL_EXPENSE_RECEIPT_SOURCE_IMAGE,
-                1usize,
+                3usize,
             ),
             (
                 RD_MFG_EXISTING_RECEIPT_IMAGE,
@@ -5360,7 +5366,7 @@ mod tests {
             (
                 RD_POS_WAREHOUSE_BY_ID_ACTIVE,
                 SQL_POS_WAREHOUSE_BY_ID_ACTIVE,
-                1usize,
+                2usize,
             ),
             (RD_ORDERS_PAGE_ROWS, SQL_ORDERS_PAGE_ROWS, 14usize),
             (
@@ -5467,7 +5473,7 @@ mod tests {
                 SQL_WORKSPACE_ORDER_EXISTS,
                 1usize,
             ),
-            (RD_ORDER_BY_SOURCE_ID, SQL_ORDER_BY_SOURCE_ID, 1usize),
+            (RD_ORDER_BY_SOURCE_ID, SQL_ORDER_BY_SOURCE_ID, 2usize),
             (RD_ORDER_LINE_BY_ORDER, SQL_ORDER_LINE_BY_ORDER, 2usize),
             (
                 RD_FULFILLMENT_LINE_SOURCE,
@@ -5492,7 +5498,7 @@ mod tests {
                 SQL_ORDER_LINE_FULFILLMENT_TOTALS,
                 1usize,
             ),
-            (RD_FULFILLMENT, SQL_FULFILLMENT, 1usize),
+            (RD_FULFILLMENT, SQL_FULFILLMENT, 2usize),
             (RD_FULFILLMENT_TOTALS, SQL_FULFILLMENT_TOTALS, 1usize),
             (RD_FULFILLMENT_ORDER_ID, SQL_FULFILLMENT_ORDER_ID, 1usize),
             (RD_PRODUCTION_PRODUCTS, SQL_PRODUCTION_PRODUCTS, 1usize),
@@ -5656,6 +5662,94 @@ mod tests {
         assert_eq!(STATEMENTS.len(), 245);
     }
 
+    #[test]
+    fn command_plan_census_partitions_every_kind_exactly() {
+        fn values(count: usize) -> Vec<serde_json::Value> {
+            vec![serde_json::Value::String("x".into()); count]
+        }
+        let guards: Vec<_> = STATEMENTS
+            .iter()
+            .filter(|s| is_guard_kind(s.kind))
+            .collect();
+        let zero: Vec<_> = STATEMENTS.iter().filter(|s| s.bind_count == 0).collect();
+        let exec: Vec<_> = STATEMENTS
+            .iter()
+            .filter(|s| {
+                crate::adapters::native_commerce_read_exec::command_plan_executes(
+                    s.kind,
+                    &values(s.bind_count),
+                )
+            })
+            .collect();
+        assert_eq!(STATEMENTS.len(), 245);
+        assert_eq!(guards.len(), 49);
+        assert_eq!(guards.iter().filter(|s| s.bind_count > 0).count(), 49);
+        assert_eq!(guards.iter().filter(|s| s.bind_count == 0).count(), 0);
+        assert_eq!(zero.len(), 2);
+        assert_eq!(exec.len(), 245);
+        for statement in &guards {
+            assert!(
+                crate::adapters::native_commerce_read_exec::command_plan_executes(
+                    statement.kind,
+                    &values(statement.bind_count),
+                ),
+                "{}",
+                statement.kind
+            );
+        }
+        for statement in &zero {
+            assert!(
+                crate::adapters::native_commerce_read_exec::command_plan_executes(
+                    statement.kind,
+                    &values(statement.bind_count),
+                ),
+                "{}",
+                statement.kind
+            );
+        }
+        assert_eq!(SOURCE_FRAGMENTS.len(), 73);
+        assert_eq!(
+            SOURCE_FRAGMENTS
+                .iter()
+                .filter(|s| s.bind_count == 0)
+                .count(),
+            73
+        );
+        for statement in SOURCE_FRAGMENTS {
+            assert!(
+                !crate::adapters::native_commerce_read_exec::command_plan_executes(
+                    statement.kind,
+                    &values(statement.bind_count),
+                ),
+                "{}",
+                statement.kind
+            );
+        }
+        assert_eq!(WRITES.len(), 4);
+        for write in WRITES {
+            assert!(
+                !crate::adapters::native_commerce_read_exec::command_plan_executes(
+                    write.kind,
+                    &values(write.bind_count),
+                ),
+                "{}",
+                write.kind
+            );
+            assert!(
+                crate::adapters::native_commerce_read_exec::resolve_read(
+                    write.kind,
+                    &values(write.bind_count),
+                )
+                .is_none(),
+                "{}",
+                write.kind
+            );
+        }
+        assert!(is_guard_kind("commerce_rd_guard_order_state"));
+        assert!(!is_guard_kind("commerce_rd_settings_by_company"));
+        assert!(!is_guard_kind("commerce_write_attachment_order_version_step"));
+    }
+
     /// The posting and flow replay receipts and the posting-absence guard keep
     /// their retired literals, bind order and owner operation predicates.
     #[test]
@@ -5711,16 +5805,15 @@ mod tests {
         );
     }
 
-    /// The order source-id lookup keeps its exact projection and single bind.
     #[test]
     fn order_by_source_id_keeps_its_exact_literal() {
         let plan = read_statement(RD_ORDER_BY_SOURCE_ID).expect("source-id lookup");
         assert_eq!(
             plan.sql,
-            "SELECT id,number FROM commerce_orders WHERE source_id=?"
+            "SELECT id,number FROM commerce_orders WHERE source_id=? AND company_id=?"
         );
-        assert_eq!(plan.bind_count, 1);
-        assert_eq!(plan.sql.matches('?').count(), 1);
+        assert_eq!(plan.bind_count, 2);
+        assert_eq!(plan.sql.matches('?').count(), 2);
         assert!(!plan.sql.contains(';'));
     }
 
@@ -6257,17 +6350,15 @@ mod tests {
         assert!(!plan.sql.contains(';'));
     }
 
-    /// The POS warehouse point read keeps its single-bind exact literal; no
-    /// company or branch predicate is added by the planner.
     #[test]
     fn pos_warehouse_by_id_active_keeps_its_exact_literal() {
         let plan = read_statement(RD_POS_WAREHOUSE_BY_ID_ACTIVE).expect("pos warehouse point");
         assert_eq!(
             plan.sql,
-            "SELECT * FROM commerce_warehouses WHERE id=? AND status='active'"
+            "SELECT * FROM commerce_warehouses WHERE id=? AND status='active' AND company_id=?"
         );
-        assert_eq!(plan.bind_count, 1);
-        assert_eq!(plan.sql.matches('?').count(), 1);
+        assert_eq!(plan.bind_count, 2);
+        assert_eq!(plan.sql.matches('?').count(), 2);
         assert!(!plan.sql.contains(';'));
     }
 
@@ -7166,19 +7257,16 @@ mod tests {
         }
     }
 
-    /// The command-id receipt image guard keeps its retired literal and its
-    /// single `command_id` bind; it stays a distinct kind from the five-bind
-    /// full receipt-image read.
     #[test]
     fn expense_receipt_source_image_keeps_its_exact_literal() {
         let statement = read_statement(RD_EXPENSE_RECEIPT_SOURCE_IMAGE)
             .expect("expense receipt source image read");
         assert_eq!(
             statement.sql,
-            "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=?"
+            "SELECT to_jsonb(r)::text image FROM command_receipts r WHERE r.command_id=? AND (r.authority_json::jsonb->>'companyId'=? OR (r.authority_json::jsonb->>'companyId' IS NULL AND r.actor_id=?))"
         );
-        assert_eq!(statement.bind_count, 1);
-        assert_eq!(statement.sql.matches('?').count(), 1);
+        assert_eq!(statement.bind_count, 3);
+        assert_eq!(statement.sql.matches('?').count(), 3);
         assert!(statement.sql.starts_with("SELECT "));
         assert!(!statement.sql.contains(';'));
     }
@@ -7233,7 +7321,7 @@ mod tests {
                 SQL_ORDER_LINE_FULFILLMENT_TOTALS,
                 1usize,
             ),
-            (RD_FULFILLMENT, SQL_FULFILLMENT, 1usize),
+            (RD_FULFILLMENT, SQL_FULFILLMENT, 2usize),
             (RD_FULFILLMENT_TOTALS, SQL_FULFILLMENT_TOTALS, 1usize),
             (RD_FULFILLMENT_ORDER_ID, SQL_FULFILLMENT_ORDER_ID, 1usize),
             (RD_PRODUCTION_PRODUCTS, SQL_PRODUCTION_PRODUCTS, 1usize),

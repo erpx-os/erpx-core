@@ -31,7 +31,7 @@ pub async fn execute_owner_write<P: OwnerWritePort>(
     key: &str,
 ) -> Result<Value, P::Error> {
     validate(command.kind, command.values.len()).map_err(P::Error::from)?;
-    if key.is_empty() || key.len() > 180 {
+    if key.is_empty() || key.chars().count() > 180 {
         return Err(BusinessError::invalid(
             "COMMAND_KEY_REQUIRED",
             "Use a valid Idempotency-Key for this action.",
@@ -75,6 +75,45 @@ mod tests {
         };
         assert!(
             execute_owner_write(&mut Reject, &command, "key-1")
+                .await
+                .is_err()
+        );
+    }
+
+    struct OkPort;
+    impl OwnerWritePort for OkPort {
+        type Error = BusinessError;
+        async fn execute(
+            &mut self,
+            _: &OwnerWriteCommand<'_>,
+            _: &str,
+        ) -> Result<Value, Self::Error> {
+            Ok(json!({"rows": []}))
+        }
+    }
+
+    #[tokio::test]
+    async fn command_key_bound_counts_unicode_scalars() {
+        let values = vec![json!(1); 8];
+        let command = OwnerWriteCommand {
+            kind: WP_CAL_SERIES_INSERT,
+            values: &values,
+            company_id: "c",
+            actor_id: "a",
+            now: 1,
+        };
+        assert!(
+            execute_owner_write(&mut OkPort, &command, &"é".repeat(180))
+                .await
+                .is_ok()
+        );
+        assert!(
+            execute_owner_write(&mut OkPort, &command, &"😀".repeat(180))
+                .await
+                .is_ok()
+        );
+        assert!(
+            execute_owner_write(&mut OkPort, &command, &"ก".repeat(181))
                 .await
                 .is_err()
         );

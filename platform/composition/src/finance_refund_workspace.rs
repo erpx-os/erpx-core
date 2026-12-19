@@ -238,7 +238,7 @@ impl erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWo
                                 };
                                 (facts, Some(witness))
                             };
-                            let facts = refund_facts(&current, read_facts);
+                            let facts = refund_facts(current, read_facts);
                             erpx_finance_server::public::finance_refund_workspace::lock_finance_refund_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_refund_workspace::read_finance_refund_list(
                                 c,
@@ -317,8 +317,8 @@ impl erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWo
                     move |c, current| {
                         let holding = holding.clone();
                         let company = company.clone();
-                        let catalogue = catalogue.clone();
-                        let clock = clock.clone();
+                        let _catalogue = catalogue.clone();
+                        let _clock = clock.clone();
                         let workspace_port = workspace_port.clone();
                         let id = id.clone();
                         Box::pin(async move {
@@ -334,7 +334,7 @@ impl erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWo
                             let purchase = workspace_port
                                 .refund_workspace_facts(
                                     &mut *c,
-                                    &current,
+                                    current,
                                     &holding,
                                     &company,
                                     &id,
@@ -348,7 +348,7 @@ impl erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWo
                                 enforcement_disabled: mode
                                     == PackageEnforcementMode::Disabled,
                             };
-                            let facts = refund_facts(&current, read_facts);
+                            let facts = refund_facts(current, read_facts);
                             let rows = erpx_finance_server::public::finance_refund_workspace::read_finance_refund_workspace(
                                 c,
                                 company.as_str(),

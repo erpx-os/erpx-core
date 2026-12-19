@@ -128,7 +128,7 @@ pub async fn lock_finance_export_workspace_sources(c: &mut PgConnection) -> Resu
 }
 
 fn valid_id(value: &str) -> Result<(), Error> {
-    if value.is_empty() || value.len() > 200 {
+    if value.is_empty() || value.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())
@@ -388,14 +388,13 @@ pub fn verify_report_snapshot_export(row: &Value) -> Result<FinanceRetainedExpor
         _ => return Err(unavailable()),
     };
     let sha256 = sha256_hex(&content);
-    if let Some(recorded) = present_text(row, "export_sha256") {
-        if recorded != sha256 {
+    if let Some(recorded) = present_text(row, "export_sha256")
+        && recorded != sha256 {
             return Err(conflict(
                 "REPORT_EXPORT_INTEGRITY",
                 "The retained export does not match its recorded checksum.",
             ));
         }
-    }
     Ok(FinanceRetainedExport {
         content,
         sha256,

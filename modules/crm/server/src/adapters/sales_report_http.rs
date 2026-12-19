@@ -44,7 +44,7 @@ pub fn crm_sales_report_router(
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':'))
             || target.origin.strip_prefix("https://") != Some(target.host.as_str())
             || target.holding_slug.is_empty()
-            || target.holding_slug.len() > 128
+            || target.holding_slug.chars().count() > 128
             || !target.holding_slug.bytes().all(|byte| {
                 byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
             })
@@ -101,8 +101,9 @@ async fn read(
 ) -> Response {
     let result = async move {
         let target = find_target(&targets, request.headers(), slug)?;
-        let bytes = request.uri().query().unwrap_or("").as_bytes();
-        if bytes.len() > 4096
+        let raw = request.uri().query().unwrap_or("");
+        let bytes = raw.as_bytes();
+        if raw.chars().count() > 4096
             || bytes.iter().enumerate().any(|(i, byte)| {
                 *byte == b'%'
                     && !bytes

@@ -425,9 +425,9 @@ fn sha256(input: &[u8]) -> [u8; 32] {
         message.push(0);
     }
     message.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in message.chunks_exact(64) {
+    for chunk in message.as_chunks::<64>().0 {
         let mut words = [0_u32; 64];
-        for (index, word) in chunk.chunks_exact(4).enumerate() {
+        for (index, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
             words[index] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
         for index in 16..64 {
@@ -499,7 +499,7 @@ fn js_trim(value: &str) -> &str {
 }
 
 fn units(value: &str) -> usize {
-    value.encode_utf16().count()
+    value.chars().count()
 }
 
 fn bounded(value: &str, min: usize, max: usize) -> bool {
@@ -549,7 +549,7 @@ fn email(value: &str) -> Result<String, BusinessError> {
 
 /// Exact command-key shape used by the TypeScript writer.
 pub fn validate_command_key(key: &str) -> Result<(), BusinessError> {
-    let valid = (8..=180).contains(&key.len())
+    let valid = (8..=180).contains(&key.chars().count())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'));
@@ -1044,6 +1044,24 @@ mod tests {
             version,
             prepared_by: "preparer".into(),
         }
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let mut raw = json!({
+            "ticketId":"ticket-1","ticketVersion":3,"customerName":"Customer",
+            "email":"customer@example.test","subject":"Printer update",
+            "summary":"We are reviewing the printer issue.","expiresAt":2000,
+            "reason":"Customer asked for an update"
+        });
+        raw["customerName"] = json!("😀".repeat(160));
+        assert!(parse_prepare(&raw).is_ok());
+        raw["customerName"] = json!("😀".repeat(161));
+        assert!(parse_prepare(&raw).is_err());
+        assert!(validate_command_key(&"a".repeat(8)).is_ok());
+        assert!(validate_command_key(&"a".repeat(180)).is_ok());
+        assert!(validate_command_key(&"a".repeat(181)).is_err());
+        assert!(validate_command_key(&"a".repeat(7)).is_err());
     }
 
     #[test]

@@ -455,7 +455,7 @@ fn release_version() -> &'static str {
 }
 
 fn is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.chars().count() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn extract_literal<'a>(s: &'a str, marker: &str) -> Option<&'a str> {
@@ -541,7 +541,7 @@ fn validate_roster_identity(identity: &str) -> bool {
 /// fixed segments and literal formats are re-validated and the fragment is
 /// reconstructed identity-exact before substitution (fail-closed).
 fn validate_eng_predicate(fragment: &str, artifact: &str) -> bool {
-    if fragment.is_empty() || fragment.len() > 32768 {
+    if fragment.is_empty() || fragment.chars().count() > 32768 {
         return false;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";
@@ -654,10 +654,10 @@ const ROSTER_BINDINGS: [&str; 8] = [
 /// malformed, mismatched or duplicate fact fails closed (None).
 fn eng_fragment_from_facts(facts: &Value, artifact: &str) -> Option<String> {
     let facts = facts.as_object()?;
-    if let Some(scope) = facts.get("scope") {
-        if scope.as_str() != Some("isolated-engineering") {
-            return None;
-        }
+    if let Some(scope) = facts.get("scope")
+        && scope.as_str() != Some("isolated-engineering")
+    {
+        return None;
     }
     let run = facts.get("run")?.as_str()?;
     let fingerprint = facts.get("sourceFingerprint")?.as_str()?;

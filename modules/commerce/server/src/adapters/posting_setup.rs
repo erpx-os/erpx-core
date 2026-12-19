@@ -180,20 +180,34 @@ async fn has_history(
     Ok(history)
 }
 
-async fn initialize(
-    c: &mut PgConnection,
-    company_id: &str,
-    actor_id: &str,
-    input: &PostingSetupInput,
-    key: &str,
+struct Initialize<'a> {
+    company_id: &'a str,
+    actor_id: &'a str,
+    input: &'a PostingSetupInput,
+    key: &'a str,
     now: i64,
-    operation: &str,
-    context_code: &str,
+    operation: &'a str,
+    context_code: &'a str,
     already_code: &'static str,
     history_code: &'static str,
     history_message: &'static str,
     goods_only: bool,
-) -> Result<Value, Error> {
+}
+
+async fn initialize(c: &mut PgConnection, init: Initialize<'_>) -> Result<Value, Error> {
+    let Initialize {
+        company_id,
+        actor_id,
+        input,
+        key,
+        now,
+        operation,
+        context_code,
+        already_code,
+        history_code,
+        history_message,
+        goods_only,
+    } = init;
     serializable(c).await?;
     let request_hash = hash(&canonical(input).to_string());
     let result = configured_result(company_id);
@@ -298,17 +312,19 @@ pub async fn initialize_posting_setup(
     let input: PostingSetupInput = parse_posting_setup(raw).map_err(Error::from)?;
     initialize(
         c,
-        company_id,
-        actor_id,
-        &input,
-        key,
-        now,
-        POSTING_OPERATION,
-        expected_context,
-        "COMMERCE_POSTING_ALREADY_CONFIGURED",
-        "COMMERCE_POSTING_HISTORY_REQUIRES_REVIEW",
-        "Existing Commerce source history needs its original owner reconciliation; initial setup cannot rebind it.",
-        false,
+        Initialize {
+            company_id,
+            actor_id,
+            input: &input,
+            key,
+            now,
+            operation: POSTING_OPERATION,
+            context_code: expected_context,
+            already_code: "COMMERCE_POSTING_ALREADY_CONFIGURED",
+            history_code: "COMMERCE_POSTING_HISTORY_REQUIRES_REVIEW",
+            history_message: "Existing Commerce source history needs its original owner reconciliation; initial setup cannot rebind it.",
+            goods_only: false,
+        },
     )
     .await
 }
@@ -327,17 +343,19 @@ pub async fn initialize_sales_goods_posting_setup(
         parse_sales_goods_posting_setup(raw).map_err(Error::from)?;
     initialize(
         c,
-        company_id,
-        actor_id,
-        &parsed.base,
-        key,
-        now,
-        SALES_GOODS_OPERATION,
-        expected_context,
-        "COMMERCE_POSTING_ALREADY_CONFIGURED",
-        "SALES_GOODS_POSTING_HISTORY_REQUIRES_REVIEW",
-        "Goods economics without their original mapping require owner reconciliation. Initial Sales setup cannot repair them.",
-        true,
+        Initialize {
+            company_id,
+            actor_id,
+            input: &parsed.base,
+            key,
+            now,
+            operation: SALES_GOODS_OPERATION,
+            context_code: expected_context,
+            already_code: "COMMERCE_POSTING_ALREADY_CONFIGURED",
+            history_code: "SALES_GOODS_POSTING_HISTORY_REQUIRES_REVIEW",
+            history_message: "Goods economics without their original mapping require owner reconciliation. Initial Sales setup cannot repair them.",
+            goods_only: true,
+        },
     )
     .await
 }
@@ -366,17 +384,19 @@ pub async fn initialize_manufacturing_posting_setup(
         parse_sales_goods_posting_setup(raw).map_err(Error::from)?;
     initialize(
         c,
-        company_id,
-        actor_id,
-        &parsed.base,
-        key,
-        now,
-        MANUFACTURING_OPERATION,
-        expected_context,
-        "COMMERCE_POSTING_ALREADY_CONFIGURED",
-        "MANUFACTURING_POSTING_HISTORY_REQUIRES_REVIEW",
-        "Original Stock/production economics or invalid financial lineage require their original owner reconciliation. Initial setup cannot rebind them.",
-        true,
+        Initialize {
+            company_id,
+            actor_id,
+            input: &parsed.base,
+            key,
+            now,
+            operation: MANUFACTURING_OPERATION,
+            context_code: expected_context,
+            already_code: "COMMERCE_POSTING_ALREADY_CONFIGURED",
+            history_code: "MANUFACTURING_POSTING_HISTORY_REQUIRES_REVIEW",
+            history_message: "Original Stock/production economics or invalid financial lineage require their original owner reconciliation. Initial setup cannot rebind them.",
+            goods_only: true,
+        },
     )
     .await
 }

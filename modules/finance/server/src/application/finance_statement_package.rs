@@ -5,11 +5,6 @@
 //! `adapters/finance-reporting.ts` (`withFinancePurchasedCommand`
 //! with capability `finance.accounting`, purpose `settle-existing`)
 //! + `application/reporting.ts` (`prepareStatementPackage` /
-//! `decideStatementPackage` permission, Company-scope and
-//! independent-reviewer branches), mirroring the landed bank-match
-//! command owner (`application` rules kept SQL-free). Composition
-//! owns the session, grants and purchase decision; this module
-//! rechecks the decided facts and never mints authority.
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};

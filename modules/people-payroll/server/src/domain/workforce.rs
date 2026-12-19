@@ -215,7 +215,7 @@ impl PersonProfile {
             None | Some(Value::Null) => "Staff profile updated".to_owned(),
             Some(Value::String(value)) => {
                 let trimmed = value.trim();
-                if trimmed.encode_utf16().count() < 3 || trimmed.encode_utf16().count() > 1_000 {
+                if trimmed.chars().count() < 3 || trimmed.chars().count() > 1_000 {
                     return Err(request_invalid());
                 }
                 trimmed.to_owned()
@@ -226,7 +226,7 @@ impl PersonProfile {
             None | Some(Value::Null) => None,
             Some(Value::String(value)) if !value.trim().is_empty() => {
                 let trimmed = value.trim();
-                if trimmed.encode_utf16().count() > 160 {
+                if trimmed.chars().count() > 160 {
                     return Err(request_invalid());
                 }
                 Some(trimmed.to_owned())
@@ -1054,7 +1054,7 @@ fn text(raw: &Value, field: &'static str, min: usize, max: usize) -> Result<Stri
         return Err(request_invalid());
     };
     let trimmed = value.trim();
-    let length = trimmed.encode_utf16().count();
+    let length = trimmed.chars().count();
     if length < min || length > max {
         return Err(request_invalid());
     }
@@ -1070,7 +1070,7 @@ fn optional_text(
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) => {
             let trimmed = value.trim();
-            if trimmed.encode_utf16().count() > max {
+            if trimmed.chars().count() > max {
                 return Err(request_invalid());
             }
             Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
@@ -1093,7 +1093,7 @@ fn optional_patch_text(
             if trimmed.is_empty() {
                 return Ok(Some(None));
             }
-            if trimmed.encode_utf16().count() > max || (is_email && !valid_email(trimmed)) {
+            if trimmed.chars().count() > max || (is_email && !valid_email(trimmed)) {
                 return Err(request_invalid());
             }
             Ok(Some(Some(if is_email {
@@ -1122,7 +1122,7 @@ fn email(raw: &Value, field: &'static str, required: bool) -> Result<String, Bus
 
 fn valid_email(value: &str) -> bool {
     if value.is_empty()
-        || value.encode_utf16().count() > EMAIL_LIMIT
+        || value.chars().count() > EMAIL_LIMIT
         || value.chars().any(char::is_whitespace)
     {
         return false;
@@ -1392,7 +1392,7 @@ pub fn valid_date(value: &str) -> bool {
     let year = value[..4].parse::<i32>().unwrap_or(0);
     let month = value[5..7].parse::<u32>().unwrap_or(0);
     let day = value[8..].parse::<u32>().unwrap_or(0);
-    month >= 1 && month <= 12 && day >= 1 && day <= days_in_month(year, month)
+    (1..=12).contains(&month) && day >= 1 && day <= days_in_month(year, month)
 }
 
 fn leap(year: i32) -> bool {
@@ -1495,6 +1495,24 @@ mod tests {
             input.profile.work_email,
             Some(Some("work@example.com".into()))
         );
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let mut raw = profile();
+        raw["legalName"] = json!("\u{1F600}".repeat(200));
+        raw["jobTitle"] = json!("\u{1F600}".repeat(160));
+        raw["reason"] = json!("\u{1F600}".repeat(1_000));
+        let input = PersonCreateInput::parse(&raw).unwrap();
+        assert_eq!(input.profile.legal_name.chars().count(), 200);
+        assert_eq!(input.profile.job_title.chars().count(), 160);
+        assert_eq!(input.profile.reason.chars().count(), 1_000);
+        let mut raw = profile();
+        raw["legalName"] = json!("\u{1F600}".repeat(201));
+        assert!(PersonCreateInput::parse(&raw).is_err());
+        let mut raw = profile();
+        raw["reason"] = json!("\u{1F600}".repeat(1_001));
+        assert!(PersonCreateInput::parse(&raw).is_err());
     }
 
     #[test]

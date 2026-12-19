@@ -386,17 +386,31 @@ async fn purchase_history(
 
 /// Full retained `getCRMLead` proof for one lead: scoped source, opportunity
 /// rule, current authority, purchase history, then the final identity read.
-async fn prove_lead(
-    c: &mut PgConnection,
-    company: &CompanyId,
-    user_id: &str,
-    assignment_id: Option<&str>,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
+struct LeadProof<'a> {
+    company: &'a CompanyId,
+    user_id: &'a str,
+    assignment_id: Option<&'a str>,
+    branch_id: Option<&'a str>,
+    department_id: Option<&'a str>,
     mode: PackageEnforcementMode,
     now: i64,
-    lead_id: &str,
+    lead_id: &'a str,
+}
+
+async fn prove_lead(
+    c: &mut PgConnection,
+    proof: LeadProof<'_>,
 ) -> Result<(), BusinessError> {
+    let LeadProof {
+        company,
+        user_id,
+        assignment_id,
+        branch_id,
+        department_id,
+        mode,
+        now,
+        lead_id,
+    } = proof;
     let (_, record_branch, record_department) = scoped_lead(
         c,
         company.as_str(),
@@ -458,14 +472,16 @@ impl InboxTargetPort for CrmInboxTargets {
                 "crm_lead" => {
                     prove_lead(
                         connection,
-                        &company,
-                        user_id,
-                        self.assignment_id.as_deref(),
-                        self.branch_id.as_deref(),
-                        self.department_id.as_deref(),
-                        mode,
-                        now,
-                        source_id,
+                        LeadProof {
+                            company: &company,
+                            user_id,
+                            assignment_id: self.assignment_id.as_deref(),
+                            branch_id: self.branch_id.as_deref(),
+                            department_id: self.department_id.as_deref(),
+                            mode,
+                            now,
+                            lead_id: source_id,
+                        },
                     )
                     .await?;
                     // The retained projection sets no version on CRM sources.
@@ -488,14 +504,16 @@ impl InboxTargetPort for CrmInboxTargets {
                     };
                     prove_lead(
                         connection,
-                        &company,
-                        user_id,
-                        self.assignment_id.as_deref(),
-                        self.branch_id.as_deref(),
-                        self.department_id.as_deref(),
-                        mode,
-                        now,
-                        &lead_id,
+                        LeadProof {
+                            company: &company,
+                            user_id,
+                            assignment_id: self.assignment_id.as_deref(),
+                            branch_id: self.branch_id.as_deref(),
+                            department_id: self.department_id.as_deref(),
+                            mode,
+                            now,
+                            lead_id: &lead_id,
+                        },
                     )
                     .await?;
                     let href = crm_activity_href(&lead_id);

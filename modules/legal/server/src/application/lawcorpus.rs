@@ -513,11 +513,10 @@ pub fn parse_lawcorpus_command(raw: &Value) -> Result<LawCorpusCommand, Business
                 command.revision_label = Some(label);
                 command.published_on = Some(required_date(wire.published_on.clone())?);
                 command.effective_from = Some(required_date(wire.effective_from.clone())?);
-                if let Some(until) = &wire.effective_until {
-                    if !valid_calendar_date(until) {
+                if let Some(until) = &wire.effective_until
+                    && !valid_calendar_date(until) {
                         return Err(invalid("Use valid calendar dates."));
                     }
-                }
             }
         }
         LawCorpusAction::ApplicabilityPropose => {
@@ -625,16 +624,28 @@ async fn extraction_page_mapping<P: LegalLawCorpusPorts>(
         .unwrap_or(false))
 }
 
+struct ChunkInsert<'a> {
+    company: &'a str,
+    item_id: &'a str,
+    document: &'a LawDocumentRow,
+    chunks: &'a [LawChunk],
+    revision_id: Option<&'a str>,
+    review_id: Option<&'a str>,
+}
+
 async fn insert_chunks<P: LegalLawCorpusPorts>(
     ports: &mut P,
     identifiers: &mut impl IdentifierSource,
-    company: &str,
-    item_id: &str,
-    document: &LawDocumentRow,
-    chunks: &[LawChunk],
-    revision_id: Option<&str>,
-    review_id: Option<&str>,
+    req: ChunkInsert<'_>,
 ) -> Result<(), LawCorpusError> {
+    let ChunkInsert {
+        company,
+        item_id,
+        document,
+        chunks,
+        revision_id,
+        review_id,
+    } = req;
     for chunk in chunks {
         let chunk_id = identifiers.next().as_str().to_owned();
         let text_checksum = sha256_hex(chunk.text.as_bytes());
@@ -761,11 +772,10 @@ pub async fn execute_lawcorpus_command<P: LegalLawCorpusPorts>(
             }
             if command.action == LawCorpusAction::RevisionImport {
                 let effective_from = command.effective_from.as_deref().unwrap_or_default();
-                if let Some(until) = command.effective_until.as_deref() {
-                    if until <= effective_from {
+                if let Some(until) = command.effective_until.as_deref()
+                    && until <= effective_from {
                         return Err(legal_invalid("Effective date range is reversed.").into());
                     }
-                }
                 let source_id = command.source_id.as_deref().unwrap_or_default();
                 if !ports
                     .registered_source(source_id, &item_id, &company)
@@ -775,8 +785,8 @@ pub async fn execute_lawcorpus_command<P: LegalLawCorpusPorts>(
                         legal_invalid("Choose this rule's registered official source.").into(),
                     );
                 }
-                if let Some(check_id) = command.source_check_id.as_deref() {
-                    if !ports
+                if let Some(check_id) = command.source_check_id.as_deref()
+                    && !ports
                         .pending_check(check_id, source_id, &company, &document.checksum)
                         .await?
                     {
@@ -786,7 +796,6 @@ pub async fn execute_lawcorpus_command<P: LegalLawCorpusPorts>(
                         )
                         .into());
                     }
-                }
                 ports
                     .law_source_guard(source_id, &company, &item_id)
                     .await?;
@@ -810,12 +819,14 @@ pub async fn execute_lawcorpus_command<P: LegalLawCorpusPorts>(
                 insert_chunks(
                     ports,
                     identifiers,
-                    &company,
-                    &item_id,
-                    &document,
-                    &chunks,
-                    Some(key.as_str()),
-                    None,
+                    ChunkInsert {
+                        company: &company,
+                        item_id: &item_id,
+                        document: &document,
+                        chunks: &chunks,
+                        revision_id: Some(key.as_str()),
+                        review_id: None,
+                    },
                 )
                 .await?;
                 if let Some(check_id) = command.source_check_id.as_deref() {
@@ -840,12 +851,14 @@ pub async fn execute_lawcorpus_command<P: LegalLawCorpusPorts>(
                 insert_chunks(
                     ports,
                     identifiers,
-                    &company,
-                    &item_id,
-                    &document,
-                    &chunks,
-                    None,
-                    Some(key.as_str()),
+                    ChunkInsert {
+                        company: &company,
+                        item_id: &item_id,
+                        document: &document,
+                        chunks: &chunks,
+                        revision_id: None,
+                        review_id: Some(key.as_str()),
+                    },
                 )
                 .await?;
             }

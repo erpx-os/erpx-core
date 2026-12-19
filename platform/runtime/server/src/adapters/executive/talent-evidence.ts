@@ -3,7 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { nativeHoldingConfiguration } from "@erpx/platform-native-sdk/holding-target";
 import { nativeRequest } from "@erpx/platform-runtime-server/public/native-http";
-import { talentPackageEnforcementMode } from "@erpx/commercial-server/adapters/development-package-enforcement";
+import { talentPackageEnforcementMode } from "@erpx/commercial-server/public/development-package-enforcement";
 import { hasModuleAccess } from "@erpx/platform-catalogue/module-access";
 import { hasPermission } from "@erpx/identity-access-ui/lib/permissions";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";

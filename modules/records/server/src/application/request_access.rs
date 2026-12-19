@@ -15,7 +15,7 @@ use crate::domain::employee_request_work::EmployeeRequestWorkAccess;
 use crate::domain::employee_request_work::EmployeeRequestWorkFacts;
 use crate::domain::request_access::{
     EmployeeRequestAccessActor, RequestAccessHandlerFact, RequestAccessRouteFact,
-    RequestAccessRouteStepFact, RequestAccessScope, StaffStepOverrideActor,
+    RequestAccessScope, StaffStepOverrideActor,
     StaffStepOverrideContext, has_workflow_permission, in_service_workspace, member_present,
     request_own, truthy_member,
 };
@@ -368,6 +368,7 @@ mod fixture;
 mod tests {
     use super::*;
     use crate::domain::employee_request_work::EmployeeRequestWorkFacts;
+    use crate::domain::request_access::RequestAccessRouteStepFact;
     use erpx_platform_runtime_server::public::postgres::PgTransactionError;
     use erpx_platform_shared_server::public::{BusinessError, FailureKind};
     use serde_json::{Value, json};

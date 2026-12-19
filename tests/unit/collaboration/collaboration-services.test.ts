@@ -480,21 +480,18 @@ describe('Apps API v1 native route cutover',()=>{
  const routes='products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/';
  afterEach(()=>{vi.unstubAllGlobals();delete process.env.ERPX_NATIVE_COLLABORATION_CONFIG;});
 
- test('Feed list and comments use Rust ingress, collaboration retains its declaration and stories TS route is retired',()=>{
-  const collab=read(routes+'collaboration/route.ts');
+ test('Feed list, comments, collaboration and stories TS routes are retired behind Rust ingress',()=>{
   for(const folder of [routes,'apps/launcher/src/app/api/v1/holdings/[holdingSlug]/','apps/compat/src/app/api/v1/holdings/[holdingSlug]/']){
    expect(existsSync(resolve(root,folder+'feed/route.ts'))).toBe(false);
    expect(existsSync(resolve(root,folder+'posts/[id]/comments/route.ts'))).toBe(false);
    expect(existsSync(resolve(root,folder+'stories/route.ts'))).toBe(false);
+   expect(existsSync(resolve(root,folder+'collaboration/route.ts'))).toBe(false);
   }
   const gateway=read('scripts/local/native-cutover-routes.ts');
   expect(gateway).toContain('owner === "feed" && segment === undefined) return "social"');
   expect(gateway).toContain('const [action] = tail;');
   expect(gateway).toContain('action === "comments"');
   expect(gateway).toContain('if (method === "PUT" && isHoldingSocialActionPath(url, holdingSlug)) return "social";');
-  expect(collab).not.toContain('collaborationWorkspace');
-  expect(collab).not.toContain('nativeCollaborationAvailable');
-  expect(collab).toContain('nativeCollaborationWorkspace(r,');
  });
 
  test('native routers are mounted and their owners execute SQL in Rust',()=>{

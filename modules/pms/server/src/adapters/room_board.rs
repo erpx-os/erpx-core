@@ -125,6 +125,22 @@ async fn selected_room_ids(
     Ok((ids, has_next))
 }
 
+async fn selected_room(
+    c: &mut PgConnection,
+    property_id: &str,
+    id: &str,
+) -> Result<Option<PmsRecord>, Error> {
+    let row = sqlx::query(
+        "SELECT id,kind,version,updated_at,data_json FROM pms_records \
+         WHERE property_id=$1 AND kind='room' AND id=$2",
+    )
+    .bind(property_id)
+    .bind(id)
+    .fetch_optional(&mut *c)
+    .await?;
+    row.as_ref().map(record_row).transpose()
+}
+
 async fn room_records(c: &mut PgConnection, property_id: &str) -> Result<Vec<PmsRecord>, Error> {
     let rows = sqlx::query(
         "SELECT id,kind,version,updated_at,data_json FROM pms_records WHERE property_id=$1 AND kind='room' ORDER BY data_json::jsonb->>'number',id LIMIT 501",
@@ -353,10 +369,19 @@ pub async fn read_room_board(
         }
     };
     let (ids, has_next) = selected_room_ids(c, property_id, selection).await?;
+    let selected = match selection.selected_id.as_deref() {
+        Some(id) if !ids.iter().any(|value| value == id) => {
+            selected_room(c, property_id, id).await?
+        }
+        _ => None,
+    };
     let summary = room_summary(c, property_id, selection).await?;
     let setup = setup_facts(c, property_id).await?;
     let mut records = Vec::new();
     push_unique(&mut records, room_records(c, property_id).await?);
+    if let Some(selected) = selected {
+        push_unique(&mut records, vec![selected]);
+    }
     push_unique(
         &mut records,
         kind_records(c, property_id, "room_type", 500).await?,

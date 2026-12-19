@@ -48,7 +48,7 @@ fn not_found() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 fn query<T: DeserializeOwned>(uri: &axum::http::Uri) -> Result<T, BusinessError> {
-    if uri.query().is_some_and(|value| value.len() > 8192) {
+    if uri.query().is_some_and(|value| value.chars().count() > 8192) {
         return Err(rejected_sso());
     }
     Query::<T>::try_from_uri(uri)

@@ -1,6 +1,5 @@
 import 'server-only';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { executeNativeAll, executeNativeFirst, executeNativeRun } from '@erpx/platform-runtime-server/public/native-plan';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { nativePlanningPlan } from './native-lane-36/client';
@@ -63,24 +62,29 @@ const closed = (kind: string): never => {
   throw new ApiError(422, 'PLANNING_READ_PLAN_INVALID', 'Review the Planning owner read plan.');
 };
 
-/** Planned owner read returning all rows, executed on the caller's unit. */
+const executedRows = async <T>(kind: string, values: readonly unknown[]): Promise<T[]> => {
+  const plan = await nativePlanningPlan(kind, values);
+  if (!plan.rows)
+    throw new ApiError(502, 'NATIVE_PLANNING_LANE36_RESPONSE_INVALID', 'The native Planning plan response was invalid.');
+  return plan.rows as T[];
+};
+
 export async function nativePlanningReadAll<T>(
   kind: string,
   values: readonly unknown[],
-  db: SqlDatabase,
+  _db: SqlDatabase,
 ): Promise<T[]> {
   if (!READS.has(kind)) return closed(kind);
-  return (await executeNativeAll<T>(db, await nativePlanningPlan(kind, values))).results;
+  return executedRows<T>(kind, values);
 }
 
-/** Planned owner read returning one row (retired `.first()` parity). */
 export async function nativePlanningReadFirst<T>(
   kind: string,
   values: readonly unknown[],
-  db: SqlDatabase,
+  _db: SqlDatabase,
 ): Promise<T | null> {
   if (!READS.has(kind)) return closed(kind);
-  return executeNativeFirst<T>(db, await nativePlanningPlan(kind, values));
+  return (await executedRows<T>(kind, values))[0] ?? null;
 }
 
 type GuardContext = Readonly<{ holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number }>;
@@ -130,11 +134,6 @@ export function nativePlanningGuard(
   return descriptor as unknown as SqlStatement;
 }
 
-/** Plan one allow-listed fixed version step and execute it on the caller's
- * open unit. The descriptor is synchronous so retained effect arrays keep
- * their shape; SQL still comes only from the owner plan route. Caller-unit
- * flushes supply their context through withContext (spread-merged); the step
- * executes on `context.db` when supplied, else the creation db. */
 export function nativePlanningWrite(
   kind: string,
   values: readonly unknown[],
@@ -144,7 +143,9 @@ export function nativePlanningWrite(
   let context: GuardContext | undefined;
   const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
     const plan = await nativePlanningPlan(kind, values);
-    return executeNativeRun(context?.db ?? db, plan);
+    if (plan.affected === undefined)
+      throw new ApiError(502, 'NATIVE_PLANNING_LANE36_RESPONSE_INVALID', 'The native Planning plan response was invalid.');
+    return { results: [], success: true, meta: { changes: plan.affected, duration: 0 } };
   };
   const descriptor = {
     __nativeWrite: true,

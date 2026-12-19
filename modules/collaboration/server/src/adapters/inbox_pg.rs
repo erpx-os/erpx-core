@@ -174,7 +174,7 @@ impl InboxCursor {
             .ok_or_else(cursor_invalid)?;
         let id = parsed["id"]
             .as_str()
-            .filter(|value| !value.is_empty() && value.encode_utf16().count() <= 512)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 512)
             .ok_or_else(cursor_invalid)?;
         Ok(Self { at, id: id.into() })
     }
@@ -745,7 +745,7 @@ fn candidate_facts(row: &sqlx::postgres::PgRow) -> Result<CandidateFacts, Error>
 
 fn verdict_item(verdict: CandidateVerdict) -> Result<InboxItemData, Error> {
     match verdict {
-        CandidateVerdict::Item(item) => Ok(item),
+        CandidateVerdict::Item(item) => Ok(*item),
         CandidateVerdict::Native(value) => serde_json::from_value(value).map_err(|_| {
             BusinessError::new(
                 FailureKind::Unavailable,
@@ -798,14 +798,14 @@ mod tests {
     }
 
     #[test]
-    fn cursor_bounds_ids_in_utf16_units() {
-        for id in ["a".repeat(512), "ก".repeat(512), "😀".repeat(256)] {
+    fn cursor_bounds_ids_in_unicode_scalars() {
+        for id in ["a".repeat(512), "ก".repeat(512), "😀".repeat(512)] {
             let cursor = InboxCursor { at: 0, id };
             assert_eq!(InboxCursor::decode(&cursor.encode()).unwrap(), cursor);
         }
         let invalid = InboxCursor {
             at: 0,
-            id: "😀".repeat(257),
+            id: "😀".repeat(513),
         };
         assert_eq!(
             InboxCursor::decode(&invalid.encode()).unwrap_err().code,

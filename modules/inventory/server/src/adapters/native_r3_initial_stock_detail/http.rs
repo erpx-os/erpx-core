@@ -15,9 +15,9 @@ use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{collections::BTreeMap, sync::Arc};
 
+#[cfg(test)]
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
-const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DetailTarget {
@@ -44,10 +44,10 @@ fn configuration_invalid() -> BusinessError {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -170,24 +170,12 @@ async fn read(
             .readers
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(|| invalid("POS_INITIAL_STOCK_DETAIL_COMPANY_INVALID"))?
-            .to_owned();
-        let branch = unique_header(request.headers(), CONTEXT_BRANCH)?
-            .filter(|value| !value.is_empty())
-            .map(|value| {
-                if valid_id(value) {
-                    Ok(value.to_owned())
-                } else {
-                    Err(invalid("POS_INITIAL_STOCK_DETAIL_BRANCH_INVALID"))
-                }
-            })
-            .transpose()?;
-        let actor_id = unique_header(request.headers(), CONTEXT_USER)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(|| invalid("POS_INITIAL_STOCK_DETAIL_ACTOR_INVALID"))?
-            .to_owned();
+        let scope =
+            crate::domain::native_command::ActorScope::from_headers(request.headers(), CONTEXT_BRANCH)?;
+        scope.require(crate::application::native_command::READ_PERMISSION)?;
+        let company = scope.company.clone();
+        let branch = scope.branch.clone();
+        let actor_id = scope.user.clone();
         let query = DetailQuery {
             company_id: company,
             branch_id: branch,

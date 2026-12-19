@@ -225,7 +225,7 @@ impl erpx_finance_server::public::finance_period_close_check_command_http::Finan
                                 (facts, Some(witness))
                             };
                             lock_finance_period_close_check_command_sources(c).await?;
-                            let actor = period_close_check_actor(&current);
+                            let actor = period_close_check_actor(current);
                             let result = snapshot_period_close_checks(
                                 c,
                                 &actor,

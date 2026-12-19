@@ -39,7 +39,7 @@ pub struct StockAvailabilityResponse {
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'+'))
@@ -48,38 +48,35 @@ fn valid_id(value: &str) -> bool {
 /// Company is mandatory; an absent or empty branch means the whole Company.
 /// The branch value is an already-resolved assignment scope, never a caller
 /// label, so it is validated with the same identity grammar.
-pub fn validate_scope(scope: Scope<'_>) -> Result<(), ()> {
+pub fn validate_scope(scope: Scope<'_>) -> bool {
     if !valid_id(scope.company) {
-        return Err(());
+        return false;
     }
     if scope.branch.is_some_and(|branch| !valid_id(branch)) {
-        return Err(());
+        return false;
     }
-    Ok(())
+    true
 }
 
-pub fn validate_row(row: StockAvailabilityRow) -> Result<StockAvailabilityRow, ()> {
+pub fn validate_row(row: StockAvailabilityRow) -> Option<StockAvailabilityRow> {
     if !valid_id(&row.warehouse_id)
         || !valid_id(&row.product_id)
         || row.quality_held != 0 && row.quality_held != 1
         || row.quantity_milli < 0
         || row.reserved_milli < 0
     {
-        return Err(());
+        return None;
     }
-    Ok(row)
+    Some(row)
 }
 
-pub fn project(rows: Vec<StockAvailabilityRow>) -> Result<StockAvailabilityResponse, ()> {
+pub fn project(rows: Vec<StockAvailabilityRow>) -> Option<StockAvailabilityResponse> {
     if rows.len() > MAX_ROWS {
-        return Err(());
+        return None;
     }
-    let rows = rows
-        .into_iter()
-        .map(validate_row)
-        .collect::<Result<Vec<_>, _>>()?;
+    let rows = rows.into_iter().map(validate_row).collect::<Option<Vec<_>>>()?;
     let count = rows.len();
-    Ok(StockAvailabilityResponse { rows, count })
+    Some(StockAvailabilityResponse { rows, count })
 }
 
 #[cfg(test)]
@@ -98,45 +95,30 @@ mod tests {
 
     #[test]
     fn scope_accepts_company_only_and_branch() {
-        assert_eq!(
-            validate_scope(Scope {
-                company: "company-1",
-                branch: None
-            }),
-            Ok(())
-        );
-        assert_eq!(
-            validate_scope(Scope {
-                company: "company-1",
-                branch: Some("branch_2")
-            }),
-            Ok(())
-        );
+        assert!(validate_scope(Scope {
+            company: "company-1",
+            branch: None
+        }));
+        assert!(validate_scope(Scope {
+            company: "company-1",
+            branch: Some("branch_2")
+        }));
     }
 
     #[test]
     fn scope_rejects_empty_or_foreign_characters() {
-        assert_eq!(
-            validate_scope(Scope {
-                company: "",
-                branch: None
-            }),
-            Err(())
-        );
-        assert_eq!(
-            validate_scope(Scope {
-                company: "company/../x",
-                branch: None
-            }),
-            Err(())
-        );
-        assert_eq!(
-            validate_scope(Scope {
-                company: "company",
-                branch: Some("")
-            }),
-            Err(())
-        );
+        assert!(!validate_scope(Scope {
+            company: "",
+            branch: None
+        }));
+        assert!(!validate_scope(Scope {
+            company: "company/../x",
+            branch: None
+        }));
+        assert!(!validate_scope(Scope {
+            company: "company",
+            branch: Some("")
+        }));
     }
 
     #[test]
@@ -179,15 +161,15 @@ mod tests {
                 quality_held: 2,
                 ..row()
             }]),
-            Err(())
+            None
         );
         assert_eq!(
             project(vec![StockAvailabilityRow {
                 warehouse_id: String::new(),
                 ..row()
             }]),
-            Err(())
+            None
         );
-        assert_eq!(project((0..=MAX_ROWS).map(|_| row()).collect()), Err(()));
+        assert_eq!(project((0..=MAX_ROWS).map(|_| row()).collect()), None);
     }
 }

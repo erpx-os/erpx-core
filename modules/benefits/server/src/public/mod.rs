@@ -1,5 +1,6 @@
 pub mod benefit_source_read_scope;
 pub mod benefit_work;
+pub mod benefits_plan_execute;
 pub mod command;
 pub mod command_http;
 #[path = "executive-evidence.rs"]
@@ -10,3 +11,4 @@ pub mod workspace_http;
 pub mod native_lane_32;
 pub mod native_settlement_events;
 pub mod native_owner_read_sql;
+pub mod native_benefit_lock_sql;

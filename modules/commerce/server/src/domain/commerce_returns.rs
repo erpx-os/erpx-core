@@ -73,7 +73,7 @@ fn id_list(raw: &Value, field: &str, err: &BusinessError) -> Result<Vec<String>,
             .iter()
             .map(|i| {
                 i.as_str()
-                    .filter(|s| !s.is_empty() && s.len() <= 180)
+                    .filter(|s| !s.is_empty() && s.chars().count() <= 180)
                     .map(str::to_owned)
                     .ok_or_else(|| err.clone())
             })
@@ -129,7 +129,7 @@ pub fn quantity_milli(raw: &str, err: &BusinessError) -> Result<i64, BusinessErr
     };
     if whole.is_empty()
         || !whole.bytes().all(|b| b.is_ascii_digit())
-        || frac.len() > 3
+        || frac.chars().count() > 3
         || !frac.bytes().all(|b| b.is_ascii_digit())
     {
         return Err(err.clone());
@@ -219,7 +219,7 @@ pub fn parse_return_request(raw: &Value) -> Result<ReturnRequestInput, BusinessE
         .and_then(Value::as_str)
         .ok_or_else(|| err.clone())?;
     let reason = reason.trim();
-    if !(3..=500).contains(&reason.len()) {
+    if !(3..=500).contains(&reason.chars().count()) {
         return Err(err.clone());
     }
     let lines_raw = raw
@@ -294,7 +294,7 @@ pub fn parse_return_request(raw: &Value) -> Result<ReturnRequestInput, BusinessE
         };
         let condition_note = match line.get("conditionNote") {
             None => String::new(),
-            Some(Value::String(s)) if s.trim().len() <= 500 => s.trim().to_owned(),
+            Some(Value::String(s)) if s.trim().chars().count() <= 500 => s.trim().to_owned(),
             _ => return Err(err.clone()),
         };
         let quality_due_date = match line.get("qualityDueDate") {
@@ -356,7 +356,7 @@ pub fn parse_return_decision(raw: &Value) -> Result<ReturnDecisionInput, Busines
         .and_then(Value::as_str)
         .ok_or_else(|| err.clone())?;
     let reason = reason.trim();
-    if !(3..=500).contains(&reason.len()) {
+    if !(3..=500).contains(&reason.chars().count()) {
         return Err(err.clone());
     }
     Ok(ReturnDecisionInput {
@@ -378,7 +378,7 @@ pub fn parse_return_complete(raw: &Value) -> Result<ReturnCompleteInput, Busines
     let account = |field: &str| -> Result<Option<String>, BusinessError> {
         match raw.get(field) {
             None => Ok(None),
-            Some(Value::String(s)) if !s.is_empty() && s.len() <= 180 => Ok(Some(s.clone())),
+            Some(Value::String(s)) if !s.is_empty() && s.chars().count() <= 180 => Ok(Some(s.clone())),
             _ => Err(err.clone()),
         }
     };
@@ -459,5 +459,42 @@ mod tests {
         }))
         .unwrap_err();
         assert_eq!(dup_lot.code, "DUPLICATE_RETURN_LOT");
+    }
+
+    #[test]
+    fn return_reasons_count_unicode_scalars() {
+        let reason = "é".repeat(500);
+        let request = parse_return_request(&json!({
+            "expectedVersion": 1,
+            "date": "2026-12-01",
+            "reason": reason,
+            "lines": [{"lineId": "l1", "quantity": "1"}]
+        }))
+        .expect("500 scalars");
+        assert_eq!(request.reason.chars().count(), 500);
+        assert!(request.reason.len() > 500);
+        let decision = parse_return_decision(&json!({
+            "expectedVersion": 1,
+            "reason": reason
+        }))
+        .expect("500 scalars");
+        assert_eq!(decision.reason.chars().count(), 500);
+        let too_long = "é".repeat(501);
+        assert!(
+            parse_return_request(&json!({
+                "expectedVersion": 1,
+                "date": "2026-12-01",
+                "reason": too_long,
+                "lines": [{"lineId": "l1", "quantity": "1"}]
+            }))
+            .is_err()
+        );
+        assert!(
+            parse_return_decision(&json!({
+                "expectedVersion": 1,
+                "reason": too_long
+            }))
+            .is_err()
+        );
     }
 }

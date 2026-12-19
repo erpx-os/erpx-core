@@ -18,10 +18,8 @@
 /// Allow-listed native Quality read kind: alert id to owning hold id.
 pub const RD_ALERT_HOLD_ID: &str = "quality_rd_alert_hold_id";
 
-/// Allow-listed native Quality read kind: unscoped hold id existence probe.
 pub const RD_HOLD_EXISTS: &str = "quality_rd_hold_exists";
 
-/// Allow-listed native Quality read kind: unscoped spec id existence probe.
 pub const RD_SPEC_EXISTS: &str = "quality_rd_spec_exists";
 
 /// Allow-listed native Quality read kind: spec attachment version CAS guard.
@@ -37,13 +35,13 @@ pub const RD_LEGACY_ATTACHMENT_SCOPE: &str = "quality_rd_legacy_attachment_scope
 pub const RD_ATTACHMENT_SPEC_SCOPE: &str = "quality_rd_attachment_spec_scope";
 
 /// Committed Quality alert lookup used by record purchase controls.
-const SQL_ALERT_HOLD_ID: &str = "SELECT hold_id FROM inventory_quality_alerts WHERE id=?";
+const SQL_ALERT_HOLD_ID: &str = "SELECT a.hold_id FROM inventory_quality_alerts a JOIN inventory_quality_holds h ON h.id=a.hold_id WHERE a.id=? AND h.company_id=?";
 
 /// Exact unaliased hold probe retired from the shared TypeScript id-exists helper.
-const SQL_HOLD_EXISTS: &str = "SELECT 1 FROM inventory_quality_holds WHERE id=?";
+const SQL_HOLD_EXISTS: &str = "SELECT 1 FROM inventory_quality_holds WHERE id=? AND company_id=?";
 
 /// Exact unaliased spec probe retired from the shared TypeScript id-exists helper.
-const SQL_SPEC_EXISTS: &str = "SELECT 1 FROM inventory_quality_specs WHERE id=?";
+const SQL_SPEC_EXISTS: &str = "SELECT 1 FROM inventory_quality_specs WHERE id=? AND company_id=?";
 
 /// Exact three-bind CAS wrapper retired from the operational attachment facts.
 const SQL_ATTACH_SPEC_CAS: &str =
@@ -916,19 +914,19 @@ pub struct QualityReadStatement {
 const READ_ALERT_HOLD_ID: QualityReadStatement = QualityReadStatement {
     kind: RD_ALERT_HOLD_ID,
     sql: SQL_ALERT_HOLD_ID,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 const READ_HOLD_EXISTS: QualityReadStatement = QualityReadStatement {
     kind: RD_HOLD_EXISTS,
     sql: SQL_HOLD_EXISTS,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 const READ_SPEC_EXISTS: QualityReadStatement = QualityReadStatement {
     kind: RD_SPEC_EXISTS,
     sql: SQL_SPEC_EXISTS,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 const READ_ATTACH_SPEC_CAS: QualityReadStatement = QualityReadStatement {
@@ -1340,6 +1338,23 @@ pub fn plan_statement(kind: &str) -> Option<&'static QualityReadStatement> {
     }
 }
 
+pub fn read_plan_statement(kind: &str) -> Option<&'static QualityReadStatement> {
+    if matches!(
+        kind,
+        RD_RECORD_SOURCE_RELEVANT_RECORDS
+            | RD_RECORD_SOURCE_RELEVANT_STAFF
+            | RD_RECORD_SOURCE_RELEVANT_INBOX
+    ) {
+        return None;
+    }
+    let statement = plan_statement(kind)?;
+    let head = statement.sql.trim_start().to_ascii_uppercase();
+    if head.starts_with("INSERT") || head.starts_with("UPDATE") || head.starts_with("DELETE") {
+        return None;
+    }
+    Some(statement)
+}
+
 /// Resolve one committed data kind. The owner executes the returned statement
 /// on the registered Holding pool and returns the typed rows; the statement
 /// text never reaches a TypeScript caller.
@@ -1382,21 +1397,57 @@ mod tests {
 
     #[test]
     fn committed_alert_hold_id_read_is_exact() {
-        committed(RD_ALERT_HOLD_ID, SQL_ALERT_HOLD_ID, 1);
-        assert!(SQL_ALERT_HOLD_ID.starts_with("SELECT "));
-        assert!(!SQL_ALERT_HOLD_ID.contains("company_id"));
+        committed(RD_ALERT_HOLD_ID, SQL_ALERT_HOLD_ID, 2);
+        assert!(SQL_ALERT_HOLD_ID.starts_with("SELECT a.hold_id FROM "));
+        assert!(SQL_ALERT_HOLD_ID.contains("h.company_id=?"));
         assert!(!SQL_ALERT_HOLD_ID.contains("branch_id"));
     }
 
     #[test]
     fn hold_and_spec_existence_read_plans_are_exact() {
-        committed(RD_HOLD_EXISTS, SQL_HOLD_EXISTS, 1);
-        committed(RD_SPEC_EXISTS, SQL_SPEC_EXISTS, 1);
+        committed(RD_HOLD_EXISTS, SQL_HOLD_EXISTS, 2);
+        committed(RD_SPEC_EXISTS, SQL_SPEC_EXISTS, 2);
         for sql in [SQL_HOLD_EXISTS, SQL_SPEC_EXISTS] {
             assert!(sql.starts_with("SELECT 1 FROM "));
-            assert!(!sql.contains("company_id"));
+            assert!(sql.contains("company_id=?"));
             assert!(!sql.contains("branch_id"));
             assert!(!sql.contains(" IN ("));
+        }
+    }
+
+    #[test]
+    fn read_plan_surface_excludes_writes_fragments_and_data_kinds() {
+        for kind in [
+            RD_ATTACHMENT_SPEC_VERSION_STEP,
+            RD_CUSTOMER_RETURN_HOLD_SPEC_GUARD,
+            RD_CUSTOMER_RETURN_HOLD_INSERT,
+            RD_CUSTOMER_RETURN_HOLD_NOTIFICATION,
+            RD_RECORD_SOURCE_RELEVANT_RECORDS,
+            RD_RECORD_SOURCE_RELEVANT_STAFF,
+            RD_RECORD_SOURCE_RELEVANT_INBOX,
+            RD_ALERT_HOLD_ID,
+            RD_HOLD_EXISTS,
+            RD_SPEC_EXISTS,
+        ] {
+            assert!(read_plan_statement(kind).is_none(), "{kind}");
+            assert!(plan_statement(kind).is_some() || data_statement(kind).is_some(), "{kind}");
+        }
+        assert!(read_plan_statement("quality_rd_missing").is_none());
+        for kind in [
+            RD_ATTACH_SPEC_CAS,
+            RD_ATTACHMENT_DESCRIPTOR,
+            RD_LEGACY_ATTACHMENT_SCOPE,
+            RD_HOLD_SOURCE,
+            RD_CURRENT_SCOPE,
+            RD_ALERTS,
+            RD_CUSTOMER_RETURN_ACTIVE_SPEC,
+        ] {
+            let statement = read_plan_statement(kind).expect("read surface kind");
+            assert_eq!(statement.kind, kind);
+            let head = statement.sql.trim_start().to_ascii_uppercase();
+            assert!(!head.starts_with("INSERT"), "{kind}");
+            assert!(!head.starts_with("UPDATE"), "{kind}");
+            assert!(!head.starts_with("DELETE"), "{kind}");
         }
     }
 

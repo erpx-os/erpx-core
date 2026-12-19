@@ -2,7 +2,7 @@ import {withRefundBankEvidenceConfirmation,withRefundBankEvidenceWorkspace,type 
 import { nativeFinanceRefunds } from '@erpx/collaboration-server/public/native/native-finance-refunds';
 import {nativeFinanceGuard,nativeFinanceReadAll,nativeFinanceReadFirst} from './native-finance-read';
 import {withFinancePurchasedRead} from "@erpx/finance-server/adapters/purchase-boundary";
-import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {financeSourceAccess} from "@erpx/finance-server/adapters/source-purchases";
 import {withRefundPurchasedRead,withRefundPurchasedCommand,withServiceRefundCashPreparation,refundSourcePurchase,type ServiceRefundCashPreparationScope} from "@erpx/finance-server/adapters/refund-purchases";
 import {financeCommandReceipts} from "@erpx/workflow-server/public/finance-command-receipts";

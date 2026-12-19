@@ -11,9 +11,9 @@ export async function platformBillingPresentation(holdingId?: string) {
   const { platform } = await requireManageErpxContext();
   if (!['platform_admin', 'platform_auditor'].includes(platform.role)) forbidden();
   const db = (await runtimeEnv()).CONTROL_DB as PostgresDatabase;
-  const accounts = (
+  const accounts: { holding_id: string; display_name: string; slug: string }[] = (
     await nativeBillingOwnerQuery(db.pool, 'billing_rd_platform_accounts', [])
-  ).rows.map((row) => ({
+  ).rows.map((row: { holding_id: unknown; display_name: unknown; slug: unknown }) => ({
     holding_id: String(row.holding_id),
     display_name: String(row.display_name),
     slug: String(row.slug),

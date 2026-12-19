@@ -448,10 +448,10 @@ pub(crate) async fn load_references(
 }
 
 fn date10(value: &str) -> Result<String, BusinessError> {
-    if value.len() < 10 {
+    if value.chars().count() < 10 {
         return Err(unavailable());
     }
-    Ok(value[..10].to_owned())
+    Ok(value.chars().take(10).collect())
 }
 
 fn rate_quote_view(raw: &str) -> String {
@@ -464,22 +464,40 @@ fn rate_quote_view(raw: &str) -> String {
 }
 
 /// TS `postingState` + `contextKey` for the prerequisites read.
+pub(crate) struct PrereqContext<'a> {
+    pub(crate) refs_image: &'a str,
+    pub(crate) configured: bool,
+    pub(crate) history: bool,
+    pub(crate) chart_id: Option<&'a str>,
+    pub(crate) inventory_account_id: Option<&'a str>,
+    pub(crate) mapping_image: &'a str,
+    pub(crate) financial_image: &'a str,
+    pub(crate) document_image: &'a str,
+    pub(crate) stock_image: &'a str,
+    pub(crate) production_image: &'a str,
+    pub(crate) combined_image: &'a str,
+    pub(crate) unsupported: bool,
+}
+
 pub(crate) fn prereq_context_key(
     holding_id: &str,
     current: &StartupWorkspaceActor,
-    refs_image: &str,
-    configured: bool,
-    history: bool,
-    chart_id: Option<&str>,
-    inventory_account_id: Option<&str>,
-    mapping_image: &str,
-    financial_image: &str,
-    document_image: &str,
-    stock_image: &str,
-    production_image: &str,
-    combined_image: &str,
-    unsupported: bool,
+    ctx: &PrereqContext<'_>,
 ) -> String {
+    let PrereqContext {
+        refs_image,
+        configured,
+        history,
+        chart_id,
+        inventory_account_id,
+        mapping_image,
+        financial_image,
+        document_image,
+        stock_image,
+        production_image,
+        combined_image,
+        unsupported,
+    } = *ctx;
     let state_json = format!(
         "{{\"configured\":{},\"history\":{},\"chartId\":{},\"inventoryAccountId\":{},\"mappingImage\":{},\"financialImage\":{},\"documentImage\":{},\"stockImage\":{},\"productionImage\":{},\"unsupportedExistingMapping\":{},\"image\":{}}}",
         configured,
@@ -562,20 +580,22 @@ async fn prerequisites_unit(
     let context_key = prereq_context_key(
         holding_id,
         &current,
-        &refs.image,
-        configured,
-        history,
-        mapping.as_ref().map(|row| row.chart_id.as_str()),
-        mapping
-            .as_ref()
-            .map(|row| row.inventory_account_id.as_str()),
-        &mapping_image,
-        &finance.retained_financial_image,
-        &documents.image,
-        &stock.image,
-        &production.image,
-        &combined_image,
-        unsupported,
+        &PrereqContext {
+            refs_image: &refs.image,
+            configured,
+            history,
+            chart_id: mapping.as_ref().map(|row| row.chart_id.as_str()),
+            inventory_account_id: mapping
+                .as_ref()
+                .map(|row| row.inventory_account_id.as_str()),
+            mapping_image: &mapping_image,
+            financial_image: &finance.retained_financial_image,
+            document_image: &documents.image,
+            stock_image: &stock.image,
+            production_image: &production.image,
+            combined_image: &combined_image,
+            unsupported,
+        },
     );
     let active = accesses.iter().all(|row| row.new_work);
     let final_actor = require_finance_authority(c, actor, permission).await?;

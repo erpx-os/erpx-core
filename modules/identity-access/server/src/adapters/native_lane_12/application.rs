@@ -15,4 +15,9 @@ pub type AttributeReadFuture<'a, T> =
 pub trait PeopleTemplateRead: Send + Sync {
     fn read<'a>(&'a self, read: &'a AttributeRead) -> AttributeReadFuture<'a, AttributePage>;
     fn approval<'a>(&'a self, read: &'a ApprovalRead) -> AttributeReadFuture<'a, AttributePage>;
+    fn actor_active<'a>(
+        &'a self,
+        company: &'a str,
+        actor: &'a str,
+    ) -> AttributeReadFuture<'a, bool>;
 }

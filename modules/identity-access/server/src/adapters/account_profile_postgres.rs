@@ -88,6 +88,9 @@ mod postgres_tests {
     /// its optional `account_preferences` row from a leased isolated database.
     #[tokio::test]
     async fn reads_profile_and_missing_preference_defaults() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
         fixture::with_database(4, |pool| async move {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
             let files = load_migrations(root, MigrationTrack::Control)

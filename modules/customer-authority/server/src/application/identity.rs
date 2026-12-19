@@ -80,7 +80,7 @@ fn validate_events(rows: Vec<IdentityEventRow>) -> Result<Vec<Value>, BusinessEr
             || row.version <= previous
             || row.version > 1_000_000
             || row.action.trim().is_empty()
-            || row.action.len() > 40
+            || row.action.chars().count() > 40
             || row.actor_id.is_empty()
             || row.reason.trim().is_empty()
             || row.customer_version < 1
@@ -173,7 +173,7 @@ pub async fn request_customer_identity_change<R: IdentityCommandRepository>(
     let id = request_id(key.as_str());
     let identity = request_identity(actor, key.as_str(), &id, &input);
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = receipt_value(
@@ -219,7 +219,7 @@ pub async fn change_customer_identity<R: IdentityCommandRepository>(
     let operation = input.action.operation();
     let identity = change_identity(actor, key.as_str(), id, &input);
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = receipt_value(

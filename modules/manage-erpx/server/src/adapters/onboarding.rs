@@ -57,14 +57,17 @@ impl OnboardingViewReadPort for PgOnboardingViewRead<'_> {
             return Ok(None);
         };
         let slug = row
-            .try_get::<String, _>("slug")
-            .map_err(|_| source_invalid())?;
+            .try_get::<Option<String>, _>("slug")
+            .map_err(|_| source_invalid())?
+            .ok_or_else(source_invalid)?;
         let company_name = row
-            .try_get::<String, _>("company_name")
-            .map_err(|_| source_invalid())?;
+            .try_get::<Option<String>, _>("company_name")
+            .map_err(|_| source_invalid())?
+            .ok_or_else(source_invalid)?;
         let branch_name = row
-            .try_get::<String, _>("branch_name")
-            .map_err(|_| source_invalid())?;
+            .try_get::<Option<String>, _>("branch_name")
+            .map_err(|_| source_invalid())?
+            .ok_or_else(source_invalid)?;
         let state = row
             .try_get::<String, _>("state")
             .map_err(|_| source_invalid())?;

@@ -14,20 +14,12 @@ pub struct OwnerWrite {
     pub values: Vec<Value>,
     pub record_type: &'static str,
     pub record_id: String,
-    /// Optional workflow-compatible envelope; when present the command uses
-    /// the caller's operation/fingerprint/result/authority instead of the
-    /// generic owner-write identity.
-    pub operation: Option<String>,
-    pub request_hash: Option<String>,
-    pub result: Option<Value>,
-    pub authority: Option<Value>,
 }
 
 /// Closed owner kind -> (SQL discriminator, arity, record type).
 pub fn kind_spec(kind: &str) -> Option<(&'static str, usize, &'static str)> {
     Some(match kind {
         "settings.initialize" => ("settings_initialize", 12, "commerce_settings"),
-        "command.receipt" => ("command_receipt", 8, "commerce_settings"),
         "billing-test.document" => ("billing_test_document", 8, "billing_test_finance_documents"),
         "billing-test.entry" => ("billing_test_entry", 6, "billing_test_finance_entries"),
         "billing-test.line" => ("billing_test_line", 8, "billing_test_finance_lines"),
@@ -65,6 +57,17 @@ pub fn kind_spec(kind: &str) -> Option<(&'static str, usize, &'static str)> {
     })
 }
 
+pub fn company_positions(kind: &str) -> &'static [usize] {
+    match kind {
+        "settings_initialize" | "mfg_existing_posting_confirmation" => &[0],
+        "order_posted_revision" => &[2],
+        "billing_test_document" => &[3],
+        "goods_carrying" | "product_create" | "return_create" => &[1],
+        "order_create" => &[1, 6],
+        _ => &[],
+    }
+}
+
 pub fn parse_owner_write(raw: &Value) -> Result<OwnerWrite, BusinessError> {
     let kind = raw
         .get("kind")
@@ -83,52 +86,21 @@ pub fn parse_owner_write(raw: &Value) -> Result<OwnerWrite, BusinessError> {
         return Err(invalid());
     }
     let record_id = match raw.get("recordId") {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => value.clone(),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 200 => value.clone(),
         _ => return Err(invalid()),
     };
-    let operation = match raw.get("operation") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(value))
-            if !value.is_empty()
-                && value.len() <= 180
-                && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) =>
-        {
-            Some(value.clone())
-        }
-        Some(_) => return Err(invalid()),
-    };
-    let request_hash = match raw.get("requestHash") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(value))
-            if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) =>
-        {
-            Some(value.clone())
-        }
-        Some(_) => return Err(invalid()),
-    };
-    let result = match raw.get("result") {
-        None | Some(Value::Null) => None,
-        Some(value) if value.to_string().len() <= 64 * 1024 => Some(value.clone()),
-        Some(_) => return Err(invalid()),
-    };
-    let authority = match raw.get("authority") {
-        None | Some(Value::Null) => None,
-        Some(Value::Object(_)) if raw.get("authority").map(|v| v.to_string().len()).unwrap_or(0) <= 16 * 1024 =>
-        {
-            Some(raw.get("authority").cloned().unwrap_or(Value::Null))
-        }
-        Some(_) => return Err(invalid()),
-    };
+    if ["operation", "requestHash", "result", "authority"]
+        .iter()
+        .any(|field| !matches!(raw.get(*field), None | Some(Value::Null)))
+    {
+        return Err(invalid());
+    }
     let _ = key;
     Ok(OwnerWrite {
         kind: key,
         values,
         record_type,
         record_id,
-        operation,
-        request_hash,
-        result,
-        authority,
     })
 }
 
@@ -138,14 +110,6 @@ pub fn invalid() -> BusinessError {
         "Review the Commerce owner write.",
     )
 }
-pub fn unavailable() -> BusinessError {
-    BusinessError::new(
-        erpx_platform_shared_server::public::FailureKind::Unavailable,
-        "COMMERCE_OWNER_WRITE_UNAVAILABLE",
-        "The native Commerce service is unavailable.",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +129,15 @@ mod tests {
         );
         let posted = json!({"kind":"order.posted-revision","recordId":"j","values":[1,"j","c"]});
         assert!(parse_owner_write(&posted).is_ok());
+        for field in ["operation", "requestHash", "result", "authority"] {
+            let mut forged = good.clone();
+            forged[field] = json!("forged");
+            assert!(parse_owner_write(&forged).is_err(), "{field}");
+        }
+        assert!(parse_owner_write(&json!({"kind":"command.receipt","recordId":"c","values":[1,2,3,4,5,6,7,8]})).is_err());
+        assert_eq!(company_positions("order_create"), &[1, 6]);
+        assert_eq!(company_positions("order_posted_revision"), &[2]);
+        assert!(company_positions("product_update").is_empty());
         assert!(
             parse_owner_write(
                 &json!({"kind":"order.posted-revision","recordId":"j","values":[1,"j"]})

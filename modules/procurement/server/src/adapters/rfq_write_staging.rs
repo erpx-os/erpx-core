@@ -153,7 +153,7 @@ fn build_source(
     let mut projected = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let quantity = item.get("quantity").and_then(serde_json::Value::as_str).unwrap_or("");
-        let requested_milli = quantity_milli(quantity).map_err(|_| source_invalid())?;
+        let requested_milli = quantity_milli(quantity).ok_or_else(source_invalid)?;
         let allocated = allocations
             .iter()
             .find(|allocation| allocation.ordinal == i32::try_from(index).ok())
@@ -447,6 +447,9 @@ impl RfqWriteStaging for PgRfqWriteStaging {
     }
 }
 
+pub type RfqEvidenceBindingFactory =
+    Arc<dyn Fn(&RfqActor) -> Arc<dyn RfqEvidenceBindingPort> + Send + Sync>;
+
 /// Bind [`PgRfqHttpBackend`](crate::adapters::native_r3_rfq_http::PgRfqHttpBackend)
 /// with same-connection staging: no pool is captured, and every staging
 /// hook receives the backend unit's own connection through the `*_on`
@@ -459,9 +462,7 @@ pub fn pg_rfq_http_backend_with_staging<A>(
     actor_of: A,
     purchase: Option<Arc<dyn CommercePurchaseAccessPort>>,
     mode: CommerceEnforcementMode,
-    evidence: Option<
-        Arc<dyn Fn(&RfqActor) -> Arc<dyn RfqEvidenceBindingPort> + Send + Sync>,
-    >,
+    evidence: Option<RfqEvidenceBindingFactory>,
     notice: Option<Arc<dyn RfqNoticePort>>,
 ) -> crate::adapters::native_r3_rfq_http::PgRfqHttpBackend<
     A,
@@ -486,6 +487,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::native_r3_rfq::{RfqEventInsert, RfqOfferLineInsert};
 
     fn row(items_json: &str) -> EmployeeRequestRow {
         EmployeeRequestRow {
@@ -991,7 +993,7 @@ mod tests {
                 Ok(())
             })
         }
-        fn insert_offer_line<'a>(&'a mut self, _: &'a str, _: usize, _: &'a str, _: i64, _: i64, _: i64, _: i64) -> RfqFuture<'a, (), Error> {
+        fn insert_offer_line<'a>(&'a mut self, _: &'a RfqOfferLineInsert<'a>) -> RfqFuture<'a, (), Error> {
             self.write("insert_offer_line");
             Box::pin(async move { Ok(()) })
         }
@@ -1011,7 +1013,7 @@ mod tests {
             self.write("apply_status");
             Box::pin(async move { Ok(()) })
         }
-        fn insert_event<'a>(&'a mut self, _: &'a RfqActor, _: &'a str, _: &'a str, _: i64, _: &'a str, _: &'a str, _: Option<&'a str>, _: TimestampMillis) -> RfqFuture<'a, (), Error> {
+        fn insert_event<'a>(&'a mut self, _: &'a RfqEventInsert<'a>) -> RfqFuture<'a, (), Error> {
             self.write("insert_event");
             Box::pin(async move { Ok(()) })
         }

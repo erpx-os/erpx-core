@@ -1,15 +1,14 @@
-//! PostgreSQL owner adapter for every native Manage ERPX write. All SQL lives
-//! here in the owner crate. The caller owns one transaction; this adapter
-//! executes the typed kind and writes the command receipt, audit event and
-//! outbox event in that same unit (CQRS command side).
 use crate::application::owner_write::{OwnerWriteCommand, OwnerWritePort};
 use crate::domain::owner_write_registry::{
     ME_COMMAND_RECEIPT,
     ME_ATTACHMENT_VERSION_STEP, ME_BETA_FEEDBACK_INSERT, ME_BETA_INVITATION_ACCEPT,
     ME_BETA_INVITATION_INSERT, ME_BETA_MEMBERSHIP_DELETE, ME_BETA_MEMBERSHIP_INSERT,
 };
+use crate::adapters::native_owner_guard_sql::guard_statement;
+use crate::adapters::native_owner_lock_sql::lock_statement;
+use crate::adapters::native_owner_read_sql::{NativeManageReadStatement, read_statement};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use sqlx::Connection;
+use sqlx::{Arguments, Column, Connection, Row, TypeInfo};
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::{Value, json};
 use sqlx::{Database, PgConnection, Postgres, query::Query};
@@ -67,10 +66,175 @@ fn bind_all<'q>(mut query: BoundQuery<'q>, values: &'q [Value]) -> BoundQuery<'q
     query
 }
 
-/// Workflow-compatible ledger for an already-native Manage command. The
-/// business effects were executed as their own native kinds under the same
-/// key; this writes the caller receipt/audit/outbox so TypeScript replay reads
-/// back the exact fingerprint.
+fn dollar_form(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut rest = sql;
+    let mut index = 1_usize;
+    while let Some(at) = rest.find('?') {
+        out.push_str(&rest[..at]);
+        out.push('$');
+        out.push_str(&index.to_string());
+        rest = &rest[at + 1..];
+        index += 1;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn decode_failed() -> OwnerWriteError {
+    PersistenceError::new("MANAGE_ERPX_OWNER_READ_DECODE_FAILED").into()
+}
+
+fn cell(row: &sqlx::postgres::PgRow, column: &sqlx::postgres::PgColumn) -> Result<Value, OwnerWriteError> {
+    let name = column.name();
+    let value = match column.type_info().name() {
+        "BOOL" => row
+            .try_get::<Option<bool>, _>(name)
+            .map_err(|_| decode_failed())?
+            .map(Value::from)
+            .unwrap_or(Value::Null),
+        "INT2" => row
+            .try_get::<Option<i16>, _>(name)
+            .map_err(|_| decode_failed())?
+            .map(|v| Value::from(i64::from(v)))
+            .unwrap_or(Value::Null),
+        "INT4" => row
+            .try_get::<Option<i32>, _>(name)
+            .map_err(|_| decode_failed())?
+            .map(|v| Value::from(i64::from(v)))
+            .unwrap_or(Value::Null),
+        "INT8" => row
+            .try_get::<Option<i64>, _>(name)
+            .map_err(|_| decode_failed())?
+            .map(Value::from)
+            .unwrap_or(Value::Null),
+        "FLOAT4" | "FLOAT8" => row
+            .try_get::<Option<f64>, _>(name)
+            .map_err(|_| decode_failed())?
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        "JSON" | "JSONB" => row
+            .try_get::<Option<Value>, _>(name)
+            .map_err(|_| decode_failed())?
+            .unwrap_or(Value::Null),
+        "NUMERIC" => row
+            .try_get::<Option<String>, _>(name)
+            .map_err(|_| decode_failed())?
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+        _ => row
+            .try_get::<Option<String>, _>(name)
+            .map_err(|_| decode_failed())?
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+    };
+    Ok(value)
+}
+
+fn check_arity(statement: &NativeManageReadStatement, values: &[Value]) -> Result<(), OwnerWriteError> {
+    if statement.bind_count != values.len() {
+        return Err(BusinessError::invalid(
+            "MANAGE_ERPX_OWNER_WRITE_INVALID",
+            "Unexpected owner write value count.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn build_arguments(values: &[Value]) -> Result<sqlx::postgres::PgArguments, OwnerWriteError> {
+    let mut arguments = sqlx::postgres::PgArguments::default();
+    for value in values {
+        match value {
+            Value::Null => arguments
+                .add(Option::<String>::None)
+                .map_err(|_| decode_failed())?,
+            Value::Bool(flag) => arguments.add(*flag).map_err(|_| decode_failed())?,
+            Value::Number(number) if number.is_i64() => arguments
+                .add(number.as_i64().unwrap_or(0))
+                .map_err(|_| decode_failed())?,
+            Value::Number(number) if number.is_u64() => arguments
+                .add(number.as_u64().unwrap_or(0) as i64)
+                .map_err(|_| decode_failed())?,
+            Value::Number(number) => arguments
+                .add(number.as_f64().unwrap_or(0.0))
+                .map_err(|_| decode_failed())?,
+            Value::String(text) => arguments.add(text.clone()).map_err(|_| decode_failed())?,
+            other => arguments.add(other.to_string()).map_err(|_| decode_failed())?,
+        };
+    }
+    Ok(arguments)
+}
+
+async fn execute_read(
+    connection: &mut PgConnection,
+    statement: &NativeManageReadStatement,
+    values: &[Value],
+) -> Result<Value, OwnerWriteError> {
+    check_arity(statement, values)?;
+    let sql = dollar_form(statement.sql);
+    let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), build_arguments(values)?)
+        .fetch_all(&mut *connection)
+        .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let mut object = serde_json::Map::new();
+        for column in row.columns() {
+            object.insert(column.name().to_owned(), cell(row, column)?);
+        }
+        out.push(Value::Object(object));
+    }
+    Ok(json!({"rows": out}))
+}
+
+async fn execute_lock(
+    connection: &mut PgConnection,
+    statement: &NativeManageReadStatement,
+    values: &[Value],
+) -> Result<Value, OwnerWriteError> {
+    check_arity(statement, values)?;
+    let sql = dollar_form(statement.sql);
+    sqlx::query_with(sqlx::AssertSqlSafe(sql), build_arguments(values)?)
+        .execute(&mut *connection)
+        .await?;
+    Ok(json!({"locked": true}))
+}
+
+async fn execute_guard(
+    connection: &mut PgConnection,
+    statement: &NativeManageReadStatement,
+    values: &[Value],
+) -> Result<Value, OwnerWriteError> {
+    check_arity(statement, values)?;
+    let sql = format!("SELECT ({})", dollar_form(statement.sql));
+    let row = sqlx::query_with(sqlx::AssertSqlSafe(sql), build_arguments(values)?)
+        .fetch_one(&mut *connection)
+        .await?;
+    let holds = match row.columns().first() {
+        Some(column) => match cell(&row, column)? {
+            Value::Bool(value) => value,
+            Value::Null => false,
+            _ => return Err(decode_failed()),
+        },
+        None => return Err(decode_failed()),
+    };
+    Ok(json!({"holds": holds}))
+}
+
+fn require_affected(kind: &str, affected: u64) -> Result<(), OwnerWriteError> {
+    let required = matches!(kind, ME_ATTACHMENT_VERSION_STEP | ME_BETA_INVITATION_ACCEPT);
+    if required && affected != 1 {
+        return Err(BusinessError::new(
+            erpx_platform_shared_server::public::FailureKind::NotFound,
+            "NOT_FOUND",
+            "Not found.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 async fn write_command_receipt(
     connection: &mut PgConnection,
     command: &OwnerWriteCommand<'_>,
@@ -81,7 +245,7 @@ async fn write_command_receipt(
             .values
             .get(index)
             .and_then(Value::as_str)
-            .filter(|value| !value.is_empty() && value.len() <= max)
+            .filter(|value| !value.is_empty() && value.chars().count() <= max)
             .ok_or_else(|| {
                 BusinessError::invalid(
                     "MANAGE_ERPX_OWNER_WRITE_INVALID",
@@ -93,7 +257,7 @@ async fn write_command_receipt(
     let operation = text(0, 180)?;
     let record_id = text(1, 200)?;
     let request_hash = text(2, 64)?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(BusinessError::invalid(
             "MANAGE_ERPX_OWNER_WRITE_INVALID",
             "Invalid replay fingerprint.",
@@ -186,10 +350,21 @@ impl OwnerWritePort for PgOwnerWrite<'_> {
         if command.kind == ME_COMMAND_RECEIPT {
             return write_command_receipt(&mut *self.connection, command, key).await;
         }
+        if let Some(statement) = read_statement(command.kind) {
+            return execute_read(&mut *self.connection, statement, command.values).await;
+        }
+        if let Some(statement) = lock_statement(command.kind) {
+            return execute_lock(&mut *self.connection, statement, command.values).await;
+        }
+        if let Some(statement) = guard_statement(command.kind) {
+            return execute_guard(&mut *self.connection, statement, command.values).await;
+        }
         let sql = Self::sql(command.kind).map_err(OwnerWriteError::from)?;
-        bind_all(sqlx::query(sql), command.values)
+        let affected = bind_all(sqlx::query(sql), command.values)
             .execute(&mut *self.connection)
-            .await?;
+            .await?
+            .rows_affected();
+        require_affected(command.kind, affected)?;
 
         let receipt_id = format!("manage-owner-write:{}:{}", command.kind, key);
         let audit_id = format!("manage-owner-write-audit:{}:{}", command.kind, key);
@@ -241,5 +416,64 @@ impl OwnerWritePort for PgOwnerWrite<'_> {
         .execute(&mut *self.connection)
         .await?;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::owner_write_registry::{OWNER_READ_KINDS, validate};
+
+    #[test]
+    fn dollar_form_numbers_placeholders_in_order() {
+        assert_eq!(dollar_form("SELECT ?::text,?"), "SELECT $1::text,$2");
+        assert_eq!(dollar_form("LOCK TABLE t"), "LOCK TABLE t");
+        assert_eq!(dollar_form("SELECT $1,$2"), "SELECT $1,$2");
+    }
+
+    #[test]
+    fn every_registered_statement_matches_the_domain_arity_table() {
+        assert_eq!(OWNER_READ_KINDS.len(), 24);
+        for (kind, arity) in OWNER_READ_KINDS {
+            let statement = read_statement(kind)
+                .or_else(|| lock_statement(kind))
+                .or_else(|| guard_statement(kind))
+                .unwrap_or_else(|| panic!("{kind} must resolve in an owner registry"));
+            assert_eq!(statement.kind, *kind);
+            assert_eq!(statement.bind_count, *arity, "{kind}");
+            assert!(validate(kind, *arity).is_ok(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn version_step_and_invitation_accept_require_exactly_one_affected_row() {
+        for kind in [ME_ATTACHMENT_VERSION_STEP, ME_BETA_INVITATION_ACCEPT] {
+            assert!(require_affected(kind, 1).is_ok(), "{kind}");
+            let error = require_affected(kind, 0).unwrap_err();
+            match error {
+                PgTransactionError::Business(error) => assert_eq!(
+                    error.kind,
+                    erpx_platform_shared_server::public::FailureKind::NotFound,
+                    "{kind}"
+                ),
+                PgTransactionError::Persistence(error) => {
+                    panic!("{kind} must fail as not-found, got persistence {error:?}")
+                }
+            }
+            assert!(require_affected(kind, 2).is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn idempotent_write_kinds_allow_zero_affected_rows() {
+        for kind in [
+            ME_BETA_MEMBERSHIP_INSERT,
+            ME_BETA_MEMBERSHIP_DELETE,
+            ME_BETA_FEEDBACK_INSERT,
+            ME_BETA_INVITATION_INSERT,
+        ] {
+            assert!(require_affected(kind, 0).is_ok(), "{kind}");
+            assert!(require_affected(kind, 1).is_ok(), "{kind}");
+        }
     }
 }

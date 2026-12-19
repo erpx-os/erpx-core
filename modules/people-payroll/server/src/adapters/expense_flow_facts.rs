@@ -87,8 +87,8 @@
 //! fabricated `None` success.
 use crate::adapters::expense_ports::{PgExpenseDepartmentPort, PgExpenseIdentityPort};
 use crate::adapters::expense_route::{
-    ExpenseRouteFact as PeopleExpenseRouteFact, PoolInstanceFact, PoolStepFact, SpendingKind,
-    expense_pool_candidates, expense_route,
+    ExpenseRouteFact as PeopleExpenseRouteFact, ExpenseRouteRequest, PoolInstanceFact,
+    PoolStepFact, SpendingKind, expense_pool_candidates, expense_route,
 };
 use crate::adapters::spending_users::{SpendingScope, spending_users};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -250,6 +250,15 @@ impl StepRow {
 /// writes. Stateless; every read runs on the caller's connection.
 pub struct PgExpenseFlowFacts;
 
+pub struct ExpenseFlowRouteRequest<'a> {
+    pub actor: &'a ExpenseFlowFactsActor,
+    pub company: &'a str,
+    pub owner_user_id: &'a str,
+    pub excluded: &'a [&'a str],
+    pub payment: bool,
+    pub now: TimestampMillis,
+}
+
 impl PgExpenseFlowFacts {
     /// Fresh spending route for one owner with no saved steps
     /// (the workflow adapter's `approvalSteps.is_empty()` arm):
@@ -261,24 +270,29 @@ impl PgExpenseFlowFacts {
     pub async fn expense_route(
         &self,
         connection: &mut PgConnection,
-        _actor: &ExpenseFlowFactsActor,
-        company: &str,
-        owner_user_id: &str,
-        excluded: &[&str],
-        payment: bool,
-        now: TimestampMillis,
+        request: ExpenseFlowRouteRequest<'_>,
     ) -> TxResult<ExpenseFlowRouteFact> {
+        let ExpenseFlowRouteRequest {
+            actor: _actor,
+            company,
+            owner_user_id,
+            excluded,
+            payment,
+            now,
+        } = request;
         let excluded: Vec<String> = excluded.iter().map(|id| (*id).to_owned()).collect();
         let mut department = PgExpenseDepartmentPort;
         let route = expense_route(
             connection,
             &mut department,
-            company,
-            owner_user_id,
-            &excluded,
-            false,
-            spending_kind(payment),
-            now,
+            ExpenseRouteRequest {
+                company_id: company,
+                user_id: owner_user_id,
+                excluded: &excluded,
+                department_only: false,
+                kind: spending_kind(payment),
+                now,
+            },
         )
         .await?;
         Ok(flow_route_from_people(route))
@@ -517,10 +531,8 @@ pub fn expense_submit_decision(
     if !problems.is_empty() {
         return ExpenseSubmitDecision::SetupRequired(problems.to_vec());
     }
-    if let Some(reason) = route_blocked_reason {
-        if !reason.is_empty() {
-            return ExpenseSubmitDecision::RouteBlocked(reason.to_owned());
-        }
+    if let Some(reason) = route_blocked_reason && !reason.is_empty() {
+        return ExpenseSubmitDecision::RouteBlocked(reason.to_owned());
     }
     ExpenseSubmitDecision::Ready
 }
@@ -645,12 +657,14 @@ impl PgExpenseFlowFacts {
         let route = expense_route(
             connection,
             &mut department,
-            &actor.company_id,
-            &staff.user_id,
-            std::slice::from_ref(&prepared_by),
-            false,
-            spending_kind(row.request_kind == "payment"),
-            now,
+            ExpenseRouteRequest {
+                company_id: &actor.company_id,
+                user_id: &staff.user_id,
+                excluded: std::slice::from_ref(&prepared_by),
+                department_only: false,
+                kind: spending_kind(row.request_kind == "payment"),
+                now,
+            },
         )
         .await?;
 
@@ -1661,12 +1675,14 @@ mod tests {
             let draft = facts
                 .expense_route(
                     &mut transaction,
-                    &actor,
-                    "company",
-                    "claimant-user",
-                    &["preparer-user"],
-                    false,
-                    now(),
+                    ExpenseFlowRouteRequest {
+                        actor: &actor,
+                        company: "company",
+                        owner_user_id: "claimant-user",
+                        excluded: &["preparer-user"],
+                        payment: false,
+                        now: now(),
+                    },
                 )
                 .await
                 .unwrap();
@@ -1701,12 +1717,14 @@ mod tests {
             let payment = facts
                 .expense_route(
                     &mut transaction,
-                    &actor,
-                    "company",
-                    "claimant-user",
-                    &["preparer-user"],
-                    true,
-                    now(),
+                    ExpenseFlowRouteRequest {
+                        actor: &actor,
+                        company: "company",
+                        owner_user_id: "claimant-user",
+                        excluded: &["preparer-user"],
+                        payment: true,
+                        now: now(),
+                    },
                 )
                 .await
                 .unwrap();
@@ -1754,12 +1772,14 @@ mod tests {
             let absent = facts
                 .expense_route(
                     &mut transaction,
-                    &actor,
-                    "company",
-                    "ghost-user",
-                    &[],
-                    false,
-                    now(),
+                    ExpenseFlowRouteRequest {
+                        actor: &actor,
+                        company: "company",
+                        owner_user_id: "ghost-user",
+                        excluded: &[],
+                        payment: false,
+                        now: now(),
+                    },
                 )
                 .await
                 .unwrap();

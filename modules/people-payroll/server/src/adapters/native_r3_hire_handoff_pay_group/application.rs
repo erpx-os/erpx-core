@@ -77,6 +77,7 @@ pub trait HireWorkspaceGatePort: Send + Sync {
 /// same-currency groups, command-receipt history read, pay-group
 /// insert, created-image witness); the Pg store executes each
 /// statement verbatim on its own unit of work for owner-local paths.
+#[cfg(test)]
 pub trait HirePayGroupStorePort: Send + Sync {
     fn execute<'a>(&'a self, statement: &'a str, binds: &'a [Value])
     -> HirePayGroupFuture<'a, u64>;

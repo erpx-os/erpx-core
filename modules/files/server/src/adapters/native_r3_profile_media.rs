@@ -35,6 +35,13 @@ use sqlx::{Arguments, PgConnection, Row};
 
 // domain: pure types and invariants -----------------------------------------
 
+pub type ProfileMediaStores = (Arc<dyn ProfileMediaRowStore>, Arc<dyn ProfileMediaFileStore>);
+pub type ProfileMediaTargetEntry = (
+    ProfileMediaTarget,
+    Arc<dyn ProfileMediaRowStore>,
+    Arc<dyn ProfileMediaFileStore>,
+);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaKind {
     Avatar,
@@ -72,7 +79,7 @@ pub struct MediaBytes {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -534,7 +541,10 @@ async fn read_receipt(
     if stored_hash != request_hash || stored_operation != operation || stored_record != record_id {
         return Err(PgTransactionError::Business(idempotency_conflict()));
     }
-    let result_json: String = row.try_get("result_json")?;
+    let result_json: Option<String> = row.try_get("result_json")?;
+    let Some(result_json) = result_json else {
+        return Err(PgTransactionError::Business(unavailable()));
+    };
     let parsed: Value = serde_json::from_str(&result_json)
         .map_err(|_| PgTransactionError::Business(unavailable()))?;
     let version = parsed
@@ -956,13 +966,7 @@ pub struct ProfileMediaTarget {
 }
 
 struct ProfileMediaState {
-    targets: BTreeMap<
-        (String, String),
-        (
-            Arc<dyn ProfileMediaRowStore>,
-            Arc<dyn ProfileMediaFileStore>,
-        ),
-    >,
+    targets: BTreeMap<(String, String), ProfileMediaStores>,
     authority: Arc<dyn ProfileMediaAuthority>,
 }
 
@@ -1041,11 +1045,7 @@ pub fn router(
 /// (never merge per-Holding `router()` copies: identical method+path
 /// registrations panic in Axum).
 pub fn router_per_target(
-    targets: Vec<(
-        ProfileMediaTarget,
-        Arc<dyn ProfileMediaRowStore>,
-        Arc<dyn ProfileMediaFileStore>,
-    )>,
+    targets: Vec<ProfileMediaTargetEntry>,
     authority: Arc<dyn ProfileMediaAuthority>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();

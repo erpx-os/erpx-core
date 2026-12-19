@@ -72,10 +72,10 @@ fn validate_route(route: &ApprovalRouteFacts) -> Result<(), BusinessError> {
     for step in &route.steps {
         if !valid_id(&step.user_id)
             || step.authority.is_empty()
-            || step.authority.len() > 128
+            || step.authority.chars().count() > 128
             || step.authority.bytes().any(|byte| byte.is_ascii_control())
             || step.stage.as_deref().is_some_and(|stage| {
-                stage.len() > 128 || stage.bytes().any(|byte| byte.is_ascii_control())
+                stage.chars().count() > 128 || stage.bytes().any(|byte| byte.is_ascii_control())
             })
         {
             return Err(request_invalid());
@@ -247,5 +247,15 @@ mod tests {
             blocked_reason: None,
         };
         assert!(assemble_named_route("c1", "actor1", &no_authority, &[]).is_err());
+        let at_limit = ApprovalRouteFacts {
+            steps: vec![step("u1", &"ก".repeat(128), Some(&"😀".repeat(128)))],
+            blocked_reason: None,
+        };
+        assert!(assemble_named_route("c1", "actor1", &at_limit, &[]).is_ok());
+        let over_limit = ApprovalRouteFacts {
+            steps: vec![step("u1", &"😀".repeat(129), None)],
+            blocked_reason: None,
+        };
+        assert!(assemble_named_route("c1", "actor1", &over_limit, &[]).is_err());
     }
 }

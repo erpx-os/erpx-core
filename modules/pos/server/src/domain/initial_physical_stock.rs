@@ -69,7 +69,7 @@ fn js_trim(value: &str) -> &str {
 /// Calendar-valid ISO date used by the retained Count schemas (`z.iso.date()`).
 pub(crate) fn valid_date(date: &str) -> bool {
     let bytes = date.as_bytes();
-    if bytes.len() != 10
+    if date.chars().count() != 10
         || bytes[4] != b'-'
         || bytes[7] != b'-'
         || !bytes
@@ -82,7 +82,7 @@ pub(crate) fn valid_date(date: &str) -> bool {
     let year: u32 = date[0..4].parse().unwrap_or(0);
     let month: u32 = date[5..7].parse().unwrap_or(0);
     let day: u32 = date[8..10].parse().unwrap_or(0);
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     let days = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -104,7 +104,7 @@ fn expected_string(value: &Value) -> BusinessError {
     }
 }
 
-fn as_object<'a>(value: &'a Value) -> Result<&'a Map<String, Value>, BusinessError> {
+fn as_object(value: &Value) -> Result<&Map<String, Value>, BusinessError> {
     value.as_object().ok_or_else(|| match value {
         Value::Null => invalid("Invalid input: expected object, received null"),
         Value::Bool(_) => invalid("Invalid input: expected object, received boolean"),
@@ -207,7 +207,7 @@ fn optional_trimmed(
 }
 
 fn valid_context_key(text: &str) -> bool {
-    text.len() == 64
+    text.chars().count() == 64
         && text
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -219,11 +219,11 @@ fn valid_decimal(text: &str, max_frac: usize) -> bool {
         Some((whole, frac)) => (whole, Some(frac)),
         None => (text, None),
     };
-    (1..=12).contains(&whole.len())
+    (1..=12).contains(&whole.chars().count())
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && frac.is_none_or(|frac| {
             !frac.is_empty()
-                && frac.len() <= max_frac
+                && frac.chars().count() <= max_frac
                 && frac.bytes().all(|byte| byte.is_ascii_digit())
         })
 }

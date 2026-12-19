@@ -4,8 +4,6 @@
 //! exact positional payloads; the mounted `agent/read-plan` route resolves the
 //! kind here and returns the statement for the caller to prepare and run on its
 //! own already-open unit. Guards are complete conditions the caller hands to
-//! the unchanged Workflow assertion writer; the Agent owner never executes
-//! them.
 //!
 //! Reads carry no receipt/audit/outbox ledger: the caller executes them on the
 //! same unit as the surrounding command, so they observe uncommitted effects.

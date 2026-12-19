@@ -343,16 +343,20 @@ async fn recipient_member(
     .await?)
 }
 
+struct ReceiptRequest<'a> {
+    command_id: &'a str,
+    operation: &'a str,
+    actor_id: &'a str,
+    request_fingerprint: &'a str,
+    record_id: &'a str,
+    authority_json: &'a str,
+    now: i64,
+}
+
 async fn write_receipt(
     connection: &mut PgConnection,
-    command_id: &str,
-    operation: &str,
-    actor_id: &str,
-    request_fingerprint: &str,
-    record_id: &str,
+    req: &ReceiptRequest<'_>,
     receipt: &ProjectStructureReceipt,
-    authority_json: &str,
-    now: i64,
 ) -> Result<(), Error> {
     let result_json = serde_json::to_string(receipt).map_err(|_| {
         BusinessError::new(
@@ -365,14 +369,14 @@ async fn write_receipt(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,\
          result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
     )
-    .bind(command_id)
-    .bind(operation)
-    .bind(actor_id)
-    .bind(request_fingerprint)
-    .bind(record_id)
+    .bind(req.command_id)
+    .bind(req.operation)
+    .bind(req.actor_id)
+    .bind(req.request_fingerprint)
+    .bind(req.record_id)
     .bind(result_json)
-    .bind(now)
-    .bind(authority_json)
+    .bind(req.now)
+    .bind(req.authority_json)
     .execute(&mut *connection)
     .await
     .map_err(sql_error)?;
@@ -944,14 +948,16 @@ impl ProjectStructureCommandRepository for PgProjectStructureCommands<'_> {
             .map_err(sql_error)?;
             write_receipt(
                 &mut *self.connection,
-                plan.key.as_str(),
-                &plan.operation,
-                &plan.actor_id,
-                &plan.request_fingerprint,
-                &plan.project_id,
+                &ReceiptRequest {
+                    command_id: plan.key.as_str(),
+                    operation: &plan.operation,
+                    actor_id: &plan.actor_id,
+                    request_fingerprint: &plan.request_fingerprint,
+                    record_id: &plan.project_id,
+                    authority_json: &plan.authority_json,
+                    now: plan.now,
+                },
                 &plan.result,
-                &plan.authority_json,
-                plan.now,
             )
             .await?;
             let payload = serde_json::json!({

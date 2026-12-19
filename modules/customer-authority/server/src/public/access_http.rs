@@ -2,5 +2,5 @@
 pub use crate::adapters::access_http::{
     CustomerAccessHttpBackend, CustomerAccessHttpCommand, CustomerAccessHttpFuture,
     CustomerAccessHttpRequest, CustomerAccessHttpResponse, CustomerAccessHttpTarget,
-    customer_access_http_router,
+    CustomerAccessReadRequest, customer_access_http_router,
 };

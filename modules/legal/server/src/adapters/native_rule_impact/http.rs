@@ -31,8 +31,10 @@ const AUTHORITY_ENABLED: HeaderName = HeaderName::from_static("x-erpx-legal-rule
 const AUTHORITY_PURCHASED: HeaderName =
     HeaderName::from_static("x-erpx-legal-rule-impact-purchased");
 
+type Targets = BTreeMap<(String, String), Arc<dyn RuleImpactSource>>;
+
 struct LaneState {
-    targets: BTreeMap<(String, String), Arc<dyn RuleImpactSource>>,
+    targets: Targets,
 }
 
 fn unavailable() -> BusinessError {
@@ -133,7 +135,7 @@ fn bounded(body: serde_json::Value) -> Response {
 /// distinct Holding pool.
 fn configure_targets(
     targets: Vec<(RuleImpactTarget, Arc<dyn RuleImpactSource>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn RuleImpactSource>>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in targets {
         if target.host.is_empty()
@@ -151,7 +153,7 @@ fn configure_targets(
     Ok(configured)
 }
 
-fn into_router(targets: BTreeMap<(String, String), Arc<dyn RuleImpactSource>>) -> Router {
+fn into_router(targets: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/legal/rule-impact/{id}",

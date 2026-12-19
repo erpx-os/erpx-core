@@ -10,7 +10,8 @@
 mod fixture;
 
 use erpx_files_server::public::finance_attachment_command::{
-    FinanceAttachmentActor, FinanceAttachmentCommand, FinanceAttachmentVersionPort,
+    BumpVersion, FinanceAttachmentActor, FinanceAttachmentCommand,
+    FinanceAttachmentVersionPort,
     FinanceVersionStep, bind_finance_attachment, execute_on_unit,
 };
 use erpx_finance_server::public::attachment_version::{
@@ -188,11 +189,14 @@ impl FinanceAttachmentVersionPort for PgFinancePort {
         c: &'a mut PgConnection,
         actor: &'a FinanceAttachmentActor,
         command_key: &'a CommandKey,
-        target_type: &'a str,
-        target_id: &'a str,
-        expected_version: i64,
-        now: i64,
+        call: BumpVersion<'a>,
     ) -> PgWorkFuture<'a, FinanceVersionStep, BusinessError> {
+        let BumpVersion {
+            target_type,
+            target_id,
+            expected_version,
+            now,
+        } = call;
         Box::pin(async move {
             let state = observed_set_state(c, &actor.company_id, target_id).await?;
             self.calls.lock().unwrap().push(format!(

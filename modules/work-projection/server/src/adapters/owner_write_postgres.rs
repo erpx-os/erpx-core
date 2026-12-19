@@ -200,6 +200,25 @@ fn bind_all<'q>(mut query: BoundQuery<'q>, values: &'q [Value]) -> BoundQuery<'q
     query
 }
 
+fn lock_plan(kind: &str) -> bool {
+    kind.starts_with("wp_lock_")
+}
+
+fn lock_result(affected: u64) -> Value {
+    json!({"affected": affected})
+}
+
+fn executed_read_sql(plan_sql: &str) -> String {
+    format!(
+        "SELECT to_jsonb(_r) AS j FROM ({}) _r",
+        super::account_switcher_launcher::positional_sql(plan_sql)
+    )
+}
+
+fn executed_lock_sql(plan_sql: &str) -> String {
+    super::account_switcher_launcher::positional_sql(plan_sql)
+}
+
 /// Command-level receipt/audit/outbox for a native calendar command. The owner
 /// adapter writes the same `command_receipts` shape the retired TypeScript
 /// `executeCommand` produced, keyed by the caller's Idempotency-Key. The fixed
@@ -234,7 +253,7 @@ async fn command_receipt(
         .and_then(Value::as_i64)
         .ok_or_else(missing)?;
     let assignment_id = text(7)?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(missing());
     }
     if serde_json::from_str::<Value>(authority_json).is_err()
@@ -499,7 +518,23 @@ impl OwnerWritePort for PgOwnerWrite<'_> {
         }
         if let Some(plan) = crate::domain::native_read_registry::plan(command.kind, command.values)
         {
-            return Ok(json!({"sql": plan.sql, "values": plan.values}));
+            if lock_plan(command.kind) {
+                let sql = executed_lock_sql(&plan.sql);
+                let outcome =
+                    bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), &plan.values)
+                        .execute(&mut *self.connection)
+                        .await?;
+                return Ok(lock_result(outcome.rows_affected()));
+            }
+            let sql = executed_read_sql(&plan.sql);
+            let rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), &plan.values)
+                .fetch_all(&mut *self.connection)
+                .await?;
+            let rows: Vec<Value> = rows
+                .iter()
+                .map(|row| row.try_get::<Value, _>("j").unwrap_or(Value::Null))
+                .collect();
+            return Ok(json!({"rows": rows}));
         }
         let sql = Self::sql(command.kind).map_err(OwnerWriteError::from)?;
         let result = if reading(command.kind) {
@@ -642,6 +677,63 @@ mod tests {
         assert_eq!(parsed.now, 100);
         assert_eq!(parsed.recipients, ["u-1", "u-2"]);
         assert_eq!(parsed.delivery_ids, ["d-1", "d-2"]);
+    }
+
+    #[test]
+    fn executed_read_sql_wraps_plan_and_numbers_binds() {
+        assert_eq!(
+            executed_read_sql("SELECT version FROM calendar_appointments WHERE id=? AND company_id=?"),
+            "SELECT to_jsonb(_r) AS j FROM (SELECT version FROM calendar_appointments WHERE id=$1 AND company_id=$2) _r"
+        );
+        assert_eq!(
+            executed_read_sql("SELECT table_name,revision FROM work_cache_revisions ORDER BY table_name"),
+            "SELECT to_jsonb(_r) AS j FROM (SELECT table_name,revision FROM work_cache_revisions ORDER BY table_name) _r"
+        );
+    }
+
+    #[test]
+    fn executed_lock_sql_numbers_binds_and_keeps_table_locks() {
+        assert_eq!(
+            executed_lock_sql("SELECT pg_advisory_xact_lock(hashtextextended(?,0))"),
+            "SELECT pg_advisory_xact_lock(hashtextextended($1,0))"
+        );
+        assert_eq!(
+            executed_lock_sql("LOCK TABLE calendar_appointments IN SHARE MODE"),
+            "LOCK TABLE calendar_appointments IN SHARE MODE"
+        );
+        let advisory = crate::domain::native_read_registry::plan(
+            crate::domain::native_read_registry::WP_LOCK_PAGE_LAYOUT,
+            &[json!("page:layout")],
+        )
+        .expect("advisory lock plan");
+        assert_eq!(
+            executed_lock_sql(&advisory.sql),
+            "SELECT pg_advisory_xact_lock(hashtextextended($1,0))"
+        );
+        let table = crate::domain::native_read_registry::plan(
+            crate::domain::native_read_registry::WP_LOCK_CALENDAR_MANUAL_SOURCES,
+            &[],
+        )
+        .expect("table lock plan");
+        assert_eq!(executed_lock_sql(&table.sql), table.sql);
+        assert!(table.sql.starts_with("LOCK TABLE calendar_appointments"));
+    }
+
+    #[test]
+    fn lock_reply_carries_only_the_affected_count() {
+        let reply = lock_result(3);
+        assert_eq!(reply, json!({"affected": 3}));
+        assert!(reply.get("sql").is_none());
+        assert!(reply.get("values").is_none());
+    }
+
+    #[test]
+    fn only_lock_kinds_execute_as_locks() {
+        assert!(lock_plan("wp_lock_calendar_manual_sources"));
+        assert!(lock_plan("wp_lock_page_layout"));
+        assert!(!lock_plan("wp_rd_calendar_appointment_version"));
+        assert!(!lock_plan("wp_rd_work_cache_fence"));
+        assert!(!lock_plan("wp_rd_list_page_cursor_asc"));
     }
 
     #[test]

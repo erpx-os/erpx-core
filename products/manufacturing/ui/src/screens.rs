@@ -1,0 +1,9881 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use dioxus::prelude::*;
+
+use crate::port::{
+    Access, CalculateScenario, CalendarCommand, CalendarDay, CompleteOperation, CreateSpec,
+    ExistingConfirmInput, ExistingView, FlowAssign, InitialAllocation, InitialFlow, InitialLine,
+    InitialProduct, InitialReceipt, InitialRecord, InitialSelection, InitialView, ManufacturingError,
+    ManufacturingPort, MasterProduct, MasterWarehouse, MaterialAllocation, Order, OrderEvent,
+    OrderEventPage, OrderPage, OutputAllocation, PostingAccount, PostingCommand, PostingConfig,
+    PostingInput, PostingView, PrepAccountInput, PrepAccountReceipt, PrepChartInput,
+    PrepChartReceipt, PrepCommand, PrepDecisionInput, PrepPeriodInput, PrepPeriodReceipt,
+    PrepProfileInput, PrepRateInput, PrepRateReceipt, PrepView, PrepareInitial, Profile,
+    ProfileAccount, ProfileView, Recommendation, RecommendationCommand, RecommendationPage,
+    ReportOrder, Resource, ResourceCommand, ResourceInput, ResourcePage, SaveCalendar, Scenario,
+    ScenarioDetail, ScenarioPage, ScenarioShortage, Spec, SpecDetail, SpecDetailOperation,
+    SpecLine, SpecOp, SpecPage,
+};
+
+const CSS: &str = include_str!("manufacturing.css");
+const SIGN_IN_TEXT: &str =
+    "Sign-in required — your session has expired. Sign in again, then try again.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: String,
+    pub title: String,
+    pub sub: String,
+    pub amount: String,
+}
+
+pub enum View<'a, T> {
+    Wait,
+    Fail(&'a ManufacturingError),
+    Ready(&'a T),
+}
+
+pub fn view<'a, T>(
+    value: Option<&'a Result<T, ManufacturingError>>,
+) -> View<'a, T> {
+    match value {
+        None => View::Wait,
+        Some(Ok(page)) => View::Ready(page),
+        Some(Err(error)) => View::Fail(error),
+    }
+}
+
+pub fn qty(milli: i64) -> String {
+    let sign = if milli < 0 { "-" } else { "" };
+    let abs = milli.unsigned_abs();
+    let whole = grouped(abs / 1000);
+    format!("{sign}{whole}.{:03}", abs % 1000)
+}
+
+fn grouped(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn error_line(error: &ManufacturingError) -> String {
+    match error {
+        ManufacturingError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        ManufacturingError::Forbidden => {
+            "You don't have permission to do this in this workspace. Ask an administrator if you need access."
+                .to_owned()
+        }
+        ManufacturingError::NotFound => "That record was not found.".to_owned(),
+        ManufacturingError::Unavailable(message) => message.clone(),
+        ManufacturingError::Invalid(message) => message.clone(),
+        ManufacturingError::Conflict(message) => message.clone(),
+    }
+}
+
+const NONCE_TEXT: &str =
+    "A secure submission key could not be created. Reload the page, then try again.";
+
+fn mint() -> Option<String> {
+    erpx_client::new_intent_nonce()
+}
+
+pub fn action_label(action: &str) -> &'static str {
+    match action {
+        "approve" => "Approve specification",
+        "reject" => "Reject specification",
+        "retire" => "Retire specification",
+        _ => "Review specification",
+    }
+}
+
+pub fn review_actions(state: &str) -> Vec<&'static str> {
+    match state {
+        "draft" => vec!["approve", "reject"],
+        "approved" => vec!["retire"],
+        _ => Vec::new(),
+    }
+}
+
+pub fn scenario_totals(page: &ScenarioPage) -> Option<(i64, usize)> {
+    let mut demand: i64 = 0;
+    let mut shortages: usize = 0;
+    for scenario in &page.items {
+        demand = demand.checked_add(scenario.demand_quantity_milli)?;
+        shortages = shortages.checked_add(scenario.shortage_count)?;
+    }
+    Some((demand, shortages))
+}
+
+pub fn qty_text_ok(text: &str) -> bool {
+    let trimmed = text.trim();
+    let dotted = trimmed.contains('.');
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (trimmed, ""),
+    };
+    (1..=12).contains(&whole.len())
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && (!dotted || !fraction.is_empty())
+        && fraction.len() <= 3
+        && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        && trimmed.bytes().any(|byte| (b'1'..=b'9').contains(&byte))
+}
+
+pub fn reason_ok(text: &str) -> bool {
+    let trimmed = text.trim();
+    (3..=3000).contains(&trimmed.chars().count()) && trimmed.len() <= 3000
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 180
+        || trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draft_spec(
+    name: &str,
+    mode: &str,
+    output: &str,
+    batch: &str,
+    yield_text: &str,
+    line_product: &str,
+    line_qty: &str,
+    line_group: &str,
+    op_resource: &str,
+    op_name: &str,
+    op_setup: &str,
+    op_run: &str,
+) -> Result<CreateSpec, String> {
+    let name = name.trim();
+    if !(2..=160).contains(&name.chars().count()) {
+        return Err("Give the specification a name of at least 2 characters.".to_owned());
+    }
+    if !matches!(mode, "bom" | "formula") {
+        return Err("Choose BOM or formula mode.".to_owned());
+    }
+    let output = clean_id(output)
+        .ok_or_else(|| "Give the output product id.".to_owned())?;
+    if !qty_text_ok(batch) {
+        return Err("Batch quantity must be a positive amount such as 12.5.".to_owned());
+    }
+    let yield_bps: i64 = yield_text
+        .trim()
+        .parse()
+        .map_err(|_| "Expected yield must be a whole number of basis points.".to_owned())?;
+    if !(1..=20_000).contains(&yield_bps) {
+        return Err("Expected yield must be between 1 and 20000 basis points.".to_owned());
+    }
+    let line_product = clean_id(line_product)
+        .ok_or_else(|| "Give the material product id for the line.".to_owned())?;
+    if line_product == output {
+        return Err("The material must differ from the output product.".to_owned());
+    }
+    if !qty_text_ok(line_qty) {
+        return Err("Line quantity must be a positive amount such as 2.25.".to_owned());
+    }
+    let group = line_group.trim();
+    let substitution_group = if group.is_empty() {
+        None
+    } else if (1..=80).contains(&group.chars().count()) {
+        Some(group.to_owned())
+    } else {
+        return Err("Substitution group must be at most 80 characters.".to_owned());
+    };
+    let op_bits = [op_resource, op_name, op_setup, op_run];
+    let operations = if op_bits.iter().all(|bit| bit.trim().is_empty()) {
+        Vec::new()
+    } else {
+        let resource = clean_id(op_resource)
+            .ok_or_else(|| "Give the operation resource id.".to_owned())?;
+        let op_name = op_name.trim();
+        if !(2..=160).contains(&op_name.chars().count()) {
+            return Err("Give the operation a name of at least 2 characters.".to_owned());
+        }
+        let setup: i64 = op_setup.trim().parse().map_err(|_| {
+            "Setup minutes must be a whole number, zero or more.".to_owned()
+        })?;
+        if setup < 0 {
+            return Err("Setup minutes must be zero or more.".to_owned());
+        }
+        let run: i64 = op_run
+            .trim()
+            .parse()
+            .map_err(|_| "Run minutes per batch must be a whole number.".to_owned())?;
+        if run < 1 {
+            return Err("Run minutes per batch must be at least 1.".to_owned());
+        }
+        vec![SpecOp {
+            resource_id: resource,
+            name: op_name.to_owned(),
+            setup_minutes: setup,
+            run_minutes_per_batch: run,
+        }]
+    };
+    Ok(CreateSpec {
+        name: name.to_owned(),
+        mode: mode.to_owned(),
+        output_product_id: output,
+        batch_quantity: batch.trim().to_owned(),
+        expected_yield_bps: yield_bps,
+        lines: vec![SpecLine {
+            product_id: line_product,
+            quantity: line_qty.trim().to_owned(),
+            substitution_group,
+        }],
+        operations,
+    })
+}
+
+pub fn parse_spec_extra_lines(text: &str, output: &str) -> Result<Vec<SpecLine>, String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        if fields.len() != 2 && fields.len() != 3 {
+            return Err(
+                "Each extra material line needs a product id, quantity and optional group."
+                    .to_owned(),
+            );
+        }
+        let product_id = clean_id(fields[0])
+            .ok_or_else(|| "Give the material product id for each extra line.".to_owned())?;
+        if product_id == output {
+            return Err("The material must differ from the output product.".to_owned());
+        }
+        if !qty_text_ok(fields[1]) {
+            return Err("Extra line quantity must be a positive amount such as 2.25.".to_owned());
+        }
+        let group_raw = if fields.len() == 3 { fields[2] } else { "" };
+        let substitution_group = if group_raw.is_empty() {
+            None
+        } else if (1..=80).contains(&group_raw.chars().count())
+            && !group_raw.chars().any(char::is_control)
+        {
+            Some(group_raw.to_owned())
+        } else {
+            return Err("Substitution group must be at most 80 characters.".to_owned());
+        };
+        out.push(SpecLine {
+            product_id,
+            quantity: fields[1].to_owned(),
+            substitution_group,
+        });
+    }
+    Ok(out)
+}
+
+pub fn parse_spec_extra_ops(text: &str) -> Result<Vec<SpecOp>, String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.splitn(4, ',').map(str::trim).collect();
+        if fields.len() != 4 {
+            return Err(
+                "Each extra operation needs resource id, setup minutes, run minutes and name."
+                    .to_owned(),
+            );
+        }
+        let resource_id = clean_id(fields[0])
+            .ok_or_else(|| "Give the operation resource id for each extra operation.".to_owned())?;
+        let setup_minutes: i64 = fields[1]
+            .parse()
+            .map_err(|_| "Setup minutes must be a whole number, zero or more.".to_owned())?;
+        if setup_minutes < 0 {
+            return Err("Setup minutes must be zero or more.".to_owned());
+        }
+        let run_minutes_per_batch: i64 = fields[2]
+            .parse()
+            .map_err(|_| "Run minutes per batch must be a whole number.".to_owned())?;
+        if run_minutes_per_batch < 1 {
+            return Err("Run minutes per batch must be at least 1.".to_owned());
+        }
+        let name = fields[3];
+        if !(2..=160).contains(&name.chars().count()) {
+            return Err("Give each extra operation a name of at least 2 characters.".to_owned());
+        }
+        out.push(SpecOp {
+            resource_id,
+            name: name.to_owned(),
+            setup_minutes,
+            run_minutes_per_batch,
+        });
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draft_spec_full(
+    name: &str,
+    mode: &str,
+    output: &str,
+    batch: &str,
+    yield_text: &str,
+    line_product: &str,
+    line_qty: &str,
+    line_group: &str,
+    extra_lines_text: &str,
+    op_resource: &str,
+    op_name: &str,
+    op_setup: &str,
+    op_run: &str,
+    extra_ops_text: &str,
+) -> Result<CreateSpec, String> {
+    let mut draft = draft_spec(
+        name,
+        mode,
+        output,
+        batch,
+        yield_text,
+        line_product,
+        line_qty,
+        line_group,
+        op_resource,
+        op_name,
+        op_setup,
+        op_run,
+    )?;
+    let extra_lines = parse_spec_extra_lines(extra_lines_text, &draft.output_product_id)?;
+    let mut products: Vec<String> = draft
+        .lines
+        .iter()
+        .map(|line| line.product_id.clone())
+        .collect();
+    for line in extra_lines {
+        if products.contains(&line.product_id) {
+            return Err("Each material product can appear only once in a specification.".to_owned());
+        }
+        products.push(line.product_id.clone());
+        draft.lines.push(line);
+        if draft.lines.len() > 100 {
+            return Err("A specification can have at most 100 material lines.".to_owned());
+        }
+    }
+    let extra_ops = parse_spec_extra_ops(extra_ops_text)?;
+    for operation in extra_ops {
+        draft.operations.push(operation);
+        if draft.operations.len() > 50 {
+            return Err("A specification can have at most 50 routing operations.".to_owned());
+        }
+    }
+    Ok(draft)
+}
+
+pub fn date_ok(text: &str) -> bool {
+    let trimmed = text.trim();
+    let mut parts = trimmed.split('-');
+    let (Some(year), Some(month), Some(day), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    if year.len() != 4 || month.len() != 2 || day.len() != 2 {
+        return false;
+    }
+    let digits = |value: &str| value.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(year) || !digits(month) || !digits(day) {
+        return false;
+    }
+    let Ok(year_num) = year.parse::<i64>() else {
+        return false;
+    };
+    let Ok(month_num) = month.parse::<i64>() else {
+        return false;
+    };
+    let Ok(day_num) = day.parse::<i64>() else {
+        return false;
+    };
+    if !(1..=12).contains(&month_num) {
+        return false;
+    }
+    let leap = year_num % 4 == 0 && (year_num % 100 != 0 || year_num % 400 == 0);
+    let days = match month_num {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+    };
+    (1..=days).contains(&day_num)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draft_calculate(
+    warehouse: &str,
+    spec_id: &str,
+    spec_version: i64,
+    demand: &str,
+    due_date: &str,
+    start_date: &str,
+    capacity: &str,
+) -> Result<CalculateScenario, String> {
+    let warehouse_id = clean_id(warehouse).ok_or_else(|| "Give the warehouse id.".to_owned())?;
+    let specification_id =
+        clean_id(spec_id).ok_or_else(|| "Choose an approved specification.".to_owned())?;
+    if spec_version < 1 {
+        return Err("Reload specifications and choose an approved specification again.".to_owned());
+    }
+    if !qty_text_ok(demand) {
+        return Err("Demand quantity must be a positive amount such as 12.5.".to_owned());
+    }
+    let due = due_date.trim();
+    if !date_ok(due) {
+        return Err("Due date must be a date such as 2026-12-31.".to_owned());
+    }
+    let start_raw = start_date.trim();
+    let start = if start_raw.is_empty() {
+        None
+    } else if !date_ok(start_raw) {
+        return Err("Start date must be a date such as 2026-12-01.".to_owned());
+    } else if start_raw > due {
+        return Err("Start date must be on or before the due date.".to_owned());
+    } else {
+        Some(start_raw.to_owned())
+    };
+    let capacity_raw = capacity.trim();
+    let capacity_minutes: i64 = if capacity_raw.is_empty() {
+        0
+    } else {
+        capacity_raw
+            .parse()
+            .map_err(|_| "Capacity minutes must be a whole number, zero or more.".to_owned())?
+    };
+    if capacity_minutes < 0 {
+        return Err("Capacity minutes must be zero or more.".to_owned());
+    }
+    Ok(CalculateScenario {
+        warehouse_id,
+        specification_id,
+        specification_version: spec_version,
+        demand_quantity: demand.trim().to_owned(),
+        due_date: due.to_owned(),
+        start_date: start,
+        capacity_minutes,
+    })
+}
+
+pub fn approved_specs<'a>(page: &'a SpecPage) -> Vec<&'a Spec> {
+    page.items
+        .iter()
+        .filter(|spec| spec.state == "approved")
+        .collect()
+}
+
+pub fn can_cancel(state: &str) -> bool {
+    state == "calculated"
+}
+
+pub fn rec_action_label(action: &str) -> &'static str {
+    match action {
+        "approve" => "Approve recommendation",
+        "reject" => "Reject recommendation",
+        _ => "Review recommendation",
+    }
+}
+
+pub fn rec_review_actions(state: &str) -> Vec<&'static str> {
+    match state {
+        "proposed" => vec!["approve", "reject"],
+        _ => Vec::new(),
+    }
+}
+
+pub fn recommendations_for(page: &RecommendationPage, scenario_id: &str) -> Vec<Recommendation> {
+    page.items
+        .iter()
+        .filter(|rec| rec.scenario_id == scenario_id)
+        .cloned()
+        .collect()
+}
+
+pub fn proposed_count(page: &RecommendationPage) -> usize {
+    page.items
+        .iter()
+        .filter(|rec| rec.state == "proposed")
+        .count()
+}
+
+pub fn order_current(page: &OrderEventPage) -> Option<OrderEvent> {
+    page.items.iter().max_by_key(|event| event.version).cloned()
+}
+
+pub fn can_cancel_order(status: &str) -> bool {
+    matches!(status, "planned" | "reserved")
+}
+
+pub fn can_scrap_order(status: &str) -> bool {
+    status == "qc_failed"
+}
+
+pub fn order_actions(status: &str) -> Vec<&'static str> {
+    match status {
+        "planned" => vec!["reserve", "cancel"],
+        "reserved" => vec!["issue", "cancel"],
+        "in_progress" => vec!["complete-operation", "report"],
+        "awaiting_qc" => vec!["pass-qc", "fail-qc"],
+        "qc_failed" => vec!["rework", "scrap"],
+        _ => Vec::new(),
+    }
+}
+
+pub fn order_action_label(action: &str) -> &'static str {
+    match action {
+        "reserve" => "Reserve materials",
+        "issue" => "Issue materials",
+        "complete-operation" => "Complete operation",
+        "report" => "Report output",
+        "pass-qc" => "Pass QC",
+        "fail-qc" => "Fail QC",
+        "rework" => "Rework",
+        "cancel" => "Cancel work order",
+        "scrap" => "Scrap work order",
+        _ => "Continue work order",
+    }
+}
+
+pub fn order_expected_status(action: &str) -> Option<&'static str> {
+    match action {
+        "reserve" => Some("reserved"),
+        "issue" | "rework" | "complete-operation" => Some("in_progress"),
+        "report" => Some("awaiting_qc"),
+        "pass-qc" => Some("completed"),
+        "fail-qc" => Some("qc_failed"),
+        "cancel" | "scrap" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+pub fn order_access_ok(access: &Access, action: &str) -> bool {
+    match action {
+        "pass-qc" | "fail-qc" | "scrap" => access.can_review(),
+        _ => access.can_write(),
+    }
+}
+
+pub fn allowed_order_actions(access: &Access, status: &str) -> Vec<&'static str> {
+    order_actions(status)
+        .into_iter()
+        .filter(|action| order_access_ok(access, action))
+        .collect()
+}
+
+pub fn order_actions_for(page: &OrderEventPage) -> Vec<&'static str> {
+    match order_current(page) {
+        Some(event) => allowed_order_actions(&page.access, &event.status),
+        None => Vec::new(),
+    }
+}
+
+pub fn create_note(access: &Access, label: &str) -> Option<String> {
+    if access.can_write() {
+        None
+    } else {
+        Some(format!(
+            "Your role can view {label} but cannot create one. Creating needs the records.write permission."
+        ))
+    }
+}
+
+pub fn review_access_ok(access: &Access) -> bool {
+    access.can_write() && access.can_review()
+}
+
+pub fn spec_review_note(access: &Access, state: &str) -> Option<String> {
+    if review_actions(state).is_empty() || review_access_ok(access) {
+        None
+    } else {
+        Some(
+            "Your role can view this specification but cannot review it. Reviewing needs both the records.write and records.review permissions."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn rec_review_note(access: &Access, state: &str) -> Option<String> {
+    if rec_review_actions(state).is_empty() || review_access_ok(access) {
+        None
+    } else {
+        Some(
+            "Your role can view this recommendation but cannot review it. Reviewing needs both the records.write and records.review permissions."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn scenario_cancel_note(access: &Access, state: &str) -> Option<String> {
+    if !can_cancel(state) || access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view this scenario but cannot cancel it. Cancelling needs the records.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn order_note(access: &Access, action: &str) -> Option<String> {
+    if order_access_ok(access, action) {
+        None
+    } else {
+        let permission = if matches!(action, "pass-qc" | "fail-qc" | "scrap") {
+            "records.review"
+        } else {
+            "records.write"
+        };
+        Some(format!(
+            "Your role cannot {} here. It needs the {} permission.",
+            order_action_label(action).to_lowercase(),
+            permission
+        ))
+    }
+}
+
+pub const POSTING_ROLES: [(&str, &str, &str, &str); 9] = [
+    ("receivableAccountId", "Receivable account", "asset", "receivable"),
+    ("payableAccountId", "Payable account", "liability", "payable"),
+    ("revenueAccountId", "Revenue account", "revenue", "none"),
+    ("inventoryAccountId", "Inventory account", "asset", "none"),
+    ("clearingAccountId", "Clearing account", "liability", "none"),
+    ("cogsAccountId", "COGS account", "expense", "none"),
+    ("inputTaxAccountId", "Input tax account", "asset", "none"),
+    ("outputTaxAccountId", "Output tax account", "liability", "none"),
+    ("cashAccountId", "Cash account", "asset", "bank"),
+];
+
+pub fn posting_note(view: &PostingView) -> Option<String> {
+    if !view.available {
+        return Some(match view.unavailable_reason.as_deref() {
+            Some("purchase-required") => {
+                "The Manufacturing posting purchase is required.".to_owned()
+            }
+            _ => "A current finance.read and finance.write Company assignment is required to read production posting setup.".to_owned(),
+        });
+    }
+    if view.configured == Some(true) {
+        if view.unsupported_existing_mapping {
+            return Some(
+                "The saved Manufacturing mapping uses a chart that is not THB. It is read-only here and needs owner review."
+                    .to_owned(),
+            );
+        }
+        return Some(
+            "This Company already has a saved Manufacturing posting mapping. It is read-only here."
+                .to_owned(),
+        );
+    }
+    match view.unavailable_reason.as_deref() {
+        Some("history-requires-review") => Some(
+            "Existing production history requires owner review before posting setup can be configured."
+                .to_owned(),
+        ),
+        Some("sales-defaults-required") => Some(
+            "Restore or independently approve current Sales defaults before adding production posting."
+                .to_owned(),
+        ),
+        _ => None,
+    }
+}
+
+pub fn posting_options(
+    view: &PostingView,
+    chart_id: &str,
+    currency: &str,
+    field: &str,
+) -> Vec<PostingAccount> {
+    let Some((_, _, category, control)) = POSTING_ROLES.iter().find(|(name, ..)| *name == field)
+    else {
+        return Vec::new();
+    };
+    let Some(chart) = view.charts.iter().find(|chart| chart.id == chart_id) else {
+        return Vec::new();
+    };
+    if chart.base_currency != "THB" {
+        return Vec::new();
+    }
+    let wanted_currency = currency.trim();
+    view.accounts
+        .iter()
+        .filter(|account| {
+            account.chart_id == chart_id
+                && account.category == *category
+                && account.control_kind == *control
+                && (account.currency == wanted_currency
+                    || account.currency == chart.base_currency)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn posting_config_value<'a>(config: &'a PostingConfig, field: &str) -> &'a str {
+    match field {
+        "receivableAccountId" => &config.receivable_account_id,
+        "payableAccountId" => &config.payable_account_id,
+        "revenueAccountId" => &config.revenue_account_id,
+        "inventoryAccountId" => &config.inventory_account_id,
+        "clearingAccountId" => &config.clearing_account_id,
+        "cogsAccountId" => &config.cogs_account_id,
+        "inputTaxAccountId" => &config.input_tax_account_id,
+        "outputTaxAccountId" => &config.output_tax_account_id,
+        _ => &config.cash_account_id,
+    }
+}
+
+pub fn posting_account_name(view: &PostingView, id: &str) -> String {
+    view.accounts
+        .iter()
+        .find(|account| account.id == id)
+        .map(|account| account.name.clone())
+        .unwrap_or_else(|| id.to_owned())
+}
+
+pub fn draft_posting(
+    view: &PostingView,
+    chart_id: &str,
+    currency: &str,
+    reason: &str,
+    accounts: &[String],
+) -> Result<PostingInput, String> {
+    if !view.available || !view.can_configure {
+        return Err(
+            "Reload the posting setup. This Company cannot be configured from here now."
+                .to_owned(),
+        );
+    }
+    let context_key = view
+        .context_key
+        .clone()
+        .filter(|value| valid_context_key(value))
+        .ok_or_else(|| {
+            "Review the current manufacturing posting references before starting a new setup."
+                .to_owned()
+        })?;
+    if accounts.len() != POSTING_ROLES.len() {
+        return Err("Choose an actual account for every posting role.".to_owned());
+    }
+    let chart = view
+        .charts
+        .iter()
+        .find(|chart| chart.id == chart_id.trim())
+        .ok_or_else(|| "Choose an actual chart.".to_owned())?;
+    if chart.base_currency != "THB" {
+        return Err("Choose an active THB chart.".to_owned());
+    }
+    let currency = currency.trim();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err("Document currency must be three uppercase letters.".to_owned());
+    }
+    let reason = reason.trim();
+    if !(3..=1000).contains(&reason.chars().count()) || reason.len() > 1000 {
+        return Err("Give a setup reason of at least 3 characters.".to_owned());
+    }
+    if view.requires_approved_defaults && view.expected_sales_defaults.is_none() {
+        return Err(
+            "Restore or independently approve current Sales defaults before continuing."
+                .to_owned(),
+        );
+    }
+    for (index, (field, label, ..)) in POSTING_ROLES.iter().enumerate() {
+        let chosen = accounts[index].trim();
+        let offered = posting_options(view, &chart.id, currency, field);
+        if chosen.is_empty() || !offered.iter().any(|account| account.id == chosen) {
+            return Err(format!("Choose an actual {label}."));
+        }
+    }
+    let picked = |index: usize| accounts[index].trim().to_owned();
+    Ok(PostingInput {
+        company_id: view.company_id.clone(),
+        context_key,
+        chart_id: chart.id.clone(),
+        currency: currency.to_owned(),
+        reason: reason.to_owned(),
+        receivable_account_id: picked(0),
+        payable_account_id: picked(1),
+        revenue_account_id: picked(2),
+        inventory_account_id: picked(3),
+        clearing_account_id: picked(4),
+        cogs_account_id: picked(5),
+        input_tax_account_id: picked(6),
+        output_tax_account_id: picked(7),
+        cash_account_id: picked(8),
+        expected_sales_defaults: view.expected_sales_defaults.clone(),
+    })
+}
+
+fn valid_context_key(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub fn posting_receipt_ok(input: &PostingInput, done: &PostingCommand) -> bool {
+    done.id == input.company_id && done.status == "configured" && done.version == 1
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrepIntent {
+    Chart(PrepChartInput),
+    Account(PrepAccountInput),
+    Period(PrepPeriodInput),
+    Rate(PrepRateInput),
+    Profile(PrepProfileInput),
+    Decision(String, PrepDecisionInput),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrepDone {
+    Chart(PrepChartReceipt),
+    Account(PrepAccountReceipt),
+    Period(PrepPeriodReceipt),
+    Rate(PrepRateReceipt),
+    Profile(PrepCommand),
+    Decision(PrepCommand),
+}
+
+pub fn prep_status_for(action: &str) -> Option<&'static str> {
+    match action {
+        "approve" => Some("approved"),
+        "reject" => Some("rejected"),
+        "retire" => Some("retired"),
+        _ => None,
+    }
+}
+
+pub fn prep_receipt_ok(intent: &PrepIntent, key: &str, done: &PrepDone) -> bool {
+    match (intent, done) {
+        (PrepIntent::Chart(input), PrepDone::Chart(receipt)) => {
+            receipt.company_id == input.company_id
+                && receipt.version == 1
+                && receipt.name == input.name.trim()
+                && receipt.base_currency == input.base_currency.trim().to_uppercase()
+                && receipt.accounting_basis == input.accounting_basis.trim()
+        }
+        (PrepIntent::Account(input), PrepDone::Account(receipt)) => {
+            receipt.company_id == input.company_id
+                && receipt.version == 1
+                && receipt.chart_id == input.chart_id.trim()
+                && receipt.code == input.code.trim()
+                && receipt.name == input.name.trim()
+                && receipt.category == input.category
+                && receipt.currency == input.currency
+                && receipt.is_control == input.is_control
+                && receipt.control_kind == input.control_kind
+        }
+        (PrepIntent::Period(input), PrepDone::Period(receipt)) => {
+            receipt.company_id == input.company_id
+                && receipt.version == 0
+                && receipt.state == "open"
+                && receipt.name == input.name.trim()
+                && receipt.start_date == input.start_date.trim()
+                && receipt.end_date == input.end_date.trim()
+        }
+        (PrepIntent::Rate(input), PrepDone::Rate(receipt)) => {
+            receipt.currency == input.currency
+                && receipt.effective_date == input.effective_date.trim()
+                && receipt.currency_per_usd == input.currency_per_usd.trim()
+        }
+        (PrepIntent::Profile(_), PrepDone::Profile(receipt)) => {
+            receipt.id == format!("mfg-accounting-{key}")
+                && receipt.status == "draft"
+                && receipt.version == 1
+        }
+        (PrepIntent::Decision(id, input), PrepDone::Decision(receipt)) => {
+            receipt.id == *id
+                && prep_status_for(input.action.trim()) == Some(receipt.status.as_str())
+                && input.expected_version.checked_add(1) == Some(receipt.version)
+        }
+        _ => false,
+    }
+}
+
+pub fn existing_receipt_ok(input: &ExistingConfirmInput, done: &PrepCommand) -> bool {
+    done.id == input.company_id && done.status == "confirmed-existing" && done.version == 1
+}
+
+pub fn prep_note(view: &PrepView) -> Option<String> {
+    if !view.available {
+        return Some(match view.unavailable_reason.as_deref() {
+            Some("purchase-required") => {
+                "Production, included Stock and production-costing purchases are required."
+                    .to_owned()
+            }
+            Some("history-requires-review") => {
+                "Existing production history requires owner review before new posting references can be created."
+                    .to_owned()
+            }
+            _ => "A current Company Finance read plus preparation authority is required to prepare posting references.".to_owned(),
+        });
+    }
+    if view.unsupported_existing_mapping {
+        return Some(
+            "The existing mapping is incompatible with the THB production adapter. The functional chart remains read-only here."
+                .to_owned(),
+        );
+    }
+    if view.unavailable_reason.as_deref() == Some("history-requires-review") {
+        return Some(
+            "Existing production history requires owner review before new posting references can be created."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+pub fn profiles_note(view: &ProfileView) -> Option<String> {
+    if !view.available {
+        return Some(match view.unavailable_reason.as_deref() {
+            Some("purchase-required") => {
+                "Production, included Stock and production-costing purchases are required."
+                    .to_owned()
+            }
+            _ => "A current Company Finance read plus preparation or approval authority is required."
+                .to_owned(),
+        });
+    }
+    if view.unsupported_existing_mapping
+        || view.unavailable_reason.as_deref() == Some("unsupported-existing-mapping")
+    {
+        return Some(
+            "The existing mapping is incompatible with the THB production adapter. Production profiles cannot be prepared here."
+                .to_owned(),
+        );
+    }
+    if view.unavailable_reason.as_deref() == Some("posting-mapping-required") {
+        return Some(
+            "Save the nine-role Company posting mapping before preparing a production profile."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+pub fn existing_note(view: &ExistingView) -> Option<String> {
+    if !view.available {
+        return Some(match view.unavailable_reason.as_deref() {
+            Some("purchase-required") => {
+                "Production and included Stock purchases are required.".to_owned()
+            }
+            _ => "A current Company posting assignment is required to review the existing mapping."
+                .to_owned(),
+        });
+    }
+    match view.unavailable_reason.as_deref() {
+        Some("schema-required") => Some(
+            "Existing mapping confirmation is not yet available. Its schema is missing.".to_owned(),
+        ),
+        Some("mapping-required") => Some(
+            "Save the Company posting mapping before confirming the existing accounts.".to_owned(),
+        ),
+        Some("invalid-existing-mapping") => Some(
+            "The Finance owner must reconcile the existing mapping before confirmation.".to_owned(),
+        ),
+        Some("already-manufacturing-configured") => Some(
+            "Manufacturing posting is already configured for this Company.".to_owned(),
+        ),
+        _ => {
+            if view.confirmed == Some(true) {
+                Some("The existing accounts are already confirmed for Manufacturing.".to_owned())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn prep_context(view_key: &Option<String>, company_id: &str) -> Result<(String, String), String> {
+    if company_id.trim().is_empty() {
+        return Err("Reload the posting preparation. This Company cannot be prepared from here now.".to_owned());
+    }
+    let key = view_key
+        .clone()
+        .filter(|value| valid_context_key(value))
+        .ok_or_else(|| {
+            "Review the current manufacturing posting references before submitting.".to_owned()
+        })?;
+    Ok((company_id.to_owned(), key))
+}
+
+pub fn draft_prep_chart(
+    view: &PrepView,
+    name: &str,
+    accounting_basis: &str,
+) -> Result<PrepChartInput, String> {
+    if !view.available || !view.can_create_chart {
+        return Err(
+            "Reload the posting preparation. This Company cannot create a chart from here now."
+                .to_owned(),
+        );
+    }
+    let (company_id, context_key) = prep_context(&view.context_key, &view.company_id)?;
+    let name = name.trim();
+    if !(1..=160).contains(&name.chars().count()) || name.len() > 160 {
+        return Err("Give the chart a name.".to_owned());
+    }
+    let basis = accounting_basis.trim();
+    if !(1..=40).contains(&basis.chars().count()) || basis.len() > 40 {
+        return Err("Give an accounting basis of at most 40 characters.".to_owned());
+    }
+    Ok(PrepChartInput {
+        company_id,
+        context_key,
+        name: name.to_owned(),
+        base_currency: "THB".to_owned(),
+        accounting_basis: basis.to_owned(),
+    })
+}
+
+pub const PREP_CATEGORIES: [&str; 7] = [
+    "asset",
+    "liability",
+    "equity",
+    "revenue",
+    "expense",
+    "other_income",
+    "other_expense",
+];
+
+pub const PREP_CONTROLS: [&str; 4] = ["none", "receivable", "payable", "bank"];
+
+pub fn draft_prep_account(
+    view: &PrepView,
+    chart_id: &str,
+    code: &str,
+    name: &str,
+    category: &str,
+    currency: &str,
+    control_kind: &str,
+) -> Result<PrepAccountInput, String> {
+    if !view.available || !view.can_create_account {
+        return Err(
+            "Reload the posting preparation. This Company cannot create an account from here now."
+                .to_owned(),
+        );
+    }
+    let (company_id, context_key) = prep_context(&view.context_key, &view.company_id)?;
+    let chart = view
+        .charts
+        .iter()
+        .find(|chart| chart.id == chart_id.trim())
+        .ok_or_else(|| "Choose an actual chart.".to_owned())?;
+    if chart.base_currency != "THB" {
+        return Err("Choose an active THB chart.".to_owned());
+    }
+    let code = code.trim();
+    if !(1..=40).contains(&code.chars().count()) || code.len() > 40 {
+        return Err("Give the account a code.".to_owned());
+    }
+    let name = name.trim();
+    if !(1..=160).contains(&name.chars().count()) || name.len() > 160 {
+        return Err("Give the account a name.".to_owned());
+    }
+    if !PREP_CATEGORIES.contains(&category) {
+        return Err("Choose the actual account category.".to_owned());
+    }
+    let currency = currency.trim().to_uppercase();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err("Account currency must be three uppercase letters.".to_owned());
+    }
+    if !PREP_CONTROLS.contains(&control_kind) {
+        return Err("Choose the actual account control role.".to_owned());
+    }
+    Ok(PrepAccountInput {
+        company_id,
+        context_key,
+        chart_id: chart.id.clone(),
+        code: code.to_owned(),
+        name: name.to_owned(),
+        category: category.to_owned(),
+        currency,
+        is_control: control_kind != "none",
+        control_kind: control_kind.to_owned(),
+    })
+}
+
+pub fn draft_prep_period(
+    view: &PrepView,
+    name: &str,
+    start_date: &str,
+    end_date: &str,
+) -> Result<PrepPeriodInput, String> {
+    if !view.available || !view.can_create_period {
+        return Err(
+            "Reload the posting preparation. This Company cannot create a period from here now."
+                .to_owned(),
+        );
+    }
+    let (company_id, context_key) = prep_context(&view.context_key, &view.company_id)?;
+    let name = name.trim();
+    if !(1..=100).contains(&name.chars().count()) || name.len() > 100 {
+        return Err("Give the period a name.".to_owned());
+    }
+    if !date_ok(start_date) || !date_ok(end_date) {
+        return Err("Give valid period start and end dates.".to_owned());
+    }
+    if start_date.trim() > end_date.trim() {
+        return Err("Period start must be on or before its end date.".to_owned());
+    }
+    Ok(PrepPeriodInput {
+        company_id,
+        context_key,
+        name: name.to_owned(),
+        start_date: start_date.trim().to_owned(),
+        end_date: end_date.trim().to_owned(),
+    })
+}
+
+fn rate_amount_ok(text: &str) -> bool {
+    let trimmed = text.trim();
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (trimmed, None),
+    };
+    (1..=20).contains(&whole.len())
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && match fraction {
+            None => true,
+            Some(fraction) => {
+                (1..=18).contains(&fraction.len())
+                    && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            }
+        }
+}
+
+pub fn draft_prep_rate(
+    view: &PrepView,
+    currency: &str,
+    effective_date: &str,
+    currency_per_usd: &str,
+    note: &str,
+) -> Result<PrepRateInput, String> {
+    if !view.available || !view.can_confirm_rate {
+        return Err(
+            "Reload the posting preparation. This Company cannot confirm a rate from here now."
+                .to_owned(),
+        );
+    }
+    let (company_id, context_key) = prep_context(&view.context_key, &view.company_id)?;
+    let currency = currency.trim().to_uppercase();
+    if currency.len() != 3
+        || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
+        || currency == "USD"
+    {
+        return Err("Choose a currency other than USD.".to_owned());
+    }
+    if !date_ok(effective_date) {
+        return Err("Give a valid rate effective date.".to_owned());
+    }
+    if !rate_amount_ok(currency_per_usd) {
+        return Err("Give the reviewed amount per USD.".to_owned());
+    }
+    let note = note.trim();
+    if note.chars().count() > 500 || note.len() > 500 {
+        return Err("Rate note must be at most 500 characters.".to_owned());
+    }
+    Ok(PrepRateInput {
+        company_id,
+        context_key,
+        currency,
+        effective_date: effective_date.trim().to_owned(),
+        currency_per_usd: currency_per_usd.trim().to_owned(),
+        note: note.to_owned(),
+    })
+}
+
+pub fn profile_options(view: &ProfileView, chart_id: &str, field: &str) -> Vec<ProfileAccount> {
+    let chart = view
+        .charts
+        .iter()
+        .find(|chart| chart.id == chart_id.trim());
+    if chart.is_none_or(|chart| chart.base_currency != "THB") {
+        return Vec::new();
+    }
+    view.accounts
+        .iter()
+        .filter(|account| {
+            account.chart_id == chart_id.trim()
+                && account.status == "active"
+                && account.control_kind == "none"
+                && match field {
+                    "wipAccountId" => account.category == "asset",
+                    "scrapAccountId" => matches!(account.category.as_str(), "expense" | "other_expense"),
+                    "laborAccountId" | "overheadAccountId" => {
+                        matches!(account.category.as_str(), "liability" | "expense")
+                    }
+                    _ => true,
+                }
+        })
+        .cloned()
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draft_prep_profile(
+    view: &ProfileView,
+    mapped_inventory: Option<&str>,
+    chart_id: &str,
+    inventory: &str,
+    wip: &str,
+    labor: &str,
+    overhead: &str,
+    scrap: &str,
+) -> Result<PrepProfileInput, String> {
+    if !view.available || !view.can_prepare {
+        return Err(
+            "Reload the production account profiles. This Company cannot prepare one from here now."
+                .to_owned(),
+        );
+    }
+    let (company_id, context_key) = prep_context(&view.context_key, &view.company_id)?;
+    let chart = view
+        .charts
+        .iter()
+        .find(|chart| chart.id == chart_id.trim() && chart.id == view.chart_id.as_deref().unwrap_or(""))
+        .ok_or_else(|| "Choose the mapped THB chart.".to_owned())?;
+    if let Some(mapped) = mapped_inventory {
+        if inventory.trim() != mapped {
+            return Err("Inventory must match the saved Company mapping.".to_owned());
+        }
+    }
+    let picks = [
+        ("inventoryAccountId", "Inventory account", inventory),
+        ("wipAccountId", "WIP account", wip),
+        ("laborAccountId", "Labor account", labor),
+        ("overheadAccountId", "Overhead account", overhead),
+        ("scrapAccountId", "Scrap account", scrap),
+    ];
+    for (field, label, chosen) in picks {
+        let offered = profile_options(view, &chart.id, field);
+        if chosen.trim().is_empty() || !offered.iter().any(|account| account.id == chosen.trim()) {
+            return Err(format!("Choose an actual {label}."));
+        }
+    }
+    if wip.trim() == inventory.trim()
+        || wip.trim() == labor.trim()
+        || wip.trim() == overhead.trim()
+        || wip.trim() == scrap.trim()
+    {
+        return Err("WIP must be separate from the other profile accounts.".to_owned());
+    }
+    Ok(PrepProfileInput {
+        company_id,
+        context_key,
+        chart_id: chart.id.clone(),
+        inventory_account_id: inventory.trim().to_owned(),
+        wip_account_id: wip.trim().to_owned(),
+        labor_account_id: labor.trim().to_owned(),
+        overhead_account_id: overhead.trim().to_owned(),
+        scrap_account_id: scrap.trim().to_owned(),
+    })
+}
+
+pub fn profile_decision_actions(profile: &Profile) -> Vec<&'static str> {
+    let mut actions = Vec::new();
+    if profile.can_approve {
+        actions.push("approve");
+    }
+    if profile.can_reject {
+        actions.push("reject");
+    }
+    if profile.can_retire {
+        actions.push("retire");
+    }
+    actions
+}
+
+pub fn draft_prep_decision(
+    view: &ProfileView,
+    profile_id: &str,
+    action: &str,
+    reason: &str,
+) -> Result<(String, PrepDecisionInput), String> {
+    if !view.available {
+        return Err(
+            "Reload the production account profiles. This Company cannot review one from here now."
+                .to_owned(),
+        );
+    }
+    let (company_id, context_key) = prep_context(&view.context_key, &view.company_id)?;
+    let profile = view
+        .profiles
+        .iter()
+        .find(|profile| profile.id == profile_id.trim())
+        .ok_or_else(|| "Choose a production profile to review.".to_owned())?;
+    if !profile_decision_actions(profile).contains(&action.trim()) {
+        return Err("Reload the profile. This decision is not available for it.".to_owned());
+    }
+    let reason = reason.trim();
+    if !(3..=3000).contains(&reason.chars().count()) || reason.len() > 3000 {
+        return Err("Give a review reason of at least 3 characters.".to_owned());
+    }
+    Ok((
+        profile.id.clone(),
+        PrepDecisionInput {
+            company_id,
+            context_key,
+            expected_version: profile.version,
+            action: action.trim().to_owned(),
+            reason: reason.to_owned(),
+        },
+    ))
+}
+
+pub fn draft_existing_confirm(
+    view: &ExistingView,
+    reason: &str,
+) -> Result<ExistingConfirmInput, String> {
+    if !view.available || !view.schema_available || !view.can_confirm || view.confirmed != Some(false) {
+        return Err(
+            "Reload the existing posting setup. This mapping cannot be confirmed from here now."
+                .to_owned(),
+        );
+    }
+    let (company_id, context_key) = prep_context(&view.context_key, &view.company_id)?;
+    let reason = reason.trim();
+    if !(3..=1000).contains(&reason.chars().count()) || reason.len() > 1000 {
+        return Err("Give a confirmation reason of at least 3 characters.".to_owned());
+    }
+    Ok(ExistingConfirmInput {
+        company_id,
+        context_key,
+        reason: reason.to_owned(),
+    })
+}
+
+pub fn existing_account_name(view: &ExistingView, id: &str) -> String {
+    view.preview_accounts
+        .iter()
+        .find(|account| account.id == id)
+        .map(|account| format!("{} · {} · {}", account.code, account.name, account.currency))
+        .unwrap_or_else(|| id.to_owned())
+}
+
+pub fn qty_wire_ok(text: &str, places: usize) -> bool {
+    let trimmed = text.trim();
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (trimmed, ""),
+    };
+    (1..=12).contains(&whole.len())
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && (!trimmed.contains('.') || !fraction.is_empty())
+        && fraction.len() <= places
+        && fraction.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn qty_milli(text: &str) -> Option<i64> {
+    if !qty_wire_ok(text, 3) {
+        return None;
+    }
+    let trimmed = text.trim();
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (trimmed, ""),
+    };
+    let whole_num: i64 = whole.parse().ok()?;
+    let mut frac = fraction.to_owned();
+    while frac.len() < 3 {
+        frac.push('0');
+    }
+    let frac_num: i64 = frac.parse().ok()?;
+    whole_num.checked_mul(1000)?.checked_add(frac_num)
+}
+
+pub fn initial_note(view: &InitialView) -> Option<String> {
+    if !view.available {
+        return Some(match view.unavailable_reason.as_deref() {
+            Some("purchase-required") => {
+                "Manufacturing materials and costs, included Stock and production costing purchases are required."
+                    .to_owned()
+            }
+            Some("stock-authority-required") => {
+                "Use a current Stock assignment for the actual Company and branch scope without a department."
+                    .to_owned()
+            }
+            Some("schema-required") => {
+                "Initial physical-count preparation is not ready. An authorized administrator must finish the reviewed setup first. Existing records are retained."
+                    .to_owned()
+            }
+            Some("manufacturing-posting-required") => {
+                "Configure the real Manufacturing posting mapping first.".to_owned()
+            }
+            _ => {
+                "Use a current Stock assignment for the actual Company and branch scope.".to_owned()
+            }
+        });
+    }
+    match view.unavailable_reason.as_deref() {
+        Some("selection-unavailable") => Some(
+            "Choose an active stock item and warehouse in the selected Stock scope.".to_owned(),
+        ),
+        Some("prior-stock-history") => Some(
+            "This warehouse and item already has stock history. An initial count cannot replace existing history."
+                .to_owned(),
+        ),
+        Some("variance-account-required") => Some(
+            "The initial count requires its real active functional-currency expense account 5400."
+                .to_owned(),
+        ),
+        Some("period-required") => Some(
+            "The initial count requires exactly one open period covering its count date.".to_owned(),
+        ),
+        _ => None,
+    }
+}
+
+pub fn initial_prepare_note(view: &InitialView) -> Option<String> {
+    if view.available && view.record.is_none() && !view.can_prepare {
+        Some(
+            "Your role can review physical-count sources but cannot prepare one. Preparing needs the inventory.prepare permission."
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
+pub fn initial_actions(record: &InitialRecord) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if record.can_submit {
+        out.push("submit");
+    }
+    if record.can_approve {
+        out.push("approve");
+    }
+    if record.can_post {
+        out.push("post");
+    }
+    if record.can_reject {
+        out.push("reject");
+    }
+    if record.can_cancel {
+        out.push("cancel");
+    }
+    out
+}
+
+pub fn initial_action_label(action: &str) -> &'static str {
+    match action {
+        "submit" => "Submit for review",
+        "approve" => "Approve count",
+        "post" => "Post count",
+        "reject" => "Reject for correction",
+        "cancel" => "Cancel count",
+        _ => "Decide count",
+    }
+}
+
+pub fn initial_expected_status(action: &str) -> Option<&'static str> {
+    Some(match action {
+        "submit" => "submitted",
+        "approve" => "approved",
+        "post" => "posted",
+        "reject" => "rejected",
+        "cancel" => "cancelled",
+        _ => return None,
+    })
+}
+
+pub fn selection_draft(
+    warehouse: &str,
+    product: &str,
+    count_date: &str,
+) -> Result<InitialSelection, String> {
+    let clean = |value: &str, label: &str| -> Result<Option<String>, String> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            Ok(None)
+        } else if clean_id(trimmed).is_some() {
+            Ok(Some(trimmed.to_owned()))
+        } else {
+            Err(format!("Give the actual {label}."))
+        }
+    };
+    let warehouse_id = clean(warehouse, "warehouse")?;
+    let product_id = clean(product, "stock item")?;
+    let date = count_date.trim();
+    let count_date = if date.is_empty() {
+        None
+    } else if date_ok(date) {
+        Some(date.to_owned())
+    } else {
+        return Err("Count date must be a date such as 2026-12-31.".to_owned());
+    };
+    Ok(InitialSelection {
+        warehouse_id,
+        product_id,
+        count_date,
+    })
+}
+
+pub fn draft_initial_allocations(text: &str) -> Result<Vec<InitialAllocation>, String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        if fields.len() != 6 {
+            return Err(
+                "Each lot line needs lot code, serial number, manufactured date, expiry date, quantity and unit cost."
+                    .to_owned(),
+            );
+        }
+        let identity = |value: &str, limit: usize| -> Result<Option<String>, String> {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else if trimmed.chars().count() <= limit {
+                Ok(Some(trimmed.to_owned()))
+            } else {
+                Err("Lot code and serial number must be at most 120 characters.".to_owned())
+            }
+        };
+        let date = |value: &str| -> Result<String, String> {
+            let trimmed = value.trim();
+            if trimmed.is_empty() || date_ok(trimmed) {
+                Ok(trimmed.to_owned())
+            } else {
+                Err("Lot dates must be dates such as 2027-06-30, or empty.".to_owned())
+            }
+        };
+        if !qty_wire_ok(fields[4], 3) {
+            return Err("Lot quantity must be a positive amount such as 12.5.".to_owned());
+        }
+        let cost = fields[5].trim();
+        let unit_cost = if cost.is_empty() {
+            None
+        } else if qty_wire_ok(cost, 2) {
+            Some(cost.to_owned())
+        } else {
+            return Err("Lot unit cost must be zero or more with at most two decimals.".to_owned());
+        };
+        out.push(InitialAllocation {
+            lot_id: None,
+            lot_code: identity(fields[0], 100)?,
+            serial_number: identity(fields[1], 160)?,
+            manufactured_date: date(fields[2])?,
+            expiry_date: date(fields[3])?,
+            counted_quantity: fields[4].to_owned(),
+            unit_cost,
+        });
+        if out.len() > 500 {
+            return Err("Select at most five hundred lots.".to_owned());
+        }
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draft_prepare(
+    view: &InitialView,
+    warehouse: &str,
+    product: &str,
+    count_date: &str,
+    reason: &str,
+    counted_quantity: &str,
+    unit_cost: &str,
+    allocations_text: &str,
+) -> Result<PrepareInitial, String> {
+    if !view.available {
+        return Err(
+            "Reload the physical-count sources. This Company cannot prepare from here now."
+                .to_owned(),
+        );
+    }
+    let context_key = view
+        .context_key
+        .clone()
+        .filter(|value| valid_context_key(value))
+        .ok_or_else(|| "Review the actual physical-count sources first.".to_owned())?;
+    let warehouse_id = warehouse.trim().to_owned();
+    let product_id = product.trim().to_owned();
+    let date = count_date.trim().to_owned();
+    let reviewed = view.selection.warehouse_id.as_deref() == Some(warehouse_id.as_str())
+        && view.selection.product_id.as_deref() == Some(product_id.as_str())
+        && view.selection.count_date.as_deref() == Some(date.as_str());
+    if !view.can_prepare || !reviewed {
+        return Err("Review one actual warehouse, stock item and count date first.".to_owned());
+    }
+    let reason = reason.trim();
+    if !(5..=2000).contains(&reason.chars().count()) || reason.len() > 2000 {
+        return Err("Give count evidence of at least 5 characters.".to_owned());
+    }
+    let tracked_mode = view
+        .products
+        .iter()
+        .find(|item| item.id == product_id)
+        .map(|item| item.tracking_mode.clone())
+        .unwrap_or_default();
+    let (quantity, line_cost, allocations) = if tracked_mode == "none" {
+        if !qty_wire_ok(counted_quantity, 3) {
+            return Err("Counted quantity must be a positive amount such as 12.5.".to_owned());
+        }
+        let cost = unit_cost.trim();
+        let line_cost = if cost.is_empty() {
+            None
+        } else if qty_wire_ok(cost, 2) {
+            Some(cost.to_owned())
+        } else {
+            return Err("Unit cost must be zero or more with at most two decimals.".to_owned());
+        };
+        (counted_quantity.trim().to_owned(), line_cost, Vec::new())
+    } else {
+        let allocations = draft_initial_allocations(allocations_text)?;
+        if allocations.is_empty() {
+            return Err("Give at least one counted lot line.".to_owned());
+        }
+        for allocation in &allocations {
+            if tracked_mode == "lot" && allocation.lot_code.is_none() {
+                return Err("Give a lot code for each counted lot.".to_owned());
+            }
+            if tracked_mode == "serial" && allocation.serial_number.is_none() {
+                return Err("Give a serial number for each counted item.".to_owned());
+            }
+        }
+        let mut total: i64 = 0;
+        for allocation in &allocations {
+            let milli = qty_milli(&allocation.counted_quantity)
+                .ok_or_else(|| "Lot quantity must be a positive amount such as 12.5.".to_owned())?;
+            total = total
+                .checked_add(milli)
+                .ok_or_else(|| "Counted quantity is too large.".to_owned())?;
+        }
+        if total < 1 {
+            return Err("Counted quantity must be a positive amount such as 12.5.".to_owned());
+        }
+        (qty(total), None, allocations)
+    };
+    Ok(PrepareInitial {
+        warehouse_id,
+        count_date: date,
+        reason: reason.to_owned(),
+        lines: vec![InitialLine {
+            product_id,
+            counted_quantity: quantity,
+            unit_cost: line_cost,
+            allocations,
+        }],
+        context_key,
+    })
+}
+
+pub fn draft_master_warehouse(
+    code: &str,
+    name: &str,
+    branch_id: &str,
+) -> Result<MasterWarehouse, String> {
+    let code = code.trim();
+    if !(2..=40).contains(&code.chars().count()) {
+        return Err("Warehouse code needs at least 2 characters.".to_owned());
+    }
+    let name = name.trim();
+    if !(2..=160).contains(&name.chars().count()) {
+        return Err("Warehouse name needs at least 2 characters.".to_owned());
+    }
+    let branch_id = clean_id(branch_id).ok_or_else(|| "Choose an actual branch.".to_owned())?;
+    Ok(MasterWarehouse {
+        code: code.to_owned(),
+        name: name.to_owned(),
+        branch_id,
+    })
+}
+
+pub fn draft_master_product(
+    sku: &str,
+    name: &str,
+    unit: &str,
+    price: &str,
+    tracking_mode: &str,
+    tax_bps: &str,
+) -> Result<MasterProduct, String> {
+    let sku = sku.trim();
+    if !(2..=40).contains(&sku.chars().count()) {
+        return Err("SKU needs at least 2 characters.".to_owned());
+    }
+    let name = name.trim();
+    if !(2..=160).contains(&name.chars().count()) {
+        return Err("Stock item name needs at least 2 characters.".to_owned());
+    }
+    let unit = unit.trim();
+    if !(1..=30).contains(&unit.chars().count()) {
+        return Err("Give the stock item unit.".to_owned());
+    }
+    if !qty_wire_ok(price, 2) {
+        return Err("Catalogue price must be a positive amount with at most two decimals.".to_owned());
+    }
+    if !matches!(tracking_mode, "none" | "lot" | "serial") {
+        return Err("Choose the tracking mode.".to_owned());
+    }
+    let tax_bps: i64 = tax_bps
+        .trim()
+        .parse()
+        .map_err(|_| "Sales tax must be a whole number of basis points.".to_owned())?;
+    if !(0..=10_000).contains(&tax_bps) {
+        return Err("Sales tax must be between 0 and 10000 basis points.".to_owned());
+    }
+    Ok(MasterProduct {
+        sku: sku.to_owned(),
+        name: name.to_owned(),
+        unit: unit.to_owned(),
+        price: price.trim().to_owned(),
+        tracking_mode: tracking_mode.to_owned(),
+        tax_bps,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecideDraft {
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: Option<String>,
+    pub attachments: Vec<String>,
+}
+
+pub fn draft_decide(
+    record: &InitialRecord,
+    action: &str,
+    reason: &str,
+    attachments_text: &str,
+) -> Result<DecideDraft, String> {
+    if !initial_actions(record).contains(&action) {
+        return Err("Reload the initial count. This decision is not currently available.".to_owned());
+    }
+    if action == "submit" {
+        let attachments: Vec<String> = attachments_text
+            .split(',')
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect();
+        if attachments.len() > 10 {
+            return Err("Give at most ten attachment sets.".to_owned());
+        }
+        Ok(DecideDraft {
+            action: action.to_owned(),
+            expected_version: record.version,
+            reason: None,
+            attachments,
+        })
+    } else {
+        let reason = reason.trim();
+        if !(3..=2000).contains(&reason.chars().count()) || reason.len() > 2000 {
+            return Err("Give a decision reason of at least 3 characters.".to_owned());
+        }
+        Ok(DecideDraft {
+            action: action.to_owned(),
+            expected_version: record.version,
+            reason: Some(reason.to_owned()),
+            attachments: Vec::new(),
+        })
+    }
+}
+
+pub fn draft_flow_assign(
+    flow: &InitialFlow,
+    step_key: &str,
+    user_id: &str,
+    reason: &str,
+) -> Result<FlowAssign, String> {
+    if !flow.can_manage {
+        return Err("Reload the initial count. Flow assignment is not currently available.".to_owned());
+    }
+    let step_key = step_key.trim();
+    if !(1..=100).contains(&step_key.chars().count()) {
+        return Err("Choose a flow step.".to_owned());
+    }
+    let user_id = clean_id(user_id).ok_or_else(|| "Give the responsible user id.".to_owned())?;
+    let reason = reason.trim();
+    if !(3..=2000).contains(&reason.chars().count()) || reason.len() > 2000 {
+        return Err("Give an assignment reason of at least 3 characters.".to_owned());
+    }
+    Ok(FlowAssign {
+        step_key: step_key.to_owned(),
+        user_id,
+        expected_version: flow.version,
+        record_version: flow.record_version,
+        reason: reason.to_owned(),
+    })
+}
+
+pub fn initial_prepare_receipt_ok(_input: &PrepareInitial, key: &str, done: &InitialReceipt) -> bool {
+    done.id == format!("count-{key}")
+        && done.status.as_deref() == Some("draft")
+        && done.version == 1
+}
+
+pub fn initial_decide_receipt_ok(
+    draft: &DecideDraft,
+    id: &str,
+    done: &InitialReceipt,
+) -> bool {
+    done.id == id
+        && done.status.as_deref() == initial_expected_status(&draft.action)
+        && draft.expected_version.checked_add(1) == Some(done.version)
+}
+
+pub fn initial_master_receipt_ok(kind: &str, key: &str, done: &InitialReceipt) -> bool {
+    done.id == format!("{kind}-{key}") && done.version == 1
+}
+
+pub fn initial_flow_receipt_ok(expected_version: i64, id: &str, done: &InitialReceipt) -> bool {
+    done.id == id && expected_version.checked_add(1) == Some(done.version)
+}
+
+pub use erpx_client::now_ms;
+
+pub fn reserve_expiry(now: i64, minutes: i64) -> Option<i64> {
+    if !(1..=14_400).contains(&minutes) {
+        return None;
+    }
+    now.checked_add(minutes.checked_mul(60_000)?)
+}
+
+fn decimal_nonneg_ok(text: &str, places: usize) -> bool {
+    let trimmed = text.trim();
+    let dotted = trimmed.contains('.');
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (trimmed, ""),
+    };
+    (1..=12).contains(&whole.len())
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && (!dotted || !fraction.is_empty())
+        && fraction.len() <= places
+        && fraction.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+pub fn draft_report(
+    output: &str,
+    scrap: &str,
+    labor: &str,
+    overhead: &str,
+) -> Result<ReportOrder, String> {
+    if !qty_text_ok(output) {
+        return Err("Output quantity must be a positive amount such as 12.5.".to_owned());
+    }
+    if !decimal_nonneg_ok(scrap, 3) {
+        return Err("Scrap quantity must be zero or more, such as 0 or 1.25.".to_owned());
+    }
+    if !decimal_nonneg_ok(labor, 2) {
+        return Err("Labor cost must be zero or more with at most two decimals.".to_owned());
+    }
+    if !decimal_nonneg_ok(overhead, 2) {
+        return Err("Overhead cost must be zero or more with at most two decimals.".to_owned());
+    }
+    Ok(ReportOrder {
+        output_quantity: output.trim().to_owned(),
+        scrap_quantity: scrap.trim().to_owned(),
+        labor_cost: labor.trim().to_owned(),
+        overhead_cost: overhead.trim().to_owned(),
+    })
+}
+
+pub fn draft_complete(
+    operation_id: &str,
+    labor_minutes: &str,
+    machine_minutes: &str,
+) -> Result<CompleteOperation, String> {
+    let operation_id = clean_id(operation_id)
+        .ok_or_else(|| "Choose a routing operation from this order's specification.".to_owned())?;
+    let labor: i64 = labor_minutes
+        .trim()
+        .parse()
+        .map_err(|_| "Labor minutes must be a whole number, zero or more.".to_owned())?;
+    if !(0..=1_000_000).contains(&labor) {
+        return Err("Labor minutes must be between 0 and 1000000.".to_owned());
+    }
+    let machine: i64 = machine_minutes
+        .trim()
+        .parse()
+        .map_err(|_| "Machine minutes must be a whole number, zero or more.".to_owned())?;
+    if !(0..=1_000_000).contains(&machine) {
+        return Err("Machine minutes must be between 0 and 1000000.".to_owned());
+    }
+    Ok(CompleteOperation {
+        operation_id,
+        labor_minutes: labor,
+        machine_minutes: machine,
+    })
+}
+
+pub fn draft_evidence_set(text: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in text.split(',') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let id = clean_id(trimmed)
+            .ok_or_else(|| "Give clean evidence attachment set ids.".to_owned())?;
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    if out.len() > 10 {
+        return Err("Give at most ten evidence attachment sets.".to_owned());
+    }
+    Ok(out)
+}
+
+pub fn draft_material_allocations(text: &str) -> Result<Vec<MaterialAllocation>, String> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        if fields.len() != 4 {
+            return Err(
+                "Each material line needs product id, lot id, quantity and balance version."
+                    .to_owned(),
+            );
+        }
+        let product_id = clean_id(fields[0])
+            .ok_or_else(|| "Give the material product id for each lot line.".to_owned())?;
+        let lot_id = clean_id(fields[1])
+            .ok_or_else(|| "Give the lot id for each material line.".to_owned())?;
+        if !qty_text_ok(fields[2]) {
+            return Err("Material quantity must be a positive amount such as 2.25.".to_owned());
+        }
+        let balance_version: i64 = fields[3].parse().map_err(|_| {
+            "Balance version must be a whole number of at least 1.".to_owned()
+        })?;
+        if balance_version < 1 {
+            return Err("Balance version must be a whole number of at least 1.".to_owned());
+        }
+        if !seen.insert((product_id.clone(), lot_id.clone())) {
+            return Err("Each material lot may appear only once.".to_owned());
+        }
+        out.push(MaterialAllocation {
+            product_id,
+            lot_id,
+            quantity: fields[2].to_owned(),
+            balance_version,
+        });
+        if out.len() > 500 {
+            return Err("Select at most five hundred material lots.".to_owned());
+        }
+    }
+    Ok(out)
+}
+
+pub fn draft_output_allocations(text: &str) -> Result<Vec<OutputAllocation>, String> {
+    let mut out = Vec::new();
+    let mut lots: HashSet<String> = HashSet::new();
+    let mut serials: HashSet<String> = HashSet::new();
+    let mut plain = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        if fields.len() > 4 {
+            return Err(
+                "Each output line needs quantity, lot code, serial number and expiry date."
+                    .to_owned(),
+            );
+        }
+        while fields.len() < 4 {
+            fields.push("");
+        }
+        if !qty_text_ok(fields[0]) {
+            return Err("Output quantity must be a positive amount such as 12.5.".to_owned());
+        }
+        let identity = |value: &str| -> Result<Option<String>, String> {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else if trimmed.chars().count() <= 120 {
+                Ok(Some(trimmed.to_owned()))
+            } else {
+                Err("Lot code and serial number must be at most 120 characters.".to_owned())
+            }
+        };
+        let expiry = fields[3].trim();
+        let expiry_date = if expiry.is_empty() {
+            None
+        } else if date_ok(expiry) {
+            Some(expiry.to_owned())
+        } else {
+            return Err("Output expiry must be a date such as 2027-06-30.".to_owned());
+        };
+        let lot_code = identity(fields[1])?;
+        let serial_number = identity(fields[2])?;
+        let dup_lot = lot_code.as_ref().is_some_and(|value| !lots.insert(value.clone()));
+        let dup_serial = serial_number
+            .as_ref()
+            .is_some_and(|value| !serials.insert(value.clone()));
+        let dup_plain = lot_code.is_none() && serial_number.is_none() && plain;
+        plain |= lot_code.is_none() && serial_number.is_none();
+        if dup_lot || dup_serial || dup_plain {
+            return Err("Each output lot may appear only once.".to_owned());
+        }
+        out.push(OutputAllocation {
+            quantity: fields[0].to_owned(),
+            lot_code,
+            serial_number,
+            expiry_date,
+        });
+        if out.len() > 500 {
+            return Err("Select at most five hundred output lots.".to_owned());
+        }
+    }
+    Ok(out)
+}
+
+pub fn require_material_allocations(
+    allocations: &[MaterialAllocation],
+    tracked: bool,
+) -> Result<(), String> {
+    if tracked && allocations.is_empty() {
+        return Err("Give at least one material lot line.".to_owned());
+    }
+    Ok(())
+}
+
+pub fn require_output_allocations(
+    allocations: &[OutputAllocation],
+    tracking_mode: &str,
+) -> Result<(), String> {
+    if tracking_mode == "none" {
+        return Ok(());
+    }
+    if allocations.is_empty() {
+        return Err("Give at least one output lot line.".to_owned());
+    }
+    for allocation in allocations {
+        if tracking_mode == "lot"
+            && !allocation
+                .lot_code
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+        {
+            return Err("Give a lot code for each output lot.".to_owned());
+        }
+        if tracking_mode == "serial"
+            && !allocation
+                .serial_number
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+        {
+            return Err("Give a serial number for each output item.".to_owned());
+        }
+    }
+    Ok(())
+}
+
+pub fn output_tracking_mode(
+    products: Option<&[InitialProduct]>,
+    output_product_id: Option<&str>,
+) -> String {
+    products
+        .and_then(|items| {
+            output_product_id.and_then(|id| items.iter().find(|item| item.id == id))
+        })
+        .map(|item| item.tracking_mode.clone())
+        .unwrap_or_default()
+}
+
+pub fn materials_tracked(
+    products: Option<&[InitialProduct]>,
+    line_product_ids: Option<&[String]>,
+) -> bool {
+    let Some(ids) = line_product_ids else {
+        return true;
+    };
+    ids.iter().any(|id| {
+        products
+            .and_then(|items| items.iter().find(|item| &item.id == id))
+            .map(|item| item.tracking_mode.as_str())
+            .unwrap_or("")
+            != "none"
+    })
+}
+
+pub fn operation_choices(operations: &[SpecDetailOperation]) -> Vec<(String, String)> {
+    let mut sorted: Vec<&SpecDetailOperation> = operations.iter().collect();
+    sorted.sort_by(|a, b| a.ordinal.cmp(&b.ordinal).then_with(|| a.id.cmp(&b.id)));
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for operation in sorted {
+        if seen.insert(operation.id.clone()) {
+            out.push((
+                operation.id.clone(),
+                format!(
+                    "{} · {} · {} + {} min",
+                    operation.name,
+                    operation.resource_name,
+                    operation.setup_minutes,
+                    operation.run_minutes_per_batch
+                ),
+            ));
+        }
+    }
+    out
+}
+
+pub fn order_event_row(event: &OrderEvent) -> Row {
+    Row {
+        id: event.id.clone(),
+        title: format!("v{} \u{b7} {}", event.version, event.action),
+        sub: join_bits(&[&event.status, &event.reason]),
+        amount: event.actor_id.clone(),
+    }
+}
+
+pub fn order_event_rows(page: &OrderEventPage) -> Vec<Row> {
+    let mut events: Vec<&OrderEvent> = page.items.iter().collect();
+    events.sort_by_key(|event| event.version);
+    events.iter().map(|event| order_event_row(event)).collect()
+}
+
+pub fn retryable(error: &ManufacturingError) -> bool {
+    matches!(
+        error,
+        ManufacturingError::Unauthorized
+            | ManufacturingError::Forbidden
+            | ManufacturingError::Unavailable(_)
+    )
+}
+
+pub fn spec_row(spec: &Spec) -> Row {
+    Row {
+        id: spec.id.clone(),
+        title: if spec.name.trim().is_empty() {
+            spec.id.clone()
+        } else {
+            spec.name.clone()
+        },
+        sub: join_bits(&[&spec.mode, &spec.state]),
+        amount: qty(spec.batch_quantity_milli),
+    }
+}
+
+pub fn scenario_row(scenario: &Scenario) -> Row {
+    Row {
+        id: scenario.id.clone(),
+        title: scenario.id.clone(),
+        sub: join_bits(&[&scenario.state, &scenario.due_date]),
+        amount: qty(scenario.demand_quantity_milli),
+    }
+}
+
+pub fn recommendation_row(rec: &Recommendation) -> Row {
+    Row {
+        id: rec.id.clone(),
+        title: rec.id.clone(),
+        sub: join_bits(&[&rec.state, &rec.feasible_date]),
+        amount: qty(rec.recommended_quantity_milli),
+    }
+}
+
+fn join_bits(parts: &[&str]) -> String {
+    parts
+        .iter()
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<&str>>()
+        .join(" · ")
+}
+
+pub fn spec_rows(page: &SpecPage) -> Vec<Row> {
+    page.items.iter().map(spec_row).collect()
+}
+
+pub fn scenario_rows(page: &ScenarioPage) -> Vec<Row> {
+    page.items.iter().map(scenario_row).collect()
+}
+
+pub fn scenario_shortage_row(shortage: &ScenarioShortage) -> Row {
+    Row {
+        id: shortage.product_id.clone(),
+        title: shortage.product_id.clone(),
+        sub: format!(
+            "required {} · available {} · incoming {}",
+            qty(shortage.required_milli),
+            qty(shortage.available_milli),
+            qty(shortage.incoming_milli)
+        ),
+        amount: qty(shortage.shortage_milli),
+    }
+}
+
+pub fn scenario_shortage_rows(detail: &ScenarioDetail) -> Vec<Row> {
+    detail.shortages.iter().map(scenario_shortage_row).collect()
+}
+
+pub fn shortage_total_milli(detail: &ScenarioDetail) -> Option<i64> {
+    let mut total: i64 = 0;
+    for shortage in &detail.shortages {
+        total = total.checked_add(shortage.shortage_milli)?;
+    }
+    Some(total)
+}
+
+pub fn recommendation_rows(page: &RecommendationPage) -> Vec<Row> {
+    page.items.iter().map(recommendation_row).collect()
+}
+
+pub fn find_spec<'a>(page: &'a SpecPage, id: &str) -> Option<&'a Spec> {
+    page.items.iter().find(|spec| spec.id == id)
+}
+
+pub fn find_scenario<'a>(page: &'a ScenarioPage, id: &str) -> Option<&'a Scenario> {
+    page.items.iter().find(|scenario| scenario.id == id)
+}
+
+pub fn find_recommendation<'a>(
+    page: &'a RecommendationPage,
+    id: &str,
+) -> Option<&'a Recommendation> {
+    page.items.iter().find(|rec| rec.id == id)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Show(String),
+    Missing(String),
+}
+
+pub fn pick_spec(page: &SpecPage, id: &str) -> Pick {
+    match find_spec(page, id) {
+        Some(spec) => Pick::Show(spec.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn pick_scenario(page: &ScenarioPage, id: &str) -> Pick {
+    match find_scenario(page, id) {
+        Some(scenario) => Pick::Show(scenario.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn pick_recommendation(page: &RecommendationPage, id: &str) -> Pick {
+    match find_recommendation(page, id) {
+        Some(rec) => Pick::Show(rec.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn order_row(order: &Order) -> Row {
+    Row {
+        id: order.id.clone(),
+        title: if order.specification_name.trim().is_empty() {
+            order.id.clone()
+        } else {
+            order.specification_name.clone()
+        },
+        sub: join_bits(&[&order.status, &order.specification_id]),
+        amount: qty(order.planned_quantity_milli),
+    }
+}
+
+pub fn order_rows(page: &OrderPage) -> Vec<Row> {
+    page.items.iter().map(order_row).collect()
+}
+
+pub fn find_order<'a>(page: &'a OrderPage, id: &str) -> Option<&'a Order> {
+    page.items.iter().find(|order| order.id == id)
+}
+
+pub fn pick_order(page: &OrderPage, id: &str) -> Pick {
+    match find_order(page, id) {
+        Some(order) => Pick::Show(order.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn open_order_count(page: &OrderPage) -> usize {
+    page.items
+        .iter()
+        .filter(|order| !matches!(order.status.as_str(), "completed" | "cancelled"))
+        .count()
+}
+
+pub fn resource_access_ok(access: &Access) -> bool {
+    access.can_write() && access.can_review()
+}
+
+pub fn resource_note(access: &Access) -> Option<String> {
+    if resource_access_ok(access) {
+        None
+    } else {
+        Some(
+            "Your role can view production resources but cannot configure them. Configuring needs both records.write and records.review permission, without a department scope."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn draft_resource(
+    branch: &str,
+    code: &str,
+    name: &str,
+    daily_text: &str,
+    weekdays_text: &str,
+    status: &str,
+) -> Result<ResourceInput, String> {
+    let branch_id = clean_id(branch).ok_or_else(|| "Give the resource branch id.".to_owned())?;
+    let code = code.trim();
+    if !(2..=64).contains(&code.chars().count()) || code.chars().any(char::is_control) {
+        return Err("Give the resource a code of at least 2 characters.".to_owned());
+    }
+    let name = name.trim();
+    if !(2..=160).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+        return Err("Give the resource a name of at least 2 characters.".to_owned());
+    }
+    let daily_minutes: i64 = daily_text
+        .trim()
+        .parse()
+        .map_err(|_| "Daily minutes must be a whole number.".to_owned())?;
+    if !(1..=1440).contains(&daily_minutes) {
+        return Err("Daily minutes must be between 1 and 1440.".to_owned());
+    }
+    let raw_days: Vec<&str> = weekdays_text.split(',').collect();
+    if raw_days.is_empty() || raw_days.len() > 7 {
+        return Err("Give between 1 and 7 working weekdays such as 1,2,3,4,5.".to_owned());
+    }
+    let mut work_weekdays = Vec::with_capacity(raw_days.len());
+    for raw in &raw_days {
+        let day: i64 = raw
+            .trim()
+            .parse()
+            .map_err(|_| "Working weekdays must be whole numbers from 0 to 6.".to_owned())?;
+        if !(0..=6).contains(&day) {
+            return Err("Working weekdays must be whole numbers from 0 to 6.".to_owned());
+        }
+        work_weekdays.push(day);
+    }
+    work_weekdays.sort_unstable();
+    work_weekdays.dedup();
+    if !matches!(status, "active" | "archived") {
+        return Err("Choose active or archived status.".to_owned());
+    }
+    Ok(ResourceInput {
+        branch_id,
+        code: code.to_owned(),
+        name: name.to_owned(),
+        daily_minutes,
+        work_weekdays,
+        status: status.to_owned(),
+    })
+}
+
+pub fn draft_calendar(
+    work_date: &str,
+    minutes_text: &str,
+    reason: &str,
+    resource_version: i64,
+    expected_version: i64,
+) -> Result<SaveCalendar, String> {
+    let date = work_date.trim();
+    if !date_ok(date) {
+        return Err("Work date must be a date such as 2026-12-31.".to_owned());
+    }
+    if resource_version < 1 {
+        return Err("Reload the resource before setting its calendar.".to_owned());
+    }
+    if expected_version < 0 {
+        return Err("Reload the calendar before setting the override.".to_owned());
+    }
+    let available_minutes: i64 = minutes_text
+        .trim()
+        .parse()
+        .map_err(|_| "Available minutes must be a whole number.".to_owned())?;
+    if !(0..=1440).contains(&available_minutes) {
+        return Err("Available minutes must be between 0 and 1440.".to_owned());
+    }
+    if !reason_ok(reason) {
+        return Err("Give a calendar reason of at least 3 characters.".to_owned());
+    }
+    Ok(SaveCalendar {
+        resource_version,
+        expected_version,
+        work_date: date.to_owned(),
+        available_minutes,
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn calendar_for(page: &ResourcePage, resource_id: &str) -> Vec<CalendarDay> {
+    page.calendar
+        .iter()
+        .filter(|day| day.resource_id == resource_id)
+        .cloned()
+        .collect()
+}
+
+pub fn calendar_expected(page: &ResourcePage, resource_id: &str, work_date: &str) -> i64 {
+    page.calendar
+        .iter()
+        .find(|day| day.resource_id == resource_id && day.work_date == work_date.trim())
+        .map(|day| day.version)
+        .unwrap_or(0)
+}
+
+pub fn resource_create_receipt_ok(
+    input: &ResourceInput,
+    key: &str,
+    done: &ResourceCommand,
+) -> bool {
+    done.id == format!("production-resource-{key}")
+        && done.version == 1
+        && done.status == input.status
+}
+
+pub fn resource_update_receipt_ok(
+    id: &str,
+    input: &ResourceInput,
+    expected_version: i64,
+    done: &ResourceCommand,
+) -> bool {
+    done.id == id
+        && expected_version.checked_add(1) == Some(done.version)
+        && done.status == input.status
+}
+
+pub fn calendar_receipt_ok(id: &str, input: &SaveCalendar, done: &CalendarCommand) -> bool {
+    done.id == id
+        && done.work_date == input.work_date
+        && input.expected_version.checked_add(1) == Some(done.version)
+}
+
+pub fn resource_row(resource: &Resource) -> Row {
+    Row {
+        id: resource.id.clone(),
+        title: if resource.name.trim().is_empty() {
+            resource.id.clone()
+        } else {
+            resource.name.clone()
+        },
+        sub: join_bits(&[&resource.code, &resource.status, &resource.branch_id]),
+        amount: format!("{} min/day", resource.daily_minutes),
+    }
+}
+
+pub fn resource_rows(page: &ResourcePage) -> Vec<Row> {
+    page.items.iter().map(resource_row).collect()
+}
+
+pub fn find_resource<'a>(page: &'a ResourcePage, id: &str) -> Option<&'a Resource> {
+    page.items.iter().find(|item| item.id == id)
+}
+
+pub fn pick_resource(page: &ResourcePage, id: &str) -> Pick {
+    match find_resource(page, id) {
+        Some(resource) => Pick::Show(resource.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn active_resource_count(page: &ResourcePage) -> usize {
+    page.items
+        .iter()
+        .filter(|item| item.status == "active")
+        .count()
+}
+
+fn tile<T>(value: View<T>, of: impl Fn(&T) -> usize) -> (String, String) {
+    match value {
+        View::Wait => ("…".to_owned(), "Loading".to_owned()),
+        View::Fail(error) => ("!".to_owned(), error_line(error)),
+        View::Ready(page) => (of(page).to_string(), "Loaded".to_owned()),
+    }
+}
+
+fn head(title: &str, slug: &str) -> Element {
+    rsx! {
+        div { class: "mfg-head",
+            p { class: "mfg-eyebrow", "Manufacturing · {slug}" }
+            h1 { class: "mfg-title", "{title}" }
+        }
+    }
+}
+
+fn fail_block(error: &ManufacturingError, retry: Callback<()>) -> Element {
+    if *error == ManufacturingError::Forbidden {
+        rsx! {
+            div { class: "mfg-signin", role: "alert",
+                p { class: "mfg-signin-title", "No permission" }
+                p { class: "mfg-muted", "{error_line(error)}" }
+                button {
+                    class: "mfg-btn mfg-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try again"
+                }
+            }
+        }
+    } else if *error == ManufacturingError::Unauthorized {
+        rsx! {
+            div { class: "mfg-signin", role: "alert",
+                p { class: "mfg-signin-title", "Sign-in required" }
+                p { class: "mfg-muted", "{SIGN_IN_TEXT}" }
+                button {
+                    class: "mfg-btn mfg-btn-ghost",
+                    onclick: move |_| retry.call(()),
+                    "Try again"
+                }
+            }
+        }
+    } else {
+        rsx! {
+            div { class: "mfg-load-error",
+                p { class: "mfg-error", role: "alert", "{error_line(error)}" }
+                if retryable(error) {
+                    button {
+                        class: "mfg-btn mfg-btn-ghost",
+                        onclick: move |_| retry.call(()),
+                        "Try again"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn spec_detail(spec: &Spec) -> Element {
+    let yield_text = format!("{} bps", spec.expected_yield_bps);
+    rsx! {
+        dl { class: "mfg-fields",
+            div { class: "mfg-field", dt { "Name" } dd { "{spec.name}" } }
+            div { class: "mfg-field", dt { "Mode" } dd { "{spec.mode}" } }
+            div { class: "mfg-field", dt { "Output product" } dd { "{spec.output_product_id}" } }
+            div { class: "mfg-field", dt { "Batch quantity" } dd { "{qty(spec.batch_quantity_milli)}" } }
+            div { class: "mfg-field", dt { "Expected yield" } dd { "{yield_text}" } }
+            div { class: "mfg-field", dt { "State" } dd { "{spec.state}" } }
+            div { class: "mfg-field", dt { "Version" } dd { "{spec.version}" } }
+            div { class: "mfg-field", dt { "Lines" } dd { "{spec.line_count}" } }
+            div { class: "mfg-field", dt { "Operations" } dd { "{spec.operation_count}" } }
+        }
+    }
+}
+
+fn spec_composition(detail: &SpecDetail) -> Element {
+    rsx! {
+        div { class: "mfg-review",
+            p { class: "mfg-empty-title", "Materials" }
+            div { class: "mfg-rows",
+                for line in &detail.lines {
+                    div { class: "mfg-row", key: "{line.ordinal}",
+                        span {
+                            span { class: "mfg-row-title", "{line.product_id}" }
+                            span { class: "mfg-row-sub",
+                                if let Some(group) = &line.substitution_group {
+                                    "Substitution group {group}"
+                                } else {
+                                    "No substitution group"
+                                }
+                            }
+                        }
+                        span { class: "mfg-row-amount", "{qty(line.quantity_milli)}" }
+                    }
+                }
+            }
+            p { class: "mfg-empty-title", "Routing operations" }
+            if detail.operations.is_empty() {
+                p { class: "mfg-muted", "No routing operations." }
+            }
+            div { class: "mfg-rows",
+                for operation in &detail.operations {
+                    div { class: "mfg-row", key: "{operation.ordinal}",
+                        span {
+                            span { class: "mfg-row-title", "{operation.name}" }
+                            span { class: "mfg-row-sub", "{operation.resource_name} · {operation.resource_id}" }
+                        }
+                        span { class: "mfg-row-amount", "{operation.setup_minutes} + {operation.run_minutes_per_batch} min" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn spec_composition_note() -> Element {
+    rsx! {
+        p { class: "mfg-muted",
+            "Material and operation detail is unavailable here. The counts above come from the specification register."
+        }
+    }
+}
+
+fn scenario_shortages(detail: &ScenarioDetail) -> Element {
+    let total = shortage_total_milli(detail)
+        .map(qty)
+        .unwrap_or_else(|| "too large to total".to_owned());
+    rsx! {
+        div { class: "mfg-review",
+            p { class: "mfg-empty-title", "Material shortages" }
+            if detail.shortages.is_empty() {
+                p { class: "mfg-muted", "No material shortages for this scenario." }
+            }
+            div { class: "mfg-rows",
+                for (index, shortage) in detail.shortages.iter().enumerate() {
+                    div { class: "mfg-row", key: "{index}",
+                        span {
+                            span { class: "mfg-row-title", "{shortage.product_id}" }
+                            span { class: "mfg-row-sub",
+                                "Required {qty(shortage.required_milli)} · available {qty(shortage.available_milli)} · incoming {qty(shortage.incoming_milli)}"
+                            }
+                        }
+                        span { class: "mfg-row-amount", "{qty(shortage.shortage_milli)}" }
+                    }
+                }
+            }
+            p { class: "mfg-muted", "Total shortage {total}." }
+        }
+    }
+}
+
+fn scenario_shortages_note() -> Element {
+    rsx! {
+        p { class: "mfg-muted",
+            "Shortage line detail is unavailable here. The shortage count above comes from the scenario register."
+        }
+    }
+}
+
+fn scenario_detail(scenario: &Scenario) -> Element {
+    let spec_text = format!("{} · v{}", scenario.specification_id, scenario.specification_version);
+    rsx! {
+        dl { class: "mfg-fields",
+            div { class: "mfg-field", dt { "Specification" } dd { "{spec_text}" } }
+            div { class: "mfg-field", dt { "Demand quantity" } dd { "{qty(scenario.demand_quantity_milli)}" } }
+            div { class: "mfg-field", dt { "Due date" } dd { "{scenario.due_date}" } }
+            div { class: "mfg-field", dt { "Capacity minutes" } dd { "{scenario.capacity_minutes}" } }
+            div { class: "mfg-field", dt { "State" } dd { "{scenario.state}" } }
+            div { class: "mfg-field", dt { "Version" } dd { "{scenario.version}" } }
+            div { class: "mfg-field", dt { "Shortages" } dd { "{scenario.shortage_count}" } }
+        }
+    }
+}
+
+fn recommendation_detail(rec: &Recommendation) -> Element {
+    let scenario_text = format!("{} · v{}", rec.scenario_id, rec.scenario_version);
+    rsx! {
+        dl { class: "mfg-fields",
+            div { class: "mfg-field", dt { "Recommendation" } dd { "{rec.id}" } }
+            div { class: "mfg-field", dt { "Scenario" } dd { "{scenario_text}" } }
+            div { class: "mfg-field", dt { "Recommended quantity" } dd { "{qty(rec.recommended_quantity_milli)}" } }
+            div { class: "mfg-field", dt { "Required minutes" } dd { "{rec.required_minutes}" } }
+            div { class: "mfg-field", dt { "Feasible date" } dd { "{rec.feasible_date}" } }
+            div { class: "mfg-field", dt { "State" } dd { "{rec.state}" } }
+            div { class: "mfg-field", dt { "Version" } dd { "{rec.version}" } }
+        }
+    }
+}
+
+fn order_detail(order: &Order) -> Element {
+    let spec_text = format!(
+        "{} · {}",
+        order.specification_name, order.specification_id
+    );
+    let spec_version_text = format!("v{}", order.specification_version);
+    rsx! {
+        dl { class: "mfg-fields",
+            div { class: "mfg-field", dt { "Specification" } dd { "{spec_text}" } }
+            div { class: "mfg-field", dt { "Specification version" } dd { "{spec_version_text}" } }
+            div { class: "mfg-field", dt { "Planned quantity" } dd { "{qty(order.planned_quantity_milli)}" } }
+            div { class: "mfg-field", dt { "Status" } dd { "{order.status}" } }
+            div { class: "mfg-field", dt { "Version" } dd { "{order.version}" } }
+            div { class: "mfg-field", dt { "Warehouse" } dd { "{order.warehouse_id}" } }
+            div { class: "mfg-field", dt { "Updated at" } dd { "{order.updated_at}" } }
+        }
+    }
+}
+
+fn not_found(title: &str) -> Element {
+    rsx! {
+        div { class: "mfg-empty",
+            p { class: "mfg-empty-title", "{title}" }
+            p { class: "mfg-muted", "It may belong to another workspace, or it may no longer exist." }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ManufacturingHome(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let specs = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_specs().await }
+    });
+    let second = port.clone();
+    let scenarios = use_resource(move || {
+        let p = second.clone();
+        async move { p.list_scenarios().await }
+    });
+    let third = port.clone();
+    let recs = use_resource(move || {
+        let p = third.clone();
+        async move { p.list_recommendations().await }
+    });
+    let fourth = port.clone();
+    let orders = use_resource(move || {
+        let p = fourth.clone();
+        async move { p.list_orders().await }
+    });
+    let fifth = port.clone();
+    let resources = use_resource(move || {
+        let p = fifth.clone();
+        async move { p.list_resources().await }
+    });
+    let got_specs = specs.read();
+    let (spec_value, spec_caption) = tile(view((*got_specs).as_ref()), |page: &SpecPage| {
+        page.items.len()
+    });
+    let got_scenarios = scenarios.read();
+    let (scenario_value, scenario_caption) =
+        tile(view((*got_scenarios).as_ref()), |page: &ScenarioPage| {
+            page.items.len()
+        });
+    let got_recs = recs.read();
+    let (rec_value, rec_caption) = tile(view((*got_recs).as_ref()), |page: &RecommendationPage| {
+        proposed_count(page)
+    });
+    let got_orders = orders.read();
+    let (order_value, order_caption) =
+        tile(view((*got_orders).as_ref()), |page: &OrderPage| open_order_count(page));
+    let got_resources = resources.read();
+    let (resource_value, resource_caption) =
+        tile(view((*got_resources).as_ref()), |page: &ResourcePage| {
+            active_resource_count(page)
+        });
+    let (demand_value, demand_caption, shortage_value, shortage_caption) =
+        match view((*got_scenarios).as_ref()) {
+            View::Wait => (
+                "…".to_owned(),
+                "Loading".to_owned(),
+                "…".to_owned(),
+                "Loading".to_owned(),
+            ),
+            View::Fail(error) => (
+                "!".to_owned(),
+                error_line(error),
+                "!".to_owned(),
+                error_line(error),
+            ),
+            View::Ready(page) => match scenario_totals(page) {
+                Some((demand, shortages)) => (
+                    qty(demand),
+                    "Loaded".to_owned(),
+                    shortages.to_string(),
+                    "Loaded".to_owned(),
+                ),
+                None => (
+                    "!".to_owned(),
+                    "Too large to total".to_owned(),
+                    "!".to_owned(),
+                    "Too large to total".to_owned(),
+                ),
+            },
+        };
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Manufacturing home", &holding_slug)}
+            section { class: "mfg-tiles", aria_label: "Manufacturing summary",
+                div { class: "mfg-tile",
+                    span { class: "mfg-tile-label", "Specifications" }
+                    span { class: "mfg-tile-value", "{spec_value}" }
+                    span { class: "mfg-tile-caption", "{spec_caption}" }
+                }
+                div { class: "mfg-tile",
+                    span { class: "mfg-tile-label", "Planning scenarios" }
+                    span { class: "mfg-tile-value", "{scenario_value}" }
+                    span { class: "mfg-tile-caption", "{scenario_caption}" }
+                }
+                div { class: "mfg-tile",
+                    span { class: "mfg-tile-label", "Planned demand" }
+                    span { class: "mfg-tile-value", "{demand_value}" }
+                    span { class: "mfg-tile-caption", "{demand_caption}" }
+                }
+                div { class: "mfg-tile",
+                    span { class: "mfg-tile-label", "Scenario shortages" }
+                    span { class: "mfg-tile-value", "{shortage_value}" }
+                    span { class: "mfg-tile-caption", "{shortage_caption}" }
+                }
+                div { class: "mfg-tile",
+                    span { class: "mfg-tile-label", "Proposed recommendations" }
+                    span { class: "mfg-tile-value", "{rec_value}" }
+                    span { class: "mfg-tile-caption", "{rec_caption}" }
+                }
+                div { class: "mfg-tile",
+                    span { class: "mfg-tile-label", "Open work orders" }
+                    span { class: "mfg-tile-value", "{order_value}" }
+                    span { class: "mfg-tile-caption", "{order_caption}" }
+                }
+                div { class: "mfg-tile",
+                    span { class: "mfg-tile-label", "Active resources" }
+                    span { class: "mfg-tile-value", "{resource_value}" }
+                    span { class: "mfg-tile-caption", "{resource_caption}" }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReviewIntent {
+    id: String,
+    action: String,
+    version: i64,
+    reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CancelIntent {
+    id: String,
+    version: i64,
+    reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RecIntent {
+    id: String,
+    action: String,
+    version: i64,
+    reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OrderCancelIntent {
+    id: String,
+    version: i64,
+    reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OrderScrapIntent {
+    id: String,
+    version: i64,
+    reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ExecKind {
+    Reserve { expires_at: i64 },
+    Issue {
+        allocations: Vec<MaterialAllocation>,
+        tracked: bool,
+    },
+    Report {
+        report: ReportOrder,
+        evidence: Vec<String>,
+    },
+    PassQc {
+        allocations: Vec<OutputAllocation>,
+        tracking_mode: String,
+        evidence: Vec<String>,
+    },
+    FailQc {
+        evidence: Vec<String>,
+    },
+    Rework {
+        evidence: Vec<String>,
+    },
+    Complete { operation: CompleteOperation },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExecIntent {
+    id: String,
+    version: i64,
+    reason: String,
+    kind: ExecKind,
+}
+
+fn exec_action(kind: &ExecKind) -> &'static str {
+    match kind {
+        ExecKind::Reserve { .. } => "reserve",
+        ExecKind::Issue { .. } => "issue",
+        ExecKind::Report { .. } => "report",
+        ExecKind::PassQc { .. } => "pass-qc",
+        ExecKind::FailQc { .. } => "fail-qc",
+        ExecKind::Rework { .. } => "rework",
+        ExecKind::Complete { .. } => "complete-operation",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recommendation_panel(
+    rec: Recommendation,
+    access: Access,
+    reason_signal: Signal<String>,
+    intent_signal: Signal<Option<RecIntent>>,
+    key_signal: Signal<String>,
+    problem_signal: Signal<Option<String>>,
+    receipt: Option<RecommendationCommand>,
+    error: Option<ManufacturingError>,
+    busy: bool,
+    reload: Callback<()>,
+    retry: Callback<()>,
+    restart: Callback<()>,
+) -> Element {
+    let mine = intent_signal
+        .read()
+        .clone()
+        .is_some_and(|intent| intent.id == rec.id);
+    let receipt = if mine { receipt } else { None };
+    let error = if mine { error } else { None };
+    let busy = busy && mine;
+    let reason_now = reason_signal.read().clone();
+    let problem_now = problem_signal.read().clone();
+    let input_id = format!("mfg-rec-{}", rec.id);
+    let approve_id = rec.id.clone();
+    let approve_version = rec.version;
+    let reject_id = rec.id.clone();
+    let reject_version = rec.version;
+    rsx! {
+        {recommendation_detail(&rec)}
+        if !rec_review_actions(&rec.state).is_empty() && review_access_ok(&access) {
+            div { class: "mfg-review",
+                label { class: "mfg-label", for: "{input_id}",
+                    "Review reason"
+                    input {
+                        id: "{input_id}",
+                        class: "mfg-input",
+                        value: "{reason_now}",
+                        oninput: move |event| {
+                            let mut reason_signal = reason_signal;
+                            reason_signal.set(event.value());
+                        },
+                    }
+                }
+                p { class: "mfg-muted",
+                    "Reviewing version {rec.version}. Approval creates a manufacturing order. Review must come from someone other than the planner who calculated the scenario."
+                }
+                if let Some(message) = &problem_now {
+                    p { class: "mfg-error", role: "alert", "{message}" }
+                }
+                if let Some(error) = &error {
+                    {fail_block(error, retry)}
+                }
+                if let Some(done) = &receipt {
+                    div { class: "mfg-done", role: "status",
+                        p { class: "mfg-empty-title", "Recommendation reviewed" }
+                        if let Some(order) = &done.order_id {
+                            p { class: "mfg-muted",
+                                "Recommendation is now {done.status} at version {done.version}. Manufacturing order {order} was created."
+                            }
+                        } else {
+                            p { class: "mfg-muted",
+                                "Recommendation is now {done.status} at version {done.version}. No manufacturing order was created."
+                            }
+                        }
+                        button {
+                            class: "mfg-btn mfg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
+                } else {
+                    div { class: "mfg-actions", role: "group", aria_label: "Recommendation review",
+                        button {
+                            class: "mfg-btn",
+                            type: "button",
+                            disabled: busy,
+                            onclick: move |_| {
+                                let mut problem_signal = problem_signal;
+                                let mut key_signal = key_signal;
+                                let mut intent_signal = intent_signal;
+                                if !reason_ok(&reason_signal.read()) {
+                                    problem_signal.set(Some(
+                                        "Give a review reason of at least 3 characters.".to_owned(),
+                                    ));
+                                    return;
+                                }
+                                problem_signal.set(None);
+                                let prior = intent_signal.read().clone();
+                                let reason = reason_signal.read().trim().to_owned();
+                                let wanted = RecIntent {
+                                    id: approve_id.clone(),
+                                    action: "approve".to_owned(),
+                                    version: approve_version,
+                                    reason,
+                                };
+                                let held = prior.as_ref() == Some(&wanted)
+                                    && !key_signal.read().is_empty();
+                                if !held {
+                                    match mint() {
+                                        Some(fresh) => key_signal.set(fresh),
+                                        None => {
+                                            problem_signal.set(Some(NONCE_TEXT.to_owned()));
+                                            return;
+                                        }
+                                    }
+                                }
+                                intent_signal.set(Some(wanted));
+                                if held {
+                                    restart.call(());
+                                }
+                            },
+                            "{rec_action_label(\"approve\")}"
+                        }
+                        button {
+                            class: "mfg-btn mfg-btn-ghost",
+                            type: "button",
+                            disabled: busy,
+                            onclick: move |_| {
+                                let mut problem_signal = problem_signal;
+                                let mut key_signal = key_signal;
+                                let mut intent_signal = intent_signal;
+                                if !reason_ok(&reason_signal.read()) {
+                                    problem_signal.set(Some(
+                                        "Give a review reason of at least 3 characters.".to_owned(),
+                                    ));
+                                    return;
+                                }
+                                problem_signal.set(None);
+                                let prior = intent_signal.read().clone();
+                                let reason = reason_signal.read().trim().to_owned();
+                                let wanted = RecIntent {
+                                    id: reject_id.clone(),
+                                    action: "reject".to_owned(),
+                                    version: reject_version,
+                                    reason,
+                                };
+                                let held = prior.as_ref() == Some(&wanted)
+                                    && !key_signal.read().is_empty();
+                                if !held {
+                                    match mint() {
+                                        Some(fresh) => key_signal.set(fresh),
+                                        None => {
+                                            problem_signal.set(Some(NONCE_TEXT.to_owned()));
+                                            return;
+                                        }
+                                    }
+                                }
+                                intent_signal.set(Some(wanted));
+                                if held {
+                                    restart.call(());
+                                }
+                            },
+                            "{rec_action_label(\"reject\")}"
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(note) = rec_review_note(&access, &rec.state) {
+            p { class: "mfg-muted", "{note}" }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_specs().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_spec(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let third = port.clone();
+    let detail = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match picked.read().clone() {
+                Some(id) => Some(p.spec_detail(&id).await),
+                None => None,
+            }
+        }
+    });
+    let mut review_reason = use_signal(|| String::new());
+    let mut review_intent = use_signal(|| None::<ReviewIntent>);
+    let mut review_key = use_signal(|| String::new());
+    let mut review_problem = use_signal(|| None::<String>);
+    let review_port = port.clone();
+    let review_done = use_resource(move || {
+        let p = review_port.clone();
+        async move {
+            match review_intent.read().clone() {
+                Some(intent) => {
+                    let key = review_key.read().clone();
+                    Some(
+                        p.review_spec(
+                            &intent.id,
+                            &intent.action,
+                            intent.version,
+                            &intent.reason,
+                            &key,
+                        )
+                        .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
+    let mut form_open = use_signal(|| false);
+    let mut f_name = use_signal(|| String::new());
+    let mut f_mode = use_signal(|| "bom".to_owned());
+    let mut f_output = use_signal(|| String::new());
+    let mut f_batch = use_signal(|| String::new());
+    let mut f_yield = use_signal(|| String::new());
+    let mut f_line_product = use_signal(|| String::new());
+    let mut f_line_qty = use_signal(|| String::new());
+    let mut f_line_group = use_signal(|| String::new());
+    let mut f_op_resource = use_signal(|| String::new());
+    let mut f_op_name = use_signal(|| String::new());
+    let mut f_op_setup = use_signal(|| String::new());
+    let mut f_op_run = use_signal(|| String::new());
+    let mut f_extra_lines = use_signal(|| String::new());
+    let mut f_extra_ops = use_signal(|| String::new());
+    let mut create_intent = use_signal(|| None::<CreateSpec>);
+    let mut create_key = use_signal(|| String::new());
+    let mut create_problem = use_signal(|| None::<String>);
+    let create_port = port.clone();
+    let create_done = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            match create_intent.read().clone() {
+                Some(draft) => {
+                    let key = create_key.read().clone();
+                    Some(p.create_spec(&draft, &key).await)
+                }
+                None => None,
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, list_error, list_access) = match view((*got).as_ref()) {
+        View::Ready(page) => (spec_rows(page), None, page.access.clone()),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), Access::none()),
+        View::Wait => (Vec::new(), None, Access::none()),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut d = detail;
+        d.restart();
+    });
+    let mut current = use_signal(|| None::<Spec>);
+    use_effect(move || {
+        let next = match (*record.read()).as_ref() {
+            Some(Ok(Some(spec))) => Some(spec.clone()),
+            _ => None,
+        };
+        current.set(next);
+    });
+    let got_review = review_done.read();
+    let review_intent_now = review_intent.read().clone();
+    let review_mine = review_intent_now
+        .as_ref()
+        .zip(want.as_ref())
+        .is_some_and(|(intent, selected)| intent.id == *selected);
+    let (review_receipt, review_error) = if review_mine {
+        match (*got_review).as_ref() {
+            Some(Some(Ok(done)))
+                if review_intent_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status
+                            == match intent.action.as_str() {
+                                "approve" => "approved",
+                                "reject" => "rejected",
+                                "retire" => "retired",
+                                _ => "",
+                            }
+                }) =>
+            {
+                (Some(done.clone()), None)
+            }
+            Some(Some(Ok(_))) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "specification command result does not match the submitted change".to_owned(),
+                )),
+            ),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let review_busy = review_intent.read().is_some() && (*got_review).is_none();
+    let got_create = create_done.read();
+    let (create_receipt, create_error) =
+        match ((*got_create).as_ref(), create_intent.read().clone()) {
+            (Some(Some(Ok(done))), Some(_))
+                if done.status == "draft" && done.version == 1 =>
+            {
+                (Some(done.clone()), None)
+            }
+            (Some(Some(Ok(_))), Some(_)) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "specification command result does not match the submitted change".to_owned(),
+                )),
+            ),
+            (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        };
+    let create_busy = create_intent.read().is_some() && (*got_create).is_none();
+    let created_id = create_receipt.as_ref().map(|done| done.id.clone()).unwrap_or_default();
+    let reason_now = review_reason.read().clone();
+    let review_problem_now = review_problem.read().clone();
+    let create_problem_now = create_problem.read().clone();
+    let form_now = form_open.read().clone();
+    let name_now = f_name.read().clone();
+    let mode_now = f_mode.read().clone();
+    let output_now = f_output.read().clone();
+    let batch_now = f_batch.read().clone();
+    let yield_now = f_yield.read().clone();
+    let line_product_now = f_line_product.read().clone();
+    let line_qty_now = f_line_qty.read().clone();
+    let line_group_now = f_line_group.read().clone();
+    let op_resource_now = f_op_resource.read().clone();
+    let op_name_now = f_op_name.read().clone();
+    let op_setup_now = f_op_setup.read().clone();
+    let op_run_now = f_op_run.read().clone();
+    let extra_lines_now = f_extra_lines.read().clone();
+    let extra_ops_now = f_extra_ops.read().clone();
+    let got_detail = detail.read();
+    let retry_review = Callback::new(move |_: ()| {
+        review_problem.set(None);
+        let mut r = review_done;
+        r.restart();
+        let mut d = record;
+        d.restart();
+        let mut l = list;
+        l.restart();
+    });
+    let retry_create = Callback::new(move |_: ()| {
+        create_problem.set(None);
+        let mut r = create_done;
+        r.restart();
+        let mut l = list;
+        l.restart();
+    });
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Specifications", &holding_slug)}
+            section { class: "mfg-card", aria_label: "Specifications",
+                h2 { class: "mfg-h2", "Specifications" }
+                if let Some(note) = create_note(&list_access, "specifications") {
+                    p { class: "mfg-muted", "{note}" }
+                }
+                if list_access.can_write() {
+                div { class: "mfg-actions",
+                    button {
+                        class: "mfg-btn",
+                        type: "button",
+                        onclick: move |_| {
+                            create_intent.set(None);
+                            match mint() {
+                                Some(fresh) => {
+                                    create_key.set(fresh);
+                                    create_problem.set(None);
+                                }
+                                None => {
+                                    create_key.set(String::new());
+                                    create_problem.set(Some(NONCE_TEXT.to_owned()));
+                                }
+                            }
+                            form_open.set(true);
+                        },
+                        "New specification"
+                    }
+                }
+                }
+                if waiting {
+                    p { class: "mfg-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "mfg-empty",
+                        p { class: "mfg-empty-title", "No specifications yet" }
+                        p { class: "mfg-muted", "New specifications will appear here as soon as they arrive." }
+                    }
+                }
+                div { class: "mfg-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "mfg-row mfg-row-active" } else { "mfg-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "mfg-row-title", "{row.title}" }
+                                span { class: "mfg-row-sub", "{row.sub}" }
+                            }
+                            span { class: "mfg-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "mfg-card", aria_label: "Specification record",
+                    h2 { class: "mfg-h2", "Specification {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "mfg-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(spec)) => rsx! {
+                            {spec_detail(spec)}
+                            match (*got_detail).as_ref() {
+                                Some(Some(Ok(detail))) if detail.specification_id == spec.id => spec_composition(detail),
+                                Some(Some(Err(_))) | Some(Some(Ok(_))) => spec_composition_note(),
+                                _ => rsx! { p { class: "mfg-muted", "Loading composition…" } },
+                            }
+                            if let Some(note) = spec_review_note(&list_access, &spec.state) {
+                                p { class: "mfg-muted", "{note}" }
+                            }
+                            if !review_actions(&spec.state).is_empty() && review_access_ok(&list_access) {
+                                div { class: "mfg-review",
+                                    label { class: "mfg-label", for: "mfg-review-reason",
+                                        "Review reason"
+                                        input {
+                                            id: "mfg-review-reason",
+                                            class: "mfg-input",
+                                            value: "{reason_now}",
+                                            oninput: move |event| review_reason.set(event.value()),
+                                        }
+                                    }
+                                    p { class: "mfg-muted",
+                                        "Reviewing version {spec.version}. Approval and rejection must come from someone other than the creator."
+                                    }
+                                    if let Some(message) = &review_problem_now {
+                                        p { class: "mfg-error", role: "alert", "{message}" }
+                                    }
+                                    if let Some(error) = &review_error {
+                                        {fail_block(error, retry_review)}
+                                    }
+                                    if let Some(done) = &review_receipt {
+                                        div { class: "mfg-done", role: "status",
+                                            p { class: "mfg-empty-title", "Review recorded" }
+                                            p { class: "mfg-muted",
+                                                "Specification is now {done.status} at version {done.version}."
+                                            }
+                                            button {
+                                                class: "mfg-btn mfg-btn-ghost",
+                                                type: "button",
+                                                onclick: move |_| {
+                                                    review_intent.set(None);
+                                                    review_key.set(String::new());
+                                                    review_reason.set(String::new());
+                                                    review_problem.set(None);
+                                                    let mut r = review_done;
+                                                    r.restart();
+                                                    let mut d = record;
+                                                    d.restart();
+                                                    let mut l = list;
+                                                    l.restart();
+                                                },
+                                                "Reload record"
+                                            }
+                                        }
+                                    } else {
+                                        div { class: "mfg-actions", role: "group", aria_label: "Specification review",
+                                            for act in review_actions(&spec.state) {
+                                                button {
+                                                    key: "{act}",
+                                                    type: "button",
+                                                    class: if act == "approve" { "mfg-btn" } else { "mfg-btn mfg-btn-ghost" },
+                                                    disabled: review_busy,
+                                                    onclick: move |_| {
+                                                        let Some(current) = current.read().clone() else {
+                                                            return;
+                                                        };
+                                                        if !reason_ok(&review_reason.read()) {
+                                                            review_problem.set(Some(
+                                                                "Give a review reason of at least 3 characters.".to_owned(),
+                                                            ));
+                                                            return;
+                                                        }
+                                                        review_problem.set(None);
+                                                        let prior = review_intent.read().clone();
+                                                        let reason = review_reason.read().trim().to_owned();
+                                                        let wanted = ReviewIntent {
+                                                            id: current.id.clone(),
+                                                            action: act.to_owned(),
+                                                            version: current.version,
+                                                            reason,
+                                                        };
+                                                        let held = prior.as_ref() == Some(&wanted) && !review_key.read().is_empty();
+                                                        if !held {
+                                                            match mint() {
+                                                                Some(fresh) => review_key.set(fresh),
+                                                                None => {
+                                                                    review_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                                    return;
+                                                                }
+                                                            }
+                                                        }
+                                                        review_intent.set(Some(wanted.clone()));
+                                                        if held {
+                                                            let mut r = review_done;
+                                                            r.restart();
+                                                        }
+                                                    },
+                                                    "{action_label(act)}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        View::Ready(None) => not_found("Specification not found"),
+                    }
+                }
+            }
+            if form_now {
+                button {
+                    class: "mfg-scrim",
+                    type: "button",
+                    aria_label: "Close new specification",
+                    onclick: move |_| {
+                        form_open.set(false);
+                        create_intent.set(None);
+                        create_problem.set(None);
+                    },
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            form_open.set(false);
+                            create_intent.set(None);
+                            create_problem.set(None);
+                        }
+                    },
+                }
+                section { class: "mfg-drawer", role: "dialog", aria_modal: "true", aria_label: "New specification",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            form_open.set(false);
+                            create_intent.set(None);
+                            create_problem.set(None);
+                        }
+                    },
+                    div { class: "mfg-drawer-head",
+                        h2 { class: "mfg-h2", "New specification" }
+                        button {
+                            class: "mfg-btn mfg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                form_open.set(false);
+                                create_intent.set(None);
+                                create_problem.set(None);
+                            },
+                            "Close"
+                        }
+                    }
+                    p { class: "mfg-muted", "Creates a draft specification. Saving works only with write access, and approval needs a different reviewer." }
+                    label { class: "mfg-label", for: "mfg-name",
+                        "Name"
+                        input {
+                            id: "mfg-name",
+                            class: "mfg-input",
+                            value: "{name_now}",
+                            oninput: move |event| f_name.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-mode",
+                        "Mode"
+                        select {
+                            id: "mfg-mode",
+                            class: "mfg-input",
+                            value: "{mode_now}",
+                            onchange: move |event| f_mode.set(event.value()),
+                            option { value: "bom", "BOM" }
+                            option { value: "formula", "Formula" }
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-output",
+                        "Output product id"
+                        input {
+                            id: "mfg-output",
+                            class: "mfg-input",
+                            value: "{output_now}",
+                            oninput: move |event| f_output.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-batch",
+                        "Batch quantity"
+                        input {
+                            id: "mfg-batch",
+                            class: "mfg-input",
+                            value: "{batch_now}",
+                            oninput: move |event| f_batch.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-yield",
+                        "Expected yield (basis points)"
+                        input {
+                            id: "mfg-yield",
+                            class: "mfg-input",
+                            value: "{yield_now}",
+                            oninput: move |event| f_yield.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-line-product",
+                        "Material product id"
+                        input {
+                            id: "mfg-line-product",
+                            class: "mfg-input",
+                            value: "{line_product_now}",
+                            oninput: move |event| f_line_product.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-line-qty",
+                        "Material quantity per batch"
+                        input {
+                            id: "mfg-line-qty",
+                            class: "mfg-input",
+                            value: "{line_qty_now}",
+                            oninput: move |event| f_line_qty.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-line-group",
+                        "Substitution group (optional)"
+                        input {
+                            id: "mfg-line-group",
+                            class: "mfg-input",
+                            value: "{line_group_now}",
+                            oninput: move |event| f_line_group.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-extra-lines",
+                        "Additional material lines (one per row: product id, quantity, group)"
+                        textarea {
+                            id: "mfg-extra-lines",
+                            class: "mfg-input",
+                            rows: "3",
+                            value: "{extra_lines_now}",
+                            oninput: move |event| f_extra_lines.set(event.value()),
+                        }
+                    }
+                    p { class: "mfg-muted", "Optional routing operation — fill every field or leave them all empty." }
+                    label { class: "mfg-label", for: "mfg-op-resource",
+                        "Operation resource id"
+                        input {
+                            id: "mfg-op-resource",
+                            class: "mfg-input",
+                            value: "{op_resource_now}",
+                            oninput: move |event| f_op_resource.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-op-name",
+                        "Operation name"
+                        input {
+                            id: "mfg-op-name",
+                            class: "mfg-input",
+                            value: "{op_name_now}",
+                            oninput: move |event| f_op_name.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-op-setup",
+                        "Setup minutes"
+                        input {
+                            id: "mfg-op-setup",
+                            class: "mfg-input",
+                            value: "{op_setup_now}",
+                            oninput: move |event| f_op_setup.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-op-run",
+                        "Run minutes per batch"
+                        input {
+                            id: "mfg-op-run",
+                            class: "mfg-input",
+                            value: "{op_run_now}",
+                            oninput: move |event| f_op_run.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-extra-ops",
+                        "Additional routing operations (one per row: resource id, setup, run, name)"
+                        textarea {
+                            id: "mfg-extra-ops",
+                            class: "mfg-input",
+                            rows: "3",
+                            value: "{extra_ops_now}",
+                            oninput: move |event| f_extra_ops.set(event.value()),
+                        }
+                    }
+                    if let Some(message) = &create_problem_now {
+                        p { class: "mfg-error", role: "alert", "{message}" }
+                    }
+                    if let Some(error) = &create_error {
+                        {fail_block(error, retry_create)}
+                    }
+                    if let Some(done) = &create_receipt {
+                        div { class: "mfg-done", role: "status",
+                            p { class: "mfg-empty-title", "Specification created" }
+                            p { class: "mfg-muted",
+                                "Draft {done.id} is version {done.version} and {done.status}. Independent review can approve it next."
+                            }
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        if !created_id.is_empty() {
+                                            picked.set(Some(created_id.clone()));
+                                        }
+                                        form_open.set(false);
+                                        create_intent.set(None);
+                                        create_key.set(String::new());
+                                        create_problem.set(None);
+                                        let mut r = create_done;
+                                        r.restart();
+                                        let mut l = list;
+                                        l.restart();
+                                        let mut d = record;
+                                        d.restart();
+                                    },
+                                    "View specification"
+                                }
+                                button {
+                                    class: "mfg-btn mfg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        create_intent.set(None);
+                                        match mint() {
+                                            Some(fresh) => {
+                                                create_key.set(fresh);
+                                                create_problem.set(None);
+                                            }
+                                            None => {
+                                                create_key.set(String::new());
+                                                create_problem.set(Some(NONCE_TEXT.to_owned()));
+                                            }
+                                        }
+                                        let mut r = create_done;
+                                        r.restart();
+                                    },
+                                    "Create another"
+                                }
+                            }
+                        }
+                    } else {
+                        button {
+                            class: "mfg-btn",
+                            type: "button",
+                            disabled: create_busy,
+                            onclick: move |_| {
+                                let v_name = f_name.read().clone();
+                                let v_mode = f_mode.read().clone();
+                                let v_output = f_output.read().clone();
+                                let v_batch = f_batch.read().clone();
+                                let v_yield = f_yield.read().clone();
+                                let v_line_product = f_line_product.read().clone();
+                                let v_line_qty = f_line_qty.read().clone();
+                                let v_line_group = f_line_group.read().clone();
+                                let v_op_resource = f_op_resource.read().clone();
+                                let v_op_name = f_op_name.read().clone();
+                                let v_op_setup = f_op_setup.read().clone();
+                                let v_op_run = f_op_run.read().clone();
+                                let v_extra_lines = f_extra_lines.read().clone();
+                                let v_extra_ops = f_extra_ops.read().clone();
+                                match draft_spec_full(
+                                    &v_name,
+                                    &v_mode,
+                                    &v_output,
+                                    &v_batch,
+                                    &v_yield,
+                                    &v_line_product,
+                                    &v_line_qty,
+                                    &v_line_group,
+                                    &v_extra_lines,
+                                    &v_op_resource,
+                                    &v_op_name,
+                                    &v_op_setup,
+                                    &v_op_run,
+                                    &v_extra_ops,
+                                ) {
+                                    Ok(draft) => {
+                                        let prior = create_intent.read().clone();
+                                        let held = prior.as_ref() == Some(&draft)
+                                            && !create_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => create_key.set(fresh),
+                                                None => {
+                                                    create_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        create_problem.set(None);
+                                        create_intent.set(Some(draft));
+                                        if held {
+                                            let mut r = create_done;
+                                            r.restart();
+                                        }
+                                    }
+                                    Err(message) => create_problem.set(Some(message)),
+                                }
+                            },
+                            "Create draft specification"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SpecRecord(
+    port: Arc<dyn ManufacturingPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_spec(&want).await
+            }
+        }
+    });
+    let detail_port = port.clone();
+    let detail_want = id.clone();
+    let detail = use_resource(move || {
+        let p = detail_port.clone();
+        let want = detail_want.clone();
+        async move {
+            if want.is_empty() {
+                Err(ManufacturingError::Invalid(
+                    "specification id is required".to_owned(),
+                ))
+            } else {
+                p.spec_detail(&want).await
+            }
+        }
+    });
+    let access_record = record;
+    let access_port = port.clone();
+    let access = use_resource(move || {
+        let p = access_port.clone();
+        async move {
+            let _seen = (*access_record.read()).clone();
+            p.access().await
+        }
+    });
+    let mut review_reason = use_signal(|| String::new());
+    let mut review_intent = use_signal(|| None::<ReviewIntent>);
+    let mut review_key = use_signal(|| String::new());
+    let mut review_problem = use_signal(|| None::<String>);
+    let review_port = port.clone();
+    let review_done = use_resource(move || {
+        let p = review_port.clone();
+        async move {
+            match review_intent.read().clone() {
+                Some(intent) => {
+                    let key = review_key.read().clone();
+                    Some(
+                        p.review_spec(
+                            &intent.id,
+                            &intent.action,
+                            intent.version,
+                            &intent.reason,
+                            &key,
+                        )
+                        .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
+    let got = record.read();
+    let got_detail = detail.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut d = detail;
+        d.restart();
+    });
+    let mut current = use_signal(|| None::<Spec>);
+    use_effect(move || {
+        let next = match (*record.read()).as_ref() {
+            Some(Ok(Some(spec))) => Some(spec.clone()),
+            _ => None,
+        };
+        current.set(next);
+    });
+    let got_review = review_done.read();
+    let (review_receipt, review_error) = match ((*got_review).as_ref(), review_intent.read().clone())
+    {
+        (Some(Some(Ok(done))), Some(intent))
+            if done.id == intent.id
+                && intent.version.checked_add(1) == Some(done.version)
+                && done.status
+                    == match intent.action.as_str() {
+                        "approve" => "approved",
+                        "reject" => "rejected",
+                        "retire" => "retired",
+                        _ => "",
+                    } =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Some(Ok(_))), Some(_)) => (
+            None,
+            Some(ManufacturingError::Unavailable(
+                "specification command result does not match the submitted change".to_owned(),
+            )),
+        ),
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let review_busy = review_intent.read().is_some() && (*got_review).is_none();
+    let reason_now = review_reason.read().clone();
+    let review_problem_now = review_problem.read().clone();
+    let retry_review = Callback::new(move |_: ()| {
+        review_problem.set(None);
+        let mut r = review_done;
+        r.restart();
+        let mut d = record;
+        d.restart();
+    });
+    let got_access = access.read();
+    let access_now = match (*got_access).as_ref() {
+        Some(Ok(access)) => access.clone(),
+        _ => Access::none(),
+    };
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Specification", &holding_slug)}
+            section { class: "mfg-card", aria_label: "Specification record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "mfg-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(spec)) => rsx! {
+                        {spec_detail(spec)}
+                        match view((*got_detail).as_ref()) {
+                            View::Ready(detail) if detail.specification_id == spec.id => spec_composition(detail),
+                            View::Ready(_) | View::Fail(_) => spec_composition_note(),
+                            View::Wait => rsx! { p { class: "mfg-muted", "Loading composition…" } },
+                        }
+                        if let Some(note) = spec_review_note(&access_now, &spec.state) {
+                            p { class: "mfg-muted", "{note}" }
+                        }
+                        if !review_actions(&spec.state).is_empty() && review_access_ok(&access_now) {
+                            div { class: "mfg-review",
+                                label { class: "mfg-label", for: "mfg-record-reason",
+                                    "Review reason"
+                                    input {
+                                        id: "mfg-record-reason",
+                                        class: "mfg-input",
+                                        value: "{reason_now}",
+                                        oninput: move |event| review_reason.set(event.value()),
+                                    }
+                                }
+                                p { class: "mfg-muted",
+                                    "Reviewing version {spec.version}. Approval and rejection must come from someone other than the creator."
+                                }
+                                if let Some(message) = &review_problem_now {
+                                    p { class: "mfg-error", role: "alert", "{message}" }
+                                }
+                                if let Some(error) = &review_error {
+                                    {fail_block(error, retry_review)}
+                                }
+                                if let Some(done) = &review_receipt {
+                                    div { class: "mfg-done", role: "status",
+                                        p { class: "mfg-empty-title", "Review recorded" }
+                                        p { class: "mfg-muted",
+                                            "Specification is now {done.status} at version {done.version}."
+                                        }
+                                        button {
+                                            class: "mfg-btn mfg-btn-ghost",
+                                            type: "button",
+                                            onclick: move |_| {
+                                                review_intent.set(None);
+                                                review_key.set(String::new());
+                                                review_reason.set(String::new());
+                                                review_problem.set(None);
+                                                let mut r = review_done;
+                                                r.restart();
+                                                let mut d = record;
+                                                d.restart();
+                                            },
+                                            "Reload record"
+                                        }
+                                    }
+                                } else {
+                                    div { class: "mfg-actions", role: "group", aria_label: "Specification review",
+                                        for act in review_actions(&spec.state) {
+                                            button {
+                                                key: "{act}",
+                                                type: "button",
+                                                class: if act == "approve" { "mfg-btn" } else { "mfg-btn mfg-btn-ghost" },
+                                                disabled: review_busy,
+                                                onclick: move |_| {
+                                                    let Some(current) = current.read().clone() else {
+                                                        return;
+                                                    };
+                                                    if !reason_ok(&review_reason.read()) {
+                                                        review_problem.set(Some(
+                                                            "Give a review reason of at least 3 characters.".to_owned(),
+                                                        ));
+                                                        return;
+                                                    }
+                                                    review_problem.set(None);
+                                                    let prior = review_intent.read().clone();
+                                                    let reason = review_reason.read().trim().to_owned();
+                                                    let wanted = ReviewIntent {
+                                                        id: current.id.clone(),
+                                                        action: act.to_owned(),
+                                                        version: current.version,
+                                                        reason,
+                                                    };
+                                                    let held = prior.as_ref() == Some(&wanted) && !review_key.read().is_empty();
+                                                    if !held {
+                                                        match mint() {
+                                                            Some(fresh) => review_key.set(fresh),
+                                                            None => {
+                                                                review_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                                return;
+                                                            }
+                                                        }
+                                                    }
+                                                    review_intent.set(Some(wanted.clone()));
+                                                    if held {
+                                                        let mut r = review_done;
+                                                        r.restart();
+                                                    }
+                                                },
+                                                "{action_label(act)}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    View::Ready(None) => not_found("Specification not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn OrderPanel(
+    port: Arc<dyn ManufacturingPort>,
+    initial: Option<String>,
+    track: Option<String>,
+    lookup: bool,
+    fallback: Access,
+) -> Element {
+    let mut o_lookup = use_signal(|| initial.clone().unwrap_or_default());
+    let mut o_order = use_signal(|| initial.clone());
+    let o_events_port = port.clone();
+    let o_events = use_resource(move || {
+        let p = o_events_port.clone();
+        async move {
+            match o_order.read().clone() {
+                Some(id) => Some(p.list_order_events(&id).await),
+                None => None,
+            }
+        }
+    });
+    let o_track_port = port.clone();
+    let o_tracking = use_resource(move || {
+        let p = o_track_port.clone();
+        async move {
+            match o_order.read().clone() {
+                Some(id) => match p.get_order(&id).await.ok().flatten() {
+                    Some(order) => {
+                        let products = p
+                            .initial_view(&InitialSelection {
+                                warehouse_id: None,
+                                product_id: None,
+                                count_date: None,
+                            })
+                            .await
+                            .ok()
+                            .map(|view| view.products);
+                        let output_id = p
+                            .get_spec(&order.specification_id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|spec| spec.output_product_id);
+                        let detail = p.spec_detail(&order.specification_id).await.ok();
+                        let lines = detail.as_ref().map(|detail| {
+                            detail
+                                .lines
+                                .iter()
+                                .map(|line| line.product_id.clone())
+                                .collect::<Vec<String>>()
+                        });
+                        let operations =
+                            detail.map(|detail| detail.operations).unwrap_or_default();
+                        Some((output_id, lines, products, operations))
+                    }
+                    None => None,
+                },
+                None => None,
+            }
+        }
+    });
+    let mut o_reason = use_signal(|| String::new());
+    let mut o_intent = use_signal(|| None::<OrderCancelIntent>);
+    let mut o_key = use_signal(|| String::new());
+    let mut o_problem = use_signal(|| None::<String>);
+    let mut o_c_problem = use_signal(|| None::<String>);
+    let o_cancel_port = port.clone();
+    let o_cancel_done = use_resource(move || {
+        let p = o_cancel_port.clone();
+        async move {
+            match o_intent.read().clone() {
+                Some(intent) => {
+                    let key = o_key.read().clone();
+                    Some(
+                        p.cancel_order(&intent.id, intent.version, &intent.reason, &key)
+                            .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
+    let mut o_s_reason = use_signal(|| String::new());
+    let mut o_s_intent = use_signal(|| None::<OrderScrapIntent>);
+    let mut o_s_key = use_signal(|| String::new());
+    let mut o_s_problem = use_signal(|| None::<String>);
+    let o_scrap_port = port.clone();
+    let o_scrap_done = use_resource(move || {
+        let p = o_scrap_port.clone();
+        async move {
+            match o_s_intent.read().clone() {
+                Some(intent) => {
+                    let key = o_s_key.read().clone();
+                    Some(
+                        p.scrap_order(&intent.id, intent.version, &intent.reason, &key)
+                            .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
+    let mut x_intent = use_signal(|| None::<ExecIntent>);
+    let mut x_key = use_signal(|| String::new());
+    let mut x_problem = use_signal(|| None::<String>);
+    let mut x_r_reserve = use_signal(|| String::new());
+    let mut x_r_issue = use_signal(|| String::new());
+    let mut x_r_report = use_signal(|| String::new());
+    let mut x_r_pass = use_signal(|| String::new());
+    let mut x_r_fail = use_signal(|| String::new());
+    let mut x_r_rework = use_signal(|| String::new());
+    let mut x_r_complete = use_signal(|| String::new());
+    let mut x_minutes = use_signal(|| "60".to_owned());
+    let mut x_output = use_signal(|| String::new());
+    let mut x_scrap = use_signal(|| "0".to_owned());
+    let mut x_labor = use_signal(|| "0".to_owned());
+    let mut x_overhead = use_signal(|| "0".to_owned());
+    let mut x_op_id = use_signal(|| String::new());
+    use_effect(move || {
+        let _selected = o_order.read().clone();
+        x_op_id.set(String::new());
+    });
+    let mut x_op_labor = use_signal(|| "0".to_owned());
+    let mut x_op_machine = use_signal(|| "0".to_owned());
+    let mut x_issue_allocs = use_signal(|| String::new());
+    let mut x_pass_allocs = use_signal(|| String::new());
+    let mut x_ev_report = use_signal(|| String::new());
+    let mut x_ev_pass = use_signal(|| String::new());
+    let mut x_ev_fail = use_signal(|| String::new());
+    let mut x_ev_rework = use_signal(|| String::new());
+    let x_port = port.clone();
+    let x_done = use_resource(move || {
+        let p = x_port.clone();
+        async move {
+            match x_intent.read().clone() {
+                Some(intent) => {
+                    let key = x_key.read().clone();
+                    let done = match &intent.kind {
+                        ExecKind::Reserve { expires_at } => {
+                            p.reserve_order(
+                                &intent.id,
+                                intent.version,
+                                *expires_at,
+                                &intent.reason,
+                                None,
+                                &key,
+                            )
+                            .await
+                        }
+                        ExecKind::Issue { allocations, tracked } => {
+                            p.issue_order_tracked(
+                                &intent.id,
+                                intent.version,
+                                &intent.reason,
+                                None,
+                                allocations,
+                                *tracked,
+                                &key,
+                            )
+                            .await
+                        }
+                        ExecKind::Report { report, evidence } => {
+                            p.report_order_evidence(
+                                &intent.id,
+                                intent.version,
+                                &intent.reason,
+                                None,
+                                report,
+                                evidence,
+                                &key,
+                            )
+                            .await
+                        }
+                        ExecKind::PassQc {
+                            allocations,
+                            tracking_mode,
+                            evidence,
+                        } => {
+                            p.pass_qc_order_evidence(
+                                &intent.id,
+                                intent.version,
+                                &intent.reason,
+                                None,
+                                allocations,
+                                tracking_mode,
+                                evidence,
+                                &key,
+                            )
+                            .await
+                        }
+                        ExecKind::FailQc { evidence } => {
+                            p.fail_qc_order_evidence(
+                                &intent.id,
+                                intent.version,
+                                &intent.reason,
+                                None,
+                                evidence,
+                                &key,
+                            )
+                            .await
+                        }
+                        ExecKind::Rework { evidence } => {
+                            p.rework_order_evidence(
+                                &intent.id,
+                                intent.version,
+                                &intent.reason,
+                                None,
+                                evidence,
+                                &key,
+                            )
+                            .await
+                        }
+                        ExecKind::Complete { operation } => {
+                            p.complete_order_operation(
+                                &intent.id,
+                                intent.version,
+                                &intent.reason,
+                                None,
+                                operation,
+                                &key,
+                            )
+                            .await
+                        }
+                    };
+                    Some(done)
+                }
+                None => None,
+            }
+        }
+    });
+    let got_o_events = o_events.read();
+    let (o_page, o_events_error) = match (*got_o_events).as_ref() {
+        Some(Some(Ok(page))) => (Some(page.clone()), None),
+        Some(Some(Err(error))) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let o_current = o_page.as_ref().and_then(order_current);
+    let o_access = o_page
+        .as_ref()
+        .map(|page| page.access.clone())
+        .unwrap_or_else(|| fallback.clone());
+    let reserve_note = order_note(&o_access, "reserve").unwrap_or_default();
+    let issue_note = order_note(&o_access, "issue").unwrap_or_default();
+    let exec_note = order_note(&o_access, "complete-operation").unwrap_or_default();
+    let pass_note = order_note(&o_access, "pass-qc").unwrap_or_default();
+    let fail_note = order_note(&o_access, "fail-qc").unwrap_or_default();
+    let rework_note = order_note(&o_access, "rework").unwrap_or_default();
+    let order_cancel_note = order_note(&o_access, "cancel").unwrap_or_default();
+    let scrap_note = order_note(&o_access, "scrap").unwrap_or_default();
+    let o_loaded_id = o_order.read().clone();
+    let got_o_cancel = o_cancel_done.read();
+    let o_intent_now = o_intent.read().clone();
+    let o_mine = o_intent_now
+        .as_ref()
+        .zip(o_loaded_id.as_ref())
+        .is_some_and(|(intent, loaded)| intent.id == *loaded);
+    let (o_receipt, o_error) = if o_mine {
+        match (*got_o_cancel).as_ref() {
+            Some(Some(Ok(done)))
+                if o_intent_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status == "cancelled"
+                        && done.journal_id.is_none()
+                }) =>
+            {
+                (Some(done.clone()), None)
+            }
+            Some(Some(Ok(_))) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "work order command result does not match the submitted change".to_owned(),
+                )),
+            ),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let o_busy = o_intent.read().is_some() && (*got_o_cancel).is_none();
+    let got_o_scrap = o_scrap_done.read();
+    let o_s_intent_now = o_s_intent.read().clone();
+    let o_s_mine = o_s_intent_now
+        .as_ref()
+        .zip(o_loaded_id.as_ref())
+        .is_some_and(|(intent, loaded)| intent.id == *loaded);
+    let (o_s_receipt, o_s_error) = if o_s_mine {
+        match (*got_o_scrap).as_ref() {
+            Some(Some(Ok(done)))
+                if o_s_intent_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status == "cancelled"
+                        && done.journal_id.is_some()
+                }) =>
+            {
+                (Some(done.clone()), None)
+            }
+            Some(Some(Ok(_))) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "work order command result does not match the submitted change".to_owned(),
+                )),
+            ),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let o_s_busy = o_s_intent.read().is_some() && (*got_o_scrap).is_none();
+    let o_s_reason_now = o_s_reason.read().clone();
+    let o_s_problem_now = o_s_problem.read().clone();
+    let o_lookup_now = o_lookup.read().clone();
+    let o_reason_now = o_reason.read().clone();
+    let o_problem_now = o_problem.read().clone();
+    let o_c_problem_now = o_c_problem.read().clone();
+    let o_uncertain = o_error.as_ref().is_some_and(retryable);
+    let o_s_uncertain = o_s_error.as_ref().is_some_and(retryable);
+    let got_x_done = x_done.read();
+    let x_intent_now = x_intent.read().clone();
+    let x_mine = x_intent_now
+        .as_ref()
+        .zip(o_loaded_id.as_ref())
+        .is_some_and(|(intent, loaded)| intent.id == *loaded);
+    let (x_receipt, x_error) = if x_mine {
+        match (*got_x_done).as_ref() {
+            Some(Some(Ok(done)))
+                if x_intent_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && order_expected_status(exec_action(&intent.kind)) == Some(done.status.as_str())
+                }) =>
+            {
+                (Some(done.clone()), None)
+            }
+            Some(Some(Ok(_))) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "work order command result does not match the submitted change".to_owned(),
+                )),
+            ),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let x_busy = x_intent.read().is_some() && (*got_x_done).is_none();
+    let x_uncertain = x_error.as_ref().is_some_and(retryable);
+    let x_problem_now = x_problem.read().clone();
+    let x_submit_id_reserve = o_loaded_id.clone().unwrap_or_default();
+    let x_submit_id_issue = x_submit_id_reserve.clone();
+    let x_submit_id_complete = x_submit_id_reserve.clone();
+    let x_submit_id_report = x_submit_id_reserve.clone();
+    let x_submit_id_pass = x_submit_id_reserve.clone();
+    let x_submit_id_fail = x_submit_id_reserve.clone();
+    let x_submit_id_rework = x_submit_id_reserve.clone();
+    let x_r_reserve_now = x_r_reserve.read().clone();
+    let x_r_issue_now = x_r_issue.read().clone();
+    let x_r_report_now = x_r_report.read().clone();
+    let x_r_pass_now = x_r_pass.read().clone();
+    let x_r_fail_now = x_r_fail.read().clone();
+    let x_r_rework_now = x_r_rework.read().clone();
+    let x_ev_report_now = x_ev_report.read().clone();
+    let x_ev_pass_now = x_ev_pass.read().clone();
+    let x_ev_fail_now = x_ev_fail.read().clone();
+    let x_ev_rework_now = x_ev_rework.read().clone();
+    let x_r_complete_now = x_r_complete.read().clone();
+    let x_minutes_now = x_minutes.read().clone();
+    let x_output_now = x_output.read().clone();
+    let x_scrap_now = x_scrap.read().clone();
+    let x_labor_now = x_labor.read().clone();
+    let x_overhead_now = x_overhead.read().clone();
+    let x_op_id_now = x_op_id.read().clone();
+    let x_op_labor_now = x_op_labor.read().clone();
+    let x_op_machine_now = x_op_machine.read().clone();
+    let x_issue_allocs_now = x_issue_allocs.read().clone();
+    let x_pass_allocs_now = x_pass_allocs.read().clone();
+    let got_o_tracking = o_tracking.read();
+    let (o_output_id, o_line_ids, o_products, o_operations) = match (*got_o_tracking).as_ref() {
+        Some(Some((output_id, line_ids, products, operations))) => (
+            output_id.clone(),
+            line_ids.clone(),
+            products.clone(),
+            operations.clone(),
+        ),
+        _ => (None, None, None, Vec::new()),
+    };
+    let o_op_choices = operation_choices(&o_operations);
+    let x_op_choice_ids_complete = o_op_choices
+        .iter()
+        .map(|(op_id, _)| op_id.clone())
+        .collect::<Vec<String>>();
+    let o_output_mode = output_tracking_mode(o_products.as_deref(), o_output_id.as_deref());
+    let o_materials_tracked = materials_tracked(o_products.as_deref(), o_line_ids.as_deref());
+    let x_receipt_title = x_intent_now
+        .as_ref()
+        .map(|intent| order_action_label(exec_action(&intent.kind)))
+        .unwrap_or("Work order updated");
+    let o_track_click = track.clone();
+    let o_version_now = o_current.as_ref().map(|event| event.version).unwrap_or(0);
+    let o_submit_id = o_loaded_id.clone().unwrap_or_default();
+    let o_submit_id_cancel = o_submit_id.clone();
+    let o_events_waiting = o_loaded_id.is_some() && (*got_o_events).is_none();
+    let retry_o_events = Callback::new(move |_: ()| {
+        let mut r = o_events;
+        r.restart();
+    });
+    let retry_o_cancel = Callback::new(move |_: ()| {
+        o_c_problem.set(None);
+        let mut r = o_cancel_done;
+        r.restart();
+        let mut e = o_events;
+        e.restart();
+    });
+    let retry_o_scrap = Callback::new(move |_: ()| {
+        o_s_problem.set(None);
+        let mut r = o_scrap_done;
+        r.restart();
+        let mut e = o_events;
+        e.restart();
+    });
+    let retry_x_exec = Callback::new(move |_: ()| {
+        x_problem.set(None);
+        let mut r = x_done;
+        r.restart();
+        let mut e = o_events;
+        e.restart();
+    });
+    let reload_order = Callback::new(move |_: ()| {
+        o_intent.set(None);
+        o_key.set(String::new());
+        o_reason.set(String::new());
+        o_problem.set(None);
+        o_c_problem.set(None);
+        o_s_intent.set(None);
+        o_s_key.set(String::new());
+        o_s_reason.set(String::new());
+        o_s_problem.set(None);
+        x_intent.set(None);
+        x_key.set(String::new());
+        x_problem.set(None);
+        let mut r = o_cancel_done;
+        r.restart();
+        let mut s = o_scrap_done;
+        s.restart();
+        let mut x = x_done;
+        x.restart();
+        let mut e = o_events;
+        e.restart();
+    });
+    let track_order = Callback::new(move |want: String| {
+        o_lookup.set(want.clone());
+        o_intent.set(None);
+        o_key.set(String::new());
+        o_reason.set(String::new());
+        o_problem.set(None);
+        o_c_problem.set(None);
+        o_s_intent.set(None);
+        o_s_key.set(String::new());
+        o_s_reason.set(String::new());
+        o_s_problem.set(None);
+        x_intent.set(None);
+        x_key.set(String::new());
+        x_problem.set(None);
+        o_order.set(Some(want));
+        let mut r = o_cancel_done;
+        r.restart();
+        let mut s = o_scrap_done;
+        s.restart();
+        let mut x = x_done;
+        x.restart();
+        let mut e = o_events;
+        e.restart();
+    });
+    rsx! {
+        section { class: "mfg-card", aria_label: "Production progress",
+            h2 { class: "mfg-h2", "Production progress" }
+            p { class: "mfg-muted", "Track a manufacturing work order from its production events. Approving a recommendation creates the order; its id appears on the approval receipt." }
+            if o_track_click.is_some() {
+                div { class: "mfg-actions",
+                    button {
+                        class: "mfg-btn mfg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            if let Some(want) = &o_track_click {
+                                track_order.call(want.clone());
+                            }
+                        },
+                        "Track last approved order"
+                    }
+                }
+            }
+            if lookup {
+                label { class: "mfg-label", for: "mfg-order-lookup",
+                    "Work order id"
+                    input {
+                        id: "mfg-order-lookup",
+                        class: "mfg-input",
+                        value: "{o_lookup_now}",
+                        oninput: move |event| o_lookup.set(event.value()),
+                    }
+                }
+                if let Some(message) = &o_problem_now {
+                    p { class: "mfg-error", role: "alert", "{message}" }
+                }
+                div { class: "mfg-actions",
+                    button {
+                        class: "mfg-btn",
+                        type: "button",
+                        disabled: o_lookup_now.trim().is_empty(),
+                        onclick: move |_| {
+                            match clean_id(&o_lookup.read()) {
+                                Some(id) => {
+                                    o_intent.set(None);
+                                    o_key.set(String::new());
+                                    o_reason.set(String::new());
+                                    o_problem.set(None);
+                                    o_c_problem.set(None);
+                                    o_s_intent.set(None);
+                                    o_s_key.set(String::new());
+                                    o_s_reason.set(String::new());
+                                    o_s_problem.set(None);
+                                    x_intent.set(None);
+                                    x_key.set(String::new());
+                                    x_problem.set(None);
+                                    o_order.set(Some(id));
+                                    let mut r = o_cancel_done;
+                                    r.restart();
+                                    let mut s = o_scrap_done;
+                                    s.restart();
+                                    let mut x = x_done;
+                                    x.restart();
+                                    let mut e = o_events;
+                                    e.restart();
+                                }
+                                None => o_problem.set(Some(
+                                    "Give the work order id from the approved recommendation receipt.".to_owned(),
+                                )),
+                            }
+                        },
+                        "View production progress"
+                    }
+                }
+            }
+            if lookup && o_loaded_id.is_none() {
+                p { class: "mfg-muted", "Enter a work order id to see its production progress." }
+            }
+            if o_events_waiting {
+                p { class: "mfg-muted", "Loading..." }
+            }
+            if let Some(error) = &o_events_error {
+                {fail_block(error, retry_o_events)}
+            }
+            if let Some(page) = &o_page {
+                if page.items.is_empty() {
+                    p { class: "mfg-muted", "No production events were returned for this work order id. Check the id shown on the approved recommendation receipt." }
+                }
+                if let Some(current_event) = &o_current {
+                    dl { class: "mfg-fields",
+                        div { class: "mfg-field", dt { "Work order" } dd { "{current_event.order_id}" } }
+                        div { class: "mfg-field", dt { "Status" } dd { "{current_event.status}" } }
+                        div { class: "mfg-field", dt { "Version" } dd { "{current_event.version}" } }
+                        div { class: "mfg-field", dt { "Last action" } dd { "{current_event.action}" } }
+                    }
+                    div { class: "mfg-rows",
+                        for row in order_event_rows(page) {
+                            div {
+                                key: "{row.id}",
+                                class: "mfg-row",
+                                span {
+                                    span { class: "mfg-row-title", "{row.title}" }
+                                    span { class: "mfg-row-sub", "{row.sub}" }
+                                }
+                                span { class: "mfg-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    if let Some(message) = &x_problem_now {
+                        p { class: "mfg-error", role: "alert", "{message}" }
+                    }
+                    if let Some(error) = &x_error {
+                        {fail_block(error, retry_x_exec)}
+                    }
+                    if let Some(done) = &x_receipt {
+                        div { class: "mfg-done", role: "status",
+                            p { class: "mfg-empty-title", "{x_receipt_title} recorded" }
+                            p { class: "mfg-muted",
+                                "Work order is now {done.status} at version {done.version}."
+                            }
+                            if let Some(journal) = &done.journal_id {
+                                p { class: "mfg-muted", "Journal {journal} was posted." }
+                            }
+                            button {
+                                class: "mfg-btn mfg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload_order.call(()),
+                                "Reload progress"
+                            }
+                        }
+                    }
+                    if x_receipt.is_none() && current_event.status == "planned" && !o_access.can_write() {
+                        p { class: "mfg-muted", "{reserve_note}" }
+                    }
+                    if x_receipt.is_none() && current_event.status == "planned" && o_access.can_write() {
+                        div { class: "mfg-review",
+                            label { class: "mfg-label", for: "mfg-order-reserve-minutes",
+                                "Reservation hold (minutes)"
+                                input {
+                                    id: "mfg-order-reserve-minutes",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_minutes_now}",
+                                    oninput: move |event| x_minutes.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-reserve-reason",
+                                "Reservation reason"
+                                input {
+                                    id: "mfg-order-reserve-reason",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_r_reserve_now}",
+                                    oninput: move |event| x_r_reserve.set(event.value()),
+                                }
+                            }
+                            p { class: "mfg-muted",
+                                "Reserving version {current_event.version} holds materials for this planned order. A write role is required; without it the server refuses and access help is shown here."
+                            }
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn",
+                                    type: "button",
+                                    disabled: x_busy,
+                                    onclick: move |_| {
+                                        if x_submit_id_reserve.is_empty() || o_version_now < 1 {
+                                            return;
+                                        }
+                                        if !reason_ok(&x_r_reserve.read()) {
+                                            x_problem.set(Some(
+                                                "Give a reservation reason of at least 3 characters.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let minutes: i64 = match x_minutes.read().trim().parse() {
+                                            Ok(value) => value,
+                                            Err(_) => {
+                                                x_problem.set(Some(
+                                                    "Reservation hold must be a whole number of minutes.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                        };
+                                        let expires_at = match now_ms().and_then(|now| reserve_expiry(now, minutes)) {
+                                            Some(value) => value,
+                                            None => {
+                                                x_problem.set(Some(
+                                                    "Reservation hold must be between 1 and 14400 minutes.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                        };
+                                        x_problem.set(None);
+                                        let prior = x_intent.read().clone();
+                                        let wanted = ExecIntent {
+                                            id: x_submit_id_reserve.clone(),
+                                            version: o_version_now,
+                                            reason: x_r_reserve.read().trim().to_owned(),
+                                            kind: ExecKind::Reserve { expires_at },
+                                        };
+                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                            x_problem.set(Some(
+                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => x_key.set(fresh),
+                                                None => {
+                                                    x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        x_intent.set(Some(wanted));
+                                        if held {
+                                            let mut r = x_done;
+                                            r.restart();
+                                        }
+                                    },
+                                    "Reserve materials"
+                                }
+                            }
+                        }
+                    }
+                    if x_receipt.is_none() && current_event.status == "reserved" && !o_access.can_write() {
+                        p { class: "mfg-muted", "{issue_note}" }
+                    }
+                    if x_receipt.is_none() && current_event.status == "reserved" && o_access.can_write() {
+                        div { class: "mfg-review",
+                            label { class: "mfg-label", for: "mfg-order-issue-lots",
+                                "Material lots (one per line: product id, lot id, quantity, balance version)"
+                                textarea {
+                                    id: "mfg-order-issue-lots",
+                                    class: "mfg-input",
+                                    rows: "3",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_issue_allocs_now}",
+                                    oninput: move |event| x_issue_allocs.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-issue-reason",
+                                "Issue reason"
+                                input {
+                                    id: "mfg-order-issue-reason",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_r_issue_now}",
+                                    oninput: move |event| x_r_issue.set(event.value()),
+                                }
+                            }
+                            p { class: "mfg-muted",
+                                "Issuing version {current_event.version} consumes the reservation and starts production. Lot-tracked materials need their lots listed; leave the lines empty only when every material is untracked. A write role is required."
+                            }
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn",
+                                    type: "button",
+                                    disabled: x_busy,
+                                    onclick: move |_| {
+                                        if x_submit_id_issue.is_empty() || o_version_now < 1 {
+                                            return;
+                                        }
+                                        if !reason_ok(&x_r_issue.read()) {
+                                            x_problem.set(Some(
+                                                "Give an issue reason of at least 3 characters.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let allocations = match draft_material_allocations(&x_issue_allocs.read()) {
+                                            Ok(value) => value,
+                                            Err(message) => {
+                                                x_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
+                                        if let Err(message) = require_material_allocations(&allocations, o_materials_tracked) {
+                                            x_problem.set(Some(message));
+                                            return;
+                                        }
+                                        x_problem.set(None);
+                                        let prior = x_intent.read().clone();
+                                        let wanted = ExecIntent {
+                                            id: x_submit_id_issue.clone(),
+                                            version: o_version_now,
+                                            reason: x_r_issue.read().trim().to_owned(),
+                                            kind: ExecKind::Issue {
+                                                allocations,
+                                                tracked: o_materials_tracked,
+                                            },
+                                        };
+                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                            x_problem.set(Some(
+                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => x_key.set(fresh),
+                                                None => {
+                                                    x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        x_intent.set(Some(wanted));
+                                        if held {
+                                            let mut r = x_done;
+                                            r.restart();
+                                        }
+                                    },
+                                    "Issue materials"
+                                }
+                            }
+                        }
+                    }
+                    if x_receipt.is_none() && current_event.status == "in_progress" && !o_access.can_write() {
+                        p { class: "mfg-muted", "{exec_note}" }
+                    }
+                    if x_receipt.is_none() && current_event.status == "in_progress" && o_access.can_write() {
+                        div { class: "mfg-review",
+                            label { class: "mfg-label", for: "mfg-order-op-id",
+                                "Routing operation"
+                                select {
+                                    id: "mfg-order-op-id",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain || o_op_choices.is_empty(),
+                                    value: "{x_op_id_now}",
+                                    onchange: move |event| x_op_id.set(event.value()),
+                                    option { value: "", "Choose a routing operation" }
+                                    for (op_id, op_label) in o_op_choices.clone() {
+                                        option { key: "{op_id}", value: "{op_id}", "{op_label}" }
+                                    }
+                                }
+                            }
+                            if o_op_choices.is_empty() {
+                                p { class: "mfg-muted", "Routing operations could not be loaded for this order. Reload progress, then choose an operation." }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-op-labor",
+                                "Actual labor minutes"
+                                input {
+                                    id: "mfg-order-op-labor",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_op_labor_now}",
+                                    oninput: move |event| x_op_labor.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-op-machine",
+                                "Actual machine minutes"
+                                input {
+                                    id: "mfg-order-op-machine",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_op_machine_now}",
+                                    oninput: move |event| x_op_machine.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-complete-reason",
+                                "Completion evidence"
+                                input {
+                                    id: "mfg-order-complete-reason",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_r_complete_now}",
+                                    oninput: move |event| x_r_complete.set(event.value()),
+                                }
+                            }
+                            p { class: "mfg-muted",
+                                "Recording operation time at version {current_event.version} keeps the run in progress. Choose the routing operation from this order's specification and give the actual minutes. Operations complete in routing order, and the server refuses a step whose earlier work is not done. A write role is required."
+                            }
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn mfg-btn-ghost",
+                                    type: "button",
+                                    disabled: x_busy,
+                                    onclick: move |_| {
+                                        if x_submit_id_complete.is_empty() || o_version_now < 1 {
+                                            return;
+                                        }
+                                        if !reason_ok(&x_r_complete.read()) {
+                                            x_problem.set(Some(
+                                                "Give completion evidence of at least 3 characters.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        if !x_op_choice_ids_complete.contains(&x_op_id.read().clone()) {
+                                            x_problem.set(Some(
+                                                "Choose a routing operation from this order's specification.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let operation = match draft_complete(&x_op_id.read(), &x_op_labor.read(), &x_op_machine.read()) {
+                                            Ok(value) => value,
+                                            Err(message) => {
+                                                x_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
+                                        x_problem.set(None);
+                                        let prior = x_intent.read().clone();
+                                        let wanted = ExecIntent {
+                                            id: x_submit_id_complete.clone(),
+                                            version: o_version_now,
+                                            reason: x_r_complete.read().trim().to_owned(),
+                                            kind: ExecKind::Complete { operation },
+                                        };
+                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                            x_problem.set(Some(
+                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => x_key.set(fresh),
+                                                None => {
+                                                    x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        x_intent.set(Some(wanted));
+                                        if held {
+                                            let mut r = x_done;
+                                            r.restart();
+                                        }
+                                    },
+                                    "Complete operation"
+                                }
+                            }
+                        }
+                        div { class: "mfg-review",
+                            label { class: "mfg-label", for: "mfg-order-output",
+                                "Output quantity"
+                                input {
+                                    id: "mfg-order-output",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_output_now}",
+                                    oninput: move |event| x_output.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-scrap-qty",
+                                "Scrap quantity"
+                                input {
+                                    id: "mfg-order-scrap-qty",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_scrap_now}",
+                                    oninput: move |event| x_scrap.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-labor-cost",
+                                "Labor cost"
+                                input {
+                                    id: "mfg-order-labor-cost",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_labor_now}",
+                                    oninput: move |event| x_labor.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-overhead-cost",
+                                "Overhead cost"
+                                input {
+                                    id: "mfg-order-overhead-cost",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_overhead_now}",
+                                    oninput: move |event| x_overhead.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-report-reason",
+                                "Report evidence"
+                                input {
+                                    id: "mfg-order-report-reason",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_r_report_now}",
+                                    oninput: move |event| x_r_report.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-report-evidence",
+                                "Evidence attachment sets (optional, comma separated)"
+                                input {
+                                    id: "mfg-order-report-evidence",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_ev_report_now}",
+                                    oninput: move |event| x_ev_report.set(event.value()),
+                                }
+                            }
+                            p { class: "mfg-muted",
+                                "Reporting output at version {current_event.version} sends the run to QC. Scrap and costs may be zero; output must be positive. A write role is required."
+                            }
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn",
+                                    type: "button",
+                                    disabled: x_busy,
+                                    onclick: move |_| {
+                                        if x_submit_id_report.is_empty() || o_version_now < 1 {
+                                            return;
+                                        }
+                                        if !reason_ok(&x_r_report.read()) {
+                                            x_problem.set(Some(
+                                                "Give report evidence of at least 3 characters.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let report = match draft_report(&x_output.read(), &x_scrap.read(), &x_labor.read(), &x_overhead.read()) {
+                                            Ok(value) => value,
+                                            Err(message) => {
+                                                x_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
+                                        let evidence = match draft_evidence_set(&x_ev_report.read()) {
+                                            Ok(value) => value,
+                                            Err(message) => {
+                                                x_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
+                                        x_problem.set(None);
+                                        let prior = x_intent.read().clone();
+                                        let wanted = ExecIntent {
+                                            id: x_submit_id_report.clone(),
+                                            version: o_version_now,
+                                            reason: x_r_report.read().trim().to_owned(),
+                                            kind: ExecKind::Report { report, evidence },
+                                        };
+                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                            x_problem.set(Some(
+                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => x_key.set(fresh),
+                                                None => {
+                                                    x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        x_intent.set(Some(wanted));
+                                        if held {
+                                            let mut r = x_done;
+                                            r.restart();
+                                        }
+                                    },
+                                    "Report output"
+                                }
+                            }
+                        }
+                    }
+                    if x_receipt.is_none() && current_event.status == "awaiting_qc" && !o_access.can_write() && !o_access.can_review() {
+                        p { class: "mfg-muted", "{pass_note}" }
+                        p { class: "mfg-muted", "{fail_note}" }
+                    }
+                    if x_receipt.is_none() && current_event.status == "awaiting_qc" && (o_access.can_write() || o_access.can_review()) {
+                        if o_access.can_review() {
+                        div { class: "mfg-review",
+                            label { class: "mfg-label", for: "mfg-order-pass-lots",
+                                "Finished output (one per line: quantity, lot code, serial number, expiry date)"
+                                textarea {
+                                    id: "mfg-order-pass-lots",
+                                    class: "mfg-input",
+                                    rows: "3",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_pass_allocs_now}",
+                                    oninput: move |event| x_pass_allocs.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-pass-reason",
+                                "QC pass reason"
+                                input {
+                                    id: "mfg-order-pass-reason",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_r_pass_now}",
+                                    oninput: move |event| x_r_pass.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-pass-evidence",
+                                "Evidence attachment sets (optional, comma separated)"
+                                input {
+                                    id: "mfg-order-pass-evidence",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_ev_pass_now}",
+                                    oninput: move |event| x_ev_pass.set(event.value()),
+                                }
+                            }
+                            p { class: "mfg-muted",
+                                "Passing QC at version {current_event.version} completes the order and capitalizes the output. Independent review is required: the person who reported output cannot pass it. Lot-tracked output needs its lots listed. Without review access the server refuses and access help is shown here."
+                            }
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn",
+                                    type: "button",
+                                    disabled: x_busy,
+                                    onclick: move |_| {
+                                        if x_submit_id_pass.is_empty() || o_version_now < 1 {
+                                            return;
+                                        }
+                                        if !reason_ok(&x_r_pass.read()) {
+                                            x_problem.set(Some(
+                                                "Give a QC pass reason of at least 3 characters.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let allocations = match draft_output_allocations(&x_pass_allocs.read()) {
+                                            Ok(value) => value,
+                                            Err(message) => {
+                                                x_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
+                                        if let Err(message) = require_output_allocations(&allocations, &o_output_mode) {
+                                            x_problem.set(Some(message));
+                                            return;
+                                        }
+                                        let evidence = match draft_evidence_set(&x_ev_pass.read()) {
+                                            Ok(value) => value,
+                                            Err(message) => {
+                                                x_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
+                                        x_problem.set(None);
+                                        let prior = x_intent.read().clone();
+                                        let wanted = ExecIntent {
+                                            id: x_submit_id_pass.clone(),
+                                            version: o_version_now,
+                                            reason: x_r_pass.read().trim().to_owned(),
+                                            kind: ExecKind::PassQc {
+                                                allocations,
+                                                tracking_mode: o_output_mode.clone(),
+                                                evidence,
+                                            },
+                                        };
+                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                            x_problem.set(Some(
+                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => x_key.set(fresh),
+                                                None => {
+                                                    x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        x_intent.set(Some(wanted));
+                                        if held {
+                                            let mut r = x_done;
+                                            r.restart();
+                                        }
+                                    },
+                                    "Pass QC"
+                                }
+                            }
+                        }
+                        }
+                        if !o_access.can_review() {
+                            p { class: "mfg-muted", "{pass_note}" }
+                        }
+                        if o_access.can_review() {
+                        div { class: "mfg-review",
+                            label { class: "mfg-label", for: "mfg-order-fail-reason",
+                                "QC fail reason"
+                                input {
+                                    id: "mfg-order-fail-reason",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_r_fail_now}",
+                                    oninput: move |event| x_r_fail.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-fail-evidence",
+                                "Evidence attachment sets (optional, comma separated)"
+                                input {
+                                    id: "mfg-order-fail-evidence",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_ev_fail_now}",
+                                    oninput: move |event| x_ev_fail.set(event.value()),
+                                }
+                            }
+                            p { class: "mfg-muted",
+                                "Failing QC at version {current_event.version} sends the output to rework or scrap. Independent review is required: the person who reported output cannot fail it."
+                            }
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn mfg-btn-ghost",
+                                    type: "button",
+                                    disabled: x_busy,
+                                    onclick: move |_| {
+                                        if x_submit_id_fail.is_empty() || o_version_now < 1 {
+                                            return;
+                                        }
+                                        if !reason_ok(&x_r_fail.read()) {
+                                            x_problem.set(Some(
+                                                "Give a QC fail reason of at least 3 characters.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let evidence = match draft_evidence_set(&x_ev_fail.read()) {
+                                            Ok(value) => value,
+                                            Err(message) => {
+                                                x_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
+                                        x_problem.set(None);
+                                        let prior = x_intent.read().clone();
+                                        let wanted = ExecIntent {
+                                            id: x_submit_id_fail.clone(),
+                                            version: o_version_now,
+                                            reason: x_r_fail.read().trim().to_owned(),
+                                            kind: ExecKind::FailQc { evidence },
+                                        };
+                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                            x_problem.set(Some(
+                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => x_key.set(fresh),
+                                                None => {
+                                                    x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        x_intent.set(Some(wanted));
+                                        if held {
+                                            let mut r = x_done;
+                                            r.restart();
+                                        }
+                                    },
+                                    "Fail QC"
+                                }
+                            }
+                        }
+                        }
+                        if !o_access.can_review() {
+                            p { class: "mfg-muted", "{fail_note}" }
+                        }
+                    }
+                    if x_receipt.is_none() && current_event.status == "qc_failed" && !o_access.can_write() {
+                        p { class: "mfg-muted", "{rework_note}" }
+                    }
+                    if x_receipt.is_none() && current_event.status == "qc_failed" && o_access.can_write() {
+                        div { class: "mfg-review",
+                            label { class: "mfg-label", for: "mfg-order-rework-reason",
+                                "Rework reason"
+                                input {
+                                    id: "mfg-order-rework-reason",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_r_rework_now}",
+                                    oninput: move |event| x_r_rework.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-order-rework-evidence",
+                                "Evidence attachment sets (optional, comma separated)"
+                                input {
+                                    id: "mfg-order-rework-evidence",
+                                    class: "mfg-input",
+                                    disabled: x_busy || x_uncertain,
+                                    value: "{x_ev_rework_now}",
+                                    oninput: move |event| x_ev_rework.set(event.value()),
+                                }
+                            }
+                            p { class: "mfg-muted",
+                                "Rework at version {current_event.version} returns QC-failed output to production. A write role is required."
+                            }
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn",
+                                    type: "button",
+                                    disabled: x_busy,
+                                    onclick: move |_| {
+                                        if x_submit_id_rework.is_empty() || o_version_now < 1 {
+                                            return;
+                                        }
+                                        if !reason_ok(&x_r_rework.read()) {
+                                            x_problem.set(Some(
+                                                "Give a rework reason of at least 3 characters.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let evidence = match draft_evidence_set(&x_ev_rework.read()) {
+                                            Ok(value) => value,
+                                            Err(message) => {
+                                                x_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
+                                        x_problem.set(None);
+                                        let prior = x_intent.read().clone();
+                                        let wanted = ExecIntent {
+                                            id: x_submit_id_rework.clone(),
+                                            version: o_version_now,
+                                            reason: x_r_rework.read().trim().to_owned(),
+                                            kind: ExecKind::Rework { evidence },
+                                        };
+                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
+                                            x_problem.set(Some(
+                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => x_key.set(fresh),
+                                                None => {
+                                                    x_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        x_intent.set(Some(wanted));
+                                        if held {
+                                            let mut r = x_done;
+                                            r.restart();
+                                        }
+                                    },
+                                    "Rework"
+                                }
+                            }
+                        }
+                    }
+                    if can_cancel_order(&current_event.status) && !o_access.can_write() {
+                        p { class: "mfg-muted", "{order_cancel_note}" }
+                    }
+                    if can_cancel_order(&current_event.status) && o_access.can_write() {
+                        div { class: "mfg-review",
+                            label { class: "mfg-label", for: "mfg-order-cancel-reason",
+                                "Cancellation reason"
+                                input {
+                                    id: "mfg-order-cancel-reason",
+                                    class: "mfg-input",
+                                    disabled: o_busy || o_uncertain,
+                                    value: "{o_reason_now}",
+                                    oninput: move |event| o_reason.set(event.value()),
+                                }
+                            }
+                            p { class: "mfg-muted",
+                                "Cancelling version {current_event.version}. Only an unissued order (planned or reserved) can be cancelled here."
+                            }
+                            if let Some(message) = &o_c_problem_now {
+                                p { class: "mfg-error", role: "alert", "{message}" }
+                            }
+                            if let Some(error) = &o_error {
+                                {fail_block(error, retry_o_cancel)}
+                            }
+                            if let Some(done) = &o_receipt {
+                                div { class: "mfg-done", role: "status",
+                                    p { class: "mfg-empty-title", "Work order cancelled" }
+                                    p { class: "mfg-muted",
+                                        "Work order is now {done.status} at version {done.version}."
+                                    }
+                                    button {
+                                        class: "mfg-btn mfg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| reload_order.call(()),
+                                        "Reload progress"
+                                    }
+                                }
+                            } else {
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn",
+                                        type: "button",
+                                        disabled: o_busy,
+                                        onclick: move |_| {
+                                            if o_submit_id_cancel.is_empty() || o_version_now < 1 {
+                                                return;
+                                            }
+                                            if !reason_ok(&o_reason.read()) {
+                                                o_c_problem.set(Some(
+                                                    "Give a cancellation reason of at least 3 characters.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            o_c_problem.set(None);
+                                            let prior = o_intent.read().clone();
+                                            let reason = o_reason.read().trim().to_owned();
+                                            let wanted = OrderCancelIntent {
+                                                id: o_submit_id_cancel.clone(),
+                                                version: o_version_now,
+                                                reason,
+                                            };
+                                            if prior
+                                                .as_ref()
+                                                .is_some_and(|held_intent| held_intent != &wanted)
+                                                && o_uncertain
+                                            {
+                                                o_c_problem.set(Some(
+                                                    "Retry the submitted cancellation first, or reload progress to start again.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let held = prior.as_ref() == Some(&wanted) && !o_key.read().is_empty();
+                                            if !held {
+                                                match mint() {
+                                                    Some(fresh) => o_key.set(fresh),
+                                                    None => {
+                                                        o_c_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                            o_intent.set(Some(wanted));
+                                            if held {
+                                                let mut r = o_cancel_done;
+                                                r.restart();
+                                            }
+                                        },
+                                        "Cancel work order"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if can_scrap_order(&current_event.status) && !o_access.can_review() {
+                        p { class: "mfg-muted", "{scrap_note}" }
+                    }
+                    if can_scrap_order(&current_event.status) && o_access.can_review() {
+                        div { class: "mfg-review",
+                            label { class: "mfg-label", for: "mfg-order-scrap-reason",
+                                "Scrap reason"
+                                input {
+                                    id: "mfg-order-scrap-reason",
+                                    class: "mfg-input",
+                                    disabled: o_s_busy || o_s_uncertain,
+                                    value: "{o_s_reason_now}",
+                                    oninput: move |event| o_s_reason.set(event.value()),
+                                }
+                            }
+                            p { class: "mfg-muted",
+                                "Scrapping version {current_event.version} writes off QC-failed output and posts its cost as abnormal scrap. Independent review is required: the person who reported production cannot scrap it. This needs review access; without it the server refuses and sign-in or access help is shown."
+                            }
+                            if let Some(message) = &o_s_problem_now {
+                                p { class: "mfg-error", role: "alert", "{message}" }
+                            }
+                            if let Some(error) = &o_s_error {
+                                {fail_block(error, retry_o_scrap)}
+                            }
+                            if let Some(done) = &o_s_receipt {
+                                div { class: "mfg-done", role: "status",
+                                    p { class: "mfg-empty-title", "Work order scrapped" }
+                                    p { class: "mfg-muted",
+                                        "Work order is now {done.status} at version {done.version}."
+                                    }
+                                    if let Some(journal) = &done.journal_id {
+                                        p { class: "mfg-muted",
+                                            "Journal {journal} was posted for the write-off."
+                                        }
+                                    }
+                                    button {
+                                        class: "mfg-btn mfg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| reload_order.call(()),
+                                        "Reload progress"
+                                    }
+                                }
+                            } else {
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn",
+                                        type: "button",
+                                        disabled: o_s_busy,
+                                        onclick: move |_| {
+                                            if o_submit_id.is_empty() || o_version_now < 1 {
+                                                return;
+                                            }
+                                            if !reason_ok(&o_s_reason.read()) {
+                                                o_s_problem.set(Some(
+                                                    "Give a scrap reason of at least 3 characters.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            o_s_problem.set(None);
+                                            let prior = o_s_intent.read().clone();
+                                            let reason = o_s_reason.read().trim().to_owned();
+                                            let wanted = OrderScrapIntent {
+                                                id: o_submit_id.clone(),
+                                                version: o_version_now,
+                                                reason,
+                                            };
+                                            if prior
+                                                .as_ref()
+                                                .is_some_and(|held_intent| held_intent != &wanted)
+                                                && o_s_uncertain
+                                            {
+                                                o_s_problem.set(Some(
+                                                    "Retry the submitted scrap change first, or reload progress to start again.".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            let held = prior.as_ref() == Some(&wanted) && !o_s_key.read().is_empty();
+                                            if !held {
+                                                match mint() {
+                                                    Some(fresh) => o_s_key.set(fresh),
+                                                    None => {
+                                                        o_s_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                            o_s_intent.set(Some(wanted));
+                                            if held {
+                                                let mut r = o_scrap_done;
+                                                r.restart();
+                                            }
+                                        },
+                                        "Scrap work order"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if order_actions(&current_event.status).is_empty()
+                        && x_receipt.is_none()
+                        && o_receipt.is_none()
+                        && o_s_receipt.is_none() {
+                        p { class: "mfg-muted", "This work order is {current_event.status} at version {current_event.version}, so no further production step is available here." }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_scenarios().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_scenario(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let detail_port = port.clone();
+    let detail = use_resource(move || {
+        let p = detail_port.clone();
+        async move {
+            match picked.read().clone() {
+                Some(id) => Some(p.scenario_detail(&id).await),
+                None => None,
+            }
+        }
+    });
+    let spec_port = port.clone();
+    let specs = use_resource(move || {
+        let p = spec_port.clone();
+        async move { p.list_specs().await }
+    });
+    let rec_port = port.clone();
+    let recs = use_resource(move || {
+        let p = rec_port.clone();
+        async move {
+            match picked.read().clone() {
+                Some(id) => p.list_scenario_recommendations(&id).await,
+                None => Ok(RecommendationPage {
+                    items: Vec::new(),
+                    access: Access::none(),
+                }),
+            }
+        }
+    });
+    let mut rec_reason = use_signal(|| String::new());
+    let mut rec_intent = use_signal(|| None::<RecIntent>);
+    let mut rec_key = use_signal(|| String::new());
+    let mut rec_problem = use_signal(|| None::<String>);
+    let rec_review_port = port.clone();
+    let rec_done = use_resource(move || {
+        let p = rec_review_port.clone();
+        async move {
+            match rec_intent.read().clone() {
+                Some(intent) => {
+                    let key = rec_key.read().clone();
+                    Some(
+                        p.review_recommendation(
+                            &intent.id,
+                            &intent.action,
+                            intent.version,
+                            &intent.reason,
+                            &key,
+                        )
+                        .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
+    let mut cancel_reason = use_signal(|| String::new());
+    let mut cancel_intent = use_signal(|| None::<CancelIntent>);
+    let mut cancel_key = use_signal(|| String::new());
+    let mut cancel_problem = use_signal(|| None::<String>);
+    let cancel_port = port.clone();
+    let cancel_done = use_resource(move || {
+        let p = cancel_port.clone();
+        async move {
+            match cancel_intent.read().clone() {
+                Some(intent) => {
+                    let key = cancel_key.read().clone();
+                    Some(
+                        p.cancel_scenario(&intent.id, intent.version, &intent.reason, &key)
+                            .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
+    let mut form_open = use_signal(|| false);
+    let mut c_warehouse = use_signal(|| String::new());
+    let mut c_spec = use_signal(|| None::<String>);
+    let mut c_demand = use_signal(|| String::new());
+    let mut c_due = use_signal(|| String::new());
+    let mut c_start = use_signal(|| String::new());
+    let mut c_capacity = use_signal(|| String::new());
+    let mut calc_intent = use_signal(|| None::<CalculateScenario>);
+    let mut calc_key = use_signal(|| String::new());
+    let mut calc_problem = use_signal(|| None::<String>);
+    let calc_port = port.clone();
+    let calc_done = use_resource(move || {
+        let p = calc_port.clone();
+        async move {
+            match calc_intent.read().clone() {
+                Some(draft) => {
+                    let key = calc_key.read().clone();
+                    Some(p.calculate_scenario(&draft, &key).await)
+                }
+                None => None,
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, list_error, list_access) = match view((*got).as_ref()) {
+        View::Ready(page) => (scenario_rows(page), None, page.access.clone()),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), Access::none()),
+        View::Wait => (Vec::new(), None, Access::none()),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut d = detail;
+        d.restart();
+    });
+    let got_detail = detail.read();
+    let mut current = use_signal(|| None::<Scenario>);
+    use_effect(move || {
+        let next = match (*record.read()).as_ref() {
+            Some(Ok(Some(scenario))) => Some(scenario.clone()),
+            _ => None,
+        };
+        current.set(next);
+    });
+    let got_cancel = cancel_done.read();
+    let cancel_intent_now = cancel_intent.read().clone();
+    let cancel_mine = cancel_intent_now
+        .as_ref()
+        .zip(want.as_ref())
+        .is_some_and(|(intent, selected)| intent.id == *selected);
+    let (cancel_receipt, cancel_error) = if cancel_mine {
+        match (*got_cancel).as_ref() {
+            Some(Some(Ok(done)))
+                if cancel_intent_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status == "cancelled"
+                }) =>
+            {
+                (Some(done.clone()), None)
+            }
+            Some(Some(Ok(_))) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "planning scenario command result does not match the submitted change"
+                        .to_owned(),
+                )),
+            ),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let cancel_busy = cancel_intent.read().is_some() && (*got_cancel).is_none();
+    let got_calc = calc_done.read();
+    let (calc_receipt, calc_error) = match ((*got_calc).as_ref(), calc_intent.read().clone()) {
+        (Some(Some(Ok(done))), Some(_))
+            if done.status == "calculated" && done.version == 1 =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Some(Ok(_))), Some(_)) => (
+            None,
+            Some(ManufacturingError::Unavailable(
+                "planning scenario command result does not match the submitted change".to_owned(),
+            )),
+        ),
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let calc_busy = calc_intent.read().is_some() && (*got_calc).is_none();
+    let created_id = calc_receipt.as_ref().map(|done| done.id.clone()).unwrap_or_default();
+    let cancel_reason_now = cancel_reason.read().clone();
+    let cancel_problem_now = cancel_problem.read().clone();
+    let calc_problem_now = calc_problem.read().clone();
+    let form_now = form_open.read().clone();
+    let warehouse_now = c_warehouse.read().clone();
+    let demand_now = c_demand.read().clone();
+    let due_now = c_due.read().clone();
+    let start_now = c_start.read().clone();
+    let capacity_now = c_capacity.read().clone();
+    let spec_now = c_spec.read().clone();
+    let spec_value_now = spec_now.clone().unwrap_or_default();
+    let got_specs = specs.read();
+    let retry_specs = Callback::new(move |_: ()| {
+        let mut r = specs;
+        r.restart();
+    });
+    let retry_cancel = Callback::new(move |_: ()| {
+        cancel_problem.set(None);
+        let mut r = cancel_done;
+        r.restart();
+        let mut d = record;
+        d.restart();
+        let mut e = detail;
+        e.restart();
+        let mut l = list;
+        l.restart();
+    });
+    let retry_calc = Callback::new(move |_: ()| {
+        calc_problem.set(None);
+        let mut r = calc_done;
+        r.restart();
+        let mut l = list;
+        l.restart();
+    });
+    let got_recs = recs.read();
+    let got_rec_done = rec_done.read();
+    let rec_intent_now = rec_intent.read().clone();
+    let rec_mine = rec_intent_now.as_ref().is_some_and(|intent| {
+        want.as_ref().is_some_and(|selected| {
+            matches!(view((*got_recs).as_ref()), View::Ready(page) if page.items.iter().any(|rec| rec.id == intent.id && rec.scenario_id == *selected))
+        })
+    });
+    let (rec_receipt, rec_error) = if rec_mine {
+        match (*got_rec_done).as_ref() {
+            Some(Some(Ok(done)))
+                if rec_intent_now.as_ref().is_some_and(|intent| {
+                    done.id == intent.id
+                        && intent.version.checked_add(1) == Some(done.version)
+                        && done.status
+                            == match intent.action.as_str() {
+                                "approve" => "approved",
+                                "reject" => "rejected",
+                                _ => "",
+                            }
+                }) =>
+            {
+                (Some(done.clone()), None)
+            }
+            Some(Some(Ok(_))) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "recommendation command result does not match the submitted change".to_owned(),
+                )),
+            ),
+            Some(Some(Err(error))) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let rec_busy = rec_intent.read().is_some() && (*got_rec_done).is_none();
+    let retry_recs = Callback::new(move |_: ()| {
+        let mut r = recs;
+        r.restart();
+    });
+    let retry_rec_review = Callback::new(move |_: ()| {
+        rec_problem.set(None);
+        let mut r = rec_done;
+        r.restart();
+        let mut d = recs;
+        d.restart();
+        let mut e = record;
+        e.restart();
+        let mut l = list;
+        l.restart();
+    });
+    let rec_restart = Callback::new(move |_: ()| {
+        let mut r = rec_done;
+        r.restart();
+    });
+    let reload_rec = Callback::new(move |_: ()| {
+        rec_intent.set(None);
+        rec_key.set(String::new());
+        rec_reason.set(String::new());
+        rec_problem.set(None);
+        let mut r = rec_done;
+        r.restart();
+        let mut d = recs;
+        d.restart();
+        let mut e = record;
+        e.restart();
+        let mut l = list;
+        l.restart();
+    });
+    let o_track = rec_receipt.as_ref().and_then(|done| done.order_id.clone());
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Planning scenarios", &holding_slug)}
+            section { class: "mfg-card", aria_label: "Planning scenarios",
+                h2 { class: "mfg-h2", "Planning scenarios" }
+                if let Some(note) = create_note(&list_access, "planning scenarios") {
+                    p { class: "mfg-muted", "{note}" }
+                }
+                if list_access.can_write() {
+                div { class: "mfg-actions",
+                    button {
+                        class: "mfg-btn",
+                        type: "button",
+                        onclick: move |_| {
+                            calc_intent.set(None);
+                            match mint() {
+                                Some(fresh) => {
+                                    calc_key.set(fresh);
+                                    calc_problem.set(None);
+                                }
+                                None => {
+                                    calc_key.set(String::new());
+                                    calc_problem.set(Some(NONCE_TEXT.to_owned()));
+                                }
+                            }
+                            form_open.set(true);
+                        },
+                        "New planning scenario"
+                    }
+                }
+                }
+                if waiting {
+                    p { class: "mfg-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "mfg-empty",
+                        p { class: "mfg-empty-title", "No planning scenarios yet" }
+                        p { class: "mfg-muted", "New planning scenarios will appear here as soon as they arrive." }
+                    }
+                }
+                div { class: "mfg-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "mfg-row mfg-row-active" } else { "mfg-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "mfg-row-title", "{row.title}" }
+                                span { class: "mfg-row-sub", "{row.sub}" }
+                            }
+                            span { class: "mfg-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "mfg-card", aria_label: "Planning scenario record",
+                    h2 { class: "mfg-h2", "Planning scenario {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "mfg-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(scenario)) => rsx! {
+                            {scenario_detail(scenario)}
+                            match (*got_detail).as_ref() {
+                                Some(Some(Ok(detail))) if detail.scenario_id == scenario.id => scenario_shortages(detail),
+                                Some(Some(Err(_))) | Some(Some(Ok(_))) => scenario_shortages_note(),
+                                _ => rsx! { p { class: "mfg-muted", "Loading shortages…" } },
+                            }
+                            match view((*got_recs).as_ref()) {
+                                View::Wait => rsx! { p { class: "mfg-muted", "Loading recommendations…" } },
+                                View::Fail(error) => fail_block(error, retry_recs),
+                                View::Ready(page) => rsx! {
+                                    for rec in page.items.clone() {
+                                        {recommendation_panel(rec, list_access.clone(), rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, reload_rec, retry_rec_review, rec_restart)}
+                                    }
+                                    if page.items.is_empty() {
+                                        p { class: "mfg-muted", "No recommendation for this scenario yet." }
+                                    }
+                                },
+                            }
+                            if let Some(note) = scenario_cancel_note(&list_access, &scenario.state) {
+                                p { class: "mfg-muted", "{note}" }
+                            }
+                            if can_cancel(&scenario.state) && list_access.can_write() {
+                                div { class: "mfg-review",
+                                    label { class: "mfg-label", for: "mfg-cancel-reason",
+                                        "Cancellation reason"
+                                        input {
+                                            id: "mfg-cancel-reason",
+                                            class: "mfg-input",
+                                            value: "{cancel_reason_now}",
+                                            oninput: move |event| cancel_reason.set(event.value()),
+                                        }
+                                    }
+                                    p { class: "mfg-muted",
+                                        "Cancelling version {scenario.version}. Only the planner or a reviewer can cancel a calculated scenario."
+                                    }
+                                    if let Some(message) = &cancel_problem_now {
+                                        p { class: "mfg-error", role: "alert", "{message}" }
+                                    }
+                                    if let Some(error) = &cancel_error {
+                                        {fail_block(error, retry_cancel)}
+                                    }
+                                    if let Some(done) = &cancel_receipt {
+                                        div { class: "mfg-done", role: "status",
+                                            p { class: "mfg-empty-title", "Scenario cancelled" }
+                                            p { class: "mfg-muted",
+                                                "Scenario is now {done.status} at version {done.version}."
+                                            }
+                                            button {
+                                                class: "mfg-btn mfg-btn-ghost",
+                                                type: "button",
+                                                onclick: move |_| {
+                                                    cancel_intent.set(None);
+                                                    cancel_key.set(String::new());
+                                                    cancel_reason.set(String::new());
+                                                    cancel_problem.set(None);
+                                                    let mut r = cancel_done;
+                                                    r.restart();
+                                                    let mut d = record;
+                                                    d.restart();
+                                                    let mut e = detail;
+                                                    e.restart();
+                                                    let mut l = list;
+                                                    l.restart();
+                                                },
+                                                "Reload record"
+                                            }
+                                        }
+                                    } else {
+                                        div { class: "mfg-actions",
+                                            button {
+                                                class: "mfg-btn mfg-btn-ghost",
+                                                type: "button",
+                                                disabled: cancel_busy,
+                                                onclick: move |_| {
+                                                    let Some(current) = current.read().clone() else {
+                                                        return;
+                                                    };
+                                                    if !reason_ok(&cancel_reason.read()) {
+                                                        cancel_problem.set(Some(
+                                                            "Give a cancellation reason of at least 3 characters.".to_owned(),
+                                                        ));
+                                                        return;
+                                                    }
+                                                    cancel_problem.set(None);
+                                                    let prior = cancel_intent.read().clone();
+                                                    let reason = cancel_reason.read().trim().to_owned();
+                                                    let wanted = CancelIntent {
+                                                        id: current.id.clone(),
+                                                        version: current.version,
+                                                        reason,
+                                                    };
+                                                    let held = prior.as_ref() == Some(&wanted) && !cancel_key.read().is_empty();
+                                                    if !held {
+                                                        match mint() {
+                                                            Some(fresh) => cancel_key.set(fresh),
+                                                            None => {
+                                                                cancel_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                                return;
+                                                            }
+                                                        }
+                                                    }
+                                                    cancel_intent.set(Some(wanted.clone()));
+                                                    if held {
+                                                        let mut r = cancel_done;
+                                                        r.restart();
+                                                    }
+                                                },
+                                                "Cancel scenario"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        View::Ready(None) => not_found("Planning scenario not found"),
+                    }
+                }
+            }
+            { OrderPanel(port.clone(), None, o_track.clone(), true, list_access.clone()) }
+            if form_now {
+                button {
+                    class: "mfg-scrim",
+                    type: "button",
+                    aria_label: "Close new planning scenario",
+                    onclick: move |_| {
+                        form_open.set(false);
+                        calc_intent.set(None);
+                        calc_problem.set(None);
+                    },
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            form_open.set(false);
+                            calc_intent.set(None);
+                            calc_problem.set(None);
+                        }
+                    },
+                }
+                section { class: "mfg-drawer", role: "dialog", aria_modal: "true", aria_label: "New planning scenario",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            form_open.set(false);
+                            calc_intent.set(None);
+                            calc_problem.set(None);
+                        }
+                    },
+                    div { class: "mfg-drawer-head",
+                        h2 { class: "mfg-h2", "New planning scenario" }
+                        button {
+                            class: "mfg-btn mfg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                form_open.set(false);
+                                calc_intent.set(None);
+                                calc_problem.set(None);
+                            },
+                            "Close"
+                        }
+                    }
+                    p { class: "mfg-muted", "Calculates shortages and a recommendation for an approved specification. Saving works only with planning write access." }
+                    label { class: "mfg-label", for: "mfg-calc-warehouse",
+                        "Warehouse id"
+                        input {
+                            id: "mfg-calc-warehouse",
+                            class: "mfg-input",
+                            value: "{warehouse_now}",
+                            oninput: move |event| c_warehouse.set(event.value()),
+                        }
+                    }
+                    match view((*got_specs).as_ref()) {
+                        View::Wait => rsx! { p { class: "mfg-muted", "Loading specifications…" } },
+                        View::Fail(error) => fail_block(error, retry_specs),
+                        View::Ready(page) => rsx! {
+                            label { class: "mfg-label", for: "mfg-calc-spec",
+                                "Approved specification"
+                                select {
+                                    id: "mfg-calc-spec",
+                                    class: "mfg-input",
+                                    value: "{spec_value_now}",
+                                    onchange: move |event| {
+                                        let chosen = event.value();
+                                        if chosen.is_empty() {
+                                            c_spec.set(None);
+                                        } else {
+                                            c_spec.set(Some(chosen));
+                                        }
+                                    },
+                                    option { value: "", "Choose an approved specification" }
+                                    for spec in approved_specs(page) {
+                                        option { key: "{spec.id}", value: "{spec.id}", "{spec.name} · v{spec.version}" }
+                                    }
+                                }
+                            }
+                            if approved_specs(page).is_empty() {
+                                p { class: "mfg-muted", "No approved specifications yet. Approve a specification first, then calculate a scenario." }
+                            }
+                        },
+                    }
+                    label { class: "mfg-label", for: "mfg-calc-demand",
+                        "Demand quantity"
+                        input {
+                            id: "mfg-calc-demand",
+                            class: "mfg-input",
+                            value: "{demand_now}",
+                            oninput: move |event| c_demand.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-calc-due",
+                        "Due date"
+                        input {
+                            id: "mfg-calc-due",
+                            class: "mfg-input",
+                            value: "{due_now}",
+                            oninput: move |event| c_due.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-calc-start",
+                        "Start date (optional)"
+                        input {
+                            id: "mfg-calc-start",
+                            class: "mfg-input",
+                            value: "{start_now}",
+                            oninput: move |event| c_start.set(event.value()),
+                        }
+                    }
+                    label { class: "mfg-label", for: "mfg-calc-capacity",
+                        "Capacity minutes (optional)"
+                        input {
+                            id: "mfg-calc-capacity",
+                            class: "mfg-input",
+                            value: "{capacity_now}",
+                            oninput: move |event| c_capacity.set(event.value()),
+                        }
+                    }
+                    if let Some(message) = &calc_problem_now {
+                        p { class: "mfg-error", role: "alert", "{message}" }
+                    }
+                    if let Some(error) = &calc_error {
+                        {fail_block(error, retry_calc)}
+                    }
+                    if let Some(done) = &calc_receipt {
+                        div { class: "mfg-done", role: "status",
+                            p { class: "mfg-empty-title", "Scenario calculated" }
+                            p { class: "mfg-muted",
+                                "Scenario {done.id} is {done.status} at version {done.version}. Recommendation {done.recommendation_id} is feasible on {done.feasible_date} with {done.required_minutes} required minutes and {done.shortage_count} shortages."
+                            }
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        if !created_id.is_empty() {
+                                            picked.set(Some(created_id.clone()));
+                                        }
+                                        form_open.set(false);
+                                        calc_intent.set(None);
+                                        calc_key.set(String::new());
+                                        calc_problem.set(None);
+                                        let mut r = calc_done;
+                                        r.restart();
+                                        let mut l = list;
+                                        l.restart();
+                                        let mut d = record;
+                                        d.restart();
+                                        let mut e = detail;
+                                        e.restart();
+                                    },
+                                    "View scenario"
+                                }
+                                button {
+                                    class: "mfg-btn mfg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        calc_intent.set(None);
+                                        match mint() {
+                                            Some(fresh) => {
+                                                calc_key.set(fresh);
+                                                calc_problem.set(None);
+                                            }
+                                            None => {
+                                                calc_key.set(String::new());
+                                                calc_problem.set(Some(NONCE_TEXT.to_owned()));
+                                            }
+                                        }
+                                        let mut r = calc_done;
+                                        r.restart();
+                                    },
+                                    "Calculate another"
+                                }
+                            }
+                        }
+                    } else {
+                        button {
+                            class: "mfg-btn",
+                            type: "button",
+                            disabled: calc_busy,
+                            onclick: move |_| {
+                                let v_warehouse = c_warehouse.read().clone();
+                                let v_demand = c_demand.read().clone();
+                                let v_due = c_due.read().clone();
+                                let v_start = c_start.read().clone();
+                                let v_capacity = c_capacity.read().clone();
+                                let v_spec_id = c_spec.read().clone().unwrap_or_default();
+                                let v_spec_version = match (*specs.read()).as_ref() {
+                                    Some(Ok(page)) => find_spec(
+                                        page,
+                                        &v_spec_id,
+                                    )
+                                    .map(|spec| spec.version)
+                                    .unwrap_or(0),
+                                    _ => 0,
+                                };
+                                match draft_calculate(
+                                    &v_warehouse,
+                                    &v_spec_id,
+                                    v_spec_version,
+                                    &v_demand,
+                                    &v_due,
+                                    &v_start,
+                                    &v_capacity,
+                                ) {
+                                    Ok(draft) => {
+                                        let prior = calc_intent.read().clone();
+                                        let held = prior.as_ref() == Some(&draft)
+                                            && !calc_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => calc_key.set(fresh),
+                                                None => {
+                                                    calc_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        calc_problem.set(None);
+                                        calc_intent.set(Some(draft));
+                                        if held {
+                                            let mut r = calc_done;
+                                            r.restart();
+                                        }
+                                    }
+                                    Err(message) => calc_problem.set(Some(message)),
+                                }
+                            },
+                            "Calculate scenario"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ScenarioRecord(
+    port: Arc<dyn ManufacturingPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_scenario(&want).await
+            }
+        }
+    });
+    let detail_port = port.clone();
+    let detail_want = id.clone();
+    let detail = use_resource(move || {
+        let p = detail_port.clone();
+        let want = detail_want.clone();
+        async move {
+            if want.is_empty() {
+                Err(ManufacturingError::Invalid(
+                    "planning scenario id is required".to_owned(),
+                ))
+            } else {
+                p.scenario_detail(&want).await
+            }
+        }
+    });
+    let access_record = record;
+    let access_port = port.clone();
+    let access = use_resource(move || {
+        let p = access_port.clone();
+        async move {
+            let _seen = (*access_record.read()).clone();
+            p.access().await
+        }
+    });
+    let rec_port = port.clone();
+    let rec_want = id.clone();
+    let recs = use_resource(move || {
+        let p = rec_port.clone();
+        let rec_want = rec_want.clone();
+        async move {
+            if rec_want.is_empty() {
+                Ok(RecommendationPage {
+                    items: Vec::new(),
+                    access: Access::none(),
+                })
+            } else {
+                p.list_scenario_recommendations(&rec_want).await
+            }
+        }
+    });
+    let mut rec_reason = use_signal(|| String::new());
+    let mut rec_intent = use_signal(|| None::<RecIntent>);
+    let mut rec_key = use_signal(|| String::new());
+    let mut rec_problem = use_signal(|| None::<String>);
+    let rec_review_port = port.clone();
+    let rec_done = use_resource(move || {
+        let p = rec_review_port.clone();
+        async move {
+            match rec_intent.read().clone() {
+                Some(intent) => {
+                    let key = rec_key.read().clone();
+                    Some(
+                        p.review_recommendation(
+                            &intent.id,
+                            &intent.action,
+                            intent.version,
+                            &intent.reason,
+                            &key,
+                        )
+                        .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
+    let mut cancel_reason = use_signal(|| String::new());
+    let mut cancel_intent = use_signal(|| None::<CancelIntent>);
+    let mut cancel_key = use_signal(|| String::new());
+    let mut cancel_problem = use_signal(|| None::<String>);
+    let cancel_port = port.clone();
+    let cancel_done = use_resource(move || {
+        let p = cancel_port.clone();
+        async move {
+            match cancel_intent.read().clone() {
+                Some(intent) => {
+                    let key = cancel_key.read().clone();
+                    Some(
+                        p.cancel_scenario(&intent.id, intent.version, &intent.reason, &key)
+                            .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
+    let got = record.read();
+    let got_detail = detail.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut d = detail;
+        d.restart();
+    });
+    let mut current = use_signal(|| None::<Scenario>);
+    use_effect(move || {
+        let next = match (*record.read()).as_ref() {
+            Some(Ok(Some(scenario))) => Some(scenario.clone()),
+            _ => None,
+        };
+        current.set(next);
+    });
+    let got_cancel = cancel_done.read();
+    let (cancel_receipt, cancel_error) =
+        match ((*got_cancel).as_ref(), cancel_intent.read().clone()) {
+            (Some(Some(Ok(done))), Some(intent))
+                if done.id == intent.id
+                    && intent.version.checked_add(1) == Some(done.version)
+                    && done.status == "cancelled" =>
+            {
+                (Some(done.clone()), None)
+            }
+            (Some(Some(Ok(_))), Some(_)) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "planning scenario command result does not match the submitted change"
+                        .to_owned(),
+                )),
+            ),
+            (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        };
+    let cancel_busy = cancel_intent.read().is_some() && (*got_cancel).is_none();
+    let cancel_reason_now = cancel_reason.read().clone();
+    let cancel_problem_now = cancel_problem.read().clone();
+    let retry_cancel = Callback::new(move |_: ()| {
+        cancel_problem.set(None);
+        let mut r = cancel_done;
+        r.restart();
+        let mut d = record;
+        d.restart();
+        let mut e = detail;
+        e.restart();
+    });
+    let got_recs = recs.read();
+    let got_rec_done = rec_done.read();
+    let rec_intent_now = rec_intent.read().clone();
+    let rec_mine = rec_intent_now.as_ref().is_some_and(|intent| {
+        matches!(view((*got_recs).as_ref()), View::Ready(page) if page.items.iter().any(|rec| rec.id == intent.id && rec.scenario_id == id))
+    });
+    let (rec_receipt, rec_error) = if rec_mine {
+        match ((*got_rec_done).as_ref(), &rec_intent_now) {
+            (Some(Some(Ok(done))), Some(intent))
+                if done.id == intent.id
+                    && intent.version.checked_add(1) == Some(done.version)
+                    && done.status
+                        == match intent.action.as_str() {
+                            "approve" => "approved",
+                            "reject" => "rejected",
+                            _ => "",
+                        } =>
+            {
+                (Some(done.clone()), None)
+            }
+            (Some(Some(Ok(_))), Some(_)) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "recommendation command result does not match the submitted change".to_owned(),
+                )),
+            ),
+            (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let rec_busy = rec_intent.read().is_some() && (*got_rec_done).is_none();
+    let retry_recs = Callback::new(move |_: ()| {
+        let mut r = recs;
+        r.restart();
+    });
+    let retry_rec_review = Callback::new(move |_: ()| {
+        rec_problem.set(None);
+        let mut r = rec_done;
+        r.restart();
+        let mut d = recs;
+        d.restart();
+        let mut e = record;
+        e.restart();
+    });
+    let rec_restart = Callback::new(move |_: ()| {
+        let mut r = rec_done;
+        r.restart();
+    });
+    let reload_rec = Callback::new(move |_: ()| {
+        rec_intent.set(None);
+        rec_key.set(String::new());
+        rec_reason.set(String::new());
+        rec_problem.set(None);
+        let mut r = rec_done;
+        r.restart();
+        let mut d = recs;
+        d.restart();
+        let mut e = record;
+        e.restart();
+    });
+    let got_access = access.read();
+    let access_now = match (*got_access).as_ref() {
+        Some(Ok(access)) => access.clone(),
+        _ => Access::none(),
+    };
+    let rec_track = rec_receipt.as_ref().and_then(|done| done.order_id.clone());
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Planning scenario", &holding_slug)}
+            section { class: "mfg-card", aria_label: "Planning scenario record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "mfg-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(scenario)) => rsx! {
+                        {scenario_detail(scenario)}
+                        match view((*got_detail).as_ref()) {
+                            View::Ready(detail) if detail.scenario_id == scenario.id => scenario_shortages(detail),
+                            View::Ready(_) | View::Fail(_) => scenario_shortages_note(),
+                            View::Wait => rsx! { p { class: "mfg-muted", "Loading shortages…" } },
+                        }
+                        match view((*got_recs).as_ref()) {
+                            View::Wait => rsx! { p { class: "mfg-muted", "Loading recommendations…" } },
+                            View::Fail(error) => fail_block(error, retry_recs),
+                            View::Ready(page) => rsx! {
+                                for rec in page.items.clone() {
+                                    {recommendation_panel(rec, access_now.clone(), rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, reload_rec, retry_rec_review, rec_restart)}
+                                }
+                                if page.items.is_empty() {
+                                    p { class: "mfg-muted", "No recommendation for this scenario yet." }
+                                }
+                            },
+                        }
+                        if let Some(note) = scenario_cancel_note(&access_now, &scenario.state) {
+                            p { class: "mfg-muted", "{note}" }
+                        }
+                        if can_cancel(&scenario.state) && access_now.can_write() {
+                            div { class: "mfg-review",
+                                label { class: "mfg-label", for: "mfg-record-cancel-reason",
+                                    "Cancellation reason"
+                                    input {
+                                        id: "mfg-record-cancel-reason",
+                                        class: "mfg-input",
+                                        value: "{cancel_reason_now}",
+                                        oninput: move |event| cancel_reason.set(event.value()),
+                                    }
+                                }
+                                p { class: "mfg-muted",
+                                    "Cancelling version {scenario.version}. Only the planner or a reviewer can cancel a calculated scenario."
+                                }
+                                if let Some(message) = &cancel_problem_now {
+                                    p { class: "mfg-error", role: "alert", "{message}" }
+                                }
+                                if let Some(error) = &cancel_error {
+                                    {fail_block(error, retry_cancel)}
+                                }
+                                if let Some(done) = &cancel_receipt {
+                                    div { class: "mfg-done", role: "status",
+                                        p { class: "mfg-empty-title", "Scenario cancelled" }
+                                        p { class: "mfg-muted",
+                                            "Scenario is now {done.status} at version {done.version}."
+                                        }
+                                        button {
+                                            class: "mfg-btn mfg-btn-ghost",
+                                            type: "button",
+                                            onclick: move |_| {
+                                                cancel_intent.set(None);
+                                                cancel_key.set(String::new());
+                                                cancel_reason.set(String::new());
+                                                cancel_problem.set(None);
+                                                let mut r = cancel_done;
+                                                r.restart();
+                                                let mut d = record;
+                                                d.restart();
+                                                let mut e = detail;
+                                                e.restart();
+                                            },
+                                            "Reload record"
+                                        }
+                                    }
+                                } else {
+                                    div { class: "mfg-actions",
+                                        button {
+                                            class: "mfg-btn mfg-btn-ghost",
+                                            type: "button",
+                                            disabled: cancel_busy,
+                                            onclick: move |_| {
+                                                let Some(current) = current.read().clone() else {
+                                                    return;
+                                                };
+                                                if !reason_ok(&cancel_reason.read()) {
+                                                    cancel_problem.set(Some(
+                                                        "Give a cancellation reason of at least 3 characters.".to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                                cancel_problem.set(None);
+                                                let prior = cancel_intent.read().clone();
+                                                let reason = cancel_reason.read().trim().to_owned();
+                                                let wanted = CancelIntent {
+                                                    id: current.id.clone(),
+                                                    version: current.version,
+                                                    reason,
+                                                };
+                                                let held = prior.as_ref() == Some(&wanted) && !cancel_key.read().is_empty();
+                                                if !held {
+                                                    match mint() {
+                                                        Some(fresh) => cancel_key.set(fresh),
+                                                        None => {
+                                                            cancel_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                            return;
+                                                        }
+                                                    }
+                                                }
+                                                cancel_intent.set(Some(wanted.clone()));
+                                                if held {
+                                                    let mut r = cancel_done;
+                                                    r.restart();
+                                                }
+                                            },
+                                            "Cancel scenario"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    View::Ready(None) => not_found("Planning scenario not found"),
+                }
+            }
+            { OrderPanel(port.clone(), None, rec_track.clone(), true, access_now.clone()) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn OrderRecord(
+    port: Arc<dyn ManufacturingPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let initial = if id.trim().is_empty() {
+        None
+    } else {
+        Some(id.clone())
+    };
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Work order", &holding_slug)}
+            { OrderPanel(port, initial, None, false, Access::none()) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn OrderList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_orders().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let want = picked.read().clone();
+            match want {
+                Some(id) => p.get_order(&id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, list_error, list_access) = match view((*got).as_ref()) {
+        View::Ready(page) => (order_rows(page), None, page.access.clone()),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), Access::none()),
+        View::Wait => (Vec::new(), None, Access::none()),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Manufacturing orders", &holding_slug)}
+            section { class: "mfg-card", aria_label: "Manufacturing orders",
+                h2 { class: "mfg-h2", "Manufacturing orders" }
+                if waiting {
+                    p { class: "mfg-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "mfg-empty",
+                        p { class: "mfg-empty-title", "No work orders yet" }
+                        p { class: "mfg-muted", "Work orders created from approved recommendations will appear here as soon as they arrive." }
+                    }
+                }
+                div { class: "mfg-rows",
+                    for row in rows.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want.as_ref() == Some(&row.id) { "mfg-row mfg-row-active" } else { "mfg-row" },
+                            aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            span {
+                                span { class: "mfg-row-title", "{row.title}" }
+                                span { class: "mfg-row-sub", "{row.sub}" }
+                            }
+                            span { class: "mfg-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "mfg-card", aria_label: "Work order record",
+                    h2 { class: "mfg-h2", "Work order {id}" }
+                    match view((*got_record).as_ref()) {
+                        View::Wait => rsx! { p { class: "mfg-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry_record),
+                        View::Ready(Some(order)) => rsx! {
+                            {order_detail(order)}
+                        },
+                        View::Ready(None) => not_found("Work order not found"),
+                    }
+                }
+            }
+            { OrderPanel(port.clone(), None, want.clone(), true, list_access.clone()) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ManufacturingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
+    PostingSettings(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let setup = use_resource(move || {
+        let p = first.clone();
+        async move { p.posting_view().await }
+    });
+    let mut f_chart = use_signal(|| String::new());
+    let mut f_currency = use_signal(|| String::new());
+    let mut f_reason = use_signal(|| String::new());
+    let mut f_accounts = use_signal(|| vec![String::new(); POSTING_ROLES.len()]);
+    let mut intent = use_signal(|| None::<PostingInput>);
+    let mut intent_key = use_signal(|| String::new());
+    let mut problem = use_signal(|| None::<String>);
+    let init_port = port.clone();
+    let init_done = use_resource(move || {
+        let p = init_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => {
+                    let key = intent_key.read().clone();
+                    Some(p.init_posting(&draft, &key).await)
+                }
+                None => None,
+            }
+        }
+    });
+    let got = setup.read();
+    let (page_now, view_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got).is_none();
+    let retry_setup = Callback::new(move |_: ()| {
+        let mut r = setup;
+        r.restart();
+    });
+    let retry_init = Callback::new(move |_: ()| {
+        problem.set(None);
+        let mut r = init_done;
+        r.restart();
+        let mut d = setup;
+        d.restart();
+    });
+    let got_init = init_done.read();
+    let intent_now = intent.read().clone();
+    let (receipt, init_error) = match ((*got_init).as_ref(), &intent_now) {
+        (Some(Some(Ok(done))), Some(draft)) if posting_receipt_ok(draft, done) => {
+            (Some(done.clone()), None)
+        }
+        (Some(Some(Ok(_))), Some(_)) => (
+            None,
+            Some(ManufacturingError::Unavailable(
+                "manufacturing posting receipt does not match the submitted setup".to_owned(),
+            )),
+        ),
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let busy = intent.read().is_some() && (*got_init).is_none();
+    let problem_now = problem.read().clone();
+    let chart_now = f_chart.read().clone();
+    let currency_now = f_currency.read().clone();
+    let reason_now = f_reason.read().clone();
+    let accounts_now = f_accounts.read().clone();
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Manufacturing posting settings", &holding_slug)}
+            section { class: "mfg-card", aria_label: "Manufacturing posting settings",
+                h2 { class: "mfg-h2", "Manufacturing posting settings" }
+                if waiting {
+                    p { class: "mfg-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    {fail_block(error, retry_setup)}
+                }
+                if let Some(page) = &page_now {
+                    if let Some(note) = posting_note(page) {
+                        p { class: "mfg-muted", "{note}" }
+                    }
+                    if page.configured == Some(true) {
+                        if let Some(config) = &page.configuration {
+                            dl { class: "mfg-fields",
+                                div { class: "mfg-field", dt { "Chart" } dd { "{config.chart_id}" } }
+                                div { class: "mfg-field", dt { "Currency" } dd { "{config.currency}" } }
+                                for (field, label, _, _) in POSTING_ROLES {
+                                    div { class: "mfg-field",
+                                        dt { "{label}" }
+                                        dd { "{posting_account_name(page, posting_config_value(config, field))}" }
+                                    }
+                                }
+                            }
+                            p { class: "mfg-muted", "Saved Manufacturing mapping · Read-only" }
+                        }
+                    }
+                    if page.can_configure {
+                        if let Some(defaults) = &page.expected_sales_defaults {
+                            p { class: "mfg-muted",
+                                "Approved Sales defaults edition {defaults.id} · v{defaults.version}"
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-posting-chart",
+                            "Actual chart"
+                            select {
+                                id: "mfg-posting-chart",
+                                class: "mfg-input",
+                                value: "{chart_now}",
+                                onchange: move |event| {
+                                    f_chart.set(event.value());
+                                    f_accounts.set(vec![String::new(); POSTING_ROLES.len()]);
+                                },
+                                option { value: "", "Choose an actual chart" }
+                                for chart in page.charts.iter().filter(|item| item.base_currency == "THB") {
+                                    option { key: "{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                                }
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-posting-currency",
+                            "Document currency"
+                            input {
+                                id: "mfg-posting-currency",
+                                class: "mfg-input",
+                                value: "{currency_now}",
+                                oninput: move |event| f_currency.set(event.value().to_uppercase()),
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-posting-reason",
+                            "Setup reason"
+                            input {
+                                id: "mfg-posting-reason",
+                                class: "mfg-input",
+                                value: "{reason_now}",
+                                oninput: move |event| f_reason.set(event.value()),
+                            }
+                        }
+                        for (index, (field, label, _, _)) in POSTING_ROLES.iter().enumerate() {
+                            label { class: "mfg-label", for: "mfg-posting-account-{index}",
+                                "{label}"
+                                select {
+                                    id: "mfg-posting-account-{index}",
+                                    class: "mfg-input",
+                                    value: "{accounts_now[index]}",
+                                    onchange: move |event| {
+                                        let mut next = f_accounts.read().clone();
+                                        if index < next.len() {
+                                            next[index] = event.value();
+                                            f_accounts.set(next);
+                                        }
+                                    },
+                                    option { value: "", "Choose an actual account" }
+                                    for account in posting_options(page, &chart_now, &currency_now, field) {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(message) = &problem_now {
+                            p { class: "mfg-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &init_error {
+                            {fail_block(error, retry_init)}
+                        }
+                        if let Some(done) = &receipt {
+                            div { class: "mfg-done", role: "status",
+                                p { class: "mfg-empty-title", "Manufacturing posting configured" }
+                                p { class: "mfg-muted",
+                                    "Company {done.id} is now {done.status} at version {done.version}. Reload to review the saved mapping."
+                                }
+                                button {
+                                    class: "mfg-btn mfg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        intent.set(None);
+                                        intent_key.set(String::new());
+                                        problem.set(None);
+                                        let mut r = init_done;
+                                        r.restart();
+                                        let mut d = setup;
+                                        d.restart();
+                                    },
+                                    "Reload setup"
+                                }
+                            }
+                        } else {
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn",
+                                    type: "button",
+                                    disabled: busy,
+                                    onclick: move |_| {
+                                        let Some(current) = page_now.clone() else {
+                                            return;
+                                        };
+                                        let draft = match draft_posting(
+                                            &current,
+                                            &f_chart.read(),
+                                            &f_currency.read(),
+                                            &f_reason.read(),
+                                            &f_accounts.read(),
+                                        ) {
+                                            Ok(draft) => draft,
+                                            Err(message) => {
+                                                problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
+                                        problem.set(None);
+                                        let held = intent.read().as_ref() == Some(&draft)
+                                            && !intent_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => intent_key.set(fresh),
+                                                None => {
+                                                    problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        intent.set(Some(draft));
+                                        if held {
+                                            let mut r = init_done;
+                                            r.restart();
+                                        }
+                                    },
+                                    "Configure Manufacturing posting"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
+    let mut reviewed = use_signal(|| None::<InitialSelection>);
+    let first = port.clone();
+    let source = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let selection = reviewed.read().clone().unwrap_or_default();
+            p.initial_view(&selection).await
+        }
+    });
+    let mut f_wh_sel = use_signal(|| String::new());
+    let mut f_prod_sel = use_signal(|| String::new());
+    let mut f_date_sel = use_signal(|| String::new());
+    let mut f_reason = use_signal(|| String::new());
+    let mut f_qty = use_signal(|| String::new());
+    let mut f_cost = use_signal(|| String::new());
+    let mut f_lots = use_signal(|| String::new());
+    let mut review_problem = use_signal(|| None::<String>);
+    let mut prep_intent = use_signal(|| None::<PrepareInitial>);
+    let mut prep_key = use_signal(|| String::new());
+    let mut prep_problem = use_signal(|| None::<String>);
+    let prep_port = port.clone();
+    let prep_done = use_resource(move || {
+        let p = prep_port.clone();
+        async move {
+            match prep_intent.read().clone() {
+                Some(draft) => {
+                    let key = prep_key.read().clone();
+                    Some(p.prepare_initial(&draft, &key).await)
+                }
+                None => None,
+            }
+        }
+    });
+    let mut show_wh = use_signal(|| false);
+    let mut f_wh_code = use_signal(|| String::new());
+    let mut f_wh_name = use_signal(|| String::new());
+    let mut f_wh_branch = use_signal(|| String::new());
+    let mut wh_intent = use_signal(|| None::<MasterWarehouse>);
+    let mut wh_key = use_signal(|| String::new());
+    let mut wh_problem = use_signal(|| None::<String>);
+    let wh_port = port.clone();
+    let wh_done = use_resource(move || {
+        let p = wh_port.clone();
+        async move {
+            match wh_intent.read().clone() {
+                Some(draft) => {
+                    let key = wh_key.read().clone();
+                    Some(p.create_master_warehouse(&draft, &key).await)
+                }
+                None => None,
+            }
+        }
+    });
+    let mut show_prod = use_signal(|| false);
+    let mut f_p_sku = use_signal(|| String::new());
+    let mut f_p_name = use_signal(|| String::new());
+    let mut f_p_unit = use_signal(|| String::new());
+    let mut f_p_price = use_signal(|| String::new());
+    let mut f_p_track = use_signal(|| "none".to_owned());
+    let mut f_p_tax = use_signal(|| "0".to_owned());
+    let mut prod_intent = use_signal(|| None::<MasterProduct>);
+    let mut prod_key = use_signal(|| String::new());
+    let mut prod_problem = use_signal(|| None::<String>);
+    let prod_port = port.clone();
+    let prod_done = use_resource(move || {
+        let p = prod_port.clone();
+        async move {
+            match prod_intent.read().clone() {
+                Some(draft) => {
+                    let key = prod_key.read().clone();
+                    Some(p.create_master_product(&draft, &key).await)
+                }
+                None => None,
+            }
+        }
+    });
+    let got = source.read();
+    let (page_now, view_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got).is_none();
+    let retry_source = Callback::new(move |_: ()| {
+        let mut r = source;
+        r.restart();
+    });
+    let got_prep = prep_done.read();
+    let prep_now = prep_intent.read().clone();
+    let (prep_receipt, prep_error) = match ((*got_prep).as_ref(), &prep_now) {
+        (Some(Some(Ok(done))), Some(draft)) => {
+            let key = prep_key.read().clone();
+            if initial_prepare_receipt_ok(draft, &key, done) {
+                (Some(done.clone()), None)
+            } else {
+                (
+                    None,
+                    Some(ManufacturingError::Unavailable(
+                        "initial physical stock receipt does not match the submitted count"
+                            .to_owned(),
+                    )),
+                )
+            }
+        }
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let prep_busy = prep_intent.read().is_some() && (*got_prep).is_none();
+    let got_wh = wh_done.read();
+    let wh_now = wh_intent.read().clone();
+    let (wh_receipt, wh_error) = match ((*got_wh).as_ref(), &wh_now) {
+        (Some(Some(Ok(done))), Some(_)) => {
+            let key = wh_key.read().clone();
+            if initial_master_receipt_ok("warehouses", &key, done) {
+                (Some(done.clone()), None)
+            } else {
+                (
+                    None,
+                    Some(ManufacturingError::Unavailable(
+                        "warehouse receipt does not match the submitted warehouse".to_owned(),
+                    )),
+                )
+            }
+        }
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let wh_busy = wh_intent.read().is_some() && (*got_wh).is_none();
+    let got_prod = prod_done.read();
+    let prod_now = prod_intent.read().clone();
+    let (prod_receipt, prod_error) = match ((*got_prod).as_ref(), &prod_now) {
+        (Some(Some(Ok(done))), Some(_)) => {
+            let key = prod_key.read().clone();
+            if initial_master_receipt_ok("products", &key, done) {
+                (Some(done.clone()), None)
+            } else {
+                (
+                    None,
+                    Some(ManufacturingError::Unavailable(
+                        "product receipt does not match the submitted stock item".to_owned(),
+                    )),
+                )
+            }
+        }
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let prod_busy = prod_intent.read().is_some() && (*got_prod).is_none();
+    let retry_prep = Callback::new(move |_: ()| {
+        prep_problem.set(None);
+        let mut r = prep_done;
+        r.restart();
+    });
+    let retry_wh = Callback::new(move |_: ()| {
+        wh_problem.set(None);
+        let mut r = wh_done;
+        r.restart();
+    });
+    let retry_prod = Callback::new(move |_: ()| {
+        prod_problem.set(None);
+        let mut r = prod_done;
+        r.restart();
+    });
+    let wh_sel_now = f_wh_sel.read().clone();
+    let prod_sel_now = f_prod_sel.read().clone();
+    let date_sel_now = f_date_sel.read().clone();
+    let tracked = page_now
+        .as_ref()
+        .and_then(|page| {
+            page.products
+                .iter()
+                .find(|item| item.id == prod_sel_now)
+                .or_else(|| {
+                    page.selection
+                        .product_id
+                        .as_ref()
+                        .and_then(|id| page.products.iter().find(|item| &item.id == id))
+                })
+        })
+        .map(|item| item.tracking_mode != "none")
+        .unwrap_or(false);
+    let prep_ready = page_now
+        .as_ref()
+        .map(|page| {
+            page.available
+                && page.can_prepare
+                && page.context_key.is_some()
+                && page.selection.warehouse_id.as_deref() == Some(wh_sel_now.as_str())
+                && page.selection.product_id.as_deref() == Some(prod_sel_now.as_str())
+                && page.selection.count_date.as_deref() == Some(date_sel_now.as_str())
+        })
+        .unwrap_or(false);
+    let show_wh_now = *show_wh.read();
+    let show_prod_now = *show_prod.read();
+    let review_problem_now = review_problem.read().clone();
+    let prep_problem_now = prep_problem.read().clone();
+    let wh_problem_now = wh_problem.read().clone();
+    let prod_problem_now = prod_problem.read().clone();
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Manufacturing initial stock settings", &holding_slug)}
+            section { class: "mfg-card", aria_label: "Manufacturing initial physical stock",
+                h2 { class: "mfg-h2", "Manufacturing initial physical stock" }
+                p { class: "mfg-muted",
+                    "Record actual counted quantities and verified costs. An independent Stock reviewer approves and posts the current-period variance."
+                }
+                if waiting {
+                    p { class: "mfg-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    {fail_block(error, retry_source)}
+                }
+                if let Some(page) = &page_now {
+                    if let Some(note) = initial_note(page) {
+                        p { class: "mfg-muted", "{note}" }
+                    }
+                    p { class: "mfg-muted",
+                        "Production posting: {readiness_word(page.readiness.posting_configured, \"Configured\")} · Variance account 5400: {readiness_word(page.readiness.variance_account_available, \"Ready\")} · Open period: {readiness_word(page.readiness.posting_period_available, \"Ready\")}"
+                    }
+                    if let Some(record) = &page.record {
+                        div { class: "mfg-done", role: "status",
+                            p { class: "mfg-empty-title", "Initial count {record.number} · {record.status}" }
+                            p { class: "mfg-muted", "Open the count record to submit, review or post it." }
+                        }
+                    }
+                    if page.record.is_none() {
+                        if page.warehouses.is_empty() {
+                            p { class: "mfg-muted", "No eligible warehouse exists. Create one for a real branch; no default warehouse is created automatically." }
+                        }
+                        if page.branches.is_empty() {
+                            p { class: "mfg-muted", "No actual branch is available in this scope. An authorized organization manager must prepare a real branch first." }
+                        }
+                        div { class: "mfg-actions",
+                            if page.can_create_warehouse && !page.branches.is_empty() {
+                                button {
+                                    class: "mfg-btn mfg-btn-ghost",
+                                    type: "button",
+                                    disabled: waiting || prep_busy,
+                                    onclick: move |_| {
+                                        let next = !*show_wh.read();
+                                        show_wh.set(next);
+                                    },
+                                    "Create actual branch warehouse"
+                                }
+                            }
+                            if page.can_create_product {
+                                button {
+                                    class: "mfg-btn mfg-btn-ghost",
+                                    type: "button",
+                                    disabled: waiting || prep_busy,
+                                    onclick: move |_| {
+                                        let next = !*show_prod.read();
+                                        show_prod.set(next);
+                                    },
+                                    "Create stock catalogue item"
+                                }
+                            }
+                        }
+                        if show_wh_now && page.can_create_warehouse {
+                            label { class: "mfg-label", for: "mfg-init-wh-code",
+                                "Warehouse code"
+                                input {
+                                    id: "mfg-init-wh-code",
+                                    class: "mfg-input",
+                                    value: "{f_wh_code.read()}",
+                                    oninput: move |event| f_wh_code.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-init-wh-name",
+                                "Warehouse name"
+                                input {
+                                    id: "mfg-init-wh-name",
+                                    class: "mfg-input",
+                                    value: "{f_wh_name.read()}",
+                                    oninput: move |event| f_wh_name.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-init-wh-branch",
+                                "Actual branch"
+                                select {
+                                    id: "mfg-init-wh-branch",
+                                    class: "mfg-input",
+                                    value: "{f_wh_branch.read()}",
+                                    onchange: move |event| f_wh_branch.set(event.value()),
+                                    option { value: "", "Choose actual branch" }
+                                    for branch in &page.branches {
+                                        option { key: "{branch.id}", value: "{branch.id}", "{branch.name}" }
+                                    }
+                                }
+                            }
+                            if let Some(message) = &wh_problem_now {
+                                p { class: "mfg-error", role: "alert", "{message}" }
+                            }
+                            if let Some(error) = &wh_error {
+                                {fail_block(error, retry_wh)}
+                            }
+                            if let Some(done) = &wh_receipt {
+                                div { class: "mfg-done", role: "status",
+                                    p { class: "mfg-empty-title", "Warehouse created" }
+                                    p { class: "mfg-muted", "Warehouse {done.id} is ready at version {done.version}." }
+                                }
+                            } else {
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn",
+                                        type: "button",
+                                        disabled: wh_busy,
+                                        onclick: move |_| {
+                                            let draft = match draft_master_warehouse(
+                                                &f_wh_code.read(),
+                                                &f_wh_name.read(),
+                                                &f_wh_branch.read(),
+                                            ) {
+                                                Ok(draft) => draft,
+                                                Err(message) => {
+                                                    wh_problem.set(Some(message));
+                                                    return;
+                                                }
+                                            };
+                                            wh_problem.set(None);
+                                            let held = wh_intent.read().as_ref() == Some(&draft)
+                                                && !wh_key.read().is_empty();
+                                            if !held {
+                                                match mint() {
+                                                    Some(fresh) => wh_key.set(fresh),
+                                                    None => {
+                                                        wh_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                            wh_intent.set(Some(draft));
+                                            if held {
+                                                let mut r = wh_done;
+                                                r.restart();
+                                            }
+                                        },
+                                        "Create warehouse"
+                                    }
+                                }
+                            }
+                        }
+                        if show_prod_now && page.can_create_product {
+                            label { class: "mfg-label", for: "mfg-init-p-sku",
+                                "SKU"
+                                input {
+                                    id: "mfg-init-p-sku",
+                                    class: "mfg-input",
+                                    value: "{f_p_sku.read()}",
+                                    oninput: move |event| f_p_sku.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-init-p-name",
+                                "Stock item name"
+                                input {
+                                    id: "mfg-init-p-name",
+                                    class: "mfg-input",
+                                    value: "{f_p_name.read()}",
+                                    oninput: move |event| f_p_name.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-init-p-unit",
+                                "Unit"
+                                input {
+                                    id: "mfg-init-p-unit",
+                                    class: "mfg-input",
+                                    value: "{f_p_unit.read()}",
+                                    oninput: move |event| f_p_unit.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-init-p-price",
+                                "Catalogue sale price"
+                                input {
+                                    id: "mfg-init-p-price",
+                                    class: "mfg-input",
+                                    value: "{f_p_price.read()}",
+                                    oninput: move |event| f_p_price.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-init-p-track",
+                                "Tracking"
+                                select {
+                                    id: "mfg-init-p-track",
+                                    class: "mfg-input",
+                                    value: "{f_p_track.read()}",
+                                    onchange: move |event| f_p_track.set(event.value()),
+                                    option { value: "none", "No lot or serial tracking" }
+                                    option { value: "lot", "Lot" }
+                                    option { value: "serial", "Serial" }
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-init-p-tax",
+                                "Sales tax (basis points)"
+                                input {
+                                    id: "mfg-init-p-tax",
+                                    class: "mfg-input",
+                                    value: "{f_p_tax.read()}",
+                                    oninput: move |event| f_p_tax.set(event.value()),
+                                }
+                            }
+                            if let Some(message) = &prod_problem_now {
+                                p { class: "mfg-error", role: "alert", "{message}" }
+                            }
+                            if let Some(error) = &prod_error {
+                                {fail_block(error, retry_prod)}
+                            }
+                            if let Some(done) = &prod_receipt {
+                                div { class: "mfg-done", role: "status",
+                                    p { class: "mfg-empty-title", "Stock item created" }
+                                    p { class: "mfg-muted", "Stock item {done.id} is ready at version {done.version}." }
+                                }
+                            } else {
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn",
+                                        type: "button",
+                                        disabled: prod_busy,
+                                        onclick: move |_| {
+                                            let draft = match draft_master_product(
+                                                &f_p_sku.read(),
+                                                &f_p_name.read(),
+                                                &f_p_unit.read(),
+                                                &f_p_price.read(),
+                                                &f_p_track.read(),
+                                                &f_p_tax.read(),
+                                            ) {
+                                                Ok(draft) => draft,
+                                                Err(message) => {
+                                                    prod_problem.set(Some(message));
+                                                    return;
+                                                }
+                                            };
+                                            prod_problem.set(None);
+                                            let held = prod_intent.read().as_ref() == Some(&draft)
+                                                && !prod_key.read().is_empty();
+                                            if !held {
+                                                match mint() {
+                                                    Some(fresh) => prod_key.set(fresh),
+                                                    None => {
+                                                        prod_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                            prod_intent.set(Some(draft));
+                                            if held {
+                                                let mut r = prod_done;
+                                                r.restart();
+                                            }
+                                        },
+                                        "Create stock item"
+                                    }
+                                }
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-init-sel-wh",
+                            "Actual warehouse"
+                            select {
+                                id: "mfg-init-sel-wh",
+                                class: "mfg-input",
+                                value: "{wh_sel_now}",
+                                onchange: move |event| f_wh_sel.set(event.value()),
+                                option { value: "", "Choose warehouse" }
+                                for warehouse in &page.warehouses {
+                                    option { key: "{warehouse.id}", value: "{warehouse.id}", "{warehouse.name}" }
+                                }
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-init-sel-prod",
+                            "Stock item"
+                            select {
+                                id: "mfg-init-sel-prod",
+                                class: "mfg-input",
+                                value: "{prod_sel_now}",
+                                onchange: move |event| f_prod_sel.set(event.value()),
+                                option { value: "", "Choose stock item" }
+                                for product in &page.products {
+                                    option { key: "{product.id}", value: "{product.id}", "{product.sku} · {product.name}" }
+                                }
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-init-sel-date",
+                            "Physical count date"
+                            input {
+                                id: "mfg-init-sel-date",
+                                class: "mfg-input",
+                                value: "{date_sel_now}",
+                                oninput: move |event| f_date_sel.set(event.value()),
+                            }
+                        }
+                        if let Some(message) = &review_problem_now {
+                            p { class: "mfg-error", role: "alert", "{message}" }
+                        }
+                        div { class: "mfg-actions",
+                            button {
+                                class: "mfg-btn",
+                                type: "button",
+                                disabled: waiting,
+                                onclick: move |_| {
+                                    let draft = match selection_draft(
+                                        &f_wh_sel.read(),
+                                        &f_prod_sel.read(),
+                                        &f_date_sel.read(),
+                                    ) {
+                                        Ok(draft) => draft,
+                                        Err(message) => {
+                                            review_problem.set(Some(message));
+                                            return;
+                                        }
+                                    };
+                                    review_problem.set(None);
+                                    reviewed.set(Some(draft));
+                                    let mut r = source;
+                                    r.restart();
+                                },
+                                "Review warehouse, item, accounts and current period"
+                            }
+                        }
+                        if let Some(note) = initial_prepare_note(page) {
+                            p { class: "mfg-muted", "{note}" }
+                        }
+                        label { class: "mfg-label", for: "mfg-init-reason",
+                            "Physical-count evidence and reason"
+                            input {
+                                id: "mfg-init-reason",
+                                class: "mfg-input",
+                                value: "{f_reason.read()}",
+                                oninput: move |event| f_reason.set(event.value()),
+                            }
+                        }
+                        if tracked {
+                            label { class: "mfg-label", for: "mfg-init-lots",
+                                "Counted lots, one per line as lot code, serial number, manufactured date, expiry date, quantity, unit cost"
+                                textarea {
+                                    id: "mfg-init-lots",
+                                    class: "mfg-input",
+                                    value: "{f_lots.read()}",
+                                    oninput: move |event| f_lots.set(event.value()),
+                                }
+                            }
+                        } else {
+                            label { class: "mfg-label", for: "mfg-init-qty",
+                                "Counted quantity"
+                                input {
+                                    id: "mfg-init-qty",
+                                    class: "mfg-input",
+                                    value: "{f_qty.read()}",
+                                    oninput: move |event| f_qty.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-init-cost",
+                                "Verified unit cost"
+                                input {
+                                    id: "mfg-init-cost",
+                                    class: "mfg-input",
+                                    value: "{f_cost.read()}",
+                                    oninput: move |event| f_cost.set(event.value()),
+                                }
+                            }
+                        }
+                        if let Some(message) = &prep_problem_now {
+                            p { class: "mfg-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &prep_error {
+                            {fail_block(error, retry_prep)}
+                        }
+                        if let Some(done) = &prep_receipt {
+                            div { class: "mfg-done", role: "status",
+                                p { class: "mfg-empty-title", "Initial count recorded" }
+                                p { class: "mfg-muted",
+                                    "Count {done.id} is {done.status.clone().unwrap_or_default()} at version {done.version}. Reload to review the saved count."
+                                }
+                                button {
+                                    class: "mfg-btn mfg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        prep_intent.set(None);
+                                        prep_key.set(String::new());
+                                        prep_problem.set(None);
+                                        let mut r = prep_done;
+                                        r.restart();
+                                        let mut s = source;
+                                        s.restart();
+                                    },
+                                    "Reload count"
+                                }
+                            }
+                        } else {
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn",
+                                    type: "button",
+                                    disabled: prep_busy || !prep_ready,
+                                    onclick: move |_| {
+                                        let Some(current) = page_now.clone() else {
+                                            return;
+                                        };
+                                        let draft = match draft_prepare(
+                                            &current,
+                                            &f_wh_sel.read(),
+                                            &f_prod_sel.read(),
+                                            &f_date_sel.read(),
+                                            &f_reason.read(),
+                                            &f_qty.read(),
+                                            &f_cost.read(),
+                                            &f_lots.read(),
+                                        ) {
+                                            Ok(draft) => draft,
+                                            Err(message) => {
+                                                prep_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
+                                        prep_problem.set(None);
+                                        let held = prep_intent.read().as_ref() == Some(&draft)
+                                            && !prep_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => prep_key.set(fresh),
+                                                None => {
+                                                    prep_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        prep_intent.set(Some(draft));
+                                        if held {
+                                            let mut r = prep_done;
+                                            r.restart();
+                                        }
+                                    },
+                                    "Record counted quantity and verified cost"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn InitialStockRecord(
+    port: Arc<dyn ManufacturingPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let record_id = id.clone();
+    let first = port.clone();
+    let source = use_resource(move || {
+        let p = first.clone();
+        let want = record_id.clone();
+        async move { p.initial_record(&want).await }
+    });
+    let flow_id = id.clone();
+    let flow_port = port.clone();
+    let flow_source = use_resource(move || {
+        let p = flow_port.clone();
+        let want = flow_id.clone();
+        async move { p.initial_flow(&want).await }
+    });
+    let mut f_action = use_signal(|| String::new());
+    let mut f_dec_reason = use_signal(|| String::new());
+    let mut f_attach = use_signal(|| String::new());
+    let mut dec_intent = use_signal(|| None::<DecideDraft>);
+    let mut dec_key = use_signal(|| String::new());
+    let mut dec_problem = use_signal(|| None::<String>);
+    let dec_port = port.clone();
+    let dec_id = id.clone();
+    let dec_done = use_resource(move || {
+        let p = dec_port.clone();
+        let want = dec_id.clone();
+        async move {
+            match dec_intent.read().clone() {
+                Some(draft) => {
+                    let key = dec_key.read().clone();
+                    Some(
+                        p.decide_initial(
+                            &want,
+                            &draft.action,
+                            draft.expected_version,
+                            draft.reason.as_deref(),
+                            &draft.attachments,
+                            &key,
+                        )
+                        .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
+    let mut f_step = use_signal(|| String::new());
+    let mut f_user = use_signal(|| String::new());
+    let mut f_flow_reason = use_signal(|| String::new());
+    let mut flow_intent = use_signal(|| None::<FlowAssign>);
+    let mut flow_key = use_signal(|| String::new());
+    let mut flow_problem = use_signal(|| None::<String>);
+    let assign_port = port.clone();
+    let assign_id = id.clone();
+    let assign_done = use_resource(move || {
+        let p = assign_port.clone();
+        let want = assign_id.clone();
+        async move {
+            match flow_intent.read().clone() {
+                Some(draft) => {
+                    let key = flow_key.read().clone();
+                    Some(p.assign_initial_flow(&want, &draft, &key).await)
+                }
+                None => None,
+            }
+        }
+    });
+    let got = source.read();
+    let (page_now, view_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got).is_none();
+    let retry_source = Callback::new(move |_: ()| {
+        let mut r = source;
+        r.restart();
+    });
+    let got_flow = flow_source.read();
+    let (flow_now, flow_error) = match view((*got_flow).as_ref()) {
+        View::Ready(flow) => (Some(flow.clone()), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let retry_flow = Callback::new(move |_: ()| {
+        let mut r = flow_source;
+        r.restart();
+    });
+    let got_dec = dec_done.read();
+    let dec_now = dec_intent.read().clone();
+    let (dec_receipt, dec_error) = match ((*got_dec).as_ref(), &dec_now) {
+        (Some(Some(Ok(done))), Some(draft)) => {
+            if initial_decide_receipt_ok(draft, &id, done) {
+                (Some(done.clone()), None)
+            } else {
+                (
+                    None,
+                    Some(ManufacturingError::Unavailable(
+                        "initial count receipt does not match the submitted decision".to_owned(),
+                    )),
+                )
+            }
+        }
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let dec_busy = dec_intent.read().is_some() && (*got_dec).is_none();
+    let got_assign = assign_done.read();
+    let assign_now = flow_intent.read().clone();
+    let (assign_receipt, assign_error) = match ((*got_assign).as_ref(), &assign_now) {
+        (Some(Some(Ok(done))), Some(draft)) => {
+            if initial_flow_receipt_ok(draft.expected_version, &id, done) {
+                (Some(done.clone()), None)
+            } else {
+                (
+                    None,
+                    Some(ManufacturingError::Unavailable(
+                        "flow receipt does not match the submitted assignment".to_owned(),
+                    )),
+                )
+            }
+        }
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let assign_busy = flow_intent.read().is_some() && (*got_assign).is_none();
+    let retry_dec = Callback::new(move |_: ()| {
+        dec_problem.set(None);
+        let mut r = dec_done;
+        r.restart();
+    });
+    let retry_assign = Callback::new(move |_: ()| {
+        flow_problem.set(None);
+        let mut r = assign_done;
+        r.restart();
+    });
+    let record_now = page_now.as_ref().and_then(|page| page.record.clone());
+    let actions_now = record_now
+        .as_ref()
+        .map(|record| initial_actions(record))
+        .unwrap_or_default();
+    let action_now = f_action.read().clone();
+    let page_for_dec = page_now.clone();
+    let dec_problem_now = dec_problem.read().clone();
+    let flow_problem_now = flow_problem.read().clone();
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Manufacturing initial stock count", &holding_slug)}
+            section { class: "mfg-card", aria_label: "Manufacturing initial physical stock count",
+                h2 { class: "mfg-h2", "Manufacturing initial physical stock count" }
+                if waiting {
+                    p { class: "mfg-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    {fail_block(error, retry_source)}
+                }
+                if let Some(page) = &page_now {
+                    if let Some(note) = initial_note(page) {
+                        p { class: "mfg-muted", "{note}" }
+                    }
+                    if let Some(record) = &page.record {
+                        h3 { class: "mfg-h3", "{record.number} · {record.status}" }
+                        dl { class: "mfg-fields",
+                            div { class: "mfg-field",
+                                dt { "Warehouse and item" }
+                                dd { "{record.warehouse_name} · {record.sku} · {record.product_name}" }
+                            }
+                            div { class: "mfg-field",
+                                dt { "Physical quantity / value" }
+                                dd { "{record.counted_quantity} {record.unit} · {page_currency(page)} {record.counted_value}" }
+                            }
+                            div { class: "mfg-field",
+                                dt { "Count date and evidence" }
+                                dd { "{record.count_date} · {record.reason}" }
+                            }
+                            if let Some(journal) = &record.journal_id {
+                                div { class: "mfg-field",
+                                    dt { "Posted journal" }
+                                    dd { "{journal}" }
+                                }
+                            }
+                        }
+                        for lot in &record.lots {
+                            p { class: "mfg-muted",
+                                "{lot.lot_code.clone().or_else(|| lot.serial_number.clone()).unwrap_or_default()} · {lot.counted_quantity} · {lot.unit_cost.clone().unwrap_or_default()}"
+                            }
+                        }
+                        for decision in &record.decisions {
+                            p { class: "mfg-muted",
+                                "{decision.action} · {decision.actor_name} · {decision.reason.clone().unwrap_or_default()}"
+                            }
+                        }
+                        if actions_now.is_empty() {
+                            p { class: "mfg-muted", "No decision is currently available for this count." }
+                        } else {
+                            label { class: "mfg-label", for: "mfg-init-dec-action",
+                                "Count decision"
+                                select {
+                                    id: "mfg-init-dec-action",
+                                    class: "mfg-input",
+                                    value: "{action_now}",
+                                    onchange: move |event| f_action.set(event.value()),
+                                    option { value: "", "Choose a decision" }
+                                    for action in &actions_now {
+                                        option { key: "{action}", value: "{action}", "{initial_action_label(action)}" }
+                                    }
+                                }
+                            }
+                            if action_now == "submit" {
+                                label { class: "mfg-label", for: "mfg-init-dec-attach",
+                                    "Attachment set ids, comma separated"
+                                    input {
+                                        id: "mfg-init-dec-attach",
+                                        class: "mfg-input",
+                                        value: "{f_attach.read()}",
+                                        oninput: move |event| f_attach.set(event.value()),
+                                    }
+                                }
+                            } else {
+                                label { class: "mfg-label", for: "mfg-init-dec-reason",
+                                    "Decision reason"
+                                    input {
+                                        id: "mfg-init-dec-reason",
+                                        class: "mfg-input",
+                                        value: "{f_dec_reason.read()}",
+                                        oninput: move |event| f_dec_reason.set(event.value()),
+                                    }
+                                }
+                            }
+                            if let Some(message) = &dec_problem_now {
+                                p { class: "mfg-error", role: "alert", "{message}" }
+                            }
+                            if let Some(error) = &dec_error {
+                                {fail_block(error, retry_dec)}
+                            }
+                            if let Some(done) = &dec_receipt {
+                                div { class: "mfg-done", role: "status",
+                                    p { class: "mfg-empty-title", "Count decision saved" }
+                                    p { class: "mfg-muted",
+                                        "Count {done.id} is {done.status.clone().unwrap_or_default()} at version {done.version}. Reload to review the current count."
+                                    }
+                                    button {
+                                        class: "mfg-btn mfg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| {
+                                            dec_intent.set(None);
+                                            dec_key.set(String::new());
+                                            dec_problem.set(None);
+                                            let mut r = dec_done;
+                                            r.restart();
+                                            let mut s = source;
+                                            s.restart();
+                                        },
+                                        "Reload count"
+                                    }
+                                }
+                            } else {
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn",
+                                        type: "button",
+                                        disabled: dec_busy,
+                                        onclick: move |_| {
+                                            let Some(current) = page_for_dec.clone() else {
+                                                return;
+                                            };
+                                            let Some(record) = current.record.clone() else {
+                                                return;
+                                            };
+                                            let draft = match draft_decide(
+                                                &record,
+                                                &f_action.read(),
+                                                &f_dec_reason.read(),
+                                                &f_attach.read(),
+                                            ) {
+                                                Ok(draft) => draft,
+                                                Err(message) => {
+                                                    dec_problem.set(Some(message));
+                                                    return;
+                                                }
+                                            };
+                                            dec_problem.set(None);
+                                            let held = dec_intent.read().as_ref() == Some(&draft)
+                                                && !dec_key.read().is_empty();
+                                            if !held {
+                                                match mint() {
+                                                    Some(fresh) => dec_key.set(fresh),
+                                                    None => {
+                                                        dec_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                            dec_intent.set(Some(draft));
+                                            if held {
+                                                let mut r = dec_done;
+                                                r.restart();
+                                            }
+                                        },
+                                        "Save count decision"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if page.record.is_none() {
+                        {not_found("Initial physical stock count not found")}
+                    }
+                }
+            }
+            section { class: "mfg-card", aria_label: "Count workflow",
+                h2 { class: "mfg-h2", "Count workflow" }
+                if let Some(error) = &flow_error {
+                    {fail_block(error, retry_flow)}
+                }
+                if let Some(flow) = &flow_now {
+                    for step in &flow.steps {
+                        p { class: "mfg-muted",
+                            "{step.action} · {step.primary_name.clone().unwrap_or_else(|| \"Unassigned\".to_owned())} · {step.blocker.clone().unwrap_or_default()}"
+                        }
+                    }
+                    if flow.can_manage {
+                        label { class: "mfg-label", for: "mfg-init-flow-step",
+                            "Flow step"
+                            select {
+                                id: "mfg-init-flow-step",
+                                class: "mfg-input",
+                                value: "{f_step.read()}",
+                                onchange: move |event| f_step.set(event.value()),
+                                option { value: "", "Choose flow step" }
+                                for step in &flow.steps {
+                                    option { key: "{step.key}", value: "{step.key}", "{step.action}" }
+                                }
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-init-flow-user",
+                            "Responsible user id"
+                            input {
+                                id: "mfg-init-flow-user",
+                                class: "mfg-input",
+                                value: "{f_user.read()}",
+                                oninput: move |event| f_user.set(event.value()),
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-init-flow-reason",
+                            "Assignment reason"
+                            input {
+                                id: "mfg-init-flow-reason",
+                                class: "mfg-input",
+                                value: "{f_flow_reason.read()}",
+                                oninput: move |event| f_flow_reason.set(event.value()),
+                            }
+                        }
+                        if let Some(message) = &flow_problem_now {
+                            p { class: "mfg-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &assign_error {
+                            {fail_block(error, retry_assign)}
+                        }
+                        if let Some(done) = &assign_receipt {
+                            div { class: "mfg-done", role: "status",
+                                p { class: "mfg-empty-title", "Flow assigned" }
+                                p { class: "mfg-muted",
+                                    "Count {done.id} flow is at version {done.version}. Reload to review the assignment."
+                                }
+                            }
+                        } else {
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn",
+                                    type: "button",
+                                    disabled: assign_busy,
+                                    onclick: move |_| {
+                                        let Some(current_flow) = flow_now.clone() else {
+                                            return;
+                                        };
+                                        let draft = match draft_flow_assign(
+                                            &current_flow,
+                                            &f_step.read(),
+                                            &f_user.read(),
+                                            &f_flow_reason.read(),
+                                        ) {
+                                            Ok(draft) => draft,
+                                            Err(message) => {
+                                                flow_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
+                                        flow_problem.set(None);
+                                        let held = flow_intent.read().as_ref() == Some(&draft)
+                                            && !flow_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => flow_key.set(fresh),
+                                                None => {
+                                                    flow_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        flow_intent.set(Some(draft));
+                                        if held {
+                                            let mut r = assign_done;
+                                            r.restart();
+                                        }
+                                    },
+                                    "Assign this count only"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn page_currency(page: &InitialView) -> String {
+    page.currency.clone().unwrap_or_default()
+}
+
+fn readiness_word(ready: bool, word: &str) -> &'static str {
+    match (ready, word) {
+        (true, "Configured") => "Configured",
+        (true, _) => "Ready",
+        (false, _) => "Not ready",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UpdateIntent {
+    id: String,
+    input: ResourceInput,
+    expected: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CalIntent {
+    id: String,
+    input: SaveCalendar,
+}
+
+fn weekdays_text(days: &[i64]) -> String {
+    days.iter()
+        .map(|day| day.to_string())
+        .collect::<Vec<String>>()
+        .join(",")
+}
+
+#[allow(non_snake_case)]
+pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_resources().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut form_open = use_signal(|| false);
+    let mut c_branch = use_signal(|| String::new());
+    let mut c_code = use_signal(|| String::new());
+    let mut c_name = use_signal(|| String::new());
+    let mut c_daily = use_signal(|| String::new());
+    let mut c_weekdays = use_signal(|| "1,2,3,4,5".to_owned());
+    let mut c_status = use_signal(|| "active".to_owned());
+    let mut create_intent = use_signal(|| None::<ResourceInput>);
+    let mut create_key = use_signal(|| String::new());
+    let mut create_problem = use_signal(|| None::<String>);
+    let create_port = port.clone();
+    let create_done = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            match create_intent.read().clone() {
+                Some(draft) => {
+                    let key = create_key.read().clone();
+                    Some(p.create_resource(&draft, &key).await)
+                }
+                None => None,
+            }
+        }
+    });
+    let mut u_code = use_signal(|| String::new());
+    let mut u_name = use_signal(|| String::new());
+    let mut u_daily = use_signal(|| String::new());
+    let mut u_weekdays = use_signal(|| "1,2,3,4,5".to_owned());
+    let mut u_status = use_signal(|| "active".to_owned());
+    let mut update_intent = use_signal(|| None::<UpdateIntent>);
+    let mut update_key = use_signal(|| String::new());
+    let mut update_problem = use_signal(|| None::<String>);
+    let update_port = port.clone();
+    let update_done = use_resource(move || {
+        let p = update_port.clone();
+        async move {
+            match update_intent.read().clone() {
+                Some(intent) => {
+                    let key = update_key.read().clone();
+                    Some(
+                        p.update_resource(&intent.id, &intent.input, intent.expected, &key)
+                            .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
+    let mut k_date = use_signal(|| String::new());
+    let mut k_minutes = use_signal(|| String::new());
+    let mut k_reason = use_signal(|| String::new());
+    let mut cal_intent = use_signal(|| None::<CalIntent>);
+    let mut cal_key = use_signal(|| String::new());
+    let mut cal_problem = use_signal(|| None::<String>);
+    let cal_port = port.clone();
+    let cal_done = use_resource(move || {
+        let p = cal_port.clone();
+        async move {
+            match cal_intent.read().clone() {
+                Some(intent) => {
+                    let key = cal_key.read().clone();
+                    Some(p.save_calendar(&intent.id, &intent.input, &key).await)
+                }
+                None => None,
+            }
+        }
+    });
+    let got = list.read();
+    let (rows, items, list_error, list_access, page_now) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            resource_rows(page),
+            page.items.clone(),
+            None,
+            page.access.clone(),
+            Some(page.clone()),
+        ),
+        View::Fail(error) => (Vec::new(), Vec::new(), Some(error.clone()), Access::none(), None),
+        View::Wait => (Vec::new(), Vec::new(), None, Access::none(), None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let current = want
+        .as_ref()
+        .and_then(|id| items.iter().find(|item| &item.id == id).cloned());
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_create = Callback::new(move |_: ()| {
+        create_problem.set(None);
+        let mut r = create_done;
+        r.restart();
+        let mut l = list;
+        l.restart();
+    });
+    let retry_update = Callback::new(move |_: ()| {
+        update_problem.set(None);
+        let mut r = update_done;
+        r.restart();
+        let mut l = list;
+        l.restart();
+    });
+    let retry_cal = Callback::new(move |_: ()| {
+        cal_problem.set(None);
+        let mut r = cal_done;
+        r.restart();
+        let mut l = list;
+        l.restart();
+    });
+    let got_create = create_done.read();
+    let create_intent_now = create_intent.read().clone();
+    let create_key_now = create_key.read().clone();
+    let (create_receipt, create_error) = match ((*got_create).as_ref(), &create_intent_now) {
+        (Some(Some(Ok(done))), Some(intent))
+            if resource_create_receipt_ok(intent, &create_key_now, done) =>
+        {
+            (Some(done.clone()), None)
+        }
+        (Some(Some(Ok(_))), Some(_)) => (
+            None,
+            Some(ManufacturingError::Unavailable(
+                "planning resource command result does not match the submitted change".to_owned(),
+            )),
+        ),
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let create_busy = create_intent_now.is_some() && (*got_create).is_none();
+    let got_update = update_done.read();
+    let update_intent_now = update_intent.read().clone();
+    let update_mine = update_intent_now
+        .as_ref()
+        .zip(want.as_ref())
+        .is_some_and(|(intent, selected)| intent.id == *selected);
+    let (update_receipt, update_error) = if update_mine {
+        match ((*got_update).as_ref(), &update_intent_now) {
+            (Some(Some(Ok(done))), Some(intent))
+                if resource_update_receipt_ok(&intent.id, &intent.input, intent.expected, done) =>
+            {
+                (Some(done.clone()), None)
+            }
+            (Some(Some(Ok(_))), Some(_)) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "planning resource command result does not match the submitted change"
+                        .to_owned(),
+                )),
+            ),
+            (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let update_busy = update_mine && (*got_update).is_none();
+    let got_cal = cal_done.read();
+    let cal_intent_now = cal_intent.read().clone();
+    let cal_mine = cal_intent_now
+        .as_ref()
+        .zip(want.as_ref())
+        .is_some_and(|(intent, selected)| intent.id == *selected);
+    let (cal_receipt, cal_error) = if cal_mine {
+        match ((*got_cal).as_ref(), &cal_intent_now) {
+            (Some(Some(Ok(done))), Some(intent))
+                if calendar_receipt_ok(&intent.id, &intent.input, done) =>
+            {
+                (Some(done.clone()), None)
+            }
+            (Some(Some(Ok(_))), Some(_)) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "planning calendar command result does not match the submitted change"
+                        .to_owned(),
+                )),
+            ),
+            (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let cal_busy = cal_mine && (*got_cal).is_none();
+    let access_ok = resource_access_ok(&list_access);
+    let form_now = *form_open.read();
+    let branch_now = c_branch.read().clone();
+    let code_now = c_code.read().clone();
+    let name_now = c_name.read().clone();
+    let daily_now = c_daily.read().clone();
+    let weekdays_now = c_weekdays.read().clone();
+    let status_now = c_status.read().clone();
+    let create_problem_now = create_problem.read().clone();
+    let u_code_now = u_code.read().clone();
+    let u_name_now = u_name.read().clone();
+    let u_daily_now = u_daily.read().clone();
+    let u_weekdays_now = u_weekdays.read().clone();
+    let u_status_now = u_status.read().clone();
+    let update_problem_now = update_problem.read().clone();
+    let k_date_now = k_date.read().clone();
+    let k_minutes_now = k_minutes.read().clone();
+    let k_reason_now = k_reason.read().clone();
+    let cal_problem_now = cal_problem.read().clone();
+    let days_now = match (&page_now, &want) {
+        (Some(page), Some(id)) => calendar_for(page, id),
+        _ => Vec::new(),
+    };
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Production resources", &holding_slug)}
+            section { class: "mfg-card", aria_label: "Production resources",
+                h2 { class: "mfg-h2", "Production resources" }
+                if let Some(note) = resource_note(&list_access) {
+                    p { class: "mfg-muted", "{note}" }
+                }
+                if access_ok {
+                div { class: "mfg-actions",
+                    button {
+                        class: "mfg-btn",
+                        type: "button",
+                        onclick: move |_| {
+                            create_intent.set(None);
+                            match mint() {
+                                Some(fresh) => {
+                                    create_key.set(fresh);
+                                    create_problem.set(None);
+                                }
+                                None => {
+                                    create_key.set(String::new());
+                                    create_problem.set(Some(NONCE_TEXT.to_owned()));
+                                }
+                            }
+                            form_open.set(true);
+                        },
+                        "New production resource"
+                    }
+                }
+                }
+                if waiting {
+                    p { class: "mfg-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if !waiting && list_error.is_none() && rows.is_empty() {
+                    div { class: "mfg-empty",
+                        p { class: "mfg-empty-title", "No production resources yet" }
+                        p { class: "mfg-muted", "New production resources will appear here as soon as they arrive." }
+                    }
+                }
+                div { class: "mfg-rows",
+                    for resource in items.clone() {
+                        button {
+                            key: "{resource.id}",
+                            class: if want.as_ref() == Some(&resource.id) { "mfg-row mfg-row-active" } else { "mfg-row" },
+                            aria_pressed: if want.as_ref() == Some(&resource.id) { "true" } else { "false" },
+                            onclick: {
+                                let rid = resource.id.clone();
+                                let rcode = resource.code.clone();
+                                let rname = resource.name.clone();
+                                let rdaily = resource.daily_minutes.to_string();
+                                let rdays = weekdays_text(&resource.work_weekdays);
+                                let rstatus = resource.status.clone();
+                                move |_| {
+                                    u_code.set(rcode.clone());
+                                    u_name.set(rname.clone());
+                                    u_daily.set(rdaily.clone());
+                                    u_weekdays.set(rdays.clone());
+                                    u_status.set(rstatus.clone());
+                                    update_intent.set(None);
+                                    update_key.set(String::new());
+                                    update_problem.set(None);
+                                    cal_intent.set(None);
+                                    cal_key.set(String::new());
+                                    cal_problem.set(None);
+                                    picked.set(Some(rid.clone()));
+                                }
+                            },
+                            span {
+                                span { class: "mfg-row-title", "{resource.name}" }
+                                span { class: "mfg-row-sub", "{resource.code} · {resource.status} · {resource.branch_id}" }
+                            }
+                            span { class: "mfg-row-amount", "{resource.daily_minutes} min/day" }
+                        }
+                    }
+                }
+                if form_now && access_ok {
+                    div { class: "mfg-review",
+                        label { class: "mfg-label", for: "mfg-res-branch",
+                            "Branch id"
+                            input {
+                                id: "mfg-res-branch",
+                                class: "mfg-input",
+                                value: "{branch_now}",
+                                oninput: move |event| c_branch.set(event.value()),
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-res-code",
+                            "Resource code"
+                            input {
+                                id: "mfg-res-code",
+                                class: "mfg-input",
+                                value: "{code_now}",
+                                oninput: move |event| c_code.set(event.value()),
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-res-name",
+                            "Resource name"
+                            input {
+                                id: "mfg-res-name",
+                                class: "mfg-input",
+                                value: "{name_now}",
+                                oninput: move |event| c_name.set(event.value()),
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-res-daily",
+                            "Daily minutes"
+                            input {
+                                id: "mfg-res-daily",
+                                class: "mfg-input",
+                                value: "{daily_now}",
+                                oninput: move |event| c_daily.set(event.value()),
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-res-weekdays",
+                            "Working weekdays, 0 is Sunday to 6 is Saturday"
+                            input {
+                                id: "mfg-res-weekdays",
+                                class: "mfg-input",
+                                value: "{weekdays_now}",
+                                oninput: move |event| c_weekdays.set(event.value()),
+                            }
+                        }
+                        label { class: "mfg-label", for: "mfg-res-status",
+                            "Status"
+                            select {
+                                id: "mfg-res-status",
+                                class: "mfg-input",
+                                value: "{status_now}",
+                                onchange: move |event| c_status.set(event.value()),
+                                option { value: "active", "Active" }
+                                option { value: "archived", "Archived" }
+                            }
+                        }
+                        if let Some(message) = &create_problem_now {
+                            p { class: "mfg-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &create_error {
+                            {fail_block(error, retry_create)}
+                        }
+                        if let Some(done) = &create_receipt {
+                            div { class: "mfg-done", role: "status",
+                                p { class: "mfg-empty-title", "Resource created" }
+                                p { class: "mfg-muted",
+                                    "Resource is now {done.status} at version {done.version}."
+                                }
+                                button {
+                                    class: "mfg-btn mfg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        create_intent.set(None);
+                                        create_key.set(String::new());
+                                        create_problem.set(None);
+                                        form_open.set(false);
+                                        let mut r = create_done;
+                                        r.restart();
+                                        let mut l = list;
+                                        l.restart();
+                                    },
+                                    "Reload resources"
+                                }
+                            }
+                        } else {
+                            div { class: "mfg-actions",
+                                button {
+                                    class: "mfg-btn",
+                                    type: "button",
+                                    disabled: create_busy,
+                                    onclick: move |_| {
+                                        let draft = match draft_resource(
+                                            &c_branch.read(),
+                                            &c_code.read(),
+                                            &c_name.read(),
+                                            &c_daily.read(),
+                                            &c_weekdays.read(),
+                                            &c_status.read(),
+                                        ) {
+                                            Ok(draft) => draft,
+                                            Err(message) => {
+                                                create_problem.set(Some(message));
+                                                return;
+                                            }
+                                        };
+                                        create_problem.set(None);
+                                        let held = create_intent.read().as_ref() == Some(&draft)
+                                            && !create_key.read().is_empty();
+                                        if !held {
+                                            match mint() {
+                                                Some(fresh) => create_key.set(fresh),
+                                                None => {
+                                                    create_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        create_intent.set(Some(draft));
+                                        if held {
+                                            let mut r = create_done;
+                                            r.restart();
+                                        }
+                                    },
+                                    "Create resource"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(resource) = &current {
+                section { class: "mfg-card", aria_label: "Production resource record",
+                    h2 { class: "mfg-h2", "Resource {resource.name}" }
+                    dl { class: "mfg-fields",
+                        div { class: "mfg-field",
+                            dt { "Code" }
+                            dd { "{resource.code}" }
+                        }
+                        div { class: "mfg-field",
+                            dt { "Branch" }
+                            dd { "{resource.branch_id}" }
+                        }
+                        div { class: "mfg-field",
+                            dt { "Daily minutes" }
+                            dd { "{resource.daily_minutes}" }
+                        }
+                        div { class: "mfg-field",
+                            dt { "Working weekdays" }
+                            dd { "{weekdays_text(&resource.work_weekdays)}" }
+                        }
+                        div { class: "mfg-field",
+                            dt { "Status" }
+                            dd { "{resource.status}" }
+                        }
+                        div { class: "mfg-field",
+                            dt { "Version" }
+                            dd { "{resource.version}" }
+                        }
+                    }
+                    h3 { class: "mfg-h2", "Calendar overrides" }
+                    if days_now.is_empty() {
+                        p { class: "mfg-muted", "No calendar overrides for this resource yet." }
+                    }
+                    for day in days_now.clone() {
+                        p { class: "mfg-muted", "{day.work_date} · {day.available_minutes} min · version {day.version} · {day.reason}" }
+                    }
+                    if access_ok {
+                        div { class: "mfg-review",
+                            h3 { class: "mfg-h2", "Update resource version {resource.version}" }
+                            label { class: "mfg-label", for: "mfg-res-u-code",
+                                "Resource code"
+                                input {
+                                    id: "mfg-res-u-code",
+                                    class: "mfg-input",
+                                    value: "{u_code_now}",
+                                    oninput: move |event| u_code.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-res-u-name",
+                                "Resource name"
+                                input {
+                                    id: "mfg-res-u-name",
+                                    class: "mfg-input",
+                                    value: "{u_name_now}",
+                                    oninput: move |event| u_name.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-res-u-daily",
+                                "Daily minutes"
+                                input {
+                                    id: "mfg-res-u-daily",
+                                    class: "mfg-input",
+                                    value: "{u_daily_now}",
+                                    oninput: move |event| u_daily.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-res-u-weekdays",
+                                "Working weekdays, 0 is Sunday to 6 is Saturday"
+                                input {
+                                    id: "mfg-res-u-weekdays",
+                                    class: "mfg-input",
+                                    value: "{u_weekdays_now}",
+                                    oninput: move |event| u_weekdays.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-res-u-status",
+                                "Status"
+                                select {
+                                    id: "mfg-res-u-status",
+                                    class: "mfg-input",
+                                    value: "{u_status_now}",
+                                    onchange: move |event| u_status.set(event.value()),
+                                    option { value: "active", "Active" }
+                                    option { value: "archived", "Archived" }
+                                }
+                            }
+                            if let Some(message) = &update_problem_now {
+                                p { class: "mfg-error", role: "alert", "{message}" }
+                            }
+                            if let Some(error) = &update_error {
+                                {fail_block(error, retry_update)}
+                            }
+                            if let Some(done) = &update_receipt {
+                                div { class: "mfg-done", role: "status",
+                                    p { class: "mfg-empty-title", "Resource updated" }
+                                    p { class: "mfg-muted",
+                                        "Resource is now {done.status} at version {done.version}."
+                                    }
+                                    button {
+                                        class: "mfg-btn mfg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| {
+                                            update_intent.set(None);
+                                            update_key.set(String::new());
+                                            update_problem.set(None);
+                                            let mut r = update_done;
+                                            r.restart();
+                                            let mut l = list;
+                                            l.restart();
+                                        },
+                                        "Reload resource"
+                                    }
+                                }
+                            } else {
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn",
+                                        type: "button",
+                                        disabled: update_busy,
+                                        onclick: {
+                                            let branch_id = resource.branch_id.clone();
+                                            let rid = resource.id.clone();
+                                            let rversion = resource.version;
+                                            move |_| {
+                                                let draft = match draft_resource(
+                                                    &branch_id,
+                                                    &u_code.read(),
+                                                    &u_name.read(),
+                                                    &u_daily.read(),
+                                                    &u_weekdays.read(),
+                                                    &u_status.read(),
+                                                ) {
+                                                    Ok(draft) => draft,
+                                                    Err(message) => {
+                                                        update_problem.set(Some(message));
+                                                        return;
+                                                    }
+                                                };
+                                                update_problem.set(None);
+                                                let intent = UpdateIntent {
+                                                    id: rid.clone(),
+                                                    input: draft,
+                                                    expected: rversion,
+                                                };
+                                                let held = update_intent.read().as_ref() == Some(&intent)
+                                                    && !update_key.read().is_empty();
+                                                if !held {
+                                                    match mint() {
+                                                        Some(fresh) => update_key.set(fresh),
+                                                        None => {
+                                                            update_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                            return;
+                                                        }
+                                                    }
+                                                }
+                                                update_intent.set(Some(intent));
+                                                if held {
+                                                    let mut r = update_done;
+                                                    r.restart();
+                                                }
+                                            }
+                                        },
+                                        "Update resource"
+                                    }
+                                }
+                            }
+                            h3 { class: "mfg-h2", "Set a calendar override" }
+                            p { class: "mfg-muted",
+                                "Available minutes for a work date at resource version {resource.version}. A date with no override starts at calendar version 0."
+                            }
+                            label { class: "mfg-label", for: "mfg-res-k-date",
+                                "Work date"
+                                input {
+                                    id: "mfg-res-k-date",
+                                    class: "mfg-input",
+                                    value: "{k_date_now}",
+                                    oninput: move |event| k_date.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-res-k-minutes",
+                                "Available minutes"
+                                input {
+                                    id: "mfg-res-k-minutes",
+                                    class: "mfg-input",
+                                    value: "{k_minutes_now}",
+                                    oninput: move |event| k_minutes.set(event.value()),
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-res-k-reason",
+                                "Override reason"
+                                input {
+                                    id: "mfg-res-k-reason",
+                                    class: "mfg-input",
+                                    value: "{k_reason_now}",
+                                    oninput: move |event| k_reason.set(event.value()),
+                                }
+                            }
+                            if let Some(message) = &cal_problem_now {
+                                p { class: "mfg-error", role: "alert", "{message}" }
+                            }
+                            if let Some(error) = &cal_error {
+                                {fail_block(error, retry_cal)}
+                            }
+                            if let Some(done) = &cal_receipt {
+                                div { class: "mfg-done", role: "status",
+                                    p { class: "mfg-empty-title", "Calendar override saved" }
+                                    p { class: "mfg-muted",
+                                        "{done.work_date} is now at calendar version {done.version}."
+                                    }
+                                    button {
+                                        class: "mfg-btn mfg-btn-ghost",
+                                        type: "button",
+                                        onclick: move |_| {
+                                            cal_intent.set(None);
+                                            cal_key.set(String::new());
+                                            cal_problem.set(None);
+                                            let mut r = cal_done;
+                                            r.restart();
+                                            let mut l = list;
+                                            l.restart();
+                                        },
+                                        "Reload calendar"
+                                    }
+                                }
+                            } else {
+                                div { class: "mfg-actions",
+                                    button {
+                                        class: "mfg-btn",
+                                        type: "button",
+                                        disabled: cal_busy,
+                                        onclick: {
+                                            let rid = resource.id.clone();
+                                            let rversion = resource.version;
+                                            let page = page_now.clone();
+                                            move |_| {
+                                                let expected = match &page {
+                                                    Some(page) => calendar_expected(page, &rid, &k_date.read()),
+                                                    None => 0,
+                                                };
+                                                let draft = match draft_calendar(
+                                                    &k_date.read(),
+                                                    &k_minutes.read(),
+                                                    &k_reason.read(),
+                                                    rversion,
+                                                    expected,
+                                                ) {
+                                                    Ok(draft) => draft,
+                                                    Err(message) => {
+                                                        cal_problem.set(Some(message));
+                                                        return;
+                                                    }
+                                                };
+                                                cal_problem.set(None);
+                                                let intent = CalIntent {
+                                                    id: rid.clone(),
+                                                    input: draft,
+                                                };
+                                                let held = cal_intent.read().as_ref() == Some(&intent)
+                                                    && !cal_key.read().is_empty();
+                                                if !held {
+                                                    match mint() {
+                                                        Some(fresh) => cal_key.set(fresh),
+                                                        None => {
+                                                            cal_problem.set(Some(NONCE_TEXT.to_owned()));
+                                                            return;
+                                                        }
+                                                    }
+                                                }
+                                                cal_intent.set(Some(intent));
+                                                if held {
+                                                    let mut r = cal_done;
+                                                    r.restart();
+                                                }
+                                            }
+                                        },
+                                        "Save calendar override"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if current.is_none() {
+                if let Some(id) = &want {
+                    section { class: "mfg-card", aria_label: "Production resource record",
+                        h2 { class: "mfg-h2", "Resource {id}" }
+                        if list_error.is_none() && !waiting {
+                            {not_found("Production resource")}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let prep_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.prep_view().await }
+    });
+    let second = port.clone();
+    let prof_res = use_resource(move || {
+        let p = second.clone();
+        async move { p.profiles_view().await }
+    });
+    let third = port.clone();
+    let post_res = use_resource(move || {
+        let p = third.clone();
+        async move { p.posting_view().await }
+    });
+    let mut f_kind = use_signal(|| "charts".to_owned());
+    let mut f_name = use_signal(|| String::new());
+    let mut f_basis = use_signal(|| String::new());
+    let mut f_chart = use_signal(|| String::new());
+    let mut f_code = use_signal(|| String::new());
+    let mut f_category = use_signal(|| "asset".to_owned());
+    let mut f_currency = use_signal(|| "THB".to_owned());
+    let mut f_control = use_signal(|| "none".to_owned());
+    let mut f_start = use_signal(|| String::new());
+    let mut f_end = use_signal(|| String::new());
+    let mut f_date = use_signal(|| String::new());
+    let mut f_amount = use_signal(|| String::new());
+    let mut f_note = use_signal(|| String::new());
+    let mut f_reason = use_signal(|| String::new());
+    let mut f_action = use_signal(|| "approve".to_owned());
+    let mut f_profile = use_signal(|| String::new());
+    let mut f_pchart = use_signal(|| String::new());
+    let mut f_inv = use_signal(|| String::new());
+    let mut f_wip = use_signal(|| String::new());
+    let mut f_labor = use_signal(|| String::new());
+    let mut f_overhead = use_signal(|| String::new());
+    let mut f_scrap = use_signal(|| String::new());
+    let mut intent = use_signal(|| None::<PrepIntent>);
+    let mut intent_key = use_signal(|| String::new());
+    let mut problem = use_signal(|| None::<String>);
+    let done_port = port.clone();
+    let done_res = use_resource(move || {
+        let p = done_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(claimed) => {
+                    let key = intent_key.read().clone();
+                    Some(match &claimed {
+                        PrepIntent::Chart(draft) => {
+                            p.create_prep_chart(draft, &key).await.map(PrepDone::Chart)
+                        }
+                        PrepIntent::Account(draft) => {
+                            p.create_prep_account(draft, &key).await.map(PrepDone::Account)
+                        }
+                        PrepIntent::Period(draft) => {
+                            p.create_prep_period(draft, &key).await.map(PrepDone::Period)
+                        }
+                        PrepIntent::Rate(draft) => {
+                            p.confirm_prep_rate(draft, &key).await.map(PrepDone::Rate)
+                        }
+                        PrepIntent::Profile(draft) => {
+                            p.create_prep_profile(draft, &key).await.map(PrepDone::Profile)
+                        }
+                        PrepIntent::Decision(id, draft) => p
+                            .decide_prep_profile(id, draft, &key)
+                            .await
+                            .map(PrepDone::Decision),
+                    })
+                }
+                None => None,
+            }
+        }
+    });
+    let got_prep = prep_res.read();
+    let (prep_now, prep_error) = match view((*got_prep).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let got_prof = prof_res.read();
+    let (prof_now, prof_error) = match view((*got_prof).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let got_post = post_res.read();
+    let posting_now = match view((*got_post).as_ref()) {
+        View::Ready(page) => Some(page.clone()),
+        _ => None,
+    };
+    let mapped_inventory = posting_now
+        .as_ref()
+        .and_then(|page| page.configuration.as_ref())
+        .map(|config| config.inventory_account_id.clone());
+    let mapped_chart = posting_now
+        .as_ref()
+        .and_then(|page| page.configuration.as_ref())
+        .map(|config| config.chart_id.clone())
+        .or_else(|| prof_now.as_ref().and_then(|page| page.chart_id.clone()));
+    let retry_prep = Callback::new(move |_: ()| {
+        let mut r = prep_res;
+        r.restart();
+    });
+    let retry_prof = Callback::new(move |_: ()| {
+        let mut r = prof_res;
+        r.restart();
+    });
+    let retry_done = Callback::new(move |_: ()| {
+        problem.set(None);
+        let mut r = done_res;
+        r.restart();
+        let mut a = prep_res;
+        a.restart();
+        let mut b = prof_res;
+        b.restart();
+    });
+    let got_done = done_res.read();
+    let intent_now = intent.read().clone();
+    let key_now = intent_key.read().clone();
+    let (receipt, done_error) = match ((*got_done).as_ref(), &intent_now) {
+        (Some(Some(Ok(done))), Some(claimed)) if prep_receipt_ok(claimed, &key_now, done) => {
+            (Some(done.clone()), None)
+        }
+        (Some(Some(Ok(_))), Some(_)) => (
+            None,
+            Some(ManufacturingError::Unavailable(
+                "manufacturing posting preparation receipt does not match the submitted change"
+                    .to_owned(),
+            )),
+        ),
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let busy = intent_now.is_some() && (*got_done).is_none();
+    let kind_now = f_kind.read().clone();
+    let problem_now = problem.read().clone();
+    let can_chart = prep_now.as_ref().is_some_and(|page| page.can_create_chart);
+    let can_account = prep_now
+        .as_ref()
+        .is_some_and(|page| page.can_create_account && !page.charts.is_empty());
+    let can_period = prep_now.as_ref().is_some_and(|page| page.can_create_period);
+    let can_rate = prep_now.as_ref().is_some_and(|page| page.can_confirm_rate);
+    let can_profile = prof_now.as_ref().is_some_and(|page| page.can_prepare);
+    let review_target = prof_now.as_ref().and_then(|page| {
+        page.profiles
+            .iter()
+            .find(|profile| profile.id == f_profile.read().clone())
+            .cloned()
+    });
+    let can_decide = review_target
+        .as_ref()
+        .is_some_and(|profile| !profile_decision_actions(profile).is_empty());
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Manufacturing posting preparation", &holding_slug)}
+            section { class: "mfg-card", aria_label: "Manufacturing posting preparation",
+                h2 { class: "mfg-h2", "Prepare and review production posting references" }
+                p { class: "mfg-muted", "Create the actual missing THB chart, accounts, period and rate, then prepare a production profile for a different reviewer. Nothing is created automatically." }
+                if let Some(error) = &prep_error {
+                    {fail_block(error, retry_prep)}
+                }
+                if let Some(error) = &prof_error {
+                    {fail_block(error, retry_prof)}
+                }
+                if let Some(page) = &prep_now {
+                    if let Some(note) = prep_note(page) {
+                        p { class: "mfg-muted", "{note}" }
+                    }
+                    dl { class: "mfg-fields",
+                        div { class: "mfg-field", dt { "THB charts" } dd { "{page.charts.len()}" } }
+                        div { class: "mfg-field", dt { "Actual accounts" } dd { "{page.accounts.len()}" } }
+                    }
+                    for period in page.periods.iter() {
+                        p { class: "mfg-muted", "{period.name} · {period.start_date} — {period.end_date} · {period.state}" }
+                    }
+                    for rate in page.rates.iter() {
+                        p { class: "mfg-muted", "1 USD = {rate.currency_per_usd} {rate.currency} · {rate.effective_date}" }
+                    }
+                }
+                if let Some(page) = &prof_now {
+                    if let Some(note) = profiles_note(page) {
+                        p { class: "mfg-muted", "{note}" }
+                    }
+                    for profile in page.profiles.iter() {
+                        p { class: "mfg-muted",
+                            "Production profile · {profile.status} · v{profile.version} · {profile.currency}"
+                        }
+                        if !profile_decision_actions(profile).is_empty() {
+                            p { class: "mfg-muted", "Awaiting an independent review decision." }
+                        }
+                    }
+                }
+                if prep_now.is_some() || prof_now.is_some() {
+                    div { class: "mfg-actions",
+                        if can_chart {
+                            button {
+                                class: "mfg-btn",
+                                type: "button",
+                                onclick: move |_| f_kind.set("charts".to_owned()),
+                                "Create THB chart"
+                            }
+                        }
+                        if can_account {
+                            button {
+                                class: "mfg-btn",
+                                type: "button",
+                                onclick: move |_| f_kind.set("accounts".to_owned()),
+                                "Add actual account"
+                            }
+                        }
+                        if can_period {
+                            button {
+                                class: "mfg-btn",
+                                type: "button",
+                                onclick: move |_| f_kind.set("periods".to_owned()),
+                                "Create open period"
+                            }
+                        }
+                        if can_rate {
+                            button {
+                                class: "mfg-btn",
+                                type: "button",
+                                onclick: move |_| f_kind.set("rates".to_owned()),
+                                "Confirm manual rate"
+                            }
+                        }
+                        if can_profile {
+                            button {
+                                class: "mfg-btn",
+                                type: "button",
+                                onclick: move |_| f_kind.set("profiles".to_owned()),
+                                "Prepare production profile"
+                            }
+                        }
+                        if can_decide {
+                            button {
+                                class: "mfg-btn",
+                                type: "button",
+                                onclick: move |_| f_kind.set("decision".to_owned()),
+                                "Review production profile"
+                            }
+                        }
+                    }
+                }
+                if let Some(message) = &problem_now {
+                    p { class: "mfg-error", role: "alert", "{message}" }
+                }
+                if let Some(error) = &done_error {
+                    {fail_block(error, retry_done)}
+                }
+                if let Some(done) = &receipt {
+                    div { class: "mfg-done", role: "status",
+                        p { class: "mfg-empty-title", "Posting preparation saved" }
+                        p { class: "mfg-muted", "The saved reference is recorded. Reload the preparation status to review it." }
+                        button {
+                            class: "mfg-btn mfg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                intent.set(None);
+                                intent_key.set(String::new());
+                                problem.set(None);
+                                let mut r = done_res;
+                                r.restart();
+                                let mut a = prep_res;
+                                a.restart();
+                                let mut b = prof_res;
+                                b.restart();
+                            },
+                            "Reload preparation"
+                        }
+                        if matches!(done, PrepDone::Profile(_) | PrepDone::Decision(_)) {
+                            p { class: "mfg-muted", "Production profile command saved." }
+                        }
+                    }
+                } else if (kind_now == "charts" && can_chart)
+                    || (kind_now == "accounts" && can_account)
+                    || (kind_now == "periods" && can_period)
+                    || (kind_now == "rates" && can_rate)
+                    || (kind_now == "profiles" && can_profile)
+                    || (kind_now == "decision" && can_decide)
+                {
+                    div { class: "mfg-review",
+                        if kind_now == "charts" {
+                            label { class: "mfg-label", for: "mfg-prep-chart-name",
+                                "Chart name"
+                                input { id: "mfg-prep-chart-name", class: "mfg-input", value: "{f_name.read()}", oninput: move |event| f_name.set(event.value()) }
+                            }
+                            label { class: "mfg-label", for: "mfg-prep-chart-basis",
+                                "Accounting basis"
+                                input { id: "mfg-prep-chart-basis", class: "mfg-input", value: "{f_basis.read()}", oninput: move |event| f_basis.set(event.value()) }
+                            }
+                            p { class: "mfg-muted", "Functional currency · THB" }
+                        }
+                        if kind_now == "accounts" {
+                            if let Some(page) = &prep_now {
+                                label { class: "mfg-label", for: "mfg-prep-acct-chart",
+                                    "Actual THB chart"
+                                    select {
+                                        id: "mfg-prep-acct-chart",
+                                        class: "mfg-input",
+                                        value: "{f_chart.read()}",
+                                        onchange: move |event| f_chart.set(event.value()),
+                                        option { value: "", "Choose an actual chart" }
+                                        for chart in page.charts.iter().filter(|item| item.base_currency == "THB") {
+                                            option { key: "{chart.id}", value: "{chart.id}", "{chart.name} · THB" }
+                                        }
+                                    }
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-prep-acct-code",
+                                "Account code"
+                                input { id: "mfg-prep-acct-code", class: "mfg-input", value: "{f_code.read()}", oninput: move |event| f_code.set(event.value()) }
+                            }
+                            label { class: "mfg-label", for: "mfg-prep-acct-name",
+                                "Account name"
+                                input { id: "mfg-prep-acct-name", class: "mfg-input", value: "{f_name.read()}", oninput: move |event| f_name.set(event.value()) }
+                            }
+                            label { class: "mfg-label", for: "mfg-prep-acct-category",
+                                "Account category"
+                                select {
+                                    id: "mfg-prep-acct-category",
+                                    class: "mfg-input",
+                                    value: "{f_category.read()}",
+                                    onchange: move |event| f_category.set(event.value()),
+                                    for category in PREP_CATEGORIES {
+                                        option { key: "{category}", value: "{category}", "{category}" }
+                                    }
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-prep-acct-currency",
+                                "Account currency"
+                                input { id: "mfg-prep-acct-currency", class: "mfg-input", value: "{f_currency.read()}", oninput: move |event| f_currency.set(event.value().to_uppercase()) }
+                            }
+                            label { class: "mfg-label", for: "mfg-prep-acct-control",
+                                "Control role"
+                                select {
+                                    id: "mfg-prep-acct-control",
+                                    class: "mfg-input",
+                                    value: "{f_control.read()}",
+                                    onchange: move |event| f_control.set(event.value()),
+                                    for control in PREP_CONTROLS {
+                                        option { key: "{control}", value: "{control}", "{control}" }
+                                    }
+                                }
+                            }
+                        }
+                        if kind_now == "periods" {
+                            label { class: "mfg-label", for: "mfg-prep-period-name",
+                                "Period name"
+                                input { id: "mfg-prep-period-name", class: "mfg-input", value: "{f_name.read()}", oninput: move |event| f_name.set(event.value()) }
+                            }
+                            label { class: "mfg-label", for: "mfg-prep-period-start",
+                                "Period start date"
+                                input { id: "mfg-prep-period-start", class: "mfg-input", value: "{f_start.read()}", oninput: move |event| f_start.set(event.value()) }
+                            }
+                            label { class: "mfg-label", for: "mfg-prep-period-end",
+                                "Period end date"
+                                input { id: "mfg-prep-period-end", class: "mfg-input", value: "{f_end.read()}", oninput: move |event| f_end.set(event.value()) }
+                            }
+                        }
+                        if kind_now == "rates" {
+                            label { class: "mfg-label", for: "mfg-prep-rate-currency",
+                                "Currency other than USD"
+                                input { id: "mfg-prep-rate-currency", class: "mfg-input", value: "{f_currency.read()}", oninput: move |event| f_currency.set(event.value().to_uppercase()) }
+                            }
+                            label { class: "mfg-label", for: "mfg-prep-rate-date",
+                                "Effective date"
+                                input { id: "mfg-prep-rate-date", class: "mfg-input", value: "{f_date.read()}", oninput: move |event| f_date.set(event.value()) }
+                            }
+                            label { class: "mfg-label", for: "mfg-prep-rate-amount",
+                                "Reviewed amount per USD"
+                                input { id: "mfg-prep-rate-amount", class: "mfg-input", value: "{f_amount.read()}", oninput: move |event| f_amount.set(event.value()) }
+                            }
+                            label { class: "mfg-label", for: "mfg-prep-rate-note",
+                                "Note"
+                                input { id: "mfg-prep-rate-note", class: "mfg-input", value: "{f_note.read()}", oninput: move |event| f_note.set(event.value()) }
+                            }
+                        }
+                        if kind_now == "profiles" {
+                            if let Some(page) = &prof_now {
+                                label { class: "mfg-label", for: "mfg-prep-prof-chart",
+                                    "Mapped THB chart"
+                                    select {
+                                        id: "mfg-prep-prof-chart",
+                                        class: "mfg-input",
+                                        value: "{f_pchart.read()}",
+                                        onchange: move |event| {
+                                            f_pchart.set(event.value());
+                                            f_inv.set(String::new());
+                                            f_wip.set(String::new());
+                                            f_labor.set(String::new());
+                                            f_overhead.set(String::new());
+                                            f_scrap.set(String::new());
+                                        },
+                                        option { value: "", "Choose the mapped chart" }
+                                        for chart in page.charts.iter().filter(|item| Some(item.id.as_str()) == page.chart_id.as_deref()) {
+                                            option { key: "{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                                        }
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-prep-prof-inv",
+                                    "Inventory account"
+                                    select {
+                                        id: "mfg-prep-prof-inv",
+                                        class: "mfg-input",
+                                        value: "{f_inv.read()}",
+                                        onchange: move |event| f_inv.set(event.value()),
+                                        option { value: "", "Choose an actual account" }
+                                        for account in profile_options(page, &f_pchart.read(), "inventoryAccountId") {
+                                            option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
+                                        }
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-prep-prof-wip",
+                                    "WIP account"
+                                    select {
+                                        id: "mfg-prep-prof-wip",
+                                        class: "mfg-input",
+                                        value: "{f_wip.read()}",
+                                        onchange: move |event| f_wip.set(event.value()),
+                                        option { value: "", "Choose an actual account" }
+                                        for account in profile_options(page, &f_pchart.read(), "wipAccountId") {
+                                            option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
+                                        }
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-prep-prof-labor",
+                                    "Labor account"
+                                    select {
+                                        id: "mfg-prep-prof-labor",
+                                        class: "mfg-input",
+                                        value: "{f_labor.read()}",
+                                        onchange: move |event| f_labor.set(event.value()),
+                                        option { value: "", "Choose an actual account" }
+                                        for account in profile_options(page, &f_pchart.read(), "laborAccountId") {
+                                            option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
+                                        }
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-prep-prof-overhead",
+                                    "Overhead account"
+                                    select {
+                                        id: "mfg-prep-prof-overhead",
+                                        class: "mfg-input",
+                                        value: "{f_overhead.read()}",
+                                        onchange: move |event| f_overhead.set(event.value()),
+                                        option { value: "", "Choose an actual account" }
+                                        for account in profile_options(page, &f_pchart.read(), "overheadAccountId") {
+                                            option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
+                                        }
+                                    }
+                                }
+                                label { class: "mfg-label", for: "mfg-prep-prof-scrap",
+                                    "Scrap account"
+                                    select {
+                                        id: "mfg-prep-prof-scrap",
+                                        class: "mfg-input",
+                                        value: "{f_scrap.read()}",
+                                        onchange: move |event| f_scrap.set(event.value()),
+                                        option { value: "", "Choose an actual account" }
+                                        for account in profile_options(page, &f_pchart.read(), "scrapAccountId") {
+                                            option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
+                                        }
+                                    }
+                                }
+                            }
+                            p { class: "mfg-muted", "Inventory must match the saved mapping. WIP must be separate from the other profile accounts." }
+                        }
+                        if kind_now == "decision" {
+                            if let Some(page) = &prof_now {
+                                label { class: "mfg-label", for: "mfg-prep-dec-profile",
+                                    "Production profile"
+                                    select {
+                                        id: "mfg-prep-dec-profile",
+                                        class: "mfg-input",
+                                        value: "{f_profile.read()}",
+                                        onchange: move |event| f_profile.set(event.value()),
+                                        option { value: "", "Choose a profile" }
+                                        for profile in page.profiles.iter().filter(|item| !profile_decision_actions(item).is_empty()) {
+                                            option { key: "{profile.id}", value: "{profile.id}", "{profile.id} · {profile.status} · v{profile.version}" }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(profile) = &review_target {
+                                label { class: "mfg-label", for: "mfg-prep-dec-action",
+                                    "Independent decision"
+                                    select {
+                                        id: "mfg-prep-dec-action",
+                                        class: "mfg-input",
+                                        value: "{f_action.read()}",
+                                        onchange: move |event| f_action.set(event.value()),
+                                        for action in profile_decision_actions(profile) {
+                                            option { key: "{action}", value: "{action}", "{action}" }
+                                        }
+                                    }
+                                }
+                            }
+                            label { class: "mfg-label", for: "mfg-prep-dec-reason",
+                                "Review reason"
+                                input { id: "mfg-prep-dec-reason", class: "mfg-input", value: "{f_reason.read()}", oninput: move |event| f_reason.set(event.value()) }
+                            }
+                        }
+                        div { class: "mfg-actions",
+                            button {
+                                class: "mfg-btn",
+                                type: "button",
+                                disabled: busy,
+                                onclick: move |_| {
+                                    let missing = || "Reload the posting preparation before submitting.".to_owned();
+                                    let claimed: Result<PrepIntent, String> = match kind_now.as_str() {
+                                        "charts" => match prep_now.as_ref() {
+                                            Some(page) => draft_prep_chart(page, &f_name.read(), &f_basis.read()).map(PrepIntent::Chart),
+                                            None => Err(missing()),
+                                        },
+                                        "accounts" => match prep_now.as_ref() {
+                                            Some(page) => draft_prep_account(page, &f_chart.read(), &f_code.read(), &f_name.read(), &f_category.read(), &f_currency.read(), &f_control.read()).map(PrepIntent::Account),
+                                            None => Err(missing()),
+                                        },
+                                        "periods" => match prep_now.as_ref() {
+                                            Some(page) => draft_prep_period(page, &f_name.read(), &f_start.read(), &f_end.read()).map(PrepIntent::Period),
+                                            None => Err(missing()),
+                                        },
+                                        "rates" => match prep_now.as_ref() {
+                                            Some(page) => draft_prep_rate(page, &f_currency.read(), &f_date.read(), &f_amount.read(), &f_note.read()).map(PrepIntent::Rate),
+                                            None => Err(missing()),
+                                        },
+                                        "profiles" => match prof_now.as_ref() {
+                                            Some(page) => {
+                                                let chart = if f_pchart.read().trim().is_empty() { mapped_chart.clone().unwrap_or_default() } else { f_pchart.read().clone() };
+                                                draft_prep_profile(page, mapped_inventory.as_deref(), &chart, &f_inv.read(), &f_wip.read(), &f_labor.read(), &f_overhead.read(), &f_scrap.read()).map(PrepIntent::Profile)
+                                            }
+                                            None => Err(missing()),
+                                        },
+                                        "decision" => match prof_now.as_ref() {
+                                            Some(page) => draft_prep_decision(page, &f_profile.read(), &f_action.read(), &f_reason.read()).map(|(id, draft)| PrepIntent::Decision(id, draft)),
+                                            None => Err(missing()),
+                                        },
+                                        _ => Err(missing()),
+                                    };
+                                    let claimed = match claimed {
+                                        Ok(claimed) => claimed,
+                                        Err(message) => {
+                                            problem.set(Some(message));
+                                            return;
+                                        }
+                                    };
+                                    problem.set(None);
+                                    let held = intent.read().as_ref() == Some(&claimed)
+                                        && !intent_key.read().is_empty();
+                                    if !held {
+                                        match mint() {
+                                            Some(fresh) => intent_key.set(fresh),
+                                            None => {
+                                                problem.set(Some(NONCE_TEXT.to_owned()));
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    intent.set(Some(claimed));
+                                    if held {
+                                        let mut r = done_res;
+                                        r.restart();
+                                    }
+                                },
+                                if kind_now == "decision" { "Record independent decision" } else { "Save reviewed preparation" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ExistingPostingSetup(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let load = use_resource(move || {
+        let p = first.clone();
+        async move { p.existing_view().await }
+    });
+    let mut f_reason = use_signal(|| String::new());
+    let mut intent = use_signal(|| None::<ExistingConfirmInput>);
+    let mut intent_key = use_signal(|| String::new());
+    let mut problem = use_signal(|| None::<String>);
+    let done_port = port.clone();
+    let done_res = use_resource(move || {
+        let p = done_port.clone();
+        async move {
+            match intent.read().clone() {
+                Some(draft) => {
+                    let key = intent_key.read().clone();
+                    Some(p.confirm_existing(&draft, &key).await)
+                }
+                None => None,
+            }
+        }
+    });
+    let got = load.read();
+    let (page_now, view_error) = match view((*got).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got).is_none();
+    let retry_load = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let retry_done = Callback::new(move |_: ()| {
+        problem.set(None);
+        let mut r = done_res;
+        r.restart();
+        let mut l = load;
+        l.restart();
+    });
+    let got_done = done_res.read();
+    let intent_now = intent.read().clone();
+    let (receipt, done_error) = match ((*got_done).as_ref(), &intent_now) {
+        (Some(Some(Ok(done))), Some(draft)) if existing_receipt_ok(draft, done) => {
+            (Some(done.clone()), None)
+        }
+        (Some(Some(Ok(_))), Some(_)) => (
+            None,
+            Some(ManufacturingError::Unavailable(
+                "manufacturing existing posting receipt does not match the submitted confirmation"
+                    .to_owned(),
+            )),
+        ),
+        (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let busy = intent_now.is_some() && (*got_done).is_none();
+    let problem_now = problem.read().clone();
+    let reason_now = f_reason.read().clone();
+    let can_confirm = page_now.as_ref().is_some_and(|page| {
+        page.available
+            && page.schema_available
+            && page.can_confirm
+            && page.configured == Some(true)
+            && page.confirmed == Some(false)
+    });
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Existing manufacturing posting", &holding_slug)}
+            section { class: "mfg-card", aria_label: "Existing manufacturing posting",
+                h2 { class: "mfg-h2", "Review existing accounts for Manufacturing" }
+                p { class: "mfg-muted", "Review the posting accounts this Company already uses, then confirm them for Manufacturing with a reason." }
+                if waiting {
+                    p { class: "mfg-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    {fail_block(error, retry_load)}
+                }
+                if let Some(page) = &page_now {
+                    if let Some(note) = existing_note(page) {
+                        p { class: "mfg-muted", "{note}" }
+                    }
+                    if let Some(config) = &page.configuration {
+                        dl { class: "mfg-fields",
+                            div { class: "mfg-field",
+                                dt { "Chart" }
+                                dd {
+                                    if let Some(chart) = &page.preview_chart {
+                                        "{chart.name} · {chart.id}"
+                                    } else {
+                                        "{config.chart_id}"
+                                    }
+                                }
+                            }
+                            div { class: "mfg-field", dt { "Document currency" } dd { "{config.currency}" } }
+                            for (field, label, _, _) in POSTING_ROLES {
+                                div { class: "mfg-field",
+                                    dt { "{label}" }
+                                    dd { "{existing_account_name(page, posting_config_value(config, field))}" }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(sales) = &page.effective_sales {
+                        p { class: "mfg-muted",
+                            "Effective Sales accounts · receivable {sales.receivable_account_id} · revenue {sales.revenue_account_id}"
+                        }
+                        if let Some(tax) = &sales.output_tax_account_id {
+                            p { class: "mfg-muted", "Output tax account · {tax}" }
+                        } else {
+                            p { class: "mfg-muted", "No output tax in the approved Sales defaults." }
+                        }
+                    }
+                    if let Some(defaults) = &page.expected_sales_defaults {
+                        p { class: "mfg-muted",
+                            "Sales continues to use its approved defaults · {defaults.id} · v{defaults.version}"
+                        }
+                    }
+                    if let Some(message) = &problem_now {
+                        p { class: "mfg-error", role: "alert", "{message}" }
+                    }
+                    if let Some(error) = &done_error {
+                        {fail_block(error, retry_done)}
+                    }
+                    if let Some(done) = &receipt {
+                        div { class: "mfg-done", role: "status",
+                            p { class: "mfg-empty-title", "Existing accounts confirmed" }
+                            p { class: "mfg-muted",
+                                "Company {done.id} is now {done.status} at version {done.version}. Reload to review the saved confirmation."
+                            }
+                            button {
+                                class: "mfg-btn mfg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    intent.set(None);
+                                    intent_key.set(String::new());
+                                    problem.set(None);
+                                    let mut r = done_res;
+                                    r.restart();
+                                    let mut l = load;
+                                    l.restart();
+                                },
+                                "Reload existing setup"
+                            }
+                        }
+                    } else if can_confirm {
+                        label { class: "mfg-label", for: "mfg-existing-reason",
+                            "Reviewed reason"
+                            input {
+                                id: "mfg-existing-reason",
+                                class: "mfg-input",
+                                value: "{reason_now}",
+                                oninput: move |event| f_reason.set(event.value()),
+                            }
+                        }
+                        div { class: "mfg-actions",
+                            button {
+                                class: "mfg-btn",
+                                type: "button",
+                                disabled: busy,
+                                onclick: move |_| {
+                                    let Some(current) = page_now.clone() else {
+                                        return;
+                                    };
+                                    let draft = match draft_existing_confirm(&current, &f_reason.read()) {
+                                        Ok(draft) => draft,
+                                        Err(message) => {
+                                            problem.set(Some(message));
+                                            return;
+                                        }
+                                    };
+                                    problem.set(None);
+                                    let held = intent.read().as_ref() == Some(&draft)
+                                        && !intent_key.read().is_empty();
+                                    if !held {
+                                        match mint() {
+                                            Some(fresh) => intent_key.set(fresh),
+                                            None => {
+                                                problem.set(Some(NONCE_TEXT.to_owned()));
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    intent.set(Some(draft));
+                                    if held {
+                                        let mut r = done_res;
+                                        r.restart();
+                                    }
+                                },
+                                "Confirm existing accounts"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn full_draft(extra_lines: &str, extra_ops: &str) -> Result<CreateSpec, String> {
+        draft_spec_full(
+            "Widget A",
+            "bom",
+            "prod-out",
+            "10",
+            "9500",
+            "mat-1",
+            "2",
+            "",
+            extra_lines,
+            "",
+            "",
+            "",
+            "",
+            extra_ops,
+        )
+    }
+
+    #[test]
+    fn draft_spec_full_appends_extra_lines_and_operations() {
+        let draft = full_draft(
+            "mat-2, 3.5, grp-a\nmat-3,1",
+            "res-1, 10, 30, Mix well\nres-2,0,5,Bake",
+        )
+        .expect("draft");
+        assert_eq!(draft.lines.len(), 3);
+        assert_eq!(draft.lines[1].product_id, "mat-2");
+        assert_eq!(draft.lines[1].quantity, "3.5");
+        assert_eq!(draft.lines[1].substitution_group.as_deref(), Some("grp-a"));
+        assert_eq!(draft.lines[2].product_id, "mat-3");
+        assert_eq!(draft.lines[2].substitution_group, None);
+        assert_eq!(draft.operations.len(), 2);
+        assert_eq!(draft.operations[0].resource_id, "res-1");
+        assert_eq!(draft.operations[0].name, "Mix well");
+        assert_eq!(draft.operations[1].setup_minutes, 0);
+    }
+
+    #[test]
+    fn draft_spec_full_rejects_duplicates_output_and_bad_rows() {
+        assert!(full_draft("mat-1, 1", "").is_err());
+        assert!(full_draft("prod-out, 1", "").is_err());
+        assert!(full_draft("mat-2", "").is_err());
+        assert!(full_draft("mat-2, nope", "").is_err());
+        assert!(full_draft("", "res-1, 10, 30").is_err());
+        assert!(full_draft("", "res-1, -1, 30, Mix").is_err());
+        assert!(full_draft("", "res-1, 10, 0, Mix").is_err());
+        assert!(full_draft("", "res-1, 10, 30, X").is_err());
+    }
+
+    #[test]
+    fn draft_spec_full_bounds_line_and_operation_counts() {
+        let mut many_lines = String::new();
+        for index in 0..100 {
+            many_lines.push_str(&format!("mat-x{index}, 1\n"));
+        }
+        assert!(full_draft(&many_lines, "").is_err());
+        let mut many_ops = String::new();
+        for index in 0..51 {
+            many_ops.push_str(&format!("res-{index}, 1, 1, Step {index}\n"));
+        }
+        assert!(full_draft("", &many_ops).is_err());
+        let plain = full_draft("", "").expect("plain");
+        assert_eq!(plain.lines.len(), 1);
+        assert!(plain.operations.is_empty());
+    }
+
+    #[test]
+    fn tracked_guards_require_allocations_and_identity() {
+        assert!(require_material_allocations(&[], true).is_err());
+        assert!(require_material_allocations(&[], false).is_ok());
+        let plain = OutputAllocation {
+            quantity: "1".to_owned(),
+            lot_code: None,
+            serial_number: None,
+            expiry_date: None,
+        };
+        assert!(require_output_allocations(&[], "lot").is_err());
+        assert!(require_output_allocations(&[], "").is_err());
+        assert!(require_output_allocations(&[], "none").is_ok());
+        assert!(require_output_allocations(&[plain.clone()], "lot").is_err());
+        assert!(require_output_allocations(&[plain.clone()], "serial").is_err());
+        assert!(require_output_allocations(&[plain], "none").is_ok());
+        let lot = OutputAllocation {
+            quantity: "1".to_owned(),
+            lot_code: Some("FG-1".to_owned()),
+            serial_number: None,
+            expiry_date: None,
+        };
+        assert!(require_output_allocations(&[lot], "lot").is_ok());
+        let serial = OutputAllocation {
+            quantity: "1".to_owned(),
+            lot_code: None,
+            serial_number: Some("SN-1".to_owned()),
+            expiry_date: None,
+        };
+        assert!(require_output_allocations(&[serial], "serial").is_ok());
+    }
+
+    #[test]
+    fn allocation_drafts_reject_duplicates() {
+        assert!(draft_material_allocations("prod1,lot1,1,1\nprod1,lot1,2,1").is_err());
+        assert!(draft_material_allocations("prod1,lot1,1,1\nprod1,lot2,2,1").is_ok());
+        assert!(draft_output_allocations("1,FG-1,,\n2,FG-1,,").is_err());
+        assert!(draft_output_allocations("1,,SN-1,\n2,,SN-1,").is_err());
+        assert!(draft_output_allocations("1,,,\n2,,,").is_err());
+        assert!(draft_output_allocations("1,FG-1,,\n2,,SN-1,").is_ok());
+    }
+
+    #[test]
+    fn order_quantities_bound_whole_digits() {
+        assert!(!qty_text_ok("1234567890123"));
+        assert!(qty_text_ok("123456789012.5"));
+        assert!(draft_report("1234567890123", "0", "0", "0").is_err());
+        assert!(draft_report("1", "1234567890123", "0", "0").is_err());
+        assert!(draft_report("1", "0", "1234567890123", "0").is_err());
+        assert!(draft_material_allocations("prod1,lot1,1234567890123,1").is_err());
+        assert!(draft_output_allocations("1234567890123,FG-1,,").is_err());
+    }
+
+    #[test]
+    fn complete_operation_minutes_are_bounded() {
+        assert!(draft_complete("op1", "1000000", "0").is_ok());
+        assert!(draft_complete("op1", "1000001", "0").is_err());
+        assert!(draft_complete("op1", "0", "1000001").is_err());
+        assert!(draft_complete("", "0", "0").is_err());
+    }
+
+    #[test]
+    fn operation_choices_follow_routing_order_once_each() {
+        let op = |id: &str, ordinal: i64, name: &str| SpecDetailOperation {
+            id: id.to_owned(),
+            resource_id: "res1".to_owned(),
+            resource_name: "Mixer line".to_owned(),
+            name: name.to_owned(),
+            setup_minutes: 15,
+            run_minutes_per_batch: 40,
+            ordinal,
+        };
+        let choices = operation_choices(&[op("op2", 1, "Bake"), op("op1", 0, "Mix"), op("op1", 0, "Mix")]);
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].0, "op1");
+        assert!(choices[0].1.contains("Mix"));
+        assert!(choices[0].1.contains("Mixer line"));
+        assert_eq!(choices[1].0, "op2");
+        assert!(operation_choices(&[]).is_empty());
+    }
+
+    #[test]
+    fn scenario_totals_overflow_is_none() {
+        let scenario = |demand: i64, shortages: usize| Scenario {
+            id: "s1".to_owned(),
+            specification_id: "spec1".to_owned(),
+            specification_version: 1,
+            demand_quantity_milli: demand,
+            due_date: "2026-09-01".to_owned(),
+            capacity_minutes: 60,
+            state: "calculated".to_owned(),
+            version: 1,
+            shortage_count: shortages,
+        };
+        let page = ScenarioPage {
+            items: vec![scenario(1000, 1), scenario(2000, 2)],
+            access: Access::none(),
+        };
+        assert_eq!(scenario_totals(&page), Some((3000, 3)));
+        let page = ScenarioPage {
+            items: vec![scenario(i64::MAX, 1), scenario(1, 1)],
+            access: Access::none(),
+        };
+        assert_eq!(scenario_totals(&page), None);
+        let page = ScenarioPage {
+            items: vec![scenario(1, usize::MAX), scenario(1, 1)],
+            access: Access::none(),
+        };
+        assert_eq!(scenario_totals(&page), None);
+    }
+
+    #[test]
+    fn receipt_checks_use_checked_version() {
+        let input = PrepDecisionInput {
+            company_id: "co1".to_owned(),
+            context_key: "k".repeat(64),
+            expected_version: i64::MAX,
+            action: "approve".to_owned(),
+            reason: "approved after checks".to_owned(),
+        };
+        let done = PrepCommand {
+            id: "prof1".to_owned(),
+            status: "approved".to_owned(),
+            version: i64::MIN,
+        };
+        assert!(!prep_receipt_ok(
+            &PrepIntent::Decision("prof1".to_owned(), input),
+            "key-1",
+            &PrepDone::Decision(done),
+        ));
+        let decide = DecideDraft {
+            action: "approve".to_owned(),
+            expected_version: i64::MAX,
+            reason: Some("approved after checks".to_owned()),
+            attachments: Vec::new(),
+        };
+        let receipt = InitialReceipt {
+            id: "cnt1".to_owned(),
+            status: Some("approved".to_owned()),
+            version: i64::MIN,
+            journal_id: None,
+        };
+        assert!(!initial_decide_receipt_ok(&decide, "cnt1", &receipt));
+        assert!(!initial_flow_receipt_ok(i64::MAX, "cnt1", &receipt));
+    }
+
+    #[test]
+    fn tracking_helpers_read_existing_product_fields() {
+        let products = vec![
+            InitialProduct {
+                id: "prod-out".to_owned(),
+                sku: "OUT".to_owned(),
+                name: "Output".to_owned(),
+                unit: "ea".to_owned(),
+                tracking_mode: "lot".to_owned(),
+            },
+            InitialProduct {
+                id: "mat-plain".to_owned(),
+                sku: "MAT".to_owned(),
+                name: "Material".to_owned(),
+                unit: "kg".to_owned(),
+                tracking_mode: "none".to_owned(),
+            },
+        ];
+        assert_eq!(
+            output_tracking_mode(Some(&products), Some("prod-out")),
+            "lot"
+        );
+        assert_eq!(output_tracking_mode(Some(&products), Some("missing")), "");
+        assert_eq!(output_tracking_mode(None, Some("prod-out")), "");
+        let plain = vec!["mat-plain".to_owned()];
+        assert!(!materials_tracked(Some(&products), Some(&plain)));
+        let mixed = vec!["mat-plain".to_owned(), "prod-out".to_owned()];
+        assert!(materials_tracked(Some(&products), Some(&mixed)));
+        assert!(materials_tracked(None, Some(&plain)));
+        assert!(materials_tracked(Some(&products), None));
+    }
+
+    #[test]
+    fn evidence_set_draft_trims_dedupes_and_bounds() {
+        assert_eq!(draft_evidence_set("").expect("empty"), Vec::<String>::new());
+        assert_eq!(
+            draft_evidence_set(" set-1 , set-2,,set-1 ").expect("two sets"),
+            vec!["set-1".to_owned(), "set-2".to_owned()]
+        );
+        assert!(draft_evidence_set("set 1").is_err());
+        let eleven = (1..=11)
+            .map(|index| format!("set-{index}"))
+            .collect::<Vec<String>>()
+            .join(",");
+        assert!(draft_evidence_set(&eleven).is_err());
+        let ten = (1..=10)
+            .map(|index| format!("set-{index}"))
+            .collect::<Vec<String>>()
+            .join(",");
+        assert_eq!(draft_evidence_set(&ten).expect("ten sets").len(), 10);
+    }
+
+    #[test]
+    fn scenario_shortage_rows_and_total_use_loaded_lines() {
+        let detail = ScenarioDetail {
+            scenario_id: "scn1".to_owned(),
+            shortages: vec![
+                ScenarioShortage {
+                    product_id: "mat1".to_owned(),
+                    required_milli: 5000,
+                    available_milli: 2000,
+                    incoming_milli: 1000,
+                    shortage_milli: 2000,
+                },
+                ScenarioShortage {
+                    product_id: "mat2".to_owned(),
+                    required_milli: 1500,
+                    available_milli: 1500,
+                    incoming_milli: 0,
+                    shortage_milli: 0,
+                },
+            ],
+        };
+        let rows = scenario_shortage_rows(&detail);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "mat1");
+        assert_eq!(
+            rows[0].sub,
+            "required 5.000 · available 2.000 · incoming 1.000"
+        );
+        assert_eq!(rows[0].amount, "2.000");
+        assert_eq!(shortage_total_milli(&detail), Some(2000));
+        let empty = ScenarioDetail {
+            scenario_id: "scn2".to_owned(),
+            shortages: Vec::new(),
+        };
+        assert!(scenario_shortage_rows(&empty).is_empty());
+        assert_eq!(shortage_total_milli(&empty), Some(0));
+        let huge = ScenarioDetail {
+            scenario_id: "scn3".to_owned(),
+            shortages: vec![
+                ScenarioShortage {
+                    product_id: "mat1".to_owned(),
+                    required_milli: i64::MAX,
+                    available_milli: 0,
+                    incoming_milli: 0,
+                    shortage_milli: i64::MAX,
+                },
+                ScenarioShortage {
+                    product_id: "mat2".to_owned(),
+                    required_milli: 1,
+                    available_milli: 0,
+                    incoming_milli: 0,
+                    shortage_milli: 1,
+                },
+            ],
+        };
+        assert_eq!(shortage_total_milli(&huge), None);
+    }
+}

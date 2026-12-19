@@ -442,7 +442,7 @@ mod tests {
         assert_eq!(first, inventory_request_hash(&actor, &command()).unwrap());
         let mut rate_other = command();
         rate_other.operation = PmsInventoryOperation::RateSave;
-        rate_other.input = PmsInventoryInput::RateSave(PmsRateSaveInput {
+        rate_other.input = PmsInventoryInput::RateSave(Box::new(PmsRateSaveInput {
             id: None,
             name: "Rate".into(),
             type_id: "type-1".into(),
@@ -462,7 +462,7 @@ mod tests {
             party_id: String::new(),
             package: String::new(),
             active: true,
-        });
+        }));
         assert_ne!(first, inventory_request_hash(&actor, &rate_other).unwrap());
     }
 }

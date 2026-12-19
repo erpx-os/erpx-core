@@ -221,11 +221,32 @@ function pendingRequest(value: unknown): NativePendingRequest {
 /** Read the pending department-override requests from the native Records
  *  owner. The owner executes the statement; only the bounded company identity
  *  and the Holding routing cross the wire. */
+export type NativePendingActor = Readonly<{
+  userId: string;
+  assignmentId: string;
+  branchId?: string | null;
+  departmentId?: string | null;
+}>;
+
+function validActor(actor: NativePendingActor): boolean {
+  return (
+    identifier(actor.userId) &&
+    identifier(actor.assignmentId) &&
+    (actor.branchId === undefined || actor.branchId === null || identifier(actor.branchId)) &&
+    (actor.departmentId === undefined ||
+      actor.departmentId === null ||
+      identifier(actor.departmentId))
+  );
+}
+
 export async function nativeDepartmentOverridePendingRequests(
   companyId: string,
+  actor: NativePendingActor,
 ): Promise<NativePendingRequest[]> {
   if (!identifier(companyId))
     return unavailable('RECORDS_DEPARTMENT_OVERRIDE_PENDING_COMPANY_INVALID');
+  if (!validActor(actor))
+    return unavailable('RECORDS_DEPARTMENT_OVERRIDE_PENDING_ACTOR_INVALID');
   const config = configuration();
   const target = selectHolding(config, companyId);
   const url = new URL(
@@ -244,7 +265,7 @@ export async function nativeDepartmentOverridePendingRequests(
         'cache-control': 'no-cache',
         'x-erpx-context-company': companyId,
       },
-      body: JSON.stringify({ companyId }),
+      body: JSON.stringify({ companyId, actor }),
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(config.timeoutMs),

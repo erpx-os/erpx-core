@@ -86,7 +86,6 @@ pub fn matches_recorded(
 }
 
 /// TS metadata bounds on the trimmed filename/caption: non-empty filename
-/// of at most 255 UTF-16 code units, caption of at most 1000.
 pub fn assert_reserve_metadata(filename: &str, caption: Option<&str>) -> Result<(), BusinessError> {
     if filename.is_empty()
         || js_length(filename) > 255
@@ -195,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_bounds_use_utf16_lengths() {
+    fn metadata_bounds_use_unicode_scalars() {
         assert!(assert_reserve_metadata("a.txt", None).is_ok());
         assert_eq!(
             assert_reserve_metadata("", None).unwrap_err().code,
@@ -207,14 +206,15 @@ mod tests {
                 .code,
             "ATTACHMENT_METADATA"
         );
-        // One astral character is two UTF-16 code units.
         assert_eq!(
-            assert_reserve_metadata(&"\u{1F600}".repeat(128), None)
+            assert_reserve_metadata(&"\u{1F600}".repeat(256), None)
                 .unwrap_err()
                 .code,
             "ATTACHMENT_METADATA"
         );
-        assert!(assert_reserve_metadata(&"\u{1F600}".repeat(127), None).is_ok());
+        assert!(assert_reserve_metadata(&"\u{1F600}".repeat(255), None).is_ok());
+        assert!(assert_reserve_metadata(&"ก".repeat(255), None).is_ok());
+        assert!(assert_reserve_metadata(&"ก".repeat(256), None).is_err());
         assert_eq!(
             assert_reserve_metadata("a.txt", Some(&"y".repeat(1001)))
                 .unwrap_err()

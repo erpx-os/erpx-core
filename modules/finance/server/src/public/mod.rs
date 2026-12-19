@@ -264,6 +264,7 @@ pub mod attachment_command_boundary;
 pub mod attachment_purchase_scopes;
 pub mod document_history;
 pub mod finance_invoice_read;
+pub mod finance_invoice_by_id_http;
 pub mod invoice_evidence_guard;
 pub mod invoice_flow;
 pub mod invoice_payment_flow;
@@ -319,11 +320,13 @@ pub mod finance_catchall {
     };
 }
 
+pub mod finance_actor_context;
 pub mod finance_owner_write;
 pub mod finance_owner_write_adapter;
 pub mod finance_owner_write_application;
 pub mod finance_owner_write_http;
 pub mod finance_owner_write_postgres;
+pub mod finance_plan_execute;
 pub mod finance_root_aggregate;
 pub mod hospitality_tax_documents;
 pub mod native_finance_lock_sql;

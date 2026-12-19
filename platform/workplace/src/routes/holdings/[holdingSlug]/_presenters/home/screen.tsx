@@ -1,13 +1,15 @@
 import { Suspense } from "react";
 import {headers} from "next/headers";
 import {notFound} from "next/navigation";
-import {holdingOrigin, holdingUiUrl} from "@erpx/platform-runtime-ui/lib/holding-hosts";
+import {holdingOrigin, holdingUiUrl, originProfile} from "@erpx/platform-runtime-ui/lib/holding-hosts";
 import { SocialPage } from "@erpx/collaboration-ui/components/social-page";
 import { oasisDemoStagingEnabled } from "@erpx/platform-contracts/holding-hosts";
 import { publicScope, requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
 import { OasisFeed } from "./oasis-feed";
 import { EzzeDocumentsPage, EzzeExecutivePage, EzzeFeedHeader, EzzeFeedRail, nativeEzzeMetrics } from "./ezze-demo";
+import { contextLine, firstParam, inboxHref, modeLine } from "./inbox-entry-model";
+import { InboxEntry } from "./inbox-entry";
 export default async function Home({params,searchParams}:{ params: Promise<{ holdingSlug: string;  }>; searchParams: Promise<Record<string,string|string[]|undefined>> }) {
   const {holdingSlug}=await params;
   const actor = await requireWorkContext(holdingSlug);
@@ -42,6 +44,8 @@ export default async function Home({params,searchParams}:{ params: Promise<{ hol
   const metrics = await nativeEzzeMetrics(actor).catch(() => null);
   if (metrics && query.view === "executive") return <EzzeExecutivePage metrics={metrics} />;
   if (metrics && query.view === "documents") return <EzzeDocumentsPage actor={actor} />;
-  return <SocialPage actor={actor} heading={metrics ? <EzzeFeedHeader /> : undefined}
-    rail={metrics ? <Suspense><EzzeFeedRail metrics={metrics} /></Suspense> : undefined} tag={typeof query.tag === "string" ? query.tag.normalize("NFC").toLowerCase() : undefined}/>;
+  const task=firstParam(query.task);
+  const tiles=firstParam(query.tiles)==="1";
+  return <><InboxEntry context={contextLine(actor.holdingName, actor.scope, actor.role)} mode={modeLine(originProfile())} href={inboxHref(holdingOrigin(holdingSlug), task, tiles)} /><SocialPage actor={actor} heading={metrics ? <EzzeFeedHeader /> : undefined}
+    rail={metrics ? <Suspense><EzzeFeedRail metrics={metrics} /></Suspense> : undefined} tag={typeof query.tag === "string" ? query.tag.normalize("NFC").toLowerCase() : undefined}/></>;
 }

@@ -313,7 +313,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -332,7 +332,7 @@ fn valid_decimal(value: &str, max_fraction: usize) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=max_fraction).contains(&fraction.len())
+            (1..=max_fraction).contains(&fraction.chars().count())
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
@@ -356,7 +356,7 @@ fn decimal_to_minor(value: &str, scale: usize) -> Result<i64, Error> {
     {
         return Err(invalid("INVALID_MONEY", "Money must be a decimal string."));
     }
-    if fraction.len() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
+    if fraction.chars().count() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
         return Err(invalid(
             "MONEY_SCALE",
             if scale == 6 {
@@ -732,20 +732,31 @@ async fn guard_ok(c: &mut PgConnection, kind: &str, binds: &[Value]) -> Result<b
 /// binds eight values to the nine-placeholder sequencing statement; the
 /// ninth bind is empty here because the ledger identity always comes
 /// from the envelope, never from the statement values.
-async fn commit_receipt<T>(
-    c: &mut PgConnection,
-    actor: &ConsolidationCommandActor,
-    key: &CommandKey,
+struct ReceiptCommit<'a, T> {
+    actor: &'a ConsolidationCommandActor,
+    key: &'a CommandKey,
     now: i64,
-    operation: &str,
-    record_id: &str,
+    operation: &'a str,
+    record_id: &'a str,
     version: i64,
-    request_hash: &str,
-    result: &T,
-) -> Result<T, Error>
+    request_hash: &'a str,
+    result: &'a T,
+}
+
+async fn commit_receipt<T>(c: &mut PgConnection, commit: ReceiptCommit<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        actor,
+        key,
+        now,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        result,
+    } = commit;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1370,14 +1381,16 @@ pub async fn create_consolidation_elimination(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        "finance.consolidation.elimination.propose",
-        &id,
-        1,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation: "finance.consolidation.elimination.propose",
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1386,16 +1399,29 @@ pub async fn create_consolidation_elimination(
 /// approve permission + Holding scope, schema validation, replay, row +
 /// version, run-status gate, independent reviewer/poster, fresh snapshot
 /// hash, account pair, then the guarded steps + event + receipt.
+pub struct ConsolidationEliminationDecisionRequest<'a> {
+    pub actor: &'a ConsolidationCommandActor,
+    pub facts: &'a ConsolidationCommandFacts,
+    pub command: &'a CommandKey,
+    pub elimination_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a ConsolidationDecisionInput,
+    pub now: i64,
+}
+
 pub async fn decide_consolidation_elimination(
     c: &mut PgConnection,
-    actor: &ConsolidationCommandActor,
-    facts: &ConsolidationCommandFacts,
-    command: &CommandKey,
-    elimination_id: &str,
-    action: &str,
-    input: &ConsolidationDecisionInput,
-    now: i64,
+    req: ConsolidationEliminationDecisionRequest<'_>,
 ) -> Result<ConsolidationEliminationDecisionResult, Error> {
+    let ConsolidationEliminationDecisionRequest {
+        actor,
+        facts,
+        command,
+        elimination_id,
+        action,
+        input,
+        now,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1643,14 +1669,16 @@ pub async fn decide_consolidation_elimination(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        operation,
-        elimination_id,
-        version,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation,
+            record_id: elimination_id,
+            version,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1763,14 +1791,16 @@ pub async fn create_consolidation_run(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        "finance.consolidation.prepare",
-        &id,
-        1,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation: "finance.consolidation.prepare",
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1779,16 +1809,29 @@ pub async fn create_consolidation_run(
 /// purchase + permission (review needs write) + Holding scope, schema
 /// validation, replay, row + version, independent handoff, pending
 /// elimination gates, fresh snapshot hash, then update + event + receipt.
+pub struct ConsolidationRunDecisionRequest<'a> {
+    pub actor: &'a ConsolidationCommandActor,
+    pub facts: &'a ConsolidationCommandFacts,
+    pub command: &'a CommandKey,
+    pub run_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a ConsolidationDecisionInput,
+    pub now: i64,
+}
+
 pub async fn decide_consolidation_run(
     c: &mut PgConnection,
-    actor: &ConsolidationCommandActor,
-    facts: &ConsolidationCommandFacts,
-    command: &CommandKey,
-    run_id: &str,
-    action: &str,
-    input: &ConsolidationDecisionInput,
-    now: i64,
+    req: ConsolidationRunDecisionRequest<'_>,
 ) -> Result<ConsolidationRunDecisionResult, Error> {
+    let ConsolidationRunDecisionRequest {
+        actor,
+        facts,
+        command,
+        run_id,
+        action,
+        input,
+        now,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1959,14 +2002,16 @@ pub async fn decide_consolidation_run(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        operation,
-        run_id,
-        version,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation,
+            record_id: run_id,
+            version,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }

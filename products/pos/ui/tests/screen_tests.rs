@@ -1,0 +1,4912 @@
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
+
+use erpx_client::wire::command_key;
+use erpx_client::{Context, Transport, TransportResponse};
+use erpx_pos_product_ui::port::{
+    CashMovement, CatalogEdit, CatalogItem, DayBlocker, DayClose, DayClosePage, DayReport,
+    DayTotals, Fut, HttpPosPort, KitchenItem, KitchenPage, Line, OpsPage, Pay, PosError, PosPort,
+    Refund, Register, Sale, SalePage, ServicePolicy, SettingsPage, SettingsRegister, SettingsSave,
+    Shift, ShiftPage, Ticket, SETTINGS_ACCOUNT_KEYS,
+};
+use erpx_pos_product_ui::screens::{
+    add_landed, add_line_ready, add_product_ok, blockers, cash_amount_ok, cash_count_ok,
+    create_locked, create_sale_ready, day_branch_ok, day_can_confirm, day_can_prepare,
+    day_close_for, day_conf_landed, day_date_ok, day_done_text, day_load_ready, day_prep_landed,
+    catalog_landed, catalog_ready, day_recent_closes, day_state_label, due_minor, error_line,
+    guests_from_text, history_rows, register_landed, seats_from_text, settings_done_text,
+    settings_landed, settings_setup_ready, settings_view_texts, setup_form_shown,
+    setup_save_ready, RegAct,
+    settings_item_pick, settings_mode_ok, settings_register_ready, settings_register_pick,
+    table_ready,
+    history_sale_id,
+    kitchen_action, kitchen_adv_landed, kitchen_can_act, kitchen_can_cancel, kitchen_cancel_landed,
+    kitchen_done_text, kitchen_items, kitchen_reason_ok, kitchen_state_label, kitchen_stations,
+    line_editable, lookup_ready, lookup_sale_id, minor_from_text, money, movement_approved,
+    movement_can_approve, movement_landed, movement_recorded, open_landed, open_recorded,
+    open_shifts, option_summary, refund_review_done_text, refund_review_landed, refund_reviewable,
+    retryable, return_reason_ok, sale_currency_ok, sale_mode_label, sale_mode_ok, sale_rows,
+    same_create_intent, shift_act_landed, shift_can_close, shift_can_move, shift_can_open,
+    shift_can_review, shift_done_text, shift_movements, shift_reason_ok, shift_rows,
+    bps_from_text, ops_landed, ops_ready, policy_landed, policy_ready, same_profiles,
+    schedules_landed, schedules_ok, schedules_ready,
+};
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    let mut future = Box::pin(future);
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Rec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl Rec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err(message.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Rec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by reads".to_owned())
+    }
+}
+
+#[derive(Clone)]
+struct Routed {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    routes: Arc<Vec<(String, Result<(u16, String), String>)>>,
+}
+
+impl Routed {
+    fn new(routes: Vec<(&str, Result<(u16, &str), &str>)>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            routes: Arc::new(
+                routes
+                    .into_iter()
+                    .map(|(needle, reply)| {
+                        (
+                            needle.to_owned(),
+                            reply
+                                .map(|(status, body)| (status, body.to_owned()))
+                                .map_err(str::to_owned),
+                        )
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Routed {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        let Some((_, reply)) = self
+            .routes
+            .iter()
+            .find(|(needle, _)| url.contains(needle.as_str()))
+        else {
+            return Err("no route".to_owned());
+        };
+        match reply {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by reads".to_owned())
+    }
+}
+
+fn routed_port(
+    routes: Vec<(&str, Result<(u16, &str), &str>)>,
+) -> (HttpPosPort<Routed>, Routed) {
+    let routed = Routed::new(routes);
+    let port = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        routed.clone(),
+    )
+    .with_context(ctx());
+    (port, routed)
+}
+
+struct Mock {
+    sales: Vec<Sale>,
+    shifts: Vec<Shift>,
+    fail: Option<PosError>,
+}
+
+impl Mock {
+    fn sample() -> Self {
+        Self {
+            sales: vec![
+                Sale {
+                    id: "s1".to_owned(),
+                    number: "S-1".to_owned(),
+                    state: "completed".to_owned(),
+                    total_minor: 12_345,
+                    currency: "THB".to_owned(),
+                    business_date: "2026-12-16".to_owned(),
+                },
+                Sale {
+                    id: "s2".to_owned(),
+                    number: "S-2".to_owned(),
+                    state: "open".to_owned(),
+                    total_minor: 5_000,
+                    currency: "THB".to_owned(),
+                    business_date: "2026-12-16".to_owned(),
+                },
+            ],
+            shifts: vec![Shift {
+                id: "sh1".to_owned(),
+                register_id: "r1".to_owned(),
+                register_name: "Counter 1".to_owned(),
+                business_date: "2026-12-16".to_owned(),
+                state: "open".to_owned(),
+                opening_minor: 10_000,
+                counted_minor: None,
+                expected_minor: None,
+                variance_minor: None,
+                version: 1,
+            }],
+            fail: None,
+        }
+    }
+}
+
+impl PosPort for Mock {
+    fn list_sales<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, SalePage> {
+        let page = SalePage {
+            items: self.sales.clone(),
+            next_cursor: None,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_sale<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Sale>> {
+        let found = self.sales.iter().find(|sale| sale.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn list_shifts<'a>(&'a self) -> Fut<'a, ShiftPage> {
+        let page = ShiftPage {
+            items: self.shifts.clone(),
+            next_cursor: None,
+            registers: Vec::new(),
+            movements: Vec::new(),
+            can_sell: true,
+            can_approve: true,
+        };
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
+    fn get_shift<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Shift>> {
+        let found = self.shifts.iter().find(|shift| shift.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+}
+
+#[test]
+fn mock_sale_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_sales(None)).expect("sale page");
+    let rows = sale_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "S-1");
+    assert_eq!(rows[0].sub, "2026-12-16 · completed");
+    assert_eq!(rows[0].amount, "123.45 THB");
+    let found = run(mock.get_sale("s2")).expect("sale read");
+    assert_eq!(found.map(|sale| sale.number), Some("S-2".to_owned()));
+    let absent = run(mock.get_sale("gone")).expect("missing read");
+    assert_eq!(absent, None);
+    assert_eq!(lookup_sale_id(&page, "s2"), Some("s2".to_owned()));
+    assert_eq!(lookup_sale_id(&page, "S-1"), Some("s1".to_owned()));
+    assert_eq!(lookup_sale_id(&page, "gone"), None);
+}
+
+#[test]
+fn mock_shift_list_then_record_selection() {
+    let mock = Mock::sample();
+    let page = run(mock.list_shifts()).expect("shift page");
+    let rows = shift_rows(&page);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Counter 1");
+    assert_eq!(rows[0].sub, "2026-12-16 · open");
+    assert_eq!(rows[0].amount, "100.00");
+    let found = run(mock.get_shift("sh1")).expect("shift read");
+    assert_eq!(
+        found.map(|shift| shift.register_name),
+        Some("Counter 1".to_owned())
+    );
+}
+
+#[test]
+fn empty_pages_have_no_rows() {
+    let sales = SalePage {
+        items: Vec::new(),
+        next_cursor: None,
+    };
+    let shifts = ShiftPage {
+        items: Vec::new(),
+        next_cursor: None,
+        registers: Vec::new(),
+        movements: Vec::new(),
+        can_sell: false,
+        can_approve: false,
+    };
+    assert!(sale_rows(&sales).is_empty());
+    assert!(shift_rows(&shifts).is_empty());
+    assert_eq!(lookup_sale_id(&sales, "x"), None);
+}
+
+#[test]
+fn money_formats_minor_units() {
+    assert_eq!(money(186_400, "THB"), "1,864.00 THB");
+    assert_eq!(money(0, "THB"), "0.00 THB");
+    assert_eq!(money(5, ""), "0.05");
+    assert_eq!(money(-500, "USD"), "-5.00 USD");
+    assert_eq!(money(1_234_567_890, "THB"), "12,345,678.90 THB");
+}
+
+#[test]
+fn error_lines_and_retry_flags() {
+    assert!(error_line(&PosError::Unauthorized).contains("Sign-in required"));
+    assert!(retryable(&PosError::Unauthorized));
+    assert!(
+        error_line(&PosError::Forbidden).contains("permission")
+    );
+    assert!(!error_line(&PosError::Forbidden).contains("Sign-in"));
+    assert!(retryable(&PosError::Forbidden));
+    assert_eq!(
+        error_line(&PosError::NotFound),
+        "That record was not found."
+    );
+    assert!(!retryable(&PosError::NotFound));
+    assert_eq!(
+        error_line(&PosError::Unavailable("down".to_owned())),
+        "down"
+    );
+    assert!(retryable(&PosError::Unavailable("down".to_owned())));
+    assert!(!retryable(&PosError::Invalid("bad".to_owned())));
+}
+
+#[test]
+fn mock_failure_surfaces_error() {
+    let mut mock = Mock::sample();
+    mock.fail = Some(PosError::Unavailable("down".to_owned()));
+    let err = run(mock.list_sales(None)).expect_err("page must fail");
+    assert_eq!(err, PosError::Unavailable("down".to_owned()));
+}
+
+#[derive(Clone)]
+struct CmdRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    reply: Arc<Result<(u16, String), String>>,
+}
+
+impl CmdRec {
+    fn new(status: u16, body: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Ok((status, body.to_owned()))),
+        }
+    }
+
+    fn down(message: &str) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            reply: Arc::new(Err(message.to_owned())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for CmdRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("get is not used by commands".to_owned())
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
+    }
+}
+
+fn cmd_http(transport: CmdRec) -> HttpPosPort<CmdRec> {
+    HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn ctx() -> Context {
+    Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+}
+
+fn http(transport: Rec) -> HttpPosPort<Rec> {
+    HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+fn header_count(headers: &[(String, String)], name: &str) -> usize {
+    headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+        .count()
+}
+
+#[test]
+fn http_list_sales_request_shape() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"previousCursor":null,"nextCursor":null,"hasMore":false}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_sales(Some("cur/1"))).expect("page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?tab=history&cursor=cur%2F1"
+    );
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_list_sales_parse_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"}],"salesPage":{"items":[{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"}],"previousCursor":null,"nextCursor":"cur2","hasMore":true}},"context":{}}"#,
+    );
+    let port = http(rec);
+    let page = run(port.list_sales(None)).expect("page");
+    assert_eq!(page.next_cursor.as_deref(), Some("cur2"));
+    assert_eq!(page.items.len(), 1);
+    let sale = &page.items[0];
+    assert_eq!(sale.id, "s1");
+    assert_eq!(sale.number, "S-1");
+    assert_eq!(sale.state, "completed");
+    assert_eq!(sale.total_minor, 12_345);
+    assert_eq!(sale.currency, "THB");
+    assert_eq!(sale.business_date, "2026-12-16");
+}
+
+#[test]
+fn http_get_sale_parse_workspace() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_sale("s1")).expect("sale");
+    let sale = got.expect("some sale");
+    assert_eq!(sale.number, "S-1");
+    assert_eq!(sale.total_minor, 12_345);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?sale=s1"
+    );
+}
+
+#[test]
+fn http_list_shifts_parse_page() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000,"expected_minor":null,"variance_minor":null,"cash_expected_minor":10000}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_shifts()).expect("page");
+    assert_eq!(page.next_cursor, None);
+    assert_eq!(page.items.len(), 1);
+    let shift = &page.items[0];
+    assert_eq!(shift.register_name, "Counter 1");
+    assert_eq!(shift.opening_minor, 10_000);
+    assert_eq!(shift.expected_minor, None);
+    assert_eq!(shift.variance_minor, None);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?tab=shifts"
+    );
+}
+
+#[test]
+fn http_get_shift_by_id_request_shape() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"closed","opening_minor":10000,"expected_minor":null,"variance_minor":null}],"cashMovements":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let got = run(port.get_shift("sh1")).expect("shift");
+    let shift = got.expect("some shift");
+    assert_eq!(shift.register_name, "Counter 1");
+    assert_eq!(shift.state, "closed");
+    assert_eq!(shift.opening_minor, 10_000);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?tab=shifts&shift=sh1"
+    );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh/1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    run(port.get_shift("sh/1")).expect("shift");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?tab=shifts&shift=sh%2F1"
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_shift("")).expect_err("empty id must fail"),
+        PosError::Invalid("shift id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_get_shift_malformed_success_is_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh2","register_name":"Counter 2","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("mismatched shift must fail"),
+        PosError::Unavailable("missing shift".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{"shifts":[]},"context":{}}"#));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("empty by-id rows must fail"),
+        PosError::Unavailable("missing shift".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000},{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("duplicate shifts must fail"),
+        PosError::Unavailable("duplicate shift".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("missing shifts must fail"),
+        PosError::Unavailable("missing shifts list".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"register_name":"Counter 1"}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("id-less shift must fail"),
+        PosError::Unavailable("malformed shift row".to_owned())
+    );
+}
+
+#[test]
+fn http_unauthorized_maps_to_error() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_sales(None)).expect_err("must be unauthorized");
+    assert_eq!(err, PosError::Unauthorized);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let err = run(port.get_sale("s1")).expect_err("must be forbidden");
+    assert_eq!(err, PosError::Forbidden);
+}
+
+#[test]
+fn http_not_found_detail_is_none() {
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"POS_NOT_FOUND","message":"The selected sale is outside this workspace."}}"#,
+    ));
+    assert_eq!(run(port.get_sale("s9")).expect("read"), None);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#,
+    ));
+    let err = run(port.list_shifts()).expect_err("list 404 must fail");
+    assert_eq!(err, PosError::NotFound);
+    let port = http(Rec::new(
+        404,
+        r#"{"error":{"code":"POS_NOT_FOUND","message":"Record not found in this workspace."}}"#,
+    ));
+    assert_eq!(run(port.get_shift("sh9")).expect("read"), None);
+}
+
+#[test]
+fn http_unavailable_on_transport_and_server_errors() {
+    let port = http(Rec::down("connection refused"));
+    let err = run(port.list_shifts()).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        PosError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"POS_READ_UNAVAILABLE","message":"The workspace read is unavailable."}}"#,
+    ));
+    let err = run(port.list_sales(None)).expect_err("must be unavailable");
+    assert_eq!(
+        err,
+        PosError::Unavailable("The workspace read is unavailable.".to_owned())
+    );
+}
+
+#[test]
+fn http_validation_errors_stay_local() {
+    let rec = Rec::new(200, "{}");
+    let port = HttpPosPort::new("http://127.0.0.1:4100", "", vec![], rec.clone());
+    let err = run(port.list_sales(None)).expect_err("empty slug must fail");
+    assert_eq!(
+        err,
+        PosError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(200, "{}"));
+    let err = run(port.get_sale("")).expect_err("empty id must fail");
+    assert_eq!(err, PosError::Invalid("sale id is required".to_owned()));
+    let err = run(port.get_shift("")).expect_err("empty id must fail");
+    assert_eq!(err, PosError::Invalid("shift id is required".to_owned()));
+}
+
+#[test]
+fn http_port_emits_only_explicit_context_stamp_values() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+    );
+    let context = ctx()
+        .with_module("pos-2")
+        .with_destination("drawer-1")
+        .with_proof("__Host-erpx-product=explicit-1");
+    let port = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "cookie".to_owned(),
+                "__Host-erpx-product=cookie-1".to_owned(),
+            ),
+            ("x-erpx-context-module".to_owned(), "forged".to_owned()),
+            (
+                "x-erpx-context-destination".to_owned(),
+                "forged".to_owned(),
+            ),
+            ("x-erpx-context-proof".to_owned(), "forged".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(context);
+    run(port.list_sales(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-module"),
+        Some("pos-2")
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-destination"),
+        Some("drawer-1")
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-proof"),
+        Some("__Host-erpx-product=explicit-1")
+    );
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-module"), 1);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-destination"), 1);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-proof"), 1);
+}
+
+#[test]
+fn http_port_omits_stamp_when_context_has_none() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    run(port.list_sales(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-module"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-destination"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-proof"), None);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-module"), 0);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-destination"), 0);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-proof"), 0);
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+    );
+    let port = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-destination".to_owned(), "forged".to_owned()),
+            ("x-erpx-context-proof".to_owned(), "forged".to_owned()),
+            (
+                "cookie".to_owned(),
+                "__Host-erpx-product=tok-1".to_owned(),
+            ),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx().with_module("pos"));
+    run(port.list_sales(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-module"), Some("pos"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-destination"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-proof"), None);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-module"), 1);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-destination"), 0);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-proof"), 0);
+}
+
+#[test]
+fn http_port_never_derives_proof_from_cookie_header() {
+    for headers in [
+        vec![(
+            "cookie".to_owned(),
+            "session=x; __Host-erpx-product=tok-1".to_owned(),
+        )],
+        vec![
+            ("Cookie".to_owned(), "__Host-erpx-product=tok-2".to_owned()),
+            ("x-erpx-context-proof".to_owned(), "forged".to_owned()),
+        ],
+    ] {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+        );
+        let port = HttpPosPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            headers,
+            rec.clone(),
+        )
+        .with_context(ctx().with_module("pos").with_destination("pos"));
+        run(port.list_sales(None)).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(header(&calls[0].2, "x-erpx-context-module"), Some("pos"));
+        assert_eq!(
+            header(&calls[0].2, "x-erpx-context-destination"),
+            Some("pos")
+        );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-proof"), None);
+        assert_eq!(header_count(&calls[0].2, "x-erpx-context-proof"), 0);
+    }
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+    );
+    let port = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            (
+                "cookie".to_owned(),
+                "__Host-erpx-product=tok-3".to_owned(),
+            ),
+            ("x-erpx-context-module".to_owned(), "forged".to_owned()),
+            ("x-erpx-context-destination".to_owned(), "forged".to_owned()),
+            ("x-erpx-context-proof".to_owned(), "forged".to_owned()),
+        ],
+        rec.clone(),
+    );
+    run(port.list_sales(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-module"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-destination"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-proof"), None);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-module"), 0);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-destination"), 0);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-proof"), 0);
+}
+
+#[test]
+fn http_get_sale_malformed_success_is_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"sale":null,"lines":[],"payments":[]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_sale("s1")).expect_err("null sale must fail"),
+        PosError::Unavailable("malformed sale".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{"lines":[]},"context":{}}"#));
+    assert_eq!(
+        run(port.get_sale("s1")).expect_err("missing sale must fail"),
+        PosError::Unavailable("missing sale".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"sale":{"id":"s2","number":"S-2","state":"open","total_minor":5000,"currency":"THB","business_date":"2026-12-16"}},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_sale("s1")).expect_err("mismatched sale must fail"),
+        PosError::Unavailable("sale id mismatch".to_owned())
+    );
+}
+
+#[test]
+fn http_lists_missing_rows_are_unavailable() {
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    assert_eq!(
+        run(port.list_sales(None)).expect_err("missing sales must fail"),
+        PosError::Unavailable("missing sales list".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"nextCursor":null}},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.list_sales(None)).expect_err("missing page items must fail"),
+        PosError::Unavailable("missing sales list".to_owned())
+    );
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    assert_eq!(
+        run(port.list_shifts()).expect_err("missing shifts must fail"),
+        PosError::Unavailable("missing shifts list".to_owned())
+    );
+}
+
+#[test]
+fn http_lists_malformed_row_is_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"sales":[{"number":"S-1"}],"salesPage":{"items":[{"number":"S-1"}],"nextCursor":null}},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.list_sales(None)).expect_err("id-less sale must fail"),
+        PosError::Unavailable("malformed sale row".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"register_name":"Counter 1"}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.list_shifts()).expect_err("id-less shift must fail"),
+        PosError::Unavailable("malformed shift row".to_owned())
+    );
+}
+
+#[test]
+fn http_record_reads_propagate_transport_and_denied() {
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_sale("s1")).expect_err("transport must fail"),
+        PosError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("transport must fail"),
+        PosError::Unavailable("connection refused".to_owned())
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("denied must fail"),
+        PosError::Forbidden
+    );
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_shifts()).expect_err("denied list must fail"),
+        PosError::Forbidden
+    );
+}
+
+#[test]
+fn mock_default_ticket_and_search_fail_closed() {
+    let mock = Mock::sample();
+    let sale = run(mock.get_sale("s1")).expect("sale read");
+    assert_eq!(sale.map(|sale| sale.id), Some("s1".to_owned()));
+    assert_eq!(
+        run(mock.get_ticket("s1")).expect_err("fabricated ticket must fail"),
+        PosError::Unavailable("Ticket detail read is unavailable in this port.".to_owned())
+    );
+    assert_eq!(
+        run(mock.search_sales("S-1")).expect_err("bounded search must fail"),
+        PosError::Unavailable("Receipt search is unavailable in this port.".to_owned())
+    );
+}
+
+#[test]
+fn lookup_sale_id_requires_exact_match() {
+    let page = SalePage {
+        items: vec![
+            Sale {
+                id: "s1".to_owned(),
+                number: "S-1".to_owned(),
+                state: "open".to_owned(),
+                total_minor: 100,
+                currency: "THB".to_owned(),
+                business_date: "2026-12-16".to_owned(),
+            },
+            Sale {
+                id: "s2".to_owned(),
+                number: "S-10".to_owned(),
+                state: "open".to_owned(),
+                total_minor: 200,
+                currency: "THB".to_owned(),
+                business_date: "2026-12-16".to_owned(),
+            },
+        ],
+        next_cursor: None,
+    };
+    assert_eq!(lookup_sale_id(&page, "s2"), Some("s2".to_owned()));
+    assert_eq!(lookup_sale_id(&page, "s-10"), Some("s2".to_owned()));
+    assert_eq!(lookup_sale_id(&page, " S-1 "), Some("s1".to_owned()));
+    assert_eq!(lookup_sale_id(&page, "S-"), None);
+    assert_eq!(lookup_sale_id(&page, ""), None);
+    assert_eq!(lookup_sale_id(&page, "gone"), None);
+    let subset = SalePage {
+        items: vec![page.items[1].clone()],
+        next_cursor: None,
+    };
+    assert_eq!(lookup_sale_id(&subset, "S-1"), None);
+}
+
+const TICKET_WORKSPACE: &str = r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16","version":3},"lines":[{"id":"l1","fulfillment_state":"delivered","name":"Rice","quantity_milli":2000,"returned_milli":0,"price_minor":5000,"discount_minor":0,"subtotal_minor":10000}],"payments":[{"state":"succeeded","method":"cash","amount_minor":12345,"refunded_minor":0}],"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000}],"permissions":{"pos.sell":true,"pos.approve":true}},"context":{}}"#;
+
+const TICKET_REFUNDS: &str = r#"{"data":{"refunds":[{"id":"r1","sale_id":"s1","state":"requested","amount_minor":1000,"currency":"THB","reason":"Cold food","created_at":1766000000000,"version":1,"lines_json":"[{\"lineId\":\"l1\",\"quantityMilli\":1000,\"restock\":true}]"}]},"context":{}}"#;
+
+#[test]
+fn http_get_ticket_by_id_and_refunds() {
+    let (port, routed) = routed_port(vec![
+        ("/pos/workspace?sale=s1", Ok((200, TICKET_WORKSPACE))),
+        ("/pos/front-workspace?sale=s1", Ok((200, TICKET_REFUNDS))),
+    ]);
+    let ticket = run(port.get_ticket("s1"))
+        .expect("ticket")
+        .expect("some ticket");
+    assert_eq!(ticket.sale.id, "s1");
+    assert_eq!(ticket.sale.number, "S-1");
+    assert_eq!(ticket.version, 3);
+    assert!(ticket.can_sell);
+    assert!(ticket.can_approve);
+    assert_eq!(ticket.lines.len(), 1);
+    assert_eq!(ticket.lines[0].name, "Rice");
+    assert_eq!(ticket.lines[0].quantity_milli, 2000);
+    assert_eq!(ticket.payments.len(), 1);
+    assert_eq!(ticket.payments[0].method, "cash");
+    assert_eq!(ticket.shifts.len(), 1);
+    assert!(ticket.refunds_known);
+    assert_eq!(ticket.refunds.len(), 1);
+    assert_eq!(ticket.refunds[0].sale_id, "s1");
+    assert_eq!(ticket.refunds[0].lines, vec![("l1".to_owned(), 1000, true)]);
+    let calls = routed.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?sale=s1"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/front-workspace?sale=s1"
+    );
+    let (port, routed) = routed_port(vec![
+        (
+            "/pos/workspace?sale=s%2F1",
+            Ok((
+                200,
+                r#"{"data":{"sale":{"id":"s/1","number":"S-1","state":"open","total_minor":100,"currency":"THB","business_date":"2026-12-16","version":1},"lines":[],"payments":[],"shifts":[],"permissions":{}},"context":{}}"#,
+            )),
+        ),
+        (
+            "/pos/front-workspace?sale=s%2F1",
+            Ok((200, r#"{"data":{"refunds":[]},"context":{}}"#)),
+        ),
+    ]);
+    let ticket = run(port.get_ticket("s/1"))
+        .expect("ticket")
+        .expect("some ticket");
+    assert_eq!(ticket.sale.id, "s/1");
+    assert!(!ticket.can_approve);
+    let calls = routed.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?sale=s%2F1"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/front-workspace?sale=s%2F1"
+    );
+}
+
+#[test]
+fn http_get_ticket_refunds_failure_stays_unknown() {
+    let (port, routed) = routed_port(vec![
+        ("/pos/workspace?sale=s1", Ok((200, TICKET_WORKSPACE))),
+        ("/pos/front-workspace?sale=s1", Err("connection refused")),
+    ]);
+    let ticket = run(port.get_ticket("s1"))
+        .expect("ticket")
+        .expect("some ticket");
+    assert!(ticket.refunds.is_empty());
+    assert!(!ticket.refunds_known);
+    assert_eq!(routed.calls().len(), 2);
+    let (port, routed) = routed_port(vec![
+        ("/pos/workspace?sale=s1", Ok((200, TICKET_WORKSPACE))),
+        (
+            "/pos/front-workspace?sale=s1",
+            Ok((
+                403,
+                r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+            )),
+        ),
+    ]);
+    let ticket = run(port.get_ticket("s1"))
+        .expect("ticket")
+        .expect("some ticket");
+    assert!(ticket.refunds.is_empty());
+    assert!(!ticket.refunds_known);
+    assert_eq!(routed.calls().len(), 2);
+}
+
+#[test]
+fn http_get_ticket_not_found_denied_transport_and_empty() {
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"POS_NOT_FOUND","message":"The selected sale is outside this workspace."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(run(port.get_ticket("s9")).expect("read"), None);
+    assert_eq!(rec.calls().len(), 1);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.get_ticket("s1")).expect_err("denied must fail"),
+        PosError::Forbidden
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.get_ticket("s1")).expect_err("transport must fail"),
+        PosError::Unavailable("connection refused".to_owned())
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_ticket("")).expect_err("empty id must fail"),
+        PosError::Invalid("sale id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"sale":{"id":"s2","number":"S-2","state":"open","total_minor":5000,"currency":"THB","business_date":"2026-12-16","version":1},"lines":[],"payments":[],"shifts":[],"permissions":{}},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_ticket("s1")).expect_err("mismatched sale must fail"),
+        PosError::Unavailable("sale id mismatch".to_owned())
+    );
+}
+
+#[test]
+fn http_get_shift_list_response_is_not_a_detail() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh1","register_name":"Counter 1","business_date":"2026-12-16","state":"open","opening_minor":10000},{"id":"sh2","register_name":"Counter 2","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("list response must fail"),
+        PosError::Unavailable("duplicate shift".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh2","register_name":"Counter 2","business_date":"2026-12-16","state":"open","opening_minor":10000},{"id":"sh3","register_name":"Counter 3","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.get_shift("sh1")).expect_err("list response must fail"),
+        PosError::Unavailable("duplicate shift".to_owned())
+    );
+}
+
+#[test]
+fn http_search_sales_server_query_shape() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"items":[{"id":"s1","number":"S-1","state":"open","total_minor":100,"currency":"THB","business_date":"2026-12-16"}],"previousCursor":null,"nextCursor":null,"hasMore":false}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.search_sales("S/1 x")).expect("page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].number, "S-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?tab=history&q=S%2F1%20x"
+    );
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.search_sales("  ")).expect_err("empty query must fail"),
+        PosError::Invalid("Enter a receipt number to look up.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let long = "x".repeat(101);
+    assert_eq!(
+        run(port.search_sales(&long)).expect_err("long query must fail"),
+        PosError::Invalid("Review the receipt number.".into())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+fn make_ticket(state: &str, fulfillment: &str, can_sell: bool, version: i64) -> (Ticket, Line) {
+    let line = Line {
+        id: "l1".to_owned(),
+        fulfillment_state: fulfillment.to_owned(),
+        name: "Rice".to_owned(),
+        quantity_milli: 2000,
+        returned_milli: 0,
+        price_minor: 5000,
+        discount_minor: 0,
+        subtotal_minor: 10000,
+    };
+    let ticket = Ticket {
+        sale: Sale {
+            id: "s1".to_owned(),
+            number: "S-1".to_owned(),
+            state: state.to_owned(),
+            total_minor: 10000,
+            currency: "THB".to_owned(),
+            business_date: "2026-12-16".to_owned(),
+        },
+        lines: vec![line.clone()],
+        payments: Vec::new(),
+        shifts: Vec::new(),
+        version,
+        can_sell,
+        can_approve: false,
+        refunds: Vec::new(),
+        refunds_known: true,
+    };
+    (ticket, line)
+}
+
+#[test]
+fn line_editable_matches_server_states() {
+    let (ticket, line) = make_ticket("open", "draft", true, 1);
+    assert!(line_editable(&ticket, &line));
+    let (ticket, line) = make_ticket("held", "draft", true, 1);
+    assert!(line_editable(&ticket, &line));
+    let (ticket, line) = make_ticket("completed", "draft", true, 1);
+    assert!(!line_editable(&ticket, &line));
+    let (ticket, line) = make_ticket("payment_pending", "draft", true, 1);
+    assert!(!line_editable(&ticket, &line));
+    let (ticket, line) = make_ticket("open", "delivered", true, 1);
+    assert!(!line_editable(&ticket, &line));
+    let (ticket, line) = make_ticket("open", "draft", false, 1);
+    assert!(!line_editable(&ticket, &line));
+    let (ticket, line) = make_ticket("open", "draft", true, 0);
+    assert!(!line_editable(&ticket, &line));
+}
+
+#[test]
+fn lookup_ready_bounds_match_port() {
+    assert!(!lookup_ready(""));
+    assert!(!lookup_ready("   "));
+    assert!(lookup_ready("S-1"));
+    assert!(lookup_ready(&"x".repeat(100)));
+    assert!(!lookup_ready(&"x".repeat(101)));
+}
+
+#[test]
+fn return_reason_ok_bounds_match_port() {
+    assert!(!return_reason_ok(""));
+    assert!(!return_reason_ok("ab"));
+    assert!(!return_reason_ok("  ab  "));
+    assert!(return_reason_ok("abc"));
+    assert!(return_reason_ok(&"x".repeat(1000)));
+    assert!(!return_reason_ok(&"x".repeat(1001)));
+}
+
+#[test]
+fn css_uses_horizon_pulse_tokens() {
+    let css = include_str!("../src/pos.css");
+    for token in [
+        "--ui-font-sans",
+        "--ui-ink-strong",
+        "--ui-muted",
+        "--ui-card",
+        "--ui-line",
+        "--ui-line-strong",
+        "--ui-brand",
+        "--ui-brand-soft",
+        "--ui-on-brand",
+        "--ui-red",
+        "--ui-green",
+        "--ui-amber",
+        "--ui-focus-ring-color",
+        "--ui-radius-lg",
+        "--ui-radius-md",
+        "--ui-control-height",
+        "--ui-motion-fast",
+        "--ui-ease-standard",
+    ] {
+        assert!(css.contains(token), "missing token {token}");
+    }
+    for hex in [
+        "#17202b",
+        "#62748a",
+        "#d8e0ea",
+        "#e6ecf2",
+        "#eef4fc",
+        "#1d5fb8",
+        "#b9cbdf",
+        "#b3261e",
+        "#137333",
+        "#8a5a00",
+        "#2f69f5",
+    ] {
+        assert!(!css.contains(&format!(":{hex}")), "bare hex {hex} after colon");
+        assert!(!css.contains(&format!(" {hex}")), "bare hex {hex} after space");
+    }
+}
+
+#[test]
+fn css_keyboard_focus_and_reduced_motion_hold() {
+    let css = include_str!("../src/pos.css");
+    assert!(css.contains(".pos-root button:focus-visible"));
+    assert!(css.contains(".pos-root input:focus-visible"));
+    assert!(css.contains("@media (prefers-reduced-motion:reduce)"));
+    assert!(css.contains("transition:none!important"));
+    assert!(css.contains("animation:none!important"));
+}
+
+#[test]
+fn http_get_ticket_parses_refunded_minor() {
+    let (port, _routed) = routed_port(vec![
+        (
+            "/pos/workspace?sale=s1",
+            Ok((
+                200,
+                r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"payment_pending","total_minor":10000,"currency":"THB","business_date":"2026-12-16","version":4},"lines":[],"payments":[{"state":"succeeded","method":"cash","amount_minor":10000,"refunded_minor":2500}],"shifts":[],"permissions":{"pos.sell":true}},"context":{}}"#,
+            )),
+        ),
+        ("/pos/front-workspace?sale=s1", Ok((200, r#"{"data":{"refunds":[]},"context":{}}"#))),
+    ]);
+    let ticket = run(port.get_ticket("s1"))
+        .expect("ticket")
+        .expect("some ticket");
+    assert_eq!(ticket.payments.len(), 1);
+    assert_eq!(ticket.payments[0].refunded_minor, 2500);
+    assert_eq!(due_minor(&ticket), Some(2500));
+}
+
+#[test]
+fn refunded_payment_reduces_paid_and_due() {
+    let (mut ticket, _line) = make_ticket("payment_pending", "delivered", true, 2);
+    ticket.payments = vec![Pay {
+        state: "succeeded".to_owned(),
+        method: "cash".to_owned(),
+        amount_minor: 10000,
+        refunded_minor: 2500,
+    }];
+    assert_eq!(due_minor(&ticket), Some(2500));
+    assert!(blockers(&ticket, false).contains(&"Payment is incomplete."));
+    ticket.payments[0].refunded_minor = 0;
+    assert_eq!(due_minor(&ticket), Some(0));
+    assert!(!blockers(&ticket, false).contains(&"Payment is incomplete."));
+}
+
+#[test]
+fn http_set_line_qty_discount_bound_stays_local() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.set_line_qty("s1", 2, "l1", 2000, 100_000_000_000))
+            .expect_err("oversized discount must fail"),
+        PosError::Invalid("Review the line discount.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn screens_source_has_no_mock_rows() {
+    let src = include_str!("../src/screens.rs");
+    let port = include_str!("../src/port.rs");
+    for banned in ["Mock::", "sample()", "S-1", "Counter 1"] {
+        assert!(!src.contains(banned), "screens.rs contains {banned}");
+        assert!(!port.contains(banned), "port.rs contains {banned}");
+    }
+}
+
+fn make_kitchen(state: &str, version: i64) -> KitchenItem {
+    KitchenItem {
+        id: "k1".to_owned(),
+        state: state.to_owned(),
+        station: "Grill".to_owned(),
+        product_name: "Rice".to_owned(),
+        sale_numbers: "S-1".to_owned(),
+        note: String::new(),
+        modifiers_json: "[]".to_owned(),
+        quantity_milli: 2000,
+        business_date: "2026-12-16".to_owned(),
+        version,
+    }
+}
+
+fn make_kitchen_page(item: KitchenItem) -> KitchenPage {
+    KitchenPage {
+        items: vec![item],
+        can_sell: true,
+        can_kitchen: true,
+        can_approve: true,
+    }
+}
+
+#[test]
+fn http_list_kitchen_request_and_parse() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"kitchen":[{"id":"k1","state":"queued","station":"Grill","product_name":"Rice","sale_numbers":"S-1, S-2","note":"Less spicy","modifiers_json":"[]","quantity_milli":2000,"business_date":"2026-12-16","version":2},{"id":"k2","state":"draft","product_id":"p9","quantity_milli":1000,"version":1}],"permissions":{"pos.sell":true,"pos.kitchen":true,"pos.approve":false}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_kitchen()).expect("kitchen page");
+    assert_eq!(page.items.len(), 2);
+    let first = &page.items[0];
+    assert_eq!(first.id, "k1");
+    assert_eq!(first.state, "queued");
+    assert_eq!(first.station, "Grill");
+    assert_eq!(first.product_name, "Rice");
+    assert_eq!(first.sale_numbers, "S-1, S-2");
+    assert_eq!(first.note, "Less spicy");
+    assert_eq!(first.quantity_milli, 2000);
+    assert_eq!(first.version, 2);
+    assert_eq!(page.items[1].product_name, "p9");
+    assert!(page.can_sell);
+    assert!(page.can_kitchen);
+    assert!(!page.can_approve);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/front-workspace?tab=kitchen"
+    );
+}
+
+#[test]
+fn http_list_kitchen_missing_or_malformed_fails_closed() {
+    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("missing kitchen must fail"),
+        PosError::Unavailable("missing kitchen list".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"kitchen":{}},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("non-list kitchen must fail"),
+        PosError::Unavailable("missing kitchen list".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"kitchen":[{"state":"queued"}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("id-less kitchen row must fail"),
+        PosError::Unavailable("malformed kitchen row".to_owned())
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"kitchen":[{"id":"k1"}]},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("state-less kitchen row must fail"),
+        PosError::Unavailable("malformed kitchen row".to_owned())
+    );
+}
+
+#[test]
+fn http_list_kitchen_denied_and_down() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("denied must fail"),
+        PosError::Forbidden
+    );
+    let port = http(Rec::down("connection refused"));
+    assert_eq!(
+        run(port.list_kitchen()).expect_err("transport must fail"),
+        PosError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn mock_default_kitchen_port_fails_closed() {
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.list_kitchen()).expect_err("fabricated queue must fail"),
+        PosError::Unavailable("Kitchen queue is unavailable in this port.".to_owned())
+    );
+    assert_eq!(
+        run(mock.transition_kitchen("k1", 1, "queued")).expect_err("fabricated update must fail"),
+        PosError::Unavailable(
+            "Kitchen updates are not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.cancel_kitchen("k1", 1, "Burnt food")).expect_err("fabricated cancel must fail"),
+        PosError::Unavailable(
+            "Kitchen cancellation is not available on this connection.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn kitchen_helpers_match_legacy_flow() {
+    assert_eq!(kitchen_state_label("draft"), "Not sent");
+    assert_eq!(kitchen_state_label("queued"), "Kitchen pending");
+    assert_eq!(kitchen_state_label("preparing"), "In progress");
+    assert_eq!(kitchen_state_label("ready"), "Ready to serve");
+    assert_eq!(kitchen_state_label("delivered"), "Delivered");
+    assert_eq!(kitchen_state_label("cancelled"), "Cancelled");
+    assert_eq!(kitchen_state_label(""), "Unknown status");
+    assert_eq!(kitchen_state_label("weird-state"), "weird-state");
+    assert_eq!(
+        kitchen_action("draft"),
+        Some(("Send to kitchen", "queued"))
+    );
+    assert_eq!(
+        kitchen_action("queued"),
+        Some(("Start · consume ingredients", "preparing"))
+    );
+    assert_eq!(
+        kitchen_action("preparing"),
+        Some(("Ready to serve", "ready"))
+    );
+    assert_eq!(kitchen_action("ready"), Some(("Delivered", "delivered")));
+    assert_eq!(kitchen_action("delivered"), None);
+    assert_eq!(kitchen_action("cancelled"), None);
+    assert_eq!(kitchen_action(""), None);
+    assert_eq!(kitchen_done_text("queued"), "Item sent to the kitchen.");
+    assert_eq!(kitchen_done_text("preparing"), "Preparation started.");
+    assert_eq!(kitchen_done_text("ready"), "Item ready to serve.");
+    assert_eq!(kitchen_done_text("delivered"), "Item delivered.");
+    assert_eq!(kitchen_done_text("cancelled"), "Item cancelled.");
+    assert_eq!(kitchen_done_text("other"), "Kitchen item updated.");
+}
+
+#[test]
+fn kitchen_permissions_gate_actions_and_cancel() {
+    let page = make_kitchen_page(make_kitchen("queued", 1));
+    assert!(kitchen_can_act(&page, &make_kitchen("draft", 1)));
+    assert!(kitchen_can_act(&page, &make_kitchen("queued", 1)));
+    assert!(kitchen_can_act(&page, &make_kitchen("preparing", 1)));
+    assert!(kitchen_can_act(&page, &make_kitchen("ready", 1)));
+    assert!(!kitchen_can_act(&page, &make_kitchen("delivered", 1)));
+    assert!(!kitchen_can_act(&page, &make_kitchen("queued", 0)));
+    let mut sell_only = make_kitchen_page(make_kitchen("queued", 1));
+    sell_only.can_kitchen = false;
+    sell_only.can_approve = false;
+    assert!(kitchen_can_act(&sell_only, &make_kitchen("draft", 1)));
+    assert!(kitchen_can_act(&sell_only, &make_kitchen("ready", 1)));
+    assert!(!kitchen_can_act(&sell_only, &make_kitchen("queued", 1)));
+    assert!(!kitchen_can_act(&sell_only, &make_kitchen("preparing", 1)));
+    assert!(!kitchen_can_cancel(&sell_only, &make_kitchen("queued", 1)));
+    let mut kitchen_only = make_kitchen_page(make_kitchen("queued", 1));
+    kitchen_only.can_sell = false;
+    kitchen_only.can_approve = false;
+    assert!(kitchen_can_act(&kitchen_only, &make_kitchen("preparing", 1)));
+    assert!(!kitchen_can_cancel(&kitchen_only, &make_kitchen("queued", 1)));
+    assert!(kitchen_can_cancel(&page, &make_kitchen("draft", 1)));
+    assert!(kitchen_can_cancel(&page, &make_kitchen("preparing", 1)));
+    assert!(kitchen_can_cancel(&page, &make_kitchen("delivered", 1)));
+    assert!(!kitchen_can_cancel(&page, &make_kitchen("cancelled", 1)));
+    assert!(!kitchen_can_cancel(&page, &make_kitchen("queued", 0)));
+    let mut no_kitchen = make_kitchen_page(make_kitchen("queued", 1));
+    no_kitchen.can_kitchen = false;
+    assert!(!kitchen_can_cancel(&no_kitchen, &make_kitchen("queued", 1)));
+}
+
+#[test]
+fn kitchen_reason_station_and_filter_helpers() {
+    assert!(!kitchen_reason_ok(""));
+    assert!(!kitchen_reason_ok("ab"));
+    assert!(!kitchen_reason_ok("  ab  "));
+    assert!(kitchen_reason_ok("abc"));
+    assert!(kitchen_reason_ok(&"x".repeat(500)));
+    assert!(!kitchen_reason_ok(&"x".repeat(501)));
+    let mut page = make_kitchen_page(make_kitchen("queued", 1));
+    let mut second = make_kitchen("preparing", 1);
+    second.id = "k2".to_owned();
+    second.station = "Fry".to_owned();
+    let mut dup = make_kitchen("ready", 1);
+    dup.id = "k3".to_owned();
+    let mut blank = make_kitchen("draft", 1);
+    blank.id = "k4".to_owned();
+    blank.station = "  ".to_owned();
+    page.items = vec![page.items[0].clone(), second.clone(), dup, blank];
+    assert_eq!(
+        kitchen_stations(&page),
+        vec!["Grill".to_owned(), "Fry".to_owned()]
+    );
+    assert_eq!(kitchen_items(&page, None).len(), 4);
+    let grill = kitchen_items(&page, Some("Grill"));
+    assert_eq!(grill.len(), 2);
+    assert_eq!(grill[0].id, "k1");
+    assert!(kitchen_items(&page, Some("Bar")).is_empty());
+}
+
+#[test]
+fn kitchen_landed_helpers() {
+    let page = make_kitchen_page(make_kitchen("preparing", 2));
+    assert!(kitchen_adv_landed(
+        &page,
+        &("k1".to_owned(), 1, "queued".to_owned())
+    ));
+    assert!(!kitchen_adv_landed(
+        &page,
+        &("k1".to_owned(), 2, "queued".to_owned())
+    ));
+    assert!(kitchen_adv_landed(
+        &page,
+        &("gone".to_owned(), 1, "ready".to_owned())
+    ));
+    assert!(!kitchen_cancel_landed(&page, &("k1".to_owned(), 2)));
+    assert!(kitchen_cancel_landed(&page, &("k1".to_owned(), 1)));
+    assert!(kitchen_cancel_landed(&page, &("gone".to_owned(), 1)));
+}
+
+#[test]
+fn option_summary_parses_snapshot() {
+    assert_eq!(
+        option_summary(
+            r#"[{"id":"m1","name":"Extra spicy","priceMinor":0,"quantity":2,"groupName":"Spice"},{"id":"m2","name":"No cilantro","priceMinor":0}]"#
+        ),
+        "Spice: Extra spicy × 2, No cilantro"
+    );
+    assert_eq!(option_summary("[]"), "");
+    assert_eq!(option_summary("not json"), "");
+    assert_eq!(option_summary(r#"[{"id":"m1","name":"X"}]"#), "");
+    assert_eq!(
+        option_summary(r#"[{"id":"m1","name":"X","priceMinor":0,"quantity":0}]"#),
+        ""
+    );
+    assert_eq!(
+        option_summary(r#"[{"id":"m1","name":"Bad\u0001name","priceMinor":0}]"#),
+        ""
+    );
+}
+
+#[test]
+fn history_helpers_filter_completed() {
+    let page = SalePage {
+        items: vec![
+            Sale {
+                id: "s1".to_owned(),
+                number: "S-1".to_owned(),
+                state: "completed".to_owned(),
+                total_minor: 100,
+                currency: "THB".to_owned(),
+                business_date: "2026-12-16".to_owned(),
+            },
+            Sale {
+                id: "s2".to_owned(),
+                number: "S-2".to_owned(),
+                state: "open".to_owned(),
+                total_minor: 200,
+                currency: "THB".to_owned(),
+                business_date: "2026-12-16".to_owned(),
+            },
+            Sale {
+                id: "s3".to_owned(),
+                number: "S-10".to_owned(),
+                state: "completed".to_owned(),
+                total_minor: 300,
+                currency: "THB".to_owned(),
+                business_date: "2026-12-16".to_owned(),
+            },
+        ],
+        next_cursor: None,
+    };
+    let rows = history_rows(&page);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "S-1");
+    assert_eq!(rows[1].title, "S-10");
+    assert_eq!(history_sale_id(&page, "s3"), Some("s3".to_owned()));
+    assert_eq!(history_sale_id(&page, "s-10"), Some("s3".to_owned()));
+    assert_eq!(history_sale_id(&page, " S-1 "), Some("s1".to_owned()));
+    assert_eq!(history_sale_id(&page, "s2"), None);
+    assert_eq!(history_sale_id(&page, "S-2"), None);
+    assert_eq!(history_sale_id(&page, "S-"), None);
+    assert_eq!(history_sale_id(&page, ""), None);
+    assert_eq!(history_sale_id(&page, "gone"), None);
+}
+
+#[test]
+fn http_transition_kitchen_sends_idempotent_command() {
+    let body = r#"{"data":{"id":"k1","version":3,"state":"preparing"},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    run(port.transition_kitchen("k1", 2, "queued")).expect("transition");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/kitchen.start"
+    );
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""id":"k1""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    let key = command_key("pos.kitchen.start", &["k1", "2"]);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.transition_kitchen("k1", 2, "queued")).expect("retry transition");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    let send_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"k9","version":2,"state":"queued"},"context":{}}"#,
+    );
+    let send_port = cmd_http(send_rec.clone());
+    run(send_port.transition_kitchen("k9", 1, "draft")).expect("send transition");
+    let send_calls = send_rec.calls();
+    assert_eq!(
+        send_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/kitchen.send"
+    );
+    assert_eq!(
+        header(&send_calls[0].2, "idempotency-key"),
+        Some(command_key("pos.kitchen.send", &["k9", "1"]).as_str())
+    );
+}
+
+#[test]
+fn http_transition_kitchen_receipt_and_validation_fail_closed() {
+    for body in [
+        r#"{"data":{"id":"k1","version":3,"state":"ready"},"context":{}}"#,
+        r#"{"data":{"id":"k1","version":9,"state":"preparing"},"context":{}}"#,
+        r#"{"data":{"id":"k2","version":3,"state":"preparing"},"context":{}}"#,
+    ] {
+        let port = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(port.transition_kitchen("k1", 2, "queued"))
+                .expect_err("mismatched receipt must fail"),
+            PosError::Unavailable("kitchen receipt mismatch".to_owned())
+        );
+    }
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.transition_kitchen("k1", 2, "delivered"))
+            .expect_err("terminal state must fail locally"),
+        PosError::Invalid("Review the kitchen item status.".to_owned())
+    );
+    assert_eq!(
+        run(port.transition_kitchen("", 2, "queued")).expect_err("empty id must fail"),
+        PosError::Invalid("kitchen item id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.transition_kitchen("k1", 0, "queued")).expect_err("version must fail"),
+        PosError::Invalid("kitchen item version is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_cancel_kitchen_validates_and_sends() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.cancel_kitchen("k1", 2, "ab")).expect_err("short reason must fail locally"),
+        PosError::Invalid("Enter a reason between 3 and 500 characters.".to_owned())
+    );
+    let long = "x".repeat(501);
+    assert_eq!(
+        run(port.cancel_kitchen("k1", 2, &long)).expect_err("long reason must fail locally"),
+        PosError::Invalid("Enter a reason between 3 and 500 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let ok_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"k1","version":3,"state":"cancelled"},"context":{}}"#,
+    );
+    let ok_port = cmd_http(ok_rec.clone());
+    run(ok_port.cancel_kitchen("k1", 2, "  Burnt food  ")).expect("cancel");
+    let calls = ok_rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/kitchen.cancel"
+    );
+    assert!(calls[0].0.contains(r#""reason":"Burnt food""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(command_key("pos.kitchen.cancel", &["k1", "2", "Burnt food"]).as_str())
+    );
+    let bad_port = cmd_http(CmdRec::new(
+        200,
+        r#"{"data":{"id":"k1","version":3,"state":"queued"},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(bad_port.cancel_kitchen("k1", 2, "Burnt food"))
+            .expect_err("mismatched cancel receipt must fail"),
+        PosError::Unavailable("kitchen receipt mismatch".to_owned())
+    );
+}
+
+fn make_refund(state: &str, version: i64) -> Refund {
+    Refund {
+        id: "r1".to_owned(),
+        sale_id: "s1".to_owned(),
+        state: state.to_owned(),
+        amount_minor: 1000,
+        currency: "THB".to_owned(),
+        reason: "Cold food".to_owned(),
+        created_at: 1766000000000,
+        version,
+        lines: vec![("l1".to_owned(), 1000, true)],
+    }
+}
+
+#[test]
+fn refund_reviewable_requires_approve_role_and_requested_state() {
+    let (mut ticket, _) = make_ticket("completed", "delivered", true, 3);
+    let refund = make_refund("requested", 1);
+    assert!(!refund_reviewable(&ticket, &refund));
+    ticket.can_approve = true;
+    assert!(refund_reviewable(&ticket, &refund));
+    for state in ["approved", "processing", "completed", "rejected", "exception", ""] {
+        assert!(!refund_reviewable(&ticket, &make_refund(state, 1)));
+    }
+    assert!(!refund_reviewable(&ticket, &make_refund("requested", 0)));
+    ticket.refunds_known = false;
+    assert!(!refund_reviewable(&ticket, &refund));
+}
+
+#[test]
+fn refund_review_landed_and_done_text() {
+    let (mut ticket, _) = make_ticket("completed", "delivered", true, 3);
+    ticket.can_approve = true;
+    let held = (true, "r1".to_owned(), 1, "Checked the receipt".to_owned());
+    ticket.refunds = vec![make_refund("requested", 1)];
+    assert!(!refund_review_landed(&ticket, &held));
+    ticket.refunds = vec![make_refund("completed", 2)];
+    assert!(refund_review_landed(&ticket, &held));
+    ticket.refunds = vec![make_refund("rejected", 2)];
+    assert!(!refund_review_landed(&ticket, &held));
+    ticket.refunds = Vec::new();
+    assert!(!refund_review_landed(&ticket, &held));
+    assert_eq!(refund_review_done_text(true), "Refund approved.");
+    assert_eq!(refund_review_done_text(false), "Refund rejected.");
+}
+
+#[test]
+fn mock_port_refund_review_defaults_unavailable() {
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.approve_refund("r1", 1, "Checked the receipt"))
+            .expect_err("approve must fail on the default port"),
+        PosError::Unavailable(
+            "Refund approval is not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.reject_refund("r1", 1, "Not eligible"))
+            .expect_err("reject must fail on the default port"),
+        PosError::Unavailable(
+            "Refund rejection is not available on this connection.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn http_approve_refund_sends_idempotent_command() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":2},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    run(port.approve_refund("r1", 1, "  Checked the receipt  ")).expect("approve");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/refund.approve"
+    );
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""id":"r1""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    assert!(calls[0].0.contains(r#""reason":"Checked the receipt""#));
+    let key = command_key("pos.refund.approve", &["r1", "1", "Checked the receipt"]);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"r1","version":2},"context":{}}"#,
+    );
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.approve_refund("r1", 1, "Checked the receipt")).expect("retry approve");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+}
+
+#[test]
+fn http_reject_refund_sends_idempotent_command() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"r1"},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    run(port.reject_refund("r1", 1, "  Not eligible  ")).expect("reject");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/refund.reject"
+    );
+    assert!(calls[0].0.contains(r#""reason":"Not eligible""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(command_key("pos.refund.reject", &["r1", "1", "Not eligible"]).as_str())
+    );
+}
+
+#[test]
+fn http_refund_review_receipt_and_validation_fail_closed() {
+    for body in [
+        r#"{"data":{"id":"r1","version":9},"context":{}}"#,
+        r#"{"data":{"id":"r2","version":2},"context":{}}"#,
+        r#"{"data":{"id":"r1"},"context":{}}"#,
+    ] {
+        let port = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(port.approve_refund("r1", 1, "Checked the receipt"))
+                .expect_err("mismatched approve receipt must fail"),
+            PosError::Unavailable("refund approval receipt mismatch".to_owned())
+        );
+    }
+    for body in [
+        r#"{"data":{"id":"r2"},"context":{}}"#,
+        r#"{"data":{},"context":{}}"#,
+    ] {
+        let port = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(port.reject_refund("r1", 1, "Not eligible"))
+                .expect_err("mismatched reject receipt must fail"),
+            PosError::Unavailable("refund rejection receipt mismatch".to_owned())
+        );
+    }
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.approve_refund("", 1, "Checked the receipt"))
+            .expect_err("empty refund id must fail"),
+        PosError::Invalid("refund id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.reject_refund("r1", 0, "Not eligible"))
+            .expect_err("zero version must fail"),
+        PosError::Invalid("refund version is required".to_owned())
+    );
+    assert_eq!(
+        run(port.approve_refund("r1", 1, "  ab  "))
+            .expect_err("short reason must fail locally"),
+        PosError::Invalid("Enter a reason between 3 and 1000 characters.".to_owned())
+    );
+    let long = "x".repeat(1001);
+    assert_eq!(
+        run(port.reject_refund("r1", 1, &long)).expect_err("long reason must fail locally"),
+        PosError::Invalid("Enter a reason between 3 and 1000 characters.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+fn make_shift(state: &str, version: i64) -> Shift {
+    Shift {
+        id: "sh1".to_owned(),
+        register_id: "r1".to_owned(),
+        register_name: "Counter 1".to_owned(),
+        business_date: "2026-12-16".to_owned(),
+        state: state.to_owned(),
+        opening_minor: 10_000,
+        counted_minor: None,
+        expected_minor: None,
+        variance_minor: None,
+        version,
+    }
+}
+
+fn make_movement(approved: bool) -> CashMovement {
+    CashMovement {
+        id: "m1".to_owned(),
+        shift_id: "sh1".to_owned(),
+        amount_minor: -2_500,
+        reason: "Supplier refund".to_owned(),
+        approved,
+        created_at: 1_700_000_000_000,
+    }
+}
+
+fn make_shift_page() -> ShiftPage {
+    ShiftPage {
+        items: vec![make_shift("open", 2)],
+        next_cursor: None,
+        registers: vec![Register {
+            id: "r1".to_owned(),
+            name: "Counter 1".to_owned(),
+            active: true,
+        }],
+        movements: vec![make_movement(false)],
+        can_sell: true,
+        can_approve: true,
+    }
+}
+
+#[test]
+fn http_list_shifts_parses_registers_movements_permissions() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh1","register_id":"r1","register_name":"Counter 1","business_date":"2026-12-16","state":"closed","opening_minor":10000,"counted_minor":9900,"expected_minor":10000,"variance_minor":-100,"version":3}],"registers":[{"id":"r1","name":"Counter 1","active":true},{"id":"r2","name":"Lantern","active":false},{"id":"r3"}],"cashMovements":[{"id":"m1","shift_id":"sh1","amount_minor":-2500,"reason":"Supplier refund","approved_by":null,"created_at":1700000000000},{"id":"m2","shiftId":"sh1","amountMinor":5000,"reason":"Float top-up","approvedBy":"mgr1","createdAt":1700000060000}],"permissions":{"pos.sell":true,"pos.approve":false}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_shifts()).expect("shift page");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].register_id, "r1");
+    assert_eq!(page.items[0].version, 3);
+    assert_eq!(page.items[0].counted_minor, Some(9_900));
+    assert_eq!(page.registers.len(), 3);
+    assert!(page.registers[0].active);
+    assert!(!page.registers[1].active);
+    assert!(!page.registers[2].active);
+    assert_eq!(page.registers[2].name, "r3");
+    assert_eq!(page.movements.len(), 2);
+    assert!(!page.movements[0].approved);
+    assert!(page.movements[1].approved);
+    assert_eq!(page.movements[1].amount_minor, 5_000);
+    assert!(page.can_sell);
+    assert!(!page.can_approve);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?tab=shifts"
+    );
+}
+
+#[test]
+fn http_list_shifts_malformed_register_and_missing_lists() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"shifts":[],"registers":[{"name":"No id"}],"cashMovements":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.list_shifts()).expect_err("register without id must fail"),
+        PosError::Unavailable("malformed register".to_owned())
+    );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"shifts":[{"id":"sh1","state":"open","opening_minor":1,"version":1}]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_shifts()).expect("missing optional lists stay empty");
+    assert!(page.registers.is_empty());
+    assert!(page.movements.is_empty());
+    assert!(!page.can_sell);
+    assert!(!page.can_approve);
+}
+
+#[test]
+fn http_open_shift_posts_and_receipts() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"sh9"},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    assert_eq!(run(port.open_shift("r1", 5_000)).expect("opened"), "sh9");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/shift.open"
+    );
+    assert!(calls[0].0.contains(r#""registerId":"r1""#));
+    assert!(calls[0].0.contains(r#""openingMinor":5000"#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(command_key("pos.shift.open", &["r1", "5000"]).as_str())
+    );
+    let port = cmd_http(CmdRec::new(200, r#"{"data":{},"context":{}}"#));
+    assert_eq!(
+        run(port.open_shift("r1", 0)).expect_err("empty receipt must fail"),
+        PosError::Unavailable("cash session receipt mismatch".to_owned())
+    );
+    let rec = CmdRec::new(200, r#"{"data":{"id":"sh9"},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.open_shift("", 0)).expect_err("empty register must fail"),
+        PosError::Invalid("register id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.open_shift("r1", -1)).expect_err("negative opening must fail"),
+        PosError::Invalid("Review the opening cash.".to_owned())
+    );
+    assert_eq!(
+        run(port.open_shift("r1", 100_000_000_000)).expect_err("huge opening must fail"),
+        PosError::Invalid("Review the opening cash.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_close_shift_posts_and_receipts() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"sh1","version":3},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    run(port.close_shift("sh1", 2, 9_900)).expect("closed");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/shift.close"
+    );
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""countedMinor":9900"#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(command_key("pos.shift.close", &["sh1", "2", "9900"]).as_str())
+    );
+    for body in [
+        r#"{"data":{"id":"sh1","version":9},"context":{}}"#,
+        r#"{"data":{"id":"sh2","version":3},"context":{}}"#,
+        r#"{"data":{"id":"sh1"},"context":{}}"#,
+    ] {
+        let port = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(port.close_shift("sh1", 2, 9_900)).expect_err("mismatched close receipt must fail"),
+            PosError::Unavailable("sale receipt mismatch".to_owned())
+        );
+    }
+    let rec = CmdRec::new(200, r#"{"data":{"id":"sh1","version":3},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.close_shift("", 2, 0)).expect_err("empty shift must fail"),
+        PosError::Invalid("shift id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.close_shift("sh1", 0, 0)).expect_err("zero version must fail"),
+        PosError::Invalid("shift version is required".to_owned())
+    );
+    assert_eq!(
+        run(port.close_shift("sh1", 2, -5)).expect_err("negative counted must fail"),
+        PosError::Invalid("Review the counted cash.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_review_shift_posts_and_receipts() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"sh1","version":4},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    run(port.review_shift("sh1", 3, "Count verified with manager"))
+        .expect("reviewed");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/shift.review"
+    );
+    assert!(calls[0].0.contains(r#""reason":"Count verified with manager""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(
+            command_key("pos.shift.review", &["sh1", "3", "Count verified with manager"]).as_str()
+        )
+    );
+    let port = cmd_http(CmdRec::new(200, r#"{"data":{"id":"sh1","version":3},"context":{}}"#));
+    assert_eq!(
+        run(port.review_shift("sh1", 3, "Count verified with manager"))
+            .expect_err("same-version review receipt must fail"),
+        PosError::Unavailable("sale receipt mismatch".to_owned())
+    );
+    let rec = CmdRec::new(200, r#"{"data":{"id":"sh1","version":4},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.review_shift("sh1", 3, "  ab  ")).expect_err("short reason must fail locally"),
+        PosError::Invalid("Enter a reason between 3 and 1000 characters.".to_owned())
+    );
+    assert_eq!(
+        run(port.review_shift("", 3, "Count verified")).expect_err("empty shift must fail"),
+        PosError::Invalid("shift id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.review_shift("sh1", 0, "Count verified")).expect_err("zero version must fail"),
+        PosError::Invalid("shift version is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_cash_movement_posts_to_cash_route() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"m1"},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.create_cash_movement("sh1", 2, -2_500, "Supplier refund")).expect("recorded"),
+        "m1"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/cash/create"
+    );
+    assert!(calls[0].0.contains(r#""id":"sh1""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""amountMinor":-2500"#));
+    assert!(calls[0].0.contains(r#""reason":"Supplier refund""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(
+            command_key("pos.cash.create", &["sh1", "2", "-2500", "Supplier refund"]).as_str()
+        )
+    );
+    let port = cmd_http(CmdRec::new(200, r#"{"data":{},"context":{}}"#));
+    assert_eq!(
+        run(port.create_cash_movement("sh1", 2, 100, "Float top-up"))
+            .expect_err("empty movement receipt must fail"),
+        PosError::Unavailable("cash session receipt mismatch".to_owned())
+    );
+    let rec = CmdRec::new(200, r#"{"data":{"id":"m1"},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.create_cash_movement("sh1", 2, 0, "Float top-up"))
+            .expect_err("zero amount must fail"),
+        PosError::Invalid("Review the cash amount.".to_owned())
+    );
+    assert_eq!(
+        run(port.create_cash_movement("sh1", 2, 100, "ab")).expect_err("short reason must fail"),
+        PosError::Invalid("Enter a reason between 3 and 1000 characters.".to_owned())
+    );
+    assert_eq!(
+        run(port.create_cash_movement("", 2, 100, "Float top-up"))
+            .expect_err("empty shift must fail"),
+        PosError::Invalid("shift id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.create_cash_movement("sh1", 0, 100, "Float top-up"))
+            .expect_err("zero version must fail"),
+        PosError::Invalid("shift version is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_approve_cash_movement_posts_and_receipts() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"sh1","version":3},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    run(port.approve_cash_movement("sh1", 2, "m1")).expect("approved");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/cash.approve"
+    );
+    assert!(calls[0].0.contains(r#""movementId":"m1""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(command_key("pos.cash.approve", &["sh1", "2", "m1"]).as_str())
+    );
+    let port = cmd_http(CmdRec::new(200, r#"{"data":{"id":"sh1","version":2},"context":{}}"#));
+    assert_eq!(
+        run(port.approve_cash_movement("sh1", 2, "m1"))
+            .expect_err("same-version approve receipt must fail"),
+        PosError::Unavailable("sale receipt mismatch".to_owned())
+    );
+    let port = cmd_http(CmdRec::new(403, r#"{"error":{"message":"no"}}"#));
+    assert_eq!(
+        run(port.approve_cash_movement("sh1", 2, "m1")).expect_err("forbidden must map"),
+        PosError::Forbidden
+    );
+    let rec = CmdRec::new(200, r#"{"data":{"id":"sh1","version":3},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.approve_cash_movement("sh1", 2, "")).expect_err("empty movement must fail"),
+        PosError::Invalid("cash movement id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.approve_cash_movement("", 2, "m1")).expect_err("empty shift must fail"),
+        PosError::Invalid("shift id is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn mock_default_shift_port_fails_closed() {
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.open_shift("r1", 0)).expect_err("fabricated opening must fail"),
+        PosError::Unavailable(
+            "Opening a cash session is not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.close_shift("sh1", 1, 0)).expect_err("fabricated close must fail"),
+        PosError::Unavailable(
+            "Closing the cash session is not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.review_shift("sh1", 1, "Count verified")).expect_err("fabricated review must fail"),
+        PosError::Unavailable("Shift review is not available on this connection.".to_owned())
+    );
+    assert_eq!(
+        run(mock.create_cash_movement("sh1", 1, 100, "Float top-up"))
+            .expect_err("fabricated movement must fail"),
+        PosError::Unavailable(
+            "Cash movements are not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.approve_cash_movement("sh1", 1, "m1")).expect_err("fabricated approval must fail"),
+        PosError::Unavailable("Cash approval is not available on this connection.".to_owned())
+    );
+}
+
+#[test]
+fn shift_helpers_gate_actions_by_role_and_state() {
+    let page = make_shift_page();
+    assert!(shift_can_open(&page));
+    assert!(shift_can_close(&page, &make_shift("open", 1)));
+    assert!(shift_can_move(&page, &make_shift("open", 1)));
+    assert!(!shift_can_close(&page, &make_shift("closed", 1)));
+    assert!(!shift_can_close(&page, &make_shift("open", 0)));
+    assert!(shift_can_review(&page, &make_shift("closed", 1)));
+    assert!(!shift_can_review(&page, &make_shift("open", 1)));
+    assert!(!shift_can_review(&page, &make_shift("closed", 0)));
+    assert!(movement_can_approve(&page, &make_shift("open", 1), &make_movement(false)));
+    assert!(!movement_can_approve(&page, &make_shift("open", 1), &make_movement(true)));
+    assert!(!movement_can_approve(&page, &make_shift("closed", 1), &make_movement(false)));
+    let found = shift_movements(&page, "sh1");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, "m1");
+    assert!(shift_movements(&page, "gone").is_empty());
+    let mut sell_only = make_shift_page();
+    sell_only.can_approve = false;
+    assert!(shift_can_open(&sell_only));
+    assert!(!shift_can_review(&sell_only, &make_shift("closed", 1)));
+    assert!(!movement_can_approve(&sell_only, &make_shift("open", 1), &make_movement(false)));
+    let mut approve_only = make_shift_page();
+    approve_only.can_sell = false;
+    assert!(!shift_can_open(&approve_only));
+    assert!(!shift_can_close(&approve_only, &make_shift("open", 1)));
+    assert!(!shift_can_move(&approve_only, &make_shift("open", 1)));
+    assert!(shift_can_review(&approve_only, &make_shift("closed", 1)));
+    let mut neither = make_shift_page();
+    neither.can_sell = false;
+    neither.can_approve = false;
+    assert!(!shift_can_open(&neither));
+    assert!(!shift_can_review(&neither, &make_shift("closed", 1)));
+}
+
+#[test]
+fn shift_text_and_landed_helpers() {
+    assert_eq!(minor_from_text("0"), Some(0));
+    assert_eq!(minor_from_text("0.00"), Some(0));
+    assert_eq!(minor_from_text("12.3"), Some(1_230));
+    assert_eq!(minor_from_text("12.34"), Some(1_234));
+    assert_eq!(minor_from_text(" 12.34 "), Some(1_234));
+    assert_eq!(minor_from_text("-2.50"), Some(-250));
+    assert_eq!(minor_from_text("+5"), Some(500));
+    assert_eq!(minor_from_text("10."), Some(1_000));
+    assert_eq!(minor_from_text(""), None);
+    assert_eq!(minor_from_text("abc"), None);
+    assert_eq!(minor_from_text("1.234"), None);
+    assert_eq!(minor_from_text("1,000"), None);
+    assert_eq!(minor_from_text("-"), None);
+    assert_eq!(minor_from_text("999999999999"), None);
+    assert_eq!(minor_from_text("999999999999999999999"), None);
+    assert!(cash_count_ok(minor_from_text("0")));
+    assert!(cash_count_ok(minor_from_text("99.99")));
+    assert!(!cash_count_ok(minor_from_text("-1")));
+    assert!(!cash_count_ok(None));
+    assert!(!cash_amount_ok(minor_from_text("0")));
+    assert!(cash_amount_ok(minor_from_text("-0.01")));
+    assert!(cash_amount_ok(minor_from_text("5")));
+    assert!(!cash_amount_ok(None));
+    assert!(!shift_reason_ok(""));
+    assert!(!shift_reason_ok("ab"));
+    assert!(shift_reason_ok("abc"));
+    assert!(shift_reason_ok(&"x".repeat(1000)));
+    assert!(!shift_reason_ok(&"x".repeat(1001)));
+    assert_eq!(shift_done_text("open"), "Cash session opened.");
+    assert_eq!(shift_done_text("close"), "Cash session closed.");
+    assert_eq!(shift_done_text("review"), "Variance reviewed.");
+    assert_eq!(shift_done_text("move"), "Cash movement requested.");
+    assert_eq!(shift_done_text("approve"), "Cash movement approved.");
+    assert_eq!(shift_done_text("other"), "Shift updated.");
+    let mut page = make_shift_page();
+    assert!(shift_act_landed(&page, &("sh1".to_owned(), 1)));
+    assert!(!shift_act_landed(&page, &("sh1".to_owned(), 2)));
+    assert!(shift_act_landed(&page, &("gone".to_owned(), 1)));
+    assert!(open_landed(&page, "sh1"));
+    assert!(!open_landed(&page, "gone"));
+    assert!(open_recorded(&page, "r1", 10_000));
+    assert!(!open_recorded(&page, "r1", 5_000));
+    assert!(!open_recorded(&page, "r2", 10_000));
+    assert!(movement_landed(&page, "m1"));
+    assert!(!movement_landed(&page, "gone"));
+    assert!(!movement_approved(&page, "m1"));
+    assert!(movement_recorded(
+        &page,
+        &("sh1".to_owned(), 2, -2_500, "Supplier refund".to_owned())
+    ));
+    assert!(!movement_recorded(
+        &page,
+        &("sh1".to_owned(), 2, -100, "Supplier refund".to_owned())
+    ));
+    page.movements[0].approved = true;
+    assert!(movement_approved(&page, "m1"));
+    page.items[0].state = "closed".to_owned();
+    assert!(!open_recorded(&page, "r1", 10_000));
+}
+
+#[test]
+fn mock_default_create_and_add_fail_closed() {
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.create_sale("sh1", 1, "retail", None, "nonce-abc-123"))
+            .expect_err("create must fail on the default port"),
+        PosError::Unavailable(
+            "Creating a sale is not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.add_line("s1", 1, "p1", 1000, 0, ""))
+            .expect_err("add must fail on the default port"),
+        PosError::Unavailable("Adding a line is not available on this connection.".to_owned())
+    );
+}
+
+#[test]
+fn http_create_sale_sends_nonce_key_and_parses_receipt() {
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let id = run(port.create_sale("sh1", 2, "dine_in", Some("THB"), "nonce-abc-123"))
+        .expect("create");
+    assert_eq!(id, "123e4567-e89b-42d3-a456-426614174000");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/sale.create"
+    );
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""shiftId":"sh1""#));
+    assert!(calls[0].0.contains(r#""guests":2"#));
+    assert!(calls[0].0.contains(r#""serviceMode":"dine_in""#));
+    assert!(calls[0].0.contains(r#""currency":"THB""#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("nonce-abc-123")
+    );
+    let retry_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000"},"context":{}}"#,
+    );
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port
+        .create_sale("sh1", 2, "dine_in", Some("THB"), "nonce-abc-123"))
+    .expect("retry create");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some("nonce-abc-123")
+    );
+    let plain_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"223e4567-e89b-42d3-a456-426614174001"},"context":{}}"#,
+    );
+    let plain_port = cmd_http(plain_rec.clone());
+    let plain = run(plain_port.create_sale("sh1", 1, "retail", None, "nonce-plain-1"))
+        .expect("create without currency");
+    assert_eq!(plain, "223e4567-e89b-42d3-a456-426614174001");
+    assert!(!plain_rec.calls()[0].0.contains("currency"));
+    let echoed_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"323e4567-e89b-42d3-a456-426614174002","version":1,"state":"open","shiftId":"sh1","guests":2,"serviceMode":"dine_in","currency":"THB","nonce":"nonce-abc-123","saleId":"323e4567-e89b-42d3-a456-426614174002"},"context":{}}"#,
+    );
+    let echoed_port = cmd_http(echoed_rec.clone());
+    let echoed = run(echoed_port.create_sale("sh1", 2, "dine_in", Some("THB"), "nonce-abc-123"))
+        .expect("create with matching receipt echo");
+    assert_eq!(echoed, "323e4567-e89b-42d3-a456-426614174002");
+}
+
+#[test]
+fn http_create_sale_validation_and_receipt_fail_closed() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.create_sale("", 1, "retail", None, "nonce-abc-123"))
+            .expect_err("empty shift must fail"),
+        PosError::Invalid("shift id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.create_sale("sh1", 0, "retail", None, "nonce-abc-123"))
+            .expect_err("zero guests must fail"),
+        PosError::Invalid("Choose between 1 and 100 guests.".to_owned())
+    );
+    assert_eq!(
+        run(port.create_sale("sh1", 101, "retail", None, "nonce-abc-123"))
+            .expect_err("too many guests must fail"),
+        PosError::Invalid("Choose between 1 and 100 guests.".to_owned())
+    );
+    assert_eq!(
+        run(port.create_sale("sh1", 1, "catering", None, "nonce-abc-123"))
+            .expect_err("bad mode must fail"),
+        PosError::Invalid("Mode does not match the sales point.".to_owned())
+    );
+    for code in ["thb", "TH", "THB1", "TH1"] {
+        assert_eq!(
+            run(port.create_sale("sh1", 1, "retail", Some(code), "nonce-abc-123"))
+                .expect_err("bad currency must fail"),
+            PosError::Invalid("Review the POS currency.".to_owned())
+        );
+    }
+    for nonce in ["", "has space", "tab\tkey"] {
+        assert_eq!(
+            run(port.create_sale("sh1", 1, "retail", None, nonce))
+                .expect_err("bad nonce must fail"),
+            PosError::Invalid("Review the sale reference.".to_owned())
+        );
+    }
+    assert!(rec.calls().is_empty());
+    for body in [
+        r#"{"data":{},"context":{}}"#,
+        r#"{"data":{"id":""},"context":{}}"#,
+        r#"{"data":{"id":"s-other"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","shiftId":"sh2"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","shift_id":"sh2"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","guests":2},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","guests":"1"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","serviceMode":"dine_in"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","currency":"usd"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","nonce":"nonce-other"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","idempotencyKey":"nonce-other"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","saleId":"223e4567-e89b-42d3-a456-426614174001"},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","version":2},"context":{}}"#,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","state":"completed"},"context":{}}"#,
+    ] {
+        let bad = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(bad.create_sale("sh1", 1, "retail", None, "nonce-abc-123"))
+                .expect_err("mismatched create receipt must fail"),
+            PosError::Unavailable("sale creation receipt mismatch".to_owned())
+        );
+    }
+    let wrong_currency = cmd_http(CmdRec::new(
+        200,
+        r#"{"data":{"id":"123e4567-e89b-42d3-a456-426614174000","currency":"USD"},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(wrong_currency.create_sale("sh1", 1, "retail", Some("THB"), "nonce-abc-123"))
+            .expect_err("currency mismatched create receipt must fail"),
+        PosError::Unavailable("sale creation receipt mismatch".to_owned())
+    );
+    let envelope = cmd_http(CmdRec::new(200, r#"{"context":{}}"#));
+    assert_eq!(
+        run(envelope.create_sale("sh1", 1, "retail", None, "nonce-abc-123"))
+            .expect_err("missing envelope must fail"),
+        PosError::Unavailable("missing data envelope".to_owned())
+    );
+    let denied = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.create_sale("sh1", 1, "retail", None, "nonce-abc-123"))
+            .expect_err("denied create must fail"),
+        PosError::Forbidden
+    );
+    let down = cmd_http(CmdRec::down("connection refused"));
+    assert_eq!(
+        run(down.create_sale("sh1", 1, "retail", None, "nonce-abc-123"))
+            .expect_err("transport create must fail"),
+        PosError::Unavailable("connection refused".to_owned())
+    );
+}
+
+#[test]
+fn http_add_line_sends_idempotent_command() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"s1","version":3},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    run(port.add_line("s1", 2, "p1", 2000, 0, "")).expect("add line");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/sale.add"
+    );
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""id":"s1""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""productId":"p1""#));
+    assert!(calls[0].0.contains(r#""quantityMilli":2000"#));
+    assert!(calls[0].0.contains(r#""discountMinor":0"#));
+    assert!(calls[0].0.contains(r#""note":"""#));
+    let key = command_key("pos.sale.add", &["s1", "2", "p1", "2000", "0", ""]);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(200, r#"{"data":{"id":"s1","version":3},"context":{}}"#);
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.add_line("s1", 2, "p1", 2000, 0, "")).expect("retry add line");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+}
+
+#[test]
+fn http_add_line_validation_and_receipt_fail_closed() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.add_line("", 1, "p1", 1000, 0, "")).expect_err("empty sale must fail"),
+        PosError::Invalid("sale id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.add_line("s1", 1, "", 1000, 0, "")).expect_err("empty product must fail"),
+        PosError::Invalid("product id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.add_line("s1", 0, "p1", 1000, 0, "")).expect_err("zero version must fail"),
+        PosError::Invalid("ticket version is required".to_owned())
+    );
+    assert_eq!(
+        run(port.add_line("s1", 1, "p1", 0, 0, "")).expect_err("zero quantity must fail"),
+        PosError::Invalid("Review the line quantity.".to_owned())
+    );
+    assert_eq!(
+        run(port.add_line("s1", 1, "p1", 1000, -1, ""))
+            .expect_err("negative discount must fail"),
+        PosError::Invalid("Review the line discount.".to_owned())
+    );
+    let long = "x".repeat(501);
+    assert_eq!(
+        run(port.add_line("s1", 1, "p1", 1000, 0, &long))
+            .expect_err("long note must fail"),
+        PosError::Invalid("Review the line note.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    for body in [
+        r#"{"data":{"id":"s1","version":9},"context":{}}"#,
+        r#"{"data":{"id":"s2","version":2},"context":{}}"#,
+        r#"{"data":{"id":"s1"},"context":{}}"#,
+    ] {
+        let bad = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(bad.add_line("s1", 1, "p1", 1000, 0, ""))
+                .expect_err("mismatched add receipt must fail"),
+            PosError::Unavailable("sale receipt mismatch".to_owned())
+        );
+    }
+}
+
+#[test]
+fn create_helpers_match_server_bounds() {
+    assert_eq!(guests_from_text("1"), Some(1));
+    assert_eq!(guests_from_text(" 12 "), Some(12));
+    assert_eq!(guests_from_text("100"), Some(100));
+    assert_eq!(guests_from_text(""), None);
+    assert_eq!(guests_from_text("0"), None);
+    assert_eq!(guests_from_text("101"), None);
+    assert_eq!(guests_from_text("1.5"), None);
+    assert_eq!(guests_from_text("+2"), None);
+    assert_eq!(guests_from_text("two"), None);
+    assert!(sale_mode_ok("retail"));
+    assert!(sale_mode_ok("dine_in"));
+    assert!(sale_mode_ok("takeaway"));
+    assert!(!sale_mode_ok(""));
+    assert!(!sale_mode_ok("Retail"));
+    assert_eq!(sale_mode_label("retail"), "Retail");
+    assert_eq!(sale_mode_label("dine_in"), "Dine in");
+    assert_eq!(sale_mode_label("takeaway"), "Takeaway");
+    assert_eq!(sale_mode_label("other"), "Sale");
+    assert!(sale_currency_ok(""));
+    assert!(sale_currency_ok("  "));
+    assert!(sale_currency_ok("THB"));
+    assert!(sale_currency_ok(" THB "));
+    assert!(!sale_currency_ok("thb"));
+    assert!(!sale_currency_ok("TH"));
+    assert!(!sale_currency_ok("THB1"));
+    let mut page = make_shift_page();
+    page.items.push(make_shift("closed", 1));
+    page.items[1].id = "sh2".to_owned();
+    assert_eq!(open_shifts(&page).len(), 1);
+    assert_eq!(open_shifts(&page)[0].id, "sh1");
+    assert!(create_sale_ready(&page, "sh1", "1", "retail", ""));
+    assert!(create_sale_ready(&page, "sh1", "4", "dine_in", "THB"));
+    assert!(!create_sale_ready(&page, "sh2", "1", "retail", ""));
+    assert!(!create_sale_ready(&page, "gone", "1", "retail", ""));
+    assert!(!create_sale_ready(&page, "", "1", "retail", ""));
+    assert!(!create_sale_ready(&page, "sh1", "0", "retail", ""));
+    assert!(!create_sale_ready(&page, "sh1", "1", "catering", ""));
+    assert!(!create_sale_ready(&page, "sh1", "1", "retail", "thb"));
+    page.can_sell = false;
+    assert!(!create_sale_ready(&page, "sh1", "1", "retail", ""));
+    let held = (
+        "sh1".to_owned(),
+        2,
+        "retail".to_owned(),
+        None,
+        "nonce-abc-123".to_owned(),
+    );
+    assert!(same_create_intent(
+        &held,
+        "sh1",
+        2,
+        "retail",
+        &None::<String>
+    ));
+    assert!(!same_create_intent(
+        &held,
+        "sh1",
+        3,
+        "retail",
+        &None::<String>
+    ));
+    assert!(!same_create_intent(
+        &held,
+        "sh1",
+        2,
+        "retail",
+        &Some("THB".to_owned())
+    ));
+}
+
+#[test]
+fn create_lock_gates_on_uncertain_or_created() {
+    let lost = PosError::Unavailable("connection lost".to_owned());
+    let denied = PosError::Forbidden;
+    let invalid = PosError::Invalid("Choose between 1 and 100 guests.".to_owned());
+    assert!(!create_locked(false, None, false));
+    assert!(!create_locked(false, Some(&lost), false));
+    assert!(create_locked(true, Some(&lost), false));
+    assert!(!create_locked(true, Some(&denied), false));
+    assert!(!create_locked(true, Some(&invalid), false));
+    assert!(!create_locked(true, None, false));
+    assert!(create_locked(false, None, true));
+    assert!(create_locked(true, Some(&denied), true));
+    assert!(create_locked(false, Some(&lost), true));
+}
+
+#[test]
+fn add_line_helpers_gate_and_land() {
+    assert!(add_product_ok("p1"));
+    assert!(add_product_ok("  p1  "));
+    assert!(!add_product_ok(""));
+    assert!(!add_product_ok("   "));
+    assert!(add_product_ok(&"x".repeat(200)));
+    assert!(!add_product_ok(&"x".repeat(201)));
+    let (mut ticket, line) = make_ticket("open", "draft", true, 2);
+    assert!(add_line_ready(&ticket, "p1", 1000, false));
+    assert!(!add_line_ready(&ticket, "p1", 1000, true));
+    assert!(!add_line_ready(&ticket, "", 1000, false));
+    assert!(!add_line_ready(&ticket, "p1", 0, false));
+    assert!(!add_line_ready(&ticket, "p1", 1_000_000_000, false));
+    ticket.sale.state = "held".to_owned();
+    assert!(add_line_ready(&ticket, "p1", 1000, false));
+    ticket.sale.state = "completed".to_owned();
+    assert!(!add_line_ready(&ticket, "p1", 1000, false));
+    ticket.sale.state = "open".to_owned();
+    ticket.can_sell = false;
+    assert!(!add_line_ready(&ticket, "p1", 1000, false));
+    ticket.can_sell = true;
+    ticket.version = 0;
+    assert!(!add_line_ready(&ticket, "p1", 1000, false));
+    ticket.version = 2;
+    let held = (
+        "p1".to_owned(),
+        1000,
+        0,
+        2,
+        String::new(),
+        vec!["l1".to_owned()],
+    );
+    assert!(!add_landed(&ticket, &held));
+    ticket.version = 3;
+    assert!(!add_landed(&ticket, &held));
+    let mut added = line.clone();
+    added.id = "l2".to_owned();
+    ticket.lines.push(added);
+    assert!(add_landed(&ticket, &held));
+}
+
+const DAY_REPORT_OK: &str = r#"{"data":{"companyId":"co1","branchId":"bkk","businessDate":"2026-12-17","currency":"THB","totals":{"bills":3,"grossMinor":107000,"discountMinor":7000,"salesMinor":100000,"taxMinor":7000,"refundMinor":1000,"refundTaxMinor":70,"netMinor":106000,"netTaxMinor":6930,"costMinor":40000,"wasteMinor":500,"cashVarianceMinor":-250,"roomChargeMinor":0,"received":{"cash":50000,"transfer":56000},"returned":{"cash":1000}},"blockers":[{"code":"OPEN_SALE","id":"s1","message":"Finish bill A1"}],"digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"context":{"companyId":"co1","permissions":{"finance.approve":false,"pos.approve":true,"pos.reports":true}}}"#;
+
+const DAY_CLOSES_OK: &str = r#"{"rows":[{"id":"dc1","company_id":"co1","branch_id":"bkk","business_date":"2026-12-17","currency":"THB","state":"prepared","prepared_by":"u1","confirmed_by":null,"version":"1","snapshot_json":"{}"},{"id":"dc0","company_id":"co1","branch_id":"bkk","business_date":"2026-12-16","currency":"THB","state":"confirmed","prepared_by":"u1","confirmed_by":"u2","version":"2","snapshot_json":"{}"}]}"#;
+
+#[test]
+fn http_get_day_report_request_and_parse() {
+    let rec = Rec::new(200, DAY_REPORT_OK);
+    let port = http(rec.clone());
+    let report = run(port.get_day_report("bkk", "2026-12-17"))
+        .expect("day report read")
+        .expect("report found");
+    assert_eq!(report.company_id, "co1");
+    assert_eq!(report.branch_id, "bkk");
+    assert_eq!(report.business_date, "2026-12-17");
+    assert_eq!(report.currency, "THB");
+    assert_eq!(report.totals.bills, 3);
+    assert_eq!(report.totals.gross_minor, 107_000);
+    assert_eq!(report.totals.discount_minor, 7_000);
+    assert_eq!(report.totals.sales_minor, 100_000);
+    assert_eq!(report.totals.tax_minor, 7_000);
+    assert_eq!(report.totals.refund_minor, 1_000);
+    assert_eq!(report.totals.refund_tax_minor, 70);
+    assert_eq!(report.totals.net_minor, 106_000);
+    assert_eq!(report.totals.net_tax_minor, 6_930);
+    assert_eq!(report.totals.cost_minor, 40_000);
+    assert_eq!(report.totals.waste_minor, 500);
+    assert_eq!(report.totals.cash_variance_minor, -250);
+    assert_eq!(report.totals.room_charge_minor, 0);
+    assert_eq!(report.totals.received.len(), 2);
+    assert!(report.totals.received.contains(&("cash".to_owned(), 50_000)));
+    assert!(report
+        .totals
+        .received
+        .contains(&("transfer".to_owned(), 56_000)));
+    assert_eq!(report.totals.returned, vec![("cash".to_owned(), 1_000)]);
+    assert_eq!(report.blockers.len(), 1);
+    assert_eq!(report.blockers[0].code, "OPEN_SALE");
+    assert_eq!(report.blockers[0].id, "s1");
+    assert_eq!(report.blockers[0].message, "Finish bill A1");
+    assert_eq!(report.digest.len(), 64);
+    assert!(report.can_prepare);
+    assert!(!report.can_confirm);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/day-report?branch=bkk&date=2026-12-17"
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-company"),
+        Some("co1")
+    );
+}
+
+#[test]
+fn http_get_day_report_malformed_fails_closed() {
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let cases: Vec<(String, PosError)> = vec![
+        (
+            r#"{"context":{}}"#.to_owned(),
+            PosError::Unavailable("missing data envelope".to_owned()),
+        ),
+        (
+            DAY_REPORT_OK.replace("\"branchId\":\"bkk\"", "\"branchId\":\"other\""),
+            PosError::Unavailable("day report branch mismatch".to_owned()),
+        ),
+        (
+            DAY_REPORT_OK.replace("\"2026-12-17\"", "\"2026-12-18\""),
+            PosError::Unavailable("day report date mismatch".to_owned()),
+        ),
+        (
+            DAY_REPORT_OK.replace("\"co1\"", "\"co9\""),
+            PosError::Unavailable("day report company mismatch".to_owned()),
+        ),
+        (
+            DAY_REPORT_OK.replace("\"THB\"", "\"thb\""),
+            PosError::Unavailable("malformed day report currency".to_owned()),
+        ),
+        (
+            DAY_REPORT_OK.replace("\"netMinor\":106000,", ""),
+            PosError::Unavailable("malformed day totals".to_owned()),
+        ),
+        (
+            DAY_REPORT_OK.replace("\"bills\":3", "\"bills\":\"3\""),
+            PosError::Unavailable("malformed day totals".to_owned()),
+        ),
+        (
+            DAY_REPORT_OK.replace(",\"message\":\"Finish bill A1\"", ""),
+            PosError::Unavailable("malformed day blocker".to_owned()),
+        ),
+        (
+            DAY_REPORT_OK.replace(
+                "\"blockers\":[{\"code\":\"OPEN_SALE\",\"id\":\"s1\",\"message\":\"Finish bill A1\"}],",
+                "",
+            ),
+            PosError::Unavailable("missing day blockers list".to_owned()),
+        ),
+        (
+            DAY_REPORT_OK.replace(&format!("\"digest\":\"{digest}\""), "\"digest\":\"\""),
+            PosError::Unavailable("malformed day report".to_owned()),
+        ),
+    ];
+    for (body, want) in cases {
+        let port = http(Rec::new(200, &body));
+        assert_eq!(
+            run(port.get_day_report("bkk", "2026-12-17")).expect_err("malformed report must fail"),
+            want
+        );
+    }
+}
+
+#[test]
+fn http_get_day_report_not_found_denied_and_down() {
+    let missing = http(Rec::new(
+        404,
+        r#"{"error":{"code":"POS_NOT_FOUND","message":"Branch is outside the current workspace."}}"#,
+    ));
+    assert!(run(missing.get_day_report("bkk", "2026-12-17"))
+        .expect("missing report stays none")
+        .is_none());
+    let denied = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.get_day_report("bkk", "2026-12-17")).expect_err("denied report must fail"),
+        PosError::Forbidden
+    );
+    let signed_out = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(signed_out.get_day_report("bkk", "2026-12-17"))
+            .expect_err("signed-out report must fail"),
+        PosError::Unauthorized
+    );
+    let down = http(Rec::down("connection down"));
+    assert_eq!(
+        run(down.get_day_report("bkk", "2026-12-17")).expect_err("down report must fail"),
+        PosError::Unavailable("connection down".to_owned())
+    );
+}
+
+#[test]
+fn http_list_day_closes_parse() {
+    let rec = CmdRec::new(200, DAY_CLOSES_OK);
+    let port = cmd_http(rec.clone());
+    let page = run(port.list_day_closes()).expect("day closes");
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.next_cursor, None);
+    assert_eq!(page.items[0].id, "dc1");
+    assert_eq!(page.items[0].company_id, "co1");
+    assert_eq!(page.items[0].branch_id, "bkk");
+    assert_eq!(page.items[0].business_date, "2026-12-17");
+    assert_eq!(page.items[0].currency, "THB");
+    assert_eq!(page.items[0].state, "prepared");
+    assert_eq!(page.items[0].prepared_by, "u1");
+    assert_eq!(page.items[0].confirmed_by, None);
+    assert_eq!(page.items[0].version, 1);
+    assert_eq!(page.items[1].id, "dc0");
+    assert_eq!(page.items[1].state, "confirmed");
+    assert_eq!(page.items[1].confirmed_by, Some("u2".to_owned()));
+    assert_eq!(page.items[1].version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST {}");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/day-closes"
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-company"),
+        Some("co1")
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+}
+
+#[test]
+fn http_list_day_closes_malformed_and_denied() {
+    let cases: Vec<(String, PosError)> = vec![
+        (
+            r#"{"data":{}}"#.to_owned(),
+            PosError::Unavailable("missing day closes list".to_owned()),
+        ),
+        (
+            DAY_CLOSES_OK.replace("\"state\":\"prepared\"", "\"state\":\"open\""),
+            PosError::Unavailable("malformed day close row".to_owned()),
+        ),
+        (
+            DAY_CLOSES_OK.replace("\"version\":\"1\"", "\"version\":\"0\""),
+            PosError::Unavailable("malformed day close row".to_owned()),
+        ),
+        (
+            DAY_CLOSES_OK.replace("\"version\":\"1\"", "\"version\":\"x\""),
+            PosError::Unavailable("malformed day close row".to_owned()),
+        ),
+        (
+            DAY_CLOSES_OK.replace("\"2026-12-17\"", "\"2026-02-30\""),
+            PosError::Unavailable("malformed day close row".to_owned()),
+        ),
+        (
+            DAY_CLOSES_OK.replace("\"company_id\":\"co1\"", "\"company_id\":\"co9\""),
+            PosError::Unavailable("malformed day close row".to_owned()),
+        ),
+    ];
+    for (body, want) in cases {
+        let port = cmd_http(CmdRec::new(200, &body));
+        assert_eq!(
+            run(port.list_day_closes()).expect_err("malformed closes must fail"),
+            want
+        );
+    }
+    let denied = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.list_day_closes()).expect_err("denied closes must fail"),
+        PosError::Forbidden
+    );
+    let down = cmd_http(CmdRec::down("connection down"));
+    assert_eq!(
+        run(down.list_day_closes()).expect_err("down closes must fail"),
+        PosError::Unavailable("connection down".to_owned())
+    );
+}
+
+#[test]
+fn http_prepare_day_sends_keyed_command_and_replays() {
+    let body = r#"{"data":{"id":"dc9","state":"prepared"},"context":{"companyId":"co1"}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.prepare_day("bkk", "2026-12-17")).expect("prepare day"),
+        "dc9"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/day/prepare"
+    );
+    assert!(calls[0].0.contains(r#""branchId":"bkk""#));
+    assert!(calls[0].0.contains(r#""businessDate":"2026-12-17""#));
+    assert!(!calls[0].0.contains("expectedVersion"));
+    let key = command_key("pos.day.prepare", &["bkk", "2026-12-17"]);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    assert_eq!(
+        run(retry_port.prepare_day("bkk", "2026-12-17")).expect("replayed prepare"),
+        "dc9"
+    );
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    let other_rec = CmdRec::new(200, body);
+    let other_port = cmd_http(other_rec.clone());
+    run(other_port.prepare_day("bkk", "2026-12-18")).expect("other prepare");
+    assert_ne!(
+        header(&other_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+}
+
+#[test]
+fn http_prepare_day_validation_receipt_and_denied_fail_closed() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.prepare_day("", "2026-12-17")).expect_err("empty branch must fail locally"),
+        PosError::Invalid("branch id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.prepare_day("bad branch", "2026-12-17"))
+            .expect_err("branch shape must fail locally"),
+        PosError::Invalid("Review the branch.".to_owned())
+    );
+    assert_eq!(
+        run(port.prepare_day(&"b".repeat(201), "2026-12-17"))
+            .expect_err("long branch must fail locally"),
+        PosError::Invalid("Review the branch.".to_owned())
+    );
+    for date in ["", "2026-02-29", "2026-13-01", "17-12-2026"] {
+        assert_eq!(
+            run(port.prepare_day("bkk", date)).expect_err("bad date must fail locally"),
+            PosError::Invalid("Review the business date.".to_owned())
+        );
+    }
+    assert!(rec.calls().is_empty());
+    for body in [
+        r#"{"data":{"id":"dc9","state":"confirmed"},"context":{}}"#,
+        r#"{"data":{"state":"prepared"},"context":{}}"#,
+        r#"{"data":{"id":"dc9"},"context":{}}"#,
+    ] {
+        let bad = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(bad.prepare_day("bkk", "2026-12-17"))
+                .expect_err("mismatched prepare receipt must fail"),
+            PosError::Unavailable("day preparation receipt mismatch".to_owned())
+        );
+    }
+    let no_envelope = cmd_http(CmdRec::new(200, r#"{"context":{}}"#));
+    assert_eq!(
+        run(no_envelope.prepare_day("bkk", "2026-12-17"))
+            .expect_err("missing envelope must fail"),
+        PosError::Unavailable("missing data envelope".to_owned())
+    );
+    let denied = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.prepare_day("bkk", "2026-12-17")).expect_err("denied prepare must fail"),
+        PosError::Forbidden
+    );
+    let closed = cmd_http(CmdRec::new(
+        409,
+        r#"{"error":{"code":"POS_DAY_CLOSED","message":"This business day is already prepared."}}"#,
+    ));
+    assert_eq!(
+        run(closed.prepare_day("bkk", "2026-12-17")).expect_err("closed day must fail"),
+        PosError::Conflict("This business day is already prepared.".to_owned())
+    );
+    let malformed = cmd_http(CmdRec::new(
+        422,
+        r#"{"error":{"code":"POS_DAY_COMMAND_INVALID","message":"Review the POS day-close fields."}}"#,
+    ));
+    assert_eq!(
+        run(malformed.prepare_day("bkk", "2026-12-17"))
+            .expect_err("malformed prepare must fail"),
+        PosError::Invalid("Review the POS day-close fields.".to_owned())
+    );
+}
+
+#[test]
+fn http_confirm_day_sends_keyed_command_and_replays() {
+    let body = r#"{"data":{"id":"dc1","state":"confirmed"},"context":{"companyId":"co1"}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    run(port.confirm_day("dc1", 1)).expect("confirm day");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/day/confirm"
+    );
+    assert!(calls[0].0.contains(r#""id":"dc1""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    let key = command_key("pos.day.confirm", &["dc1", "1"]);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.confirm_day("dc1", 1)).expect("replayed confirm");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    let other_rec = CmdRec::new(200, body);
+    let other_port = cmd_http(other_rec.clone());
+    run(other_port.confirm_day("dc1", 2)).expect("other confirm");
+    assert_eq!(
+        header(&other_rec.calls()[0].2, "idempotency-key"),
+        Some(command_key("pos.day.confirm", &["dc1", "2"]).as_str())
+    );
+}
+
+#[test]
+fn http_confirm_day_validation_receipt_and_denied_fail_closed() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.confirm_day("", 1)).expect_err("empty id must fail locally"),
+        PosError::Invalid("day close id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.confirm_day(&"d".repeat(201), 1))
+            .expect_err("long id must fail locally"),
+        PosError::Invalid("day close id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.confirm_day("dc1", 0)).expect_err("zero version must fail locally"),
+        PosError::Invalid("day close version is required".to_owned())
+    );
+    assert_eq!(
+        run(port.confirm_day("dc1", -1)).expect_err("negative version must fail locally"),
+        PosError::Invalid("day close version is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    for body in [
+        r#"{"data":{"id":"dc2","state":"confirmed"},"context":{}}"#,
+        r#"{"data":{"id":"dc1","state":"prepared"},"context":{}}"#,
+    ] {
+        let bad = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(bad.confirm_day("dc1", 1))
+                .expect_err("mismatched confirm receipt must fail"),
+            PosError::Unavailable("day confirmation receipt mismatch".to_owned())
+        );
+    }
+    let no_envelope = cmd_http(CmdRec::new(200, r#"{"context":{}}"#));
+    assert_eq!(
+        run(no_envelope.confirm_day("dc1", 1)).expect_err("missing envelope must fail"),
+        PosError::Unavailable("missing data envelope".to_owned())
+    );
+    let denied = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.confirm_day("dc1", 1)).expect_err("denied confirm must fail"),
+        PosError::Forbidden
+    );
+    let signed_out = cmd_http(CmdRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(signed_out.confirm_day("dc1", 1)).expect_err("signed-out confirm must fail"),
+        PosError::Unauthorized
+    );
+    let conflict = cmd_http(CmdRec::new(
+        409,
+        r#"{"error":{"code":"POS_VERSION_CONFLICT","message":"Reload the current close."}}"#,
+    ));
+    assert_eq!(
+        run(conflict.confirm_day("dc1", 1)).expect_err("stale confirm must fail"),
+        PosError::Conflict("Reload the current close.".to_owned())
+    );
+}
+
+fn make_day_totals() -> DayTotals {
+    DayTotals {
+        bills: 3,
+        gross_minor: 107_000,
+        discount_minor: 7_000,
+        sales_minor: 100_000,
+        tax_minor: 7_000,
+        refund_minor: 1_000,
+        refund_tax_minor: 70,
+        net_minor: 106_000,
+        net_tax_minor: 6_930,
+        cost_minor: 40_000,
+        waste_minor: 500,
+        cash_variance_minor: -250,
+        room_charge_minor: 0,
+        received: vec![("cash".to_owned(), 50_000)],
+        returned: Vec::new(),
+    }
+}
+
+fn make_day_report(can_prepare: bool, can_confirm: bool, blocked: bool) -> DayReport {
+    DayReport {
+        company_id: "co1".to_owned(),
+        branch_id: "bkk".to_owned(),
+        business_date: "2026-12-17".to_owned(),
+        currency: "THB".to_owned(),
+        totals: make_day_totals(),
+        blockers: if blocked {
+            vec![DayBlocker {
+                code: "OPEN_SALE".to_owned(),
+                id: "s1".to_owned(),
+                message: "Finish bill A1".to_owned(),
+            }]
+        } else {
+            Vec::new()
+        },
+        digest: "d".repeat(64),
+        can_prepare,
+        can_confirm,
+    }
+}
+
+fn make_day_close(id: &str, branch: &str, date: &str, state: &str, version: i64) -> DayClose {
+    DayClose {
+        id: id.to_owned(),
+        company_id: "co1".to_owned(),
+        branch_id: branch.to_owned(),
+        business_date: date.to_owned(),
+        currency: "THB".to_owned(),
+        state: state.to_owned(),
+        prepared_by: "u1".to_owned(),
+        confirmed_by: if state == "confirmed" {
+            Some("u2".to_owned())
+        } else {
+            None
+        },
+        version,
+    }
+}
+
+#[test]
+fn mock_default_day_port_fails_closed() {
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.get_day_report("bkk", "2026-12-17"))
+            .expect_err("fabricated report must fail"),
+        PosError::Unavailable("Day report is unavailable in this port.".to_owned())
+    );
+    assert_eq!(
+        run(mock.list_day_closes()).expect_err("fabricated closes must fail"),
+        PosError::Unavailable("Day closes are unavailable in this port.".to_owned())
+    );
+    assert_eq!(
+        run(mock.prepare_day("bkk", "2026-12-17")).expect_err("fabricated prepare must fail"),
+        PosError::Unavailable(
+            "Preparing the day close is not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.confirm_day("dc1", 1)).expect_err("fabricated confirm must fail"),
+        PosError::Unavailable(
+            "Confirming the day close is not available on this connection.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn day_helpers_gate_and_land() {
+    assert!(day_branch_ok("bkk"));
+    assert!(day_branch_ok("  bkk  "));
+    assert!(day_branch_ok("a.b-c_d:1"));
+    assert!(!day_branch_ok(""));
+    assert!(!day_branch_ok("   "));
+    assert!(!day_branch_ok("bad branch"));
+    assert!(!day_branch_ok("bad!"));
+    assert!(day_branch_ok(&"x".repeat(200)));
+    assert!(!day_branch_ok(&"x".repeat(201)));
+    assert!(day_date_ok("2026-12-17"));
+    assert!(day_date_ok(" 2026-12-17 "));
+    assert!(day_date_ok("2024-02-29"));
+    assert!(day_date_ok("2000-02-29"));
+    assert!(!day_date_ok("1900-02-29"));
+    assert!(!day_date_ok("2026-02-29"));
+    assert!(!day_date_ok("2026-04-31"));
+    assert!(!day_date_ok("2026-13-01"));
+    assert!(!day_date_ok("2026-00-10"));
+    assert!(!day_date_ok("2026-01-00"));
+    assert!(!day_date_ok("2026-1-01"));
+    assert!(!day_date_ok("20260101"));
+    assert!(!day_date_ok(""));
+    assert!(day_load_ready("bkk", "2026-12-17"));
+    assert!(!day_load_ready("", "2026-12-17"));
+    assert!(!day_load_ready("bkk", "x"));
+    let page = DayClosePage {
+        items: vec![
+            make_day_close("dc1", "bkk", "2026-12-17", "prepared", 1),
+            make_day_close("dc0", "bkk", "2026-12-16", "confirmed", 2),
+            make_day_close("dc2", "other", "2026-12-17", "prepared", 1),
+        ],
+        next_cursor: None,
+    };
+    assert_eq!(
+        day_close_for(&page, "bkk", "2026-12-17").map(|close| close.id.as_str()),
+        Some("dc1")
+    );
+    assert_eq!(
+        day_close_for(&page, " bkk ", " 2026-12-17 ").map(|close| close.id.as_str()),
+        Some("dc1")
+    );
+    assert_eq!(
+        day_close_for(&page, "other", "2026-12-17").map(|close| close.id.as_str()),
+        Some("dc2")
+    );
+    assert!(day_close_for(&page, "bkk", "2026-12-18").is_none());
+    assert_eq!(day_recent_closes(&page).len(), 3);
+    let many = DayClosePage {
+        items: (0..12)
+            .map(|index| {
+                make_day_close(&format!("dc{index}"), "bkk", "2026-12-17", "prepared", 1)
+            })
+            .collect(),
+        next_cursor: None,
+    };
+    assert_eq!(day_recent_closes(&many).len(), 10);
+    let open = make_day_report(true, false, false);
+    let blocked = make_day_report(true, false, true);
+    let no_role = make_day_report(false, false, false);
+    assert!(day_can_prepare(&open, None));
+    assert!(!day_can_prepare(&blocked, None));
+    assert!(!day_can_prepare(&no_role, None));
+    assert!(!day_can_prepare(
+        &open,
+        Some(&make_day_close("dc1", "bkk", "2026-12-17", "prepared", 1))
+    ));
+    let finance = make_day_report(false, true, false);
+    assert!(day_can_confirm(
+        &finance,
+        &make_day_close("dc1", "bkk", "2026-12-17", "prepared", 1)
+    ));
+    assert!(!day_can_confirm(
+        &finance,
+        &make_day_close("dc1", "bkk", "2026-12-17", "confirmed", 2)
+    ));
+    assert!(!day_can_confirm(
+        &finance,
+        &make_day_close("dc1", "bkk", "2026-12-17", "prepared", 0)
+    ));
+    assert!(!day_can_confirm(
+        &open,
+        &make_day_close("dc1", "bkk", "2026-12-17", "prepared", 1)
+    ));
+    assert_eq!(
+        day_state_label("prepared"),
+        "Prepared · awaiting finance confirmation"
+    );
+    assert_eq!(day_state_label("confirmed"), "Confirmed");
+    assert_eq!(day_state_label(""), "Unknown status");
+    assert_eq!(day_state_label("open"), "open");
+    assert!(day_prep_landed(
+        &page,
+        &("bkk".to_owned(), "2026-12-17".to_owned())
+    ));
+    assert!(!day_prep_landed(
+        &page,
+        &("bkk".to_owned(), "2026-12-18".to_owned())
+    ));
+    assert!(!day_conf_landed(&page, &("dc1".to_owned(), 1)));
+    let mut landed = page.clone();
+    landed.items[0].state = "confirmed".to_owned();
+    landed.items[0].version = 2;
+    assert!(day_conf_landed(&landed, &("dc1".to_owned(), 1)));
+    assert!(!day_conf_landed(&landed, &("dc1".to_owned(), 2)));
+    assert!(!day_conf_landed(&landed, &("missing".to_owned(), 1)));
+    assert_eq!(day_done_text(true), "Day close prepared.");
+    assert_eq!(day_done_text(false), "Day close confirmed.");
+}
+
+const SETTINGS_OK: &str = r#"{"data":{"companyId":"co1","userId":"u1","currency":"THB","timezone":"Asia/Bangkok","settingsVersion":4,"products":[{"id":"p1","company_id":"co1","sku":"SKU1","name":"Latte","unit":"cup","price_minor":4500,"tax_bps":700,"version":3,"barcode":"8850001","category":"Coffee","kind":"recipe","station":"Bar","recipe_json":"[{\"productId\":\"p-bean\",\"quantityMilli\":18000}]","modifiers_json":"[]","tax_inclusive":true,"enabled":true,"image_id":null,"schedule_json":"{}","register_ids_json":"[\"r1\"]","catalog_version":2,"configured":true},{"id":"p2","company_id":"co1","sku":"SKU2","name":"Beans","unit":"bag","price_minor":9000,"tax_bps":0,"version":1,"barcode":null,"category":"","kind":"stock","station":"Kitchen","recipe_json":"[]","modifiers_json":"[]","tax_inclusive":false,"enabled":false,"image_id":null,"schedule_json":"{}","register_ids_json":"[]","catalog_version":0,"configured":false}],"registers":[{"id":"r1","company_id":"co1","branch_id":"bkk","warehouse_id":"w1","name":"Counter 1","mode":"retail","active":true,"version":2,"warehouse_name":"Main warehouse"}]},"context":{"companyId":"co1","permissions":["pos.read","pos.configure"]}}"#;
+
+fn sample_edit() -> CatalogEdit {
+    CatalogEdit {
+        product_id: "p1".to_owned(),
+        expected_version: 2,
+        kind: "recipe".to_owned(),
+        station: "Bar".to_owned(),
+        category: "Coffee".to_owned(),
+        barcode: " 8850001 ".to_owned(),
+        tax_inclusive: true,
+        enabled: true,
+        register_ids: Some(vec!["r1".to_owned()]),
+        recipe_json: "[{\"productId\":\"p-bean\",\"quantityMilli\":18000}]".to_owned(),
+        modifiers_json: "[]".to_owned(),
+    }
+}
+
+fn make_settings_page(can_configure: bool, can_accounting: bool) -> SettingsPage {
+    SettingsPage {
+        company_id: "co1".to_owned(),
+        currency: "THB".to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        settings_version: 4,
+        registers: vec![SettingsRegister {
+            id: "r1".to_owned(),
+            name: "Counter 1".to_owned(),
+            mode: "retail".to_owned(),
+            active: true,
+            warehouse_id: "w1".to_owned(),
+            warehouse_name: "Main warehouse".to_owned(),
+            version: 2,
+        }],
+        items: vec![CatalogItem {
+            id: "p1".to_owned(),
+            name: "Latte".to_owned(),
+            sku: "SKU1".to_owned(),
+            kind: "recipe".to_owned(),
+            station: "Bar".to_owned(),
+            category: "Coffee".to_owned(),
+            barcode: Some("8850001".to_owned()),
+            tax_inclusive: true,
+            enabled: true,
+            configured: true,
+            catalog_version: 2,
+            recipe_json: "[{\"productId\":\"p-bean\",\"quantityMilli\":18000}]".to_owned(),
+            modifiers_json: "[]".to_owned(),
+            register_ids: vec!["r1".to_owned()],
+            price_minor: 4500,
+            tax_bps: 700,
+            product_version: 3,
+        }],
+        can_configure,
+        can_accounting,
+    }
+}
+
+#[test]
+fn http_get_settings_request_and_parse() {
+    let rec = Rec::new(200, SETTINGS_OK);
+    let port = http(rec.clone());
+    let page = run(port.get_settings()).expect("settings read");
+    assert_eq!(page.company_id, "co1");
+    assert_eq!(page.currency, "THB");
+    assert_eq!(page.timezone, "Asia/Bangkok");
+    assert_eq!(page.settings_version, 4);
+    assert!(page.can_configure);
+    assert!(!page.can_accounting);
+    assert_eq!(page.registers.len(), 1);
+    assert_eq!(page.registers[0].id, "r1");
+    assert_eq!(page.registers[0].name, "Counter 1");
+    assert_eq!(page.registers[0].mode, "retail");
+    assert_eq!(page.registers[0].warehouse_id, "w1");
+    assert_eq!(page.registers[0].warehouse_name, "Main warehouse");
+    assert_eq!(page.registers[0].version, 2);
+    assert!(page.registers[0].active);
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].id, "p1");
+    assert_eq!(page.items[0].name, "Latte");
+    assert_eq!(page.items[0].kind, "recipe");
+    assert_eq!(page.items[0].station, "Bar");
+    assert_eq!(page.items[0].barcode, Some("8850001".to_owned()));
+    assert_eq!(page.items[0].catalog_version, 2);
+    assert_eq!(page.items[0].register_ids, vec!["r1".to_owned()]);
+    assert!(page.items[0].configured);
+    assert_eq!(page.items[1].catalog_version, 0);
+    assert_eq!(page.items[1].barcode, None);
+    assert!(!page.items[1].configured);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/catalogue-settings"
+    );
+    let mapped = http(Rec::new(
+        200,
+        &SETTINGS_OK.replace(
+            r#""permissions":["pos.read","pos.configure"]"#,
+            r#""permissions":{"pos.configure":true}"#,
+        ),
+    ));
+    assert!(run(mapped.get_settings()).expect("mapped perms").can_configure);
+    let plain = http(Rec::new(
+        200,
+        &SETTINGS_OK.replace(r#""permissions":["pos.read","pos.configure"]"#, r#""permissions":[]"#),
+    ));
+    assert!(!run(plain.get_settings()).expect("plain perms").can_configure);
+    let accounting = http(Rec::new(
+        200,
+        &SETTINGS_OK.replace(
+            r#""permissions":["pos.read","pos.configure"]"#,
+            r#""permissions":["pos.read","pos.accounting.prepare"]"#,
+        ),
+    ));
+    let accounting_page = run(accounting.get_settings()).expect("accounting perms");
+    assert!(accounting_page.can_accounting);
+    assert!(!accounting_page.can_configure);
+    let mapped_accounting = http(Rec::new(
+        200,
+        &SETTINGS_OK.replace(
+            r#""permissions":["pos.read","pos.configure"]"#,
+            r#""permissions":{"pos.accounting.prepare":true}"#,
+        ),
+    ));
+    assert!(run(mapped_accounting.get_settings())
+        .expect("mapped accounting perms")
+        .can_accounting);
+    assert!(!run(plain.get_settings()).expect("plain perms").can_accounting);
+}
+
+#[test]
+fn http_get_settings_malformed_and_denied() {
+    let cases: Vec<(String, PosError)> = vec![
+        (
+            r#"{"context":{}}"#.to_owned(),
+            PosError::Unavailable("missing data envelope".to_owned()),
+        ),
+        (
+            SETTINGS_OK.replace("\"kind\":\"recipe\"", "\"kind\":\"combo\""),
+            PosError::Unavailable("malformed catalogue item".to_owned()),
+        ),
+        (
+            SETTINGS_OK.replace("\"mode\":\"retail\"", "\"mode\":\"cafe\""),
+            PosError::Unavailable("malformed sales point".to_owned()),
+        ),
+        (
+            SETTINGS_OK.replace("\"co1\"", "\"co9\""),
+            PosError::Unavailable("POS settings company mismatch".to_owned()),
+        ),
+        (
+            SETTINGS_OK.replace("\"THB\"", "\"thb\""),
+            PosError::Unavailable("malformed POS settings".to_owned()),
+        ),
+        (
+            r#"{"data":{"companyId":"co1","currency":"THB","timezone":"Asia/Bangkok","settingsVersion":4,"registers":[]},"context":{}}"#.to_owned(),
+            PosError::Unavailable("missing catalogue items list".to_owned()),
+        ),
+        (
+            r#"{"data":{"companyId":"co1","currency":"THB","timezone":"Asia/Bangkok","settingsVersion":4,"products":[]},"context":{}}"#.to_owned(),
+            PosError::Unavailable("missing sales points list".to_owned()),
+        ),
+    ];
+    for (body, want) in cases {
+        let port = http(Rec::new(200, &body));
+        assert_eq!(run(port.get_settings()).expect_err("malformed settings must fail"), want);
+    }
+    let denied = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.get_settings()).expect_err("denied settings must fail"),
+        PosError::Forbidden
+    );
+    let signed_out = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(signed_out.get_settings()).expect_err("signed-out settings must fail"),
+        PosError::Unauthorized
+    );
+    let down = http(Rec::down("down"));
+    assert_eq!(
+        run(down.get_settings()).expect_err("transport settings must fail"),
+        PosError::Unavailable("down".to_owned())
+    );
+}
+
+#[test]
+fn http_save_register_sends_keyed_command_and_replays() {
+    let body = r#"{"data":{"id":"r1","version":3},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.save_register(Some("r1"), "w1", "Counter One", "retail", true, 2))
+            .expect("save register"),
+        "r1"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/register.save"
+    );
+    assert!(calls[0].0.contains(r#""id":"r1""#));
+    assert!(calls[0].0.contains(r#""warehouseId":"w1""#));
+    assert!(calls[0].0.contains(r#""name":"Counter One""#));
+    assert!(calls[0].0.contains(r#""mode":"retail""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    let key = command_key(
+        "pos.register.save",
+        &["r1", "w1", "Counter One", "retail", "true", "2"],
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port
+        .save_register(Some("r1"), "w1", "Counter One", "retail", true, 2))
+    .expect("replayed register save");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    let create_rec = CmdRec::new(200, r#"{"data":{"id":"r9","version":1},"context":{}}"#);
+    let create_port = cmd_http(create_rec.clone());
+    assert_eq!(
+        run(create_port.save_register(None, "w1", "Counter Two", "restaurant", true, 0))
+            .expect("create register"),
+        "r9"
+    );
+    let create_calls = create_rec.calls();
+    assert!(!create_calls[0].0.contains(r#""id":"#));
+    assert!(create_calls[0].0.contains(r#""expectedVersion":0"#));
+    assert_eq!(
+        header(&create_calls[0].2, "idempotency-key"),
+        Some(
+            command_key(
+                "pos.register.save",
+                &["", "w1", "Counter Two", "restaurant", "true", "0"],
+            )
+            .as_str()
+        )
+    );
+}
+
+#[test]
+fn http_save_register_validation_receipt_and_denied_fail_closed() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let local: Vec<(Option<&str>, &str, &str, &str, bool, i64, PosError)> = vec![
+        (
+            Some(""),
+            "w1",
+            "Counter",
+            "retail",
+            true,
+            1,
+            PosError::Invalid("register id is required".to_owned()),
+        ),
+        (
+            None,
+            "",
+            "Counter",
+            "retail",
+            true,
+            0,
+            PosError::Invalid("warehouse id is required".to_owned()),
+        ),
+        (
+            None,
+            "w1",
+            "  ",
+            "retail",
+            true,
+            0,
+            PosError::Invalid("Review the sales point name.".to_owned()),
+        ),
+        (
+            Some("r1"),
+            "w1",
+            "Counter",
+            "cafe",
+            true,
+            1,
+            PosError::Invalid("Review the sales point mode.".to_owned()),
+        ),
+        (
+            Some("r1"),
+            "w1",
+            "Counter",
+            "retail",
+            true,
+            -1,
+            PosError::Invalid("Review the sales point version.".to_owned()),
+        ),
+        (
+            None,
+            "w1",
+            "Counter",
+            "retail",
+            true,
+            1,
+            PosError::Invalid("Review the sales point version.".to_owned()),
+        ),
+        (
+            Some("r1"),
+            "w1",
+            "Counter",
+            "retail",
+            true,
+            0,
+            PosError::Invalid("register version is required".to_owned()),
+        ),
+    ];
+    for (id, warehouse, name, mode, active, version, want) in local {
+        assert_eq!(
+            run(port.save_register(id, warehouse, name, mode, active, version))
+                .expect_err("invalid register must fail locally"),
+            want
+        );
+    }
+    assert_eq!(
+        run(port.save_register(None, "w1", &"n".repeat(101), "retail", true, 0))
+            .expect_err("long name must fail locally"),
+        PosError::Invalid("Review the sales point name.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    for body in [
+        r#"{"data":{"id":"r2","version":3},"context":{}}"#,
+        r#"{"data":{"id":"r1","version":2},"context":{}}"#,
+        r#"{"data":{"id":"r1"},"context":{}}"#,
+        r#"{"data":{"version":3},"context":{}}"#,
+    ] {
+        let bad = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(bad.save_register(Some("r1"), "w1", "Counter One", "retail", true, 2))
+                .expect_err("mismatched register receipt must fail"),
+            PosError::Unavailable("sales point receipt mismatch".to_owned())
+        );
+    }
+    let no_envelope = cmd_http(CmdRec::new(200, r#"{"context":{}}"#));
+    assert_eq!(
+        run(no_envelope.save_register(Some("r1"), "w1", "Counter One", "retail", true, 2))
+            .expect_err("missing envelope must fail"),
+        PosError::Unavailable("missing data envelope".to_owned())
+    );
+    let denied = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.save_register(Some("r1"), "w1", "Counter One", "retail", true, 2))
+            .expect_err("denied register save must fail"),
+        PosError::Forbidden
+    );
+    let signed_out = cmd_http(CmdRec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(signed_out.save_register(Some("r1"), "w1", "Counter One", "retail", true, 2))
+            .expect_err("signed-out register save must fail"),
+        PosError::Unauthorized
+    );
+}
+
+#[test]
+fn http_save_catalog_sends_keyed_command_and_replays() {
+    let body = r#"{"data":{"id":"p1","version":3},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    let edit = sample_edit();
+    run(port.save_catalog(&edit)).expect("save catalog");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/catalog.save"
+    );
+    assert!(calls[0].0.contains(r#""productId":"p1""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""barcode":"8850001""#));
+    assert!(calls[0].0.contains(r#""kind":"recipe""#));
+    assert!(calls[0].0.contains(r#""station":"Bar""#));
+    assert!(calls[0].0.contains(r#""recipe":[{"productId":"p-bean","quantityMilli":18000}]"#));
+    assert!(calls[0].0.contains(r#""registerIds":["r1"]"#));
+    assert!(!calls[0].0.contains("imageId"));
+    assert!(!calls[0].0.contains("priceMinor"));
+    let key = command_key(
+        "pos.catalog.save",
+        &[
+            "p1",
+            "2",
+            "recipe",
+            "Bar",
+            "Coffee",
+            "8850001",
+            "true",
+            "true",
+            "[{\"productId\":\"p-bean\",\"quantityMilli\":18000}]",
+            "[]",
+            "r1",
+        ],
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.save_catalog(&sample_edit())).expect("replayed catalog save");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    let mut moved = sample_edit();
+    moved.station = "Kitchen".to_owned();
+    let other_rec = CmdRec::new(200, body);
+    let other_port = cmd_http(other_rec.clone());
+    run(other_port.save_catalog(&moved)).expect("moved catalog save");
+    assert_ne!(
+        header(&other_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+}
+
+#[test]
+fn http_save_catalog_validation_receipt_and_denied_fail_closed() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let mut cases: Vec<(CatalogEdit, PosError)> = Vec::new();
+    let mut edit = sample_edit();
+    edit.product_id = String::new();
+    cases.push((edit, PosError::Invalid("product id is required".to_owned())));
+    let mut edit = sample_edit();
+    edit.expected_version = -1;
+    cases.push((
+        edit,
+        PosError::Invalid("Review the catalogue version.".to_owned()),
+    ));
+    let mut edit = sample_edit();
+    edit.kind = "combo".to_owned();
+    cases.push((edit, PosError::Invalid("Review the menu kind.".to_owned())));
+    let mut edit = sample_edit();
+    edit.station = String::new();
+    cases.push((
+        edit,
+        PosError::Invalid("Review the menu station.".to_owned()),
+    ));
+    let mut edit = sample_edit();
+    edit.category = "c".repeat(101);
+    cases.push((edit, PosError::Invalid("Review the menu labels.".to_owned())));
+    let mut edit = sample_edit();
+    edit.barcode = "b".repeat(101);
+    cases.push((edit, PosError::Invalid("Review the menu labels.".to_owned())));
+    let mut edit = sample_edit();
+    edit.recipe_json = "not json".to_owned();
+    cases.push((
+        edit,
+        PosError::Invalid("Review the recipe ingredients.".to_owned()),
+    ));
+    let mut edit = sample_edit();
+    edit.recipe_json = "[]".to_owned();
+    cases.push((
+        edit,
+        PosError::Invalid("Enter recipe ingredients.".to_owned()),
+    ));
+    let mut edit = sample_edit();
+    edit.recipe_json = "[{\"productId\":\"p-bean\",\"quantityMilli\":0}]".to_owned();
+    cases.push((
+        edit,
+        PosError::Invalid("Review the recipe ingredients.".to_owned()),
+    ));
+    let mut edit = sample_edit();
+    edit.recipe_json = format!("[{}]", vec!["{}"; 51].join(","));
+    cases.push((
+        edit,
+        PosError::Invalid("Review the recipe ingredients.".to_owned()),
+    ));
+    let mut edit = sample_edit();
+    edit.modifiers_json = "not json".to_owned();
+    cases.push((
+        edit,
+        PosError::Invalid("Review the menu options.".to_owned()),
+    ));
+    let mut edit = sample_edit();
+    edit.modifiers_json = "{\"version\":1,\"groups\":[]}".to_owned();
+    cases.push((
+        edit,
+        PosError::Invalid("Review the menu options.".to_owned()),
+    ));
+    let mut edit = sample_edit();
+    edit.modifiers_json = format!("[{}]", vec!["{}"; 31].join(","));
+    cases.push((
+        edit,
+        PosError::Invalid("Review the menu options.".to_owned()),
+    ));
+    let mut edit = sample_edit();
+    edit.register_ids = Some(vec!["r1".to_owned(), "r1".to_owned()]);
+    cases.push((
+        edit,
+        PosError::Invalid("Review the register selections.".to_owned()),
+    ));
+    let mut edit = sample_edit();
+    edit.register_ids = Some((0..101).map(|index| format!("r{index}")).collect());
+    cases.push((
+        edit,
+        PosError::Invalid("Review the register selections.".to_owned()),
+    ));
+    for (edit, want) in cases {
+        assert_eq!(
+            run(port.save_catalog(&edit)).expect_err("invalid catalog must fail locally"),
+            want
+        );
+    }
+    assert!(rec.calls().is_empty());
+    for body in [
+        r#"{"data":{"id":"p2","version":3},"context":{}}"#,
+        r#"{"data":{"id":"p1","version":2},"context":{}}"#,
+        r#"{"data":{"id":"p1"},"context":{}}"#,
+    ] {
+        let bad = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(bad.save_catalog(&sample_edit()))
+                .expect_err("mismatched catalog receipt must fail"),
+            PosError::Unavailable("catalogue receipt mismatch".to_owned())
+        );
+    }
+    let no_envelope = cmd_http(CmdRec::new(200, r#"{"context":{}}"#));
+    assert_eq!(
+        run(no_envelope.save_catalog(&sample_edit())).expect_err("missing envelope must fail"),
+        PosError::Unavailable("missing data envelope".to_owned())
+    );
+    let denied = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.save_catalog(&sample_edit())).expect_err("denied catalog save must fail"),
+        PosError::Forbidden
+    );
+}
+
+#[test]
+fn http_create_table_sends_keyed_command_and_replays() {
+    let body = r#"{"data":{"id":"t1"},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    assert_eq!(run(port.create_table("r1", "Table 5", 4)).expect("create table"), "t1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/table.create"
+    );
+    assert!(calls[0].0.contains(r#""registerId":"r1""#));
+    assert!(calls[0].0.contains(r#""name":"Table 5""#));
+    assert!(calls[0].0.contains(r#""seats":4"#));
+    let key = command_key("pos.table.create", &["r1", "Table 5", "4"]);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    assert_eq!(
+        run(retry_port.create_table("r1", "Table 5", 4)).expect("replayed table create"),
+        "t1"
+    );
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    let other_rec = CmdRec::new(200, body);
+    let other_port = cmd_http(other_rec.clone());
+    run(other_port.create_table("r1", "Table 5", 6)).expect("other table create");
+    assert_ne!(
+        header(&other_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+}
+
+#[test]
+fn http_create_table_validation_receipt_and_denied_fail_closed() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.create_table("", "Table 5", 4)).expect_err("empty register must fail locally"),
+        PosError::Invalid("register id is required".to_owned())
+    );
+    assert_eq!(
+        run(port.create_table("r1", "  ", 4)).expect_err("empty name must fail locally"),
+        PosError::Invalid("Enter a table name between 1 and 40 characters.".to_owned())
+    );
+    assert_eq!(
+        run(port.create_table("r1", &"t".repeat(41), 4))
+            .expect_err("long name must fail locally"),
+        PosError::Invalid("Enter a table name between 1 and 40 characters.".to_owned())
+    );
+    for seats in [0, 101, -1] {
+        assert_eq!(
+            run(port.create_table("r1", "Table 5", seats))
+                .expect_err("bad seats must fail locally"),
+            PosError::Invalid("Enter between 1 and 100 seats.".to_owned())
+        );
+    }
+    assert!(rec.calls().is_empty());
+    for body in [
+        r#"{"data":{},"context":{}}"#,
+        r#"{"data":{"version":1},"context":{}}"#,
+    ] {
+        let bad = cmd_http(CmdRec::new(200, body));
+        assert_eq!(
+            run(bad.create_table("r1", "Table 5", 4))
+                .expect_err("mismatched table receipt must fail"),
+            PosError::Unavailable("table receipt mismatch".to_owned())
+        );
+    }
+    let no_envelope = cmd_http(CmdRec::new(200, r#"{"context":{}}"#));
+    assert_eq!(
+        run(no_envelope.create_table("r1", "Table 5", 4))
+            .expect_err("missing envelope must fail"),
+        PosError::Unavailable("missing data envelope".to_owned())
+    );
+    let denied = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.create_table("r1", "Table 5", 4)).expect_err("denied table must fail"),
+        PosError::Forbidden
+    );
+}
+
+#[test]
+fn mock_default_settings_port_fails_closed() {
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.get_settings()).expect_err("settings default must fail"),
+        PosError::Unavailable("POS settings are unavailable in this port.".to_owned())
+    );
+    assert_eq!(
+        run(mock.save_register(None, "w1", "Counter", "retail", true, 0))
+            .expect_err("register default must fail"),
+        PosError::Unavailable(
+            "Saving the sales point is not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.save_catalog(&sample_edit())).expect_err("catalog default must fail"),
+        PosError::Unavailable(
+            "Saving the menu item is not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.create_table("r1", "Table 5", 4)).expect_err("table default must fail"),
+        PosError::Unavailable(
+            "Adding a table is not available on this connection.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn settings_helpers_gate_and_land() {
+    let page = make_settings_page(true, true);
+    let mut locked = make_settings_page(false, false);
+    locked.registers[0].version = 3;
+    locked.items[0].catalog_version = 3;
+    assert_eq!(
+        settings_register_pick(&page, "r1").map(|register| register.name.as_str()),
+        Some("Counter 1")
+    );
+    assert_eq!(settings_register_pick(&page, "gone"), None);
+    assert_eq!(
+        settings_item_pick(&page, "p1").map(|item| item.catalog_version),
+        Some(2)
+    );
+    assert_eq!(settings_item_pick(&page, "gone"), None);
+    assert!(settings_mode_ok("retail"));
+    assert!(settings_mode_ok("restaurant"));
+    assert!(!settings_mode_ok("cafe"));
+    assert!(settings_register_ready(&page, "w1", "Counter One", "retail"));
+    assert!(!settings_register_ready(&page, "", "Counter One", "retail"));
+    assert!(!settings_register_ready(&page, "w1", "  ", "retail"));
+    assert!(!settings_register_ready(&page, "w1", "Counter One", "cafe"));
+    assert!(!settings_register_ready(&locked, "w1", "Counter One", "retail"));
+    let edit = sample_edit();
+    assert!(catalog_ready(
+        &page,
+        &edit.kind,
+        &edit.station,
+        &edit.category,
+        &edit.barcode,
+        &edit.recipe_json,
+        &edit.modifiers_json
+    ));
+    assert!(!catalog_ready(
+        &page,
+        "combo",
+        &edit.station,
+        &edit.category,
+        &edit.barcode,
+        &edit.recipe_json,
+        &edit.modifiers_json
+    ));
+    assert!(!catalog_ready(
+        &page,
+        "recipe",
+        &edit.station,
+        &edit.category,
+        &edit.barcode,
+        "[]",
+        &edit.modifiers_json
+    ));
+    assert!(!catalog_ready(
+        &page,
+        &edit.kind,
+        "",
+        &edit.category,
+        &edit.barcode,
+        &edit.recipe_json,
+        &edit.modifiers_json
+    ));
+    assert!(!catalog_ready(
+        &locked,
+        &edit.kind,
+        &edit.station,
+        &edit.category,
+        &edit.barcode,
+        &edit.recipe_json,
+        &edit.modifiers_json
+    ));
+    assert_eq!(seats_from_text("4"), Some(4));
+    assert_eq!(seats_from_text(" 6 "), Some(6));
+    assert_eq!(seats_from_text("0"), None);
+    assert_eq!(seats_from_text("101"), None);
+    assert_eq!(seats_from_text("four"), None);
+    assert!(table_ready(&page, "r1", "Table 5", "4"));
+    assert!(!table_ready(&page, "gone", "Table 5", "4"));
+    assert!(!table_ready(&page, "r1", "Table 5", "0"));
+    assert!(!table_ready(&locked, "r1", "Table 5", "4"));
+    let reg_held: RegAct = (
+        Some("r1".to_owned()),
+        "w1".to_owned(),
+        "Counter One".to_owned(),
+        "retail".to_owned(),
+        true,
+        2,
+    );
+    assert!(!register_landed(&page, &reg_held));
+    assert!(register_landed(&locked, &reg_held));
+    let reg_new: RegAct = (
+        None,
+        "w1".to_owned(),
+        "Counter 1".to_owned(),
+        "retail".to_owned(),
+        true,
+        0,
+    );
+    assert!(register_landed(&page, &reg_new));
+    assert!(!catalog_landed(&page, &edit));
+    assert!(catalog_landed(&locked, &edit));
+    assert_eq!(settings_done_text("register"), "Sales point saved.");
+    assert_eq!(settings_done_text("catalog"), "Menu item saved.");
+    assert_eq!(settings_done_text("table"), "Table added.");
+}
+
+#[test]
+fn setup_form_affordance_by_duty() {
+    let invalid = PosError::Invalid("POS_SETUP_REQUIRED".to_owned());
+    let preparer_ops = make_ops_page(false, true);
+    let configure_only_ops = make_ops_page(true, false);
+    let both_ops = make_ops_page(true, true);
+    let preparer_page = make_settings_page(false, true);
+    let configure_page = make_settings_page(true, false);
+    assert!(setup_form_shown(false, Some(&invalid)));
+    assert!(setup_save_ready(None, None));
+    assert!(setup_form_shown(false, Some(&PosError::Forbidden)));
+    assert!(setup_save_ready(None, Some(&preparer_ops)));
+    assert!(setup_save_ready(None, Some(&both_ops)));
+    assert!(!setup_save_ready(None, Some(&configure_only_ops)));
+    assert!(!setup_save_ready(Some(&configure_page), None));
+    assert!(setup_save_ready(Some(&preparer_page), None));
+    assert!(!setup_save_ready(Some(&preparer_page), Some(&configure_only_ops)));
+    assert!(!setup_form_shown(true, Some(&invalid)));
+    assert!(!setup_form_shown(true, Some(&PosError::Forbidden)));
+    assert!(!setup_form_shown(false, None));
+    assert!(!setup_form_shown(false, Some(&PosError::Unauthorized)));
+    assert!(!setup_form_shown(false, Some(&PosError::NotFound)));
+    assert!(!setup_form_shown(
+        false,
+        Some(&PosError::Conflict("x".to_owned()))
+    ));
+    assert!(!setup_form_shown(
+        false,
+        Some(&PosError::Unavailable("x".to_owned()))
+    ));
+    assert_eq!(
+        settings_view_texts(&make_settings_page(true, true)),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        settings_view_texts(&configure_page),
+        vec!["Your role cannot change POS settings or the service policy."]
+    );
+    assert_eq!(
+        settings_view_texts(&preparer_page),
+        vec!["Your role cannot change sales points, menu items, operations settings or menu schedules."]
+    );
+    assert_eq!(
+        settings_view_texts(&make_settings_page(false, false)),
+        vec![
+            "Your role cannot change sales points, menu items, operations settings or menu schedules.",
+            "Your role cannot change POS settings or the service policy.",
+        ]
+    );
+    let edit = sample_edit();
+    assert!(settings_register_ready(
+        &configure_page,
+        "w1",
+        "Counter One",
+        "retail"
+    ));
+    assert!(!settings_register_ready(
+        &preparer_page,
+        "w1",
+        "Counter One",
+        "retail"
+    ));
+    assert!(catalog_ready(
+        &configure_page,
+        &edit.kind,
+        &edit.station,
+        &edit.category,
+        &edit.barcode,
+        &edit.recipe_json,
+        &edit.modifiers_json
+    ));
+    assert!(!catalog_ready(
+        &preparer_page,
+        &edit.kind,
+        &edit.station,
+        &edit.category,
+        &edit.barcode,
+        &edit.recipe_json,
+        &edit.modifiers_json
+    ));
+    assert!(table_ready(&configure_page, "r1", "Table 5", "4"));
+    assert!(!table_ready(&preparer_page, "r1", "Table 5", "4"));
+    assert!(ops_ready(&configure_only_ops, "750"));
+    assert!(!ops_ready(&preparer_ops, "750"));
+    assert!(schedules_ready(&configure_only_ops, SCHEDULES_OK));
+    assert!(!schedules_ready(&preparer_ops, SCHEDULES_OK));
+    assert!(policy_ready(
+        &preparer_ops,
+        true,
+        "1800",
+        "6",
+        "700",
+        "2.00",
+        "acc-gratuity",
+        "Menu note."
+    ));
+    assert!(!policy_ready(
+        &configure_only_ops,
+        true,
+        "1800",
+        "6",
+        "700",
+        "2.00",
+        "acc-gratuity",
+        "Menu note."
+    ));
+}
+
+const POLICY_OK: &str = r#"{"version":1,"enabled":true,"rateBps":1800,"minimumGuests":6,"base":"net_items_excluding_tax","rounding":"half_up","dineInOnly":true,"taxBps":700,"taxInclusive":false,"revenueAccountId":"acc-gratuity","substitutionsEnabled":true,"substitutionPriceMinor":200,"demoDefault":false,"provenance":"Published menu gratuity note."}"#;
+const SCHEDULES_OK: &str = r#"{"lunch":{"availableFromLocal":"10:00","availableUntilLocal":"14:00","daysOfWeek":["mon","tue","wed"]}}"#;
+
+fn ops_body() -> String {
+    format!(
+        r#"{{"data":{{"companyId":"co1","settings":{{"company_id":"co1","enabled":true,"currency":"THB","timezone":"Asia/Bangkok","cashier_discount_bps":500,"catalogue_schedules_json":{},"service_policy_json":{},"version":4}},"permissions":{{"pos.configure":true,"pos.accounting.prepare":true}}}},"context":{{"companyId":"co1","permissions":["pos.read"]}}}}"#,
+        serde_json::to_string(SCHEDULES_OK).expect("schedules json"),
+        serde_json::to_string(POLICY_OK).expect("policy json")
+    )
+}
+
+fn make_ops_page(can_configure: bool, can_accounting: bool) -> OpsPage {
+    OpsPage {
+        company_id: "co1".to_owned(),
+        enabled: true,
+        cashier_discount_bps: 500,
+        schedules_json: SCHEDULES_OK.to_owned(),
+        policy_json: POLICY_OK.to_owned(),
+        version: 4,
+        can_configure,
+        can_accounting,
+    }
+}
+
+fn sample_policy() -> ServicePolicy {
+    ServicePolicy {
+        enabled: true,
+        rate_bps: 1800,
+        minimum_guests: 6,
+        base: "net_items_excluding_tax".to_owned(),
+        rounding: "half_up".to_owned(),
+        dine_in_only: true,
+        tax_bps: 700,
+        tax_inclusive: false,
+        revenue_account_id: Some("acc-gratuity".to_owned()),
+        substitutions_enabled: true,
+        substitution_price_minor: 200,
+        provenance: "Published menu gratuity note.".to_owned(),
+    }
+}
+
+#[test]
+fn http_get_ops_request_and_parse() {
+    let rec = Rec::new(200, &ops_body());
+    let port = http(rec.clone());
+    let page = run(port.get_ops()).expect("ops read");
+    assert_eq!(page.company_id, "co1");
+    assert!(page.enabled);
+    assert_eq!(page.cashier_discount_bps, 500);
+    assert_eq!(page.schedules_json, SCHEDULES_OK);
+    assert_eq!(page.policy_json, POLICY_OK);
+    assert_eq!(page.version, 4);
+    assert!(page.can_configure);
+    assert!(page.can_accounting);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/backoffice-workspace?tab=settings"
+    );
+    let plain = http(Rec::new(
+        200,
+        &ops_body().replace(r#""pos.configure":true"#, r#""pos.configure":false"#),
+    ));
+    assert!(!run(plain.get_ops()).expect("plain ops").can_configure);
+}
+
+#[test]
+fn http_get_ops_malformed_and_denied() {
+    let cases: Vec<(String, PosError)> = vec![
+        (
+            r#"{"context":{}}"#.to_owned(),
+            PosError::Unavailable("missing data envelope".to_owned()),
+        ),
+        (
+            ops_body().replace(r#""cashier_discount_bps":500"#, r#""cashier_discount_bps":10001"#),
+            PosError::Unavailable("malformed POS settings".to_owned()),
+        ),
+        (
+            ops_body().replace("10:00", "25:00"),
+            PosError::Unavailable("malformed menu schedules".to_owned()),
+        ),
+        (
+            ops_body().replace(r#"\"rateBps\":1800"#, r#"\"rateBps\":-1"#),
+            PosError::Unavailable("malformed service policy".to_owned()),
+        ),
+        (
+            ops_body().replace(r#""co1""#, r#""co9""#),
+            PosError::Unavailable("POS settings company mismatch".to_owned()),
+        ),
+    ];
+    for (body, want) in cases {
+        let port = http(Rec::new(200, &body));
+        assert_eq!(run(port.get_ops()).expect_err("malformed ops must fail"), want);
+    }
+    let denied = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.get_ops()).expect_err("denied ops must fail"),
+        PosError::Forbidden
+    );
+    let signed_out = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    assert_eq!(
+        run(signed_out.get_ops()).expect_err("signed-out ops must fail"),
+        PosError::Unauthorized
+    );
+    let down = http(Rec::down("down"));
+    assert_eq!(
+        run(down.get_ops()).expect_err("transport ops must fail"),
+        PosError::Unavailable("down".to_owned())
+    );
+}
+
+#[test]
+fn http_save_ops_sends_keyed_command_and_replays() {
+    let body = r#"{"data":{"id":"co1","version":5},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    run(port.save_ops(true, 750, 4)).expect("save ops");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/settings.operations"
+    );
+    assert!(calls[0].0.contains(r#""expectedVersion":4"#));
+    assert!(calls[0].0.contains(r#""enabled":true"#));
+    assert!(calls[0].0.contains(r#""cashierDiscountBps":750"#));
+    let key = command_key("pos.settings.operations", &["true", "750", "4"]);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.save_ops(true, 750, 4)).expect("replayed ops save");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+}
+
+#[test]
+fn http_save_ops_validation_receipt_and_denied_fail_closed() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.save_ops(true, 10001, 4)).expect_err("discount bound must stay local"),
+        PosError::Invalid("Review the cashier discount limit.".to_owned())
+    );
+    assert_eq!(
+        run(port.save_ops(true, 750, 0)).expect_err("zero version must stay local"),
+        PosError::Invalid("Review the settings version.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let off_version = http_cmd_body(r#"{"data":{"id":"co1","version":9},"context":{}}"#);
+    assert_eq!(
+        run(off_version.save_ops(true, 750, 4)).expect_err("receipt version must bind"),
+        PosError::Unavailable("operations settings receipt mismatch".to_owned())
+    );
+    let wrong_company = http_cmd_body(r#"{"data":{"id":"co9","version":5},"context":{}}"#);
+    assert_eq!(
+        run(wrong_company.save_ops(true, 750, 4)).expect_err("receipt company must bind"),
+        PosError::Unavailable("operations settings receipt mismatch".to_owned())
+    );
+    let denied = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.save_ops(true, 750, 4)).expect_err("denied ops save must fail"),
+        PosError::Forbidden
+    );
+    let down = cmd_http(CmdRec::down("down"));
+    assert_eq!(
+        run(down.save_ops(true, 750, 4)).expect_err("down ops save must fail"),
+        PosError::Unavailable("down".to_owned())
+    );
+}
+
+fn http_cmd_body(body: &str) -> HttpPosPort<CmdRec> {
+    cmd_http(CmdRec::new(200, body))
+}
+
+fn setup_save() -> SettingsSave {
+    SettingsSave {
+        enabled: true,
+        currency: "THB".to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        cashier_discount_bps: 500,
+        accounts: SETTINGS_ACCOUNT_KEYS
+            .iter()
+            .map(|key| (key.to_string(), format!("acc-{key}")))
+            .collect(),
+        expected_version: 0,
+    }
+}
+
+#[test]
+fn http_save_settings_sends_keyed_command_and_replays() {
+    let body = r#"{"data":{"id":"co1","version":1,"state":"prepared"},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    run(port.save_settings(&setup_save())).expect("save settings");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/settings.save"
+    );
+    assert!(calls[0].0.contains(r#""expectedVersion":0"#));
+    assert!(calls[0].0.contains(r#""currency":"THB""#));
+    assert!(calls[0].0.contains(r#""cashierDiscountBps":500"#));
+    assert!(calls[0].0.contains(r#""chartId":"acc-chartId""#));
+    assert!(calls[0].0.contains(r#""cashDifference":"acc-cashDifference""#));
+    let key = header(&calls[0].2, "idempotency-key").expect("key").to_owned();
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.save_settings(&setup_save())).expect("replayed settings save");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+}
+
+#[test]
+fn http_save_settings_validation_receipt_and_denied_fail_closed() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let mut bad_currency = setup_save();
+    bad_currency.currency = "thb".to_owned();
+    assert_eq!(
+        run(port.save_settings(&bad_currency)).expect_err("currency must stay local"),
+        PosError::Invalid("Review the POS settings.".to_owned())
+    );
+    let mut short_accounts = setup_save();
+    short_accounts.accounts.pop();
+    assert_eq!(
+        run(port.save_settings(&short_accounts)).expect_err("accounts must stay local"),
+        PosError::Invalid("Choose the POS accounts.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let wrong_state = http_cmd_body(
+        r#"{"data":{"id":"co1","version":1,"state":"approved"},"context":{}}"#,
+    );
+    assert_eq!(
+        run(wrong_state.save_settings(&setup_save())).expect_err("receipt state must bind"),
+        PosError::Unavailable("POS settings receipt mismatch".to_owned())
+    );
+    let wrong_company = http_cmd_body(
+        r#"{"data":{"id":"co9","version":1,"state":"prepared"},"context":{}}"#,
+    );
+    assert_eq!(
+        run(wrong_company.save_settings(&setup_save()))
+            .expect_err("receipt company must bind"),
+        PosError::Unavailable("POS settings receipt mismatch".to_owned())
+    );
+    let extra_key = http_cmd_body(
+        r#"{"data":{"id":"co1","version":1,"state":"prepared","extra":1},"context":{}}"#,
+    );
+    assert_eq!(
+        run(extra_key.save_settings(&setup_save())).expect_err("receipt keys must bind"),
+        PosError::Unavailable("POS settings receipt mismatch".to_owned())
+    );
+    let denied = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.save_settings(&setup_save())).expect_err("denied settings save must fail"),
+        PosError::Forbidden
+    );
+}
+
+#[test]
+fn settings_setup_ready_and_landed_bind_the_producer_form() {
+    let save = setup_save();
+    assert!(settings_setup_ready(
+        &save.currency,
+        &save.cashier_discount_bps.to_string(),
+        &save.accounts,
+    ));
+    assert!(!settings_setup_ready(
+        "thb",
+        "500",
+        &save.accounts,
+    ));
+    assert!(!settings_setup_ready("THB", "10001", &save.accounts));
+    let mut missing = save.accounts.clone();
+    missing.pop();
+    assert!(!settings_setup_ready("THB", "500", &missing));
+    let page = SettingsPage {
+        company_id: "co1".to_owned(),
+        currency: "THB".to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        settings_version: 1,
+        registers: Vec::new(),
+        items: Vec::new(),
+        can_configure: true,
+        can_accounting: true,
+    };
+    assert!(settings_landed(&page, &save));
+    let mut stale = page;
+    stale.settings_version = 0;
+    assert!(!settings_landed(&stale, &save));
+    assert_eq!(settings_done_text("settings"), "POS settings saved.");
+}
+
+#[test]
+fn http_save_schedules_sends_keyed_command_and_replays() {
+    let body = r#"{"data":{"id":"co1","version":5},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    run(port.save_schedules(SCHEDULES_OK, 4)).expect("save schedules");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/settings.schedules"
+    );
+    assert!(calls[0].0.contains(r#""expectedVersion":4"#));
+    assert!(calls[0].0.contains(r#""availableFromLocal":"10:00""#));
+    let key = command_key("pos.settings.schedules", &[SCHEDULES_OK, "4"]);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.save_schedules(SCHEDULES_OK, 4)).expect("replayed schedules save");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+}
+
+#[test]
+fn http_save_schedules_validation_receipt_and_denied_fail_closed() {
+    let invalid = PosError::Invalid("Review the menu hours and weekdays.".to_owned());
+    let cases = [
+        "not json",
+        r#"{"bad id":{}}"#,
+        r#"{"lunch":{"availableFromLocal":"10:00","availableUntilLocal":"10:00"}}"#,
+        r#"{"lunch":{"availableFromLocal":"9:00"}}"#,
+        r#"{"lunch":{"daysOfWeek":["mon","mon"]}}"#,
+        r#"{"lunch":{"daysOfWeek":["Mon"]}}"#,
+        r#"{"lunch":{"profileId":"other"}}"#,
+        r#"{"lunch":{"demoDefault":true}}"#,
+        r#"{"lunch":{"unknown":true}}"#,
+    ];
+    for text in cases {
+        let rec = CmdRec::new(200, "{}");
+        let port = cmd_http(rec.clone());
+        assert_eq!(
+            run(port.save_schedules(text, 4)).expect_err("invalid schedules must stay local"),
+            invalid
+        );
+        assert!(rec.calls().is_empty());
+    }
+    let mut many = String::from("{");
+    for index in 0..21 {
+        if index > 0 {
+            many.push(',');
+        }
+        many.push_str(&format!(r#""p{index}":{{}}"#));
+    }
+    many.push('}');
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.save_schedules(&many, 4)).expect_err("too many profiles must stay local"),
+        invalid
+    );
+    assert!(rec.calls().is_empty());
+    let off_version = http_cmd_body(r#"{"data":{"id":"co1","version":7},"context":{}}"#);
+    assert_eq!(
+        run(off_version.save_schedules(SCHEDULES_OK, 4))
+            .expect_err("receipt version must bind"),
+        PosError::Unavailable("operations settings receipt mismatch".to_owned())
+    );
+    let denied = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.save_schedules(SCHEDULES_OK, 4)).expect_err("denied schedules must fail"),
+        PosError::Forbidden
+    );
+}
+
+#[test]
+fn http_save_policy_sends_keyed_command_and_replays() {
+    let body = r#"{"data":{"id":"co1","version":5,"state":"prepared"},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    run(port.save_policy(&sample_policy(), 4)).expect("save policy");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/settings.service_policy"
+    );
+    assert!(calls[0].0.contains(r#""expectedVersion":4"#));
+    assert!(calls[0].0.contains(r#""rateBps":1800"#));
+    assert!(calls[0].0.contains(r#""revenueAccountId":"acc-gratuity""#));
+    assert!(calls[0].0.contains(r#""demoDefault":false"#));
+    let key = command_key(
+        "pos.settings.service_policy",
+        &[
+            "true",
+            "1800",
+            "6",
+            "net_items_excluding_tax",
+            "half_up",
+            "true",
+            "700",
+            "false",
+            "acc-gratuity",
+            "true",
+            "200",
+            "Published menu gratuity note.",
+            "4",
+        ],
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.save_policy(&sample_policy(), 4)).expect("replayed policy save");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+}
+
+#[test]
+fn http_save_policy_validation_receipt_and_denied_fail_closed() {
+    let review = PosError::Invalid("Review the service policy.".to_owned());
+    let mut bad_rate = sample_policy();
+    bad_rate.rate_bps = 10001;
+    let mut bad_guests = sample_policy();
+    bad_guests.minimum_guests = 0;
+    let mut bad_base = sample_policy();
+    bad_base.base = "gross".to_owned();
+    let mut bad_note = sample_policy();
+    bad_note.provenance = "  ".to_owned();
+    let mut bad_account = sample_policy();
+    bad_account.revenue_account_id = Some(String::new());
+    for policy in [&bad_rate, &bad_guests, &bad_base, &bad_note, &bad_account] {
+        let rec = CmdRec::new(200, "{}");
+        let port = cmd_http(rec.clone());
+        assert_eq!(
+            run(port.save_policy(policy, 4)).expect_err("invalid policy must stay local"),
+            review
+        );
+        assert!(rec.calls().is_empty());
+    }
+    let mut no_account = sample_policy();
+    no_account.revenue_account_id = None;
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.save_policy(&no_account, 4)).expect_err("enabled policy needs an account"),
+        PosError::Invalid("Choose a revenue account for the service charge.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.save_policy(&sample_policy(), 0)).expect_err("zero version must stay local"),
+        PosError::Invalid("Review the settings version.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let unprepared = http_cmd_body(r#"{"data":{"id":"co1","version":5},"context":{}}"#);
+    assert_eq!(
+        run(unprepared.save_policy(&sample_policy(), 4)).expect_err("prepared state must bind"),
+        PosError::Unavailable("service policy receipt mismatch".to_owned())
+    );
+    let off_version =
+        http_cmd_body(r#"{"data":{"id":"co1","version":8,"state":"prepared"},"context":{}}"#);
+    assert_eq!(
+        run(off_version.save_policy(&sample_policy(), 4)).expect_err("receipt version must bind"),
+        PosError::Unavailable("service policy receipt mismatch".to_owned())
+    );
+    let denied = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.save_policy(&sample_policy(), 4)).expect_err("denied policy must fail"),
+        PosError::Forbidden
+    );
+}
+
+#[test]
+fn mock_default_ops_port_fails_closed() {
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.get_ops()).expect_err("ops default must fail"),
+        PosError::Unavailable("Operations settings are unavailable in this port.".to_owned())
+    );
+    assert_eq!(
+        run(mock.save_ops(true, 500, 1)).expect_err("ops save default must fail"),
+        PosError::Unavailable(
+            "Saving operations settings is not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.save_schedules("{}", 1)).expect_err("schedules default must fail"),
+        PosError::Unavailable(
+            "Saving menu schedules is not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.save_policy(&sample_policy(), 1)).expect_err("policy default must fail"),
+        PosError::Unavailable(
+            "Saving the service policy is not available on this connection.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn ops_helpers_gate_and_land() {
+    let page = make_ops_page(true, true);
+    let locked = make_ops_page(false, false);
+    assert_eq!(bps_from_text("0"), Some(0));
+    assert_eq!(bps_from_text("10000"), Some(10000));
+    assert_eq!(bps_from_text("10001"), None);
+    assert_eq!(bps_from_text("-1"), None);
+    assert_eq!(bps_from_text("5.5"), None);
+    assert!(ops_ready(&page, "750"));
+    assert!(!ops_ready(&page, ""));
+    assert!(!ops_ready(&page, "10001"));
+    assert!(!ops_ready(&locked, "750"));
+    assert!(schedules_ok(SCHEDULES_OK));
+    assert!(schedules_ok("{}"));
+    assert!(!schedules_ok("[]"));
+    assert!(!schedules_ok(r#"{"lunch":{"daysOfWeek":[]}}"#));
+    assert!(!schedules_ok(r#"{"lunch":{"demoDefault":true}}"#));
+    assert!(schedules_ready(&page, SCHEDULES_OK));
+    assert!(!schedules_ready(&locked, SCHEDULES_OK));
+    assert!(policy_ready(&page, true, "1800", "6", "700", "2.00", "acc-gratuity", "Menu note."));
+    assert!(!policy_ready(&page, true, "1800", "6", "700", "2.00", "", "Menu note."));
+    assert!(policy_ready(&page, false, "1800", "6", "700", "2.00", "", "Menu note."));
+    assert!(!policy_ready(&page, true, "10001", "6", "700", "2.00", "acc", "Menu note."));
+    assert!(!policy_ready(&page, true, "1800", "0", "700", "2.00", "acc", "Menu note."));
+    assert!(!policy_ready(&page, true, "1800", "6", "700", "2.00", "acc", " "));
+    assert!(!policy_ready(&locked, true, "1800", "6", "700", "2.00", "acc", "Menu note."));
+    assert!(!ops_landed(&page, &(true, 500, 4)));
+    let mut saved = page.clone();
+    saved.version = 5;
+    saved.cashier_discount_bps = 750;
+    assert!(ops_landed(&saved, &(true, 750, 4)));
+    assert!(!ops_landed(&saved, &(true, 500, 4)));
+    assert!(same_profiles(
+        r#"{"b":{"disabled":true},"a":{}}"#,
+        r#"{"a":{},"b":{"disabled":true}}"#
+    ));
+    assert!(!schedules_landed(&page, &(SCHEDULES_OK.to_owned(), 4)));
+    let mut scheduled = page.clone();
+    scheduled.version = 5;
+    assert!(schedules_landed(&scheduled, &(SCHEDULES_OK.to_owned(), 4)));
+    assert!(!policy_landed(&page, &(sample_policy(), 4)));
+    let mut settled = page.clone();
+    settled.version = 5;
+    assert!(policy_landed(&settled, &(sample_policy(), 4)));
+    let mut public = page.clone();
+    public.version = 5;
+    public.policy_json = POLICY_OK.replace(r#","revenueAccountId":"acc-gratuity""#, "");
+    assert!(policy_landed(&public, &(sample_policy(), 4)));
+    assert_eq!(settings_done_text("ops"), "Operations settings saved.");
+    assert_eq!(settings_done_text("schedules"), "Menu schedules saved.");
+    assert_eq!(settings_done_text("policy"), "Service policy saved.");
+}

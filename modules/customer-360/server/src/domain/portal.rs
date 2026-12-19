@@ -56,7 +56,7 @@ impl PortalCustomerActor {
         let local = parts.next().unwrap_or_default();
         let domain = parts.next().unwrap_or_default();
         if user_id.is_empty()
-            || user_id.len() > MAX_BINDING_ID
+            || user_id.chars().count() > MAX_BINDING_ID
             || user_id.chars().any(char::is_control)
             || !valid_email(local, domain, parts.next())
         {
@@ -94,7 +94,7 @@ fn valid_email(local: &str, domain: &str, extra: Option<&str>) -> bool {
         && !domain.is_empty()
         && extra.is_none()
         && domain.contains('.')
-        && local.len() + domain.len() < MAX_EMAIL
+        && local.chars().count() + domain.chars().count() < MAX_EMAIL
         && !local
             .chars()
             .chain(domain.chars())
@@ -104,7 +104,7 @@ fn valid_email(local: &str, domain: &str, extra: Option<&str>) -> bool {
 }
 
 fn bounded(value: &str, maximum: usize) -> bool {
-    !value.is_empty() && value.len() <= maximum && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= maximum && !value.chars().any(char::is_control)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -415,7 +415,7 @@ impl PortalCommandInput {
         if self.expected_binding_version < 1 || self.expected_binding_version > MAX_TIMESTAMP {
             return Err(request_invalid());
         }
-        if self.note.len() > MAX_NOTE || self.note.chars().any(char::is_control) {
+        if self.note.chars().count() > MAX_NOTE || self.note.chars().any(char::is_control) {
             return Err(BusinessError::invalid(
                 "CUSTOMER_PORTAL_NOTE_INVALID",
                 "Record a note of at most 500 characters.",
@@ -762,7 +762,7 @@ pub fn source_invalid() -> BusinessError {
 
 /// `Idempotency-Key` grammar shared by the HTTP ingress and the use case.
 pub fn valid_key(value: &str) -> bool {
-    (MIN_KEY..=MAX_KEY).contains(&value.len())
+    (MIN_KEY..=MAX_KEY).contains(&value.chars().count())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
@@ -781,5 +781,58 @@ pub fn valid_read_id(value: &str) -> bool {
 }
 
 pub fn valid_request_hash(value: &str) -> bool {
-    (16..=128).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    (16..=128).contains(&value.chars().count()) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(number: String) -> CustomerPortalItem {
+        CustomerPortalItem {
+            binding_id: "binding-1".into(),
+            binding_version: 1,
+            order_id: "order-001".into(),
+            number,
+            kind: "sales".into(),
+            state: "confirmed".into(),
+            due_date: "2026-01-01".into(),
+            currency: "THB".into(),
+            updated_at: 1,
+            fulfillments: Vec::new(),
+            actions: Vec::new(),
+            shared_files: Vec::new(),
+            purchase: None,
+            support_threads: None,
+        }
+    }
+
+    fn input(note: String) -> PortalCommandInput {
+        PortalCommandInput {
+            binding_id: "binding-1".into(),
+            expected_binding_version: 1,
+            action: PortalAction::RequestSupport,
+            note,
+            attachment_set_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(item("ก".repeat(300)).validate().is_ok());
+        assert!(item("ก".repeat(301)).validate().is_err());
+        assert!(item("😀".repeat(300)).validate().is_ok());
+        let mut shared = item("SO-1".into());
+        shared.shared_files = vec![CustomerSharedFile {
+            link_id: "link-001".into(),
+            label: "ก".repeat(300),
+            preview_available: true,
+        }];
+        assert!(shared.validate().is_ok());
+        shared.shared_files[0].label = "ก".repeat(301);
+        assert!(shared.validate().is_err());
+        assert!(input("ก".repeat(500)).validate().is_ok());
+        assert!(input("ก".repeat(501)).validate().is_err());
+        assert!(input("😀".repeat(500)).validate().is_ok());
+    }
 }

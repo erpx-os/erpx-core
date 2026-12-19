@@ -858,10 +858,7 @@ fn channel_name_uses_js_trim_and_code_point_length_parity() {
     assert_eq!(validate("ก".repeat(160)), Ok("ก".repeat(160)));
     assert_eq!(validate("ก".repeat(161)), Err("ECOMMERCE_REQUEST_INVALID"));
     // One astral scalar is one code point, so it fails the JS minimum of 2.
-    assert_eq!(
-        validate("😀".to_owned()),
-        Err("ECOMMERCE_REQUEST_INVALID")
-    );
+    assert_eq!(validate("😀".to_owned()), Err("ECOMMERCE_REQUEST_INVALID"));
     assert_eq!(validate("😀😀".to_owned()), Ok("😀😀".to_owned()));
     // 160 astral scalars: 160 code points; 161 exceed the maximum.
     assert!(validate("😀".repeat(160)).is_ok());
@@ -954,8 +951,12 @@ fn catalog_text_uses_utf16_length_and_js_trim_for_stored_rows() {
     assert!(run_catalog(&mut astral_channel, &actor()).is_ok());
 
     let mut created_astral_and_multiline = CatalogProbe {
-        channels: vec![EcommerceChannelRow { name: format!("{}\n{}", "😀".repeat(79), "😀".repeat(80)), ..channel() }],
-        listings: vec![listing()], calls: vec![],
+        channels: vec![EcommerceChannelRow {
+            name: format!("{}\n{}", "😀".repeat(79), "😀".repeat(80)),
+            ..channel()
+        }],
+        listings: vec![listing()],
+        calls: vec![],
     };
     assert!(run_catalog(&mut created_astral_and_multiline, &actor()).is_ok());
 

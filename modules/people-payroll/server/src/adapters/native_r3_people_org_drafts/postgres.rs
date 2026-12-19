@@ -7,7 +7,8 @@
 //! jsonb definition/base snapshot exactly as retained.
 
 use super::application::{
-    DraftFuture, DraftStore, OrgDataPort, RecommendationPort, RequestRow, RuleFacts, StoredDraft,
+    DeptRow, DraftFuture, DraftStore, GroupRow, OrgDataPort, RecommendationPort, RequestRow,
+    RuleFacts, SaveRow, StoredDraft,
 };
 use super::domain::{
     AccessData, DraftActor, canonical, decode_value, err, field_i64, field_str, project_access,
@@ -329,16 +330,16 @@ impl DraftStore for PgOrgDrafts {
         })
     }
 
-    fn save_draft<'a>(
-        &'a self,
-        _company_id: &'a str,
-        id: &'a str,
-        version: i64,
-        definition_json: &'a str,
-        base_json: &'a str,
-        discard: bool,
-        now_ms: i64,
-    ) -> DraftFuture<'a, Option<StoredDraft>> {
+    fn save_draft<'a>(&'a self, row: SaveRow<'a>) -> DraftFuture<'a, Option<StoredDraft>> {
+        let SaveRow {
+            id,
+            version,
+            definition_json,
+            base_json,
+            discard,
+            now_ms,
+            ..
+        } = row;
         let id = id.to_owned();
         let definition_json = definition_json.to_owned();
         let base_json = base_json.to_owned();
@@ -435,18 +436,18 @@ impl DraftStore for PgOrgDrafts {
         })
     }
 
-    fn insert_department_request<'a>(
-        &'a self,
-        actor: &'a DraftActor,
-        draft_id: &'a str,
-        request_id: &'a str,
-        item_key: &'a str,
-        definition_json: &'a str,
-        change_id: &'a str,
-        saved_actor_json: &'a str,
-        effective_at: i64,
-        now_ms: i64,
-    ) -> DraftFuture<'a, ()> {
+    fn insert_department_request<'a>(&'a self, row: DeptRow<'a>) -> DraftFuture<'a, ()> {
+        let DeptRow {
+            actor,
+            draft_id,
+            request_id,
+            item_key,
+            definition_json,
+            change_id,
+            saved_actor_json,
+            effective_at,
+            now_ms,
+        } = row;
         let actor = actor.clone();
         let draft_id = draft_id.to_owned();
         let request_id = request_id.to_owned();
@@ -478,20 +479,20 @@ impl DraftStore for PgOrgDrafts {
         })
     }
 
-    fn insert_group_request<'a>(
-        &'a self,
-        actor: &'a DraftActor,
-        draft_id: &'a str,
-        request_id: &'a str,
-        item_keys_json: &'a str,
-        definition_json: &'a str,
-        baseline_json: &'a str,
-        dependencies_json: &'a str,
-        state: &'a str,
-        saved_actor_json: &'a str,
-        effective_at: i64,
-        now_ms: i64,
-    ) -> DraftFuture<'a, ()> {
+    fn insert_group_request<'a>(&'a self, row: GroupRow<'a>) -> DraftFuture<'a, ()> {
+        let GroupRow {
+            actor,
+            draft_id,
+            request_id,
+            item_keys_json,
+            definition_json,
+            baseline_json,
+            dependencies_json,
+            state,
+            saved_actor_json,
+            effective_at,
+            now_ms,
+        } = row;
         let actor = actor.clone();
         let draft_id = draft_id.to_owned();
         let request_id = request_id.to_owned();

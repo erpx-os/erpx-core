@@ -32,7 +32,7 @@ use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, RecordId,
-    TimestampMillis, UserId,
+    TimestampMillis,
 };
 use erpx_pos_server::public::cash_movement::{
     CashMovementActor, CreateCashMovement, PgCashMovementCommand, create_cash_movement,
@@ -51,7 +51,6 @@ use erpx_pos_server::public::commands::{
 };
 use erpx_pos_server::public::commands_http::{
     PosCommandHttpBackend, PosCommandHttpFuture, PosCommandHttpRequest, PosCommandHttpResponse,
-    PosCommandHttpTarget,
 };
 use erpx_pos_server::public::read::{
     PgPosWorkspaceRead, PosReadActor, PosWorkspaceEntitlements, PosWorkspaceQuery, PosWorkspaceTab,
@@ -59,7 +58,7 @@ use erpx_pos_server::public::read::{
 };
 use erpx_pos_server::public::read_http::{
     PosWorkspaceHttpBackend, PosWorkspaceHttpFuture, PosWorkspaceHttpRequest,
-    PosWorkspaceHttpResponse, PosWorkspaceHttpTarget,
+    PosWorkspaceHttpResponse,
 };
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -644,6 +643,20 @@ fn context(current: &AuthorizedWorkContext) -> Value {
     })
 }
 
+fn workspace_access(finance_mode: bool) -> WorkAuthorizationRequest {
+    WorkAuthorizationRequest {
+        permission: (if finance_mode {
+            "finance.read"
+        } else {
+            "pos.read"
+        })
+        .into(),
+        module: Some("pos".into()),
+        destination: "pos".into(),
+        api: true,
+    }
+}
+
 pub struct PosService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: PosConfiguration,
@@ -688,15 +701,6 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
         }
     }
 
-    fn read_access() -> WorkAuthorizationRequest {
-        WorkAuthorizationRequest {
-            permission: "pos.read".into(),
-            module: Some("pos".into()),
-            destination: "pos".into(),
-            api: true,
-        }
-    }
-
     fn input<Input>(
         &self,
         input: Input,
@@ -733,7 +737,7 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
                 host,
                 proof,
                 self.input(input),
-                Self::read_access(),
+                workspace_access(query.finance_mode),
                 PosWorkspaceSources,
                 move |connection, current| {
                     let holding = holding.clone();
@@ -803,7 +807,7 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
                 host,
                 proof,
                 self.input(input),
-                Self::read_access(),
+                workspace_access(query.finance_mode),
                 PosCommandSources,
                 move |connection, current| {
                     let holding = holding.clone();
@@ -1026,17 +1030,16 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
                 let room_charge_sales=if report {erpx_pms_server::public::native_r3_hospitality_setup_properties::read_pos_room_charge_sales(connection,company.as_str(),branch).await?}else{vec![]};
                 let mut owned=PgPosWorkspaceRead::new(connection).backoffice_owned_at(&actor,tab,&room_charge_sales,Some(clock.now())).await?;
                 if (query.sale_id.is_some()||movement_id.is_some())&&!["pos.read","pos.reports","finance.read"].iter().any(|p|actor.permissions().get(*p)==Some(&true)){return Err(BusinessError::new(FailureKind::Forbidden,"PERMISSION_REQUIRED","A sale-reading duty is required.").into());}
-                if query.sale_id.is_none(){if let Some(movement)=movement_id{query.sale_id=PgPosWorkspaceRead::new(connection).movement_sale(&actor,&movement).await?;}}
+                if query.sale_id.is_none()&& let Some(movement)=movement_id{query.sale_id=PgPosWorkspaceRead::new(connection).movement_sale(&actor,&movement).await?;}
                 if query.sale_id.is_some(){
                     let selection=PgPosWorkspaceRead::new(connection).front_owned(&actor,&query,false,false,clock.now()).await?;
                     let sale=selection.sale.ok_or_else(||BusinessError::new(FailureKind::NotFound,"POS_NOT_FOUND","The selected sale is outside this workspace."))?;
                     if owned.registers.iter().any(|r|r["id"]==sale["register_id"]&&!r["property_id"].is_null()){return Err(BusinessError::new(FailureKind::Unavailable,"POS_HOTEL_WORKSPACE_UNAVAILABLE","The selected sale needs the hotel reader.").into());}
-                    if current.require_permission("finance.approve").is_ok(){
-                        if let Some(payment)=selection.payments.iter().find(|p|p["method"]=="transfer"&&p["state"]=="pending"){
+                    if current.require_permission("finance.approve").is_ok()
+                        && let Some(payment)=selection.payments.iter().find(|p|p["method"]=="transfer"&&p["state"]=="pending"){
                             let accounts:Value=serde_json::from_str(sale["accounts_json"].as_str().ok_or_else(unavailable)?).map_err(|_|unavailable())?;
                             owned.transfer_evidence=erpx_finance_server::public::pos_sources::read_pos_transfer_evidence(connection,company.as_str(),accounts["bank"].as_str().ok_or_else(unavailable)?,sale["currency"].as_str().ok_or_else(unavailable)?,payment["amount_minor"].as_i64().ok_or_else(unavailable)?,payment["reference"].as_str().ok_or_else(unavailable)?,sale["business_date"].as_str().ok_or_else(unavailable)?).await?;
                         }
-                    }
                     owned.sale=Some(sale);owned.lines=selection.lines;owned.payments=selection.payments;owned.refunds=selection.refunds;owned.receipt=selection.receipt;
                 }
                 let products=if !report {erpx_commerce_server::public::pos_catalog::read_pos_catalogue_settings_products(connection,&company).await?.iter().map(|p|p.to_wire()).collect()}else{vec![]};
@@ -1859,4 +1862,57 @@ impl<C: Clock + Send + Sync + 'static> PosWorkspaceHttpBackend for PosBackend<C>
 #[allow(dead_code)]
 fn _router(targets: Vec<CashMovementHttpTarget>) -> Result<axum::Router, BusinessError> {
     erpx_pos_server::public::cash_movement_http::cash_movement_router(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::workspace_access;
+    use erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement;
+    use std::collections::BTreeSet;
+
+    fn granted(values: &[&str]) -> BTreeSet<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn finance_mode_workspace_access_requires_finance_read() {
+        let request = workspace_access(true);
+        match &request.permission {
+            WorkPermissionRequirement::Exact(permission) => {
+                assert_eq!(permission.as_str(), "finance.read")
+            }
+            other => panic!("finance mode must require exact finance.read, got {other:?}"),
+        }
+        assert!(
+            request
+                .permission
+                .is_satisfied_by(&granted(&["finance.read"]))
+        );
+        assert!(!request.permission.is_satisfied_by(&granted(&["pos.read"])));
+        assert!(!request.permission.is_satisfied_by(&granted(&[])));
+        assert_eq!(request.module.as_deref(), Some("pos"));
+        assert_eq!(request.destination, "pos");
+        assert!(request.api);
+    }
+
+    #[test]
+    fn standard_workspace_access_requires_pos_read() {
+        let request = workspace_access(false);
+        match &request.permission {
+            WorkPermissionRequirement::Exact(permission) => {
+                assert_eq!(permission.as_str(), "pos.read")
+            }
+            other => panic!("standard mode must require exact pos.read, got {other:?}"),
+        }
+        assert!(request.permission.is_satisfied_by(&granted(&["pos.read"])));
+        assert!(
+            !request
+                .permission
+                .is_satisfied_by(&granted(&["finance.read"]))
+        );
+        assert!(!request.permission.is_satisfied_by(&granted(&[])));
+        assert_eq!(request.module.as_deref(), Some("pos"));
+        assert_eq!(request.destination, "pos");
+        assert!(request.api);
+    }
 }

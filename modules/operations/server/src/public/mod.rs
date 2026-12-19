@@ -15,6 +15,8 @@ pub mod operations_http;
 
 pub mod operations_commands;
 
+pub mod operations_plan_execute;
+
 pub mod staff_task_owner;
 pub mod staff_tasks;
 

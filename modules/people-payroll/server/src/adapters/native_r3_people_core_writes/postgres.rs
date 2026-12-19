@@ -279,7 +279,7 @@ fn resolve_rate(
         return Some((dated.id.clone(), dated.currency_per_usd.clone(), false));
     }
     let mut by_confirmed = matches.clone();
-    by_confirmed.sort_by(|a, b| b.confirmed_at.cmp(&a.confirmed_at));
+    by_confirmed.sort_by_key(|rate| std::cmp::Reverse(rate.confirmed_at));
     by_confirmed
         .first()
         .map(|rate| (rate.id.clone(), rate.currency_per_usd.clone(), true))
@@ -297,6 +297,17 @@ fn scale_mismatch(currency: &str, configured: i64) -> BusinessError {
 
 pub struct PgCoreWriteStore<'c> {
     connection: &'c mut PgConnection,
+}
+
+struct MoneySnapshot<'a> {
+    company_id: &'a str,
+    source_id: &'a str,
+    amount_kind: &'a str,
+    transaction_date: &'a str,
+    currency: &'a str,
+    required_scale: i64,
+    amount_units: i64,
+    now: i64,
 }
 
 impl<'c> PgCoreWriteStore<'c> {
@@ -327,15 +338,18 @@ impl<'c> PgCoreWriteStore<'c> {
 
     async fn snapshot_money_inner(
         &mut self,
-        company_id: &str,
-        source_id: &str,
-        amount_kind: &str,
-        transaction_date: &str,
-        currency: &str,
-        required_scale: i64,
-        amount_units: i64,
-        now: i64,
+        snapshot: MoneySnapshot<'_>,
     ) -> Result<(), BusinessError> {
+        let MoneySnapshot {
+            company_id,
+            source_id,
+            amount_kind,
+            transaction_date,
+            currency,
+            required_scale,
+            amount_units,
+            now,
+        } = snapshot;
         self.in_transaction()?;
         let company_scale: Option<i64> = sqlx::query(SQL_COMPANY_SCALE)
             .bind(company_id)
@@ -466,7 +480,9 @@ impl CoreWriteStore for PgCoreWriteStore<'_> {
                 Ok(ReceiptRow {
                     record_id: row.try_get("record_id").map_err(|_| db_error())?,
                     request_hash: row.try_get("request_hash").map_err(|_| db_error())?,
-                    result_json: row.try_get("result_json").map_err(|_| db_error())?,
+                    result_json: row
+                        .try_get::<Option<String>, _>("result_json")
+                        .map_err(|_| db_error())?,
                 })
             })
             .transpose()
@@ -741,7 +757,7 @@ impl CoreWriteStore for PgCoreWriteStore<'_> {
         now: i64,
     ) -> CoreWriteFuture<'a, ()> {
         Box::pin(async move {
-            self.snapshot_money_inner(
+            self.snapshot_money_inner(MoneySnapshot {
                 company_id,
                 source_id,
                 amount_kind,
@@ -750,7 +766,7 @@ impl CoreWriteStore for PgCoreWriteStore<'_> {
                 required_scale,
                 amount_units,
                 now,
-            )
+            })
             .await
         })
     }

@@ -52,7 +52,8 @@ use erpx_files_server::public::leave_evidence::{
     LeaveEvidenceBindingInput, bind_leave_evidence,
 };
 use erpx_people_payroll_server::public::native_r3_leave_requests::{
-    LeaveActor, LeaveCommandKind, LeaveEvidenceBinding, LeaveEvidenceBindPort, LeaveFuture,
+    LeaveActor, LeaveCommand, LeaveCommandKind, LeaveCommandOn, LeaveEvidenceBinding,
+    LeaveEvidenceBindPort, LeaveFuture,
     LeaveRequestsBackend, LeaveRequestsTarget, LeaveWorkflowApprovalPort, LeaveWorkflowCloseRequest,
     LeaveWorkflowDecisionOutcome, LeaveWorkflowOpenRequest, LeaveWorkflowPrepareRequest,
     PgLeaveRequestsBackendWorkflowEvidenceBind,
@@ -60,8 +61,9 @@ use erpx_people_payroll_server::public::native_r3_leave_requests::{
     router as leave_requests_router,
 };
 use erpx_workflow_server::public::approval_planning::{
-    DecisionOverride, OpenOwnerApproval, StaffApprovalStep, close_owner_approvals,
-    open_owner_approval, prepare_owner_decision_override, prepare_owner_decision_with_evidence,
+    CloseOwnerApprovals, DecisionOverride, OpenOwnerApproval, PrepareOwnerDecision,
+    StaffApprovalStep, close_owner_approvals, open_owner_approval,
+    prepare_owner_decision_override, prepare_owner_decision_with_evidence,
 };
 use erpx_people_payroll_server::public::native_r3_leave_summary::{
     LeaveSummaryQuery, LeaveSummaryTarget, PgLeaveSummaryRead, leave_summary,
@@ -214,28 +216,30 @@ fn scope_slugs(
 /// `member_profile_http` precedent): the owner domain requires exactly this
 /// shape and binds idempotency hashes to it, so it must change whenever the
 /// selected assignment, workspace lineage or revisions change.
-#[allow(clippy::too_many_arguments)]
-fn work_context_for(
-    user_id: &str,
-    holding_id: &str,
-    company_id: &str,
-    assignment_id: &str,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
+#[derive(Clone, Copy)]
+struct WorkContextInput<'a> {
+    user_id: &'a str,
+    holding_id: &'a str,
+    company_id: &'a str,
+    assignment_id: &'a str,
+    branch_id: Option<&'a str>,
+    department_id: Option<&'a str>,
     revision: i64,
     assignment_version: i64,
     role_revision: i64,
-) -> String {
+}
+
+fn work_context_for(input: WorkContextInput<'_>) -> String {
     let canonical = serde_json::json!({
-        "assignmentId": assignment_id,
-        "assignmentVersion": assignment_version,
-        "branchId": branch_id,
-        "companyId": company_id,
-        "departmentId": department_id,
-        "holdingId": holding_id,
-        "revision": revision,
-        "roleRevision": role_revision,
-        "userId": user_id,
+        "assignmentId": input.assignment_id,
+        "assignmentVersion": input.assignment_version,
+        "branchId": input.branch_id,
+        "companyId": input.company_id,
+        "departmentId": input.department_id,
+        "holdingId": input.holding_id,
+        "revision": input.revision,
+        "roleRevision": input.role_revision,
+        "userId": input.user_id,
     })
     .to_string();
     hex::encode(Sha256::digest(canonical.as_bytes()))
@@ -275,17 +279,17 @@ fn command_actor(
         assignment_id: assignment.id.as_str().to_owned(),
         role: assignment.role.clone(),
         permissions: metadata.permissions.clone(),
-        work_context: work_context_for(
-            current.user_id().as_str(),
-            current.holding_id().as_str(),
-            workspace.company_id.as_str(),
-            assignment.id.as_str(),
-            workspace.branch_id.as_ref().map(|value| value.as_str()),
-            workspace.department_id.as_ref().map(|value| value.as_str()),
-            selected.revision(),
-            assignment.version,
-            selected.role_revision(),
-        ),
+        work_context: work_context_for(WorkContextInput {
+            user_id: current.user_id().as_str(),
+            holding_id: current.holding_id().as_str(),
+            company_id: workspace.company_id.as_str(),
+            assignment_id: assignment.id.as_str(),
+            branch_id: workspace.branch_id.as_ref().map(|value| value.as_str()),
+            department_id: workspace.department_id.as_ref().map(|value| value.as_str()),
+            revision: selected.revision(),
+            assignment_version: assignment.version,
+            role_revision: selected.role_revision(),
+        }),
         expires_at: current.expires_at(),
         beta: current.beta(),
     })
@@ -513,17 +517,18 @@ impl LeaveWorkflowApprovalPort for WorkflowLeaveApprovalPort {
             let decision = if request.override_decision {
                 prepare_owner_decision_override(
                     connection,
-                    &request.company_id,
-                    &request.user_id,
-                    &request.assignment_id,
-                    &request.role,
-                    &request.key,
-                    &request.record_id,
-                    request.approve,
-                    &request.note,
-                    request.expected_version,
-                    request.now,
-                    &request.kind,
+                    PrepareOwnerDecision {
+                        company_id: &request.company_id,
+                        user_id: &request.user_id,
+                        role: &request.role,
+                        key: &request.key,
+                        record_id: &request.record_id,
+                        approve: request.approve,
+                        note: &request.note,
+                        expected_version: request.expected_version,
+                        now: request.now,
+                        kind: &request.kind,
+                    },
                     DecisionOverride {
                         can_override: request.can_override,
                         evidence_json: &request.evidence_json,
@@ -533,17 +538,18 @@ impl LeaveWorkflowApprovalPort for WorkflowLeaveApprovalPort {
             } else {
                 prepare_owner_decision_with_evidence(
                     connection,
-                    &request.company_id,
-                    &request.user_id,
-                    &request.assignment_id,
-                    &request.role,
-                    &request.key,
-                    &request.record_id,
-                    request.approve,
-                    &request.note,
-                    request.expected_version,
-                    request.now,
-                    &request.kind,
+                    PrepareOwnerDecision {
+                        company_id: &request.company_id,
+                        user_id: &request.user_id,
+                        role: &request.role,
+                        key: &request.key,
+                        record_id: &request.record_id,
+                        approve: request.approve,
+                        note: &request.note,
+                        expected_version: request.expected_version,
+                        now: request.now,
+                        kind: &request.kind,
+                    },
                     &request.evidence_json,
                 )
                 .await?
@@ -563,14 +569,16 @@ impl LeaveWorkflowApprovalPort for WorkflowLeaveApprovalPort {
         Box::pin(async move {
             close_owner_approvals(
                 connection,
-                &request.company_id,
-                &request.key,
-                &request.record_id,
-                &request.user_id,
-                &request.reason,
-                request.expected_version,
-                request.now,
-                &request.kind,
+                CloseOwnerApprovals {
+                    company_id: &request.company_id,
+                    key: &request.key,
+                    record_id: &request.record_id,
+                    user_id: &request.user_id,
+                    reason: &request.reason,
+                    expected_version: request.expected_version,
+                    now: request.now,
+                    kind: &request.kind,
+                },
             )
             .await
             .map_err(PgTransactionError::from)
@@ -703,20 +711,18 @@ impl LeaveRequestsBackend for AuthorizedLeaveBackend {
         host: &'a str,
         headers: &'a HeaderMap,
         actor: &'a LeaveActor,
-        kind: LeaveCommandKind,
-        id: Option<&'a str>,
-        body: &'a Value,
-        key: Option<&'a str>,
+        command: LeaveCommand<'a>,
     ) -> LeaveFuture<'a, Value> {
-        let parsed = self.context(headers, kind != LeaveCommandKind::Preview);
+        let parsed = self.context(headers, command.kind != LeaveCommandKind::Preview);
         let authorizer = self.authorizer.clone();
         let holding = self.holding.clone();
         let company = self.company.clone();
         let inner = self.inner.clone();
         let header_actor = actor.clone();
-        let body = body.clone();
-        let id = id.map(str::to_owned);
-        let key = key.map(str::to_owned);
+        let kind = command.kind;
+        let body = command.body.clone();
+        let id = command.id.map(str::to_owned);
+        let key = command.key.map(str::to_owned);
         Box::pin(async move {
             let (proof, selection) = parsed?;
             let now = now_ms()?;
@@ -747,11 +753,13 @@ impl LeaveRequestsBackend for AuthorizedLeaveBackend {
                                 .command_on(
                                     connection,
                                     &workforce,
-                                    kind,
-                                    id.as_deref(),
-                                    &body,
-                                    key.as_deref(),
-                                    TimestampMillis::new(now),
+                                    LeaveCommandOn {
+                                        kind,
+                                        id: id.as_deref(),
+                                        body: &body,
+                                        key: key.as_deref(),
+                                        timestamp: TimestampMillis::new(now),
+                                    },
                                 )
                                 .await
                                 .map_err(PgTransactionError::Business)
@@ -818,14 +826,11 @@ impl LeaveRequestsBackend for ScopedBackend {
         host: &'a str,
         headers: &'a HeaderMap,
         actor: &'a LeaveActor,
-        kind: LeaveCommandKind,
-        id: Option<&'a str>,
-        body: &'a Value,
-        key: Option<&'a str>,
+        command: LeaveCommand<'a>,
     ) -> LeaveFuture<'a, Value> {
         Box::pin(async move {
             match self.backend_for(actor) {
-                Some(backend) => backend.command(host, headers, actor, kind, id, body, key).await,
+                Some(backend) => backend.command(host, headers, actor, command).await,
                 None => Err(unavailable()),
             }
         })
@@ -1018,10 +1023,7 @@ mod tests {
             _host: &'a str,
             _headers: &'a HeaderMap,
             _actor: &'a LeaveActor,
-            _kind: LeaveCommandKind,
-            _id: Option<&'a str>,
-            _body: &'a Value,
-            _key: Option<&'a str>,
+            _command: LeaveCommand<'a>,
         ) -> LeaveFuture<'a, Value> {
             Box::pin(async move { Ok(serde_json::json!({"delegated": true})) })
         }
@@ -1087,10 +1089,12 @@ mod tests {
             "acme.jesadakorn.com",
             &HeaderMap::new(),
             &actor,
-            LeaveCommandKind::Create,
-            None,
-            &serde_json::json!({}),
-            Some("k1"),
+            LeaveCommand {
+                kind: LeaveCommandKind::Create,
+                id: None,
+                body: &serde_json::json!({}),
+                key: Some("k1"),
+            },
         ))
         .err()
         .unwrap();
@@ -1117,10 +1121,12 @@ mod tests {
             "acme.jesadakorn.com",
             &HeaderMap::new(),
             &actor,
-            LeaveCommandKind::Create,
-            None,
-            &serde_json::json!({}),
-            Some("k1"),
+            LeaveCommand {
+                kind: LeaveCommandKind::Create,
+                id: None,
+                body: &serde_json::json!({}),
+                key: Some("k1"),
+            },
         ))
         .unwrap();
         assert_eq!(command["delegated"], true);
@@ -1143,10 +1149,12 @@ mod tests {
             "acme.jesadakorn.com",
             &HeaderMap::new(),
             &actor,
-            LeaveCommandKind::Create,
-            None,
-            &serde_json::json!({}),
-            Some("k1"),
+            LeaveCommand {
+                kind: LeaveCommandKind::Create,
+                id: None,
+                body: &serde_json::json!({}),
+                key: Some("k1"),
+            },
         ))
         .err()
         .unwrap();
@@ -1155,19 +1163,42 @@ mod tests {
 
     #[test]
     fn work_context_hash_is_64_hex_and_selection_bound() {
-        let hash = work_context_for("u-1", "h001", "acme-co", "a-1", None, None, 7, 3, 2);
+        let base = WorkContextInput {
+            user_id: "u-1",
+            holding_id: "h001",
+            company_id: "acme-co",
+            assignment_id: "a-1",
+            branch_id: None,
+            department_id: None,
+            revision: 7,
+            assignment_version: 3,
+            role_revision: 2,
+        };
+        let hash = work_context_for(base);
         assert_eq!(hash.len(), 64);
         assert!(hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert_eq!(
-            hash,
-            work_context_for("u-1", "h001", "acme-co", "a-1", None, None, 7, 3, 2)
-        );
+        assert_eq!(hash, work_context_for(base));
         for changed in [
-            work_context_for("u-2", "h001", "acme-co", "a-1", None, None, 7, 3, 2),
-            work_context_for("u-1", "h001", "acme-co", "a-1", Some("b-1"), None, 7, 3, 2),
-            work_context_for("u-1", "h001", "acme-co", "a-1", None, None, 8, 3, 2),
-            work_context_for("u-1", "h001", "acme-co", "a-1", None, None, 7, 4, 2),
-            work_context_for("u-1", "h001", "acme-co", "a-1", None, None, 7, 3, 3),
+            work_context_for(WorkContextInput {
+                user_id: "u-2",
+                ..base
+            }),
+            work_context_for(WorkContextInput {
+                branch_id: Some("b-1"),
+                ..base
+            }),
+            work_context_for(WorkContextInput {
+                revision: 8,
+                ..base
+            }),
+            work_context_for(WorkContextInput {
+                assignment_version: 4,
+                ..base
+            }),
+            work_context_for(WorkContextInput {
+                role_revision: 3,
+                ..base
+            }),
         ] {
             assert_ne!(hash, changed);
         }

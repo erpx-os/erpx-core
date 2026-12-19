@@ -1095,7 +1095,7 @@ pub fn statement_supported(kind: &str) -> bool {
 
 /// Tables admitted for the generic attachment owner version step. Column is
 /// always `version`; only a table from this list can be interpolated.
-const ATTACHMENT_VERSION_TABLES: &[&str] = &[
+pub(crate) const ATTACHMENT_VERSION_TABLES: &[&str] = &[
     "organization_node_changes",
     "finance_bank_statements",
     "finance_periods",
@@ -2158,7 +2158,7 @@ fn validate_roster_identity(identity: &str) -> bool {
 /// segment's accepted arm as the literal FALSE. Fails closed (None) on any
 /// mismatch, including an unbuilt artifact.
 fn eng_guard_sql(module: &str, fragment: &str, artifact: &str) -> Option<String> {
-    if fragment.is_empty() || fragment.len() > 32768 || artifact == "unbuilt" {
+    if fragment.is_empty() || fragment.chars().count() > 32768 || artifact == "unbuilt" {
         return None;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";
@@ -2187,9 +2187,7 @@ fn eng_guard_sql(module: &str, fragment: &str, artifact: &str) -> Option<String>
     if version != format!("release-{fingerprint}") || version != artifact {
         return None;
     }
-    let Some(rest) = fragment.strip_prefix('(') else {
-        return None;
-    };
+    let rest = fragment.strip_prefix('(')?;
     const ENG_MARKER: &str =
         " AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE ";
     let eng_idx = fragment.find(ENG_MARKER)?;
@@ -2219,7 +2217,7 @@ fn eng_guard_sql(module: &str, fragment: &str, artifact: &str) -> Option<String>
     ))
 }
 
-fn eng_guard_module(kind: &str) -> Option<&'static str> {
+pub(crate) fn eng_guard_module(kind: &str) -> Option<&'static str> {
     match kind {
         ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_ENG => Some("operations"),
         ORG_GUARD_CONVERSATION_ROLLOUT_ENG => Some("collaboration"),
@@ -2250,7 +2248,7 @@ pub fn sql_for(kind: &str, values: &[Value]) -> Option<String> {
         if values.is_empty() || values.len() > 64 || values.iter().any(|value| value.as_str().is_none()) {
             return None;
         }
-        let placeholders = std::iter::repeat("?").take(values.len()).collect::<Vec<_>>().join(",");
+        let placeholders = std::iter::repeat_n("?", values.len()).collect::<Vec<_>>().join(",");
         return Some(match kind {
             FRONT_ACTIVE_COMPANIES => format!(
                 "SELECT id,slug FROM organization_nodes WHERE kind='company' AND status='active' AND id IN ({placeholders})"
@@ -2280,7 +2278,7 @@ pub fn sql_for(kind: &str, values: &[Value]) -> Option<String> {
             return None;
         }
         let company = values[0].as_str()?;
-        if company.is_empty() || company.len() > 200 {
+        if company.is_empty() || company.chars().count() > 200 {
             return None;
         }
         let fragment = values[1].as_str()?;
@@ -2293,7 +2291,7 @@ pub fn sql_for(kind: &str, values: &[Value]) -> Option<String> {
             return None;
         }
         let company = values[0].as_str()?;
-        if company.is_empty() || company.len() > 200 {
+        if company.is_empty() || company.chars().count() > 200 {
             return None;
         }
         return built_guard_sql(kind, artifact_version());
@@ -2326,19 +2324,19 @@ pub struct CallerReceiptEnvelope {
 /// Validate the caller envelope before any business or ledger I/O.
 pub fn admit_caller_receipt(envelope: &CallerReceiptEnvelope) -> Result<(), BusinessError> {
     if envelope.operation.is_empty()
-        || envelope.operation.len() > 180
+        || envelope.operation.chars().count() > 180
         || !envelope
             .operation
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
         || envelope.record_id.is_empty()
-        || envelope.record_id.len() > 200
+        || envelope.record_id.chars().count() > 200
         || envelope.record_id.bytes().any(|byte| byte.is_ascii_control())
-        || envelope.request_hash.len() != 64
+        || envelope.request_hash.chars().count() != 64
         || !envelope.request_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
         || !envelope.authority.is_object()
-        || envelope.result.to_string().len() > 64 * 1024
-        || envelope.authority.to_string().len() > 16 * 1024
+        || envelope.result.to_string().chars().count() > 64 * 1024
+        || envelope.authority.to_string().chars().count() > 16 * 1024
     {
         return Err(invalid());
     }
@@ -2379,6 +2377,54 @@ pub fn owner_statement(kind: &str, values: &[Value]) -> Result<(String, Vec<Valu
         return Err(invalid().into());
     }
     Ok((statement, bound))
+}
+
+pub fn is_dynamic_guard(kind: &str) -> bool {
+    matches!(
+        kind,
+        ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_BUILT
+            | ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_ENG
+            | ORG_GUARD_CONVERSATION_ROLLOUT_BUILT
+            | ORG_GUARD_CONVERSATION_ROLLOUT_ENG
+    )
+}
+
+fn dynamic_assertion_insert(
+    key: &str,
+    step: &str,
+    condition: &str,
+    bound: &[Value],
+) -> Option<(String, Vec<Value>)> {
+    if key.is_empty()
+        || key.chars().count() > 200
+        || step.is_empty()
+        || step.chars().count() > 120
+        || bound.len() != 1
+    {
+        return None;
+    }
+    let sql = format!(
+        "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({condition}) THEN 1 ELSE 0 END)"
+    );
+    if sql.matches('?').count() != bound.len() + 2 {
+        return None;
+    }
+    let mut values = vec![Value::String(key.to_owned()), Value::String(step.to_owned())];
+    values.extend(bound.iter().cloned());
+    Some((sql, values))
+}
+
+pub fn plan_dynamic_guard(
+    kind: &str,
+    key: &str,
+    step: &str,
+    values: &[Value],
+) -> Option<(String, Vec<Value>)> {
+    if !is_dynamic_guard(kind) {
+        return None;
+    }
+    let (condition, bound) = owner_statement(kind, values).ok()?;
+    dynamic_assertion_insert(key, step, &condition, &bound)
 }
 
 async fn ready(connection: &mut PgConnection) -> Result<(), Error> {
@@ -2532,7 +2578,7 @@ async fn ledger_caller(
         values
             .get(index)
             .and_then(Value::as_str)
-            .filter(|value| !value.is_empty() && value.len() <= max)
+            .filter(|value| !value.is_empty() && value.chars().count() <= max)
             .map(str::to_owned)
             .ok_or_else(|| invalid().into())
     };
@@ -2548,7 +2594,7 @@ async fn ledger_caller(
         return Err(invalid().into());
     }
     let request_hash = text(2, 64)?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid().into());
     }
     let result_json = text(3, 64 * 1024)?;
@@ -2636,7 +2682,7 @@ async fn ledger_caller(
 /// Only `values` are caller supplied; the SQL is always selected here.
 pub async fn execute_owner_write(
     connection: &mut PgConnection,
-    company: &CompanyId,
+    _company: &CompanyId,
     actor: &OwnerWriteActor,
     kind: &str,
     values: &[Value],
@@ -2661,6 +2707,9 @@ pub async fn execute_owner_write(
     let mut bound = values.to_vec();
     if kind == ATTACHMENT_OWNER_VERSION_STEP {
         bound.remove(0); // allow-listed table identifier is consumed here
+    }
+    if eng_guard_module(kind).is_some() {
+        bound.pop();
     }
     let expected = statement.matches('?').count();
     if bound.len() != expected {
@@ -2737,6 +2786,24 @@ mod tests {
         ] {
             assert!(admit_caller_receipt(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn caller_receipt_text_bounds_count_unicode_scalars_not_bytes() {
+        let good = CallerReceiptEnvelope {
+            operation: "organization.draft.submit".to_owned(),
+            record_id: "ก".repeat(200),
+            request_hash: "a".repeat(64),
+            result: serde_json::json!({"x": "ก".repeat(30_000)}),
+            authority: serde_json::json!({"companyId": "acme"}),
+        };
+        assert!(good.record_id.len() > 200);
+        assert!(admit_caller_receipt(&good).is_ok());
+        let too_long = CallerReceiptEnvelope {
+            record_id: "ก".repeat(201),
+            ..good.clone()
+        };
+        assert!(admit_caller_receipt(&too_long).is_err());
     }
 
     #[test]
@@ -5047,6 +5114,121 @@ mod tests {
         assert!(crate::public::unbound_statement_supported(
             ORG_READ_SYSTEM_COMMERCIAL_COMPANIES
         ));
+    }
+
+    #[test]
+    fn dynamic_guard_plans_assertion_insert_and_fails_closed() {
+        let fp = "f".repeat(64);
+        let artifact = format!("release-{fp}");
+        let run = "0123456789ab";
+        let manifest = "e".repeat(64);
+        let identity = format!(
+            "current_database() IN ('erpx_browser_{run}_h001_db','erpx_browser_{run}_h002_db','erpx_browser_{run}_h003_db')"
+        );
+        let fragment = eng_test_fragment(&identity, run, &fp, &artifact, &manifest);
+        let condition =
+            eng_guard_sql("collaboration", &fragment, &artifact).expect("eng condition");
+        let (sql, values) = dynamic_assertion_insert(
+            "cmd-1",
+            "conversation-rollout",
+            &condition,
+            &[Value::from("co1")],
+        )
+        .expect("dynamic insert");
+        assert_eq!(
+            sql,
+            format!(
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({condition}) THEN 1 ELSE 0 END)"
+            )
+        );
+        assert_eq!(
+            values,
+            vec![
+                Value::from("cmd-1"),
+                Value::from("conversation-rollout"),
+                Value::from("co1")
+            ]
+        );
+        assert_eq!(sql.matches('?').count(), 3);
+        let built = built_guard_sql(ORG_GUARD_CONVERSATION_ROLLOUT_BUILT, &artifact)
+            .expect("built condition");
+        let (bsql, bvalues) = dynamic_assertion_insert(
+            "cmd-2",
+            "conversation-rollout",
+            &built,
+            &[Value::from("co1")],
+        )
+        .expect("built insert");
+        assert_eq!(
+            bsql,
+            format!(
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({built}) THEN 1 ELSE 0 END)"
+            )
+        );
+        assert_eq!(bvalues.len(), 3);
+        assert!(dynamic_assertion_insert("", "s", &condition, &[Value::from("co1")]).is_none());
+        assert!(dynamic_assertion_insert("k", "", &condition, &[Value::from("co1")]).is_none());
+        assert!(
+            dynamic_assertion_insert(&"k".repeat(201), "s", &condition, &[Value::from("co1")])
+                .is_none()
+        );
+        assert!(
+            dynamic_assertion_insert("k", &"s".repeat(121), &condition, &[Value::from("co1")])
+                .is_none()
+        );
+        assert!(dynamic_assertion_insert("k", "s", &condition, &[]).is_none());
+        assert_eq!(artifact_version(), "unbuilt");
+        for kind in [
+            ORG_GUARD_CONVERSATION_ROLLOUT_ENG,
+            ORG_GUARD_CONVERSATION_ROLLOUT_BUILT,
+            ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_ENG,
+            ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_BUILT,
+        ] {
+            assert!(is_dynamic_guard(kind), "{kind}");
+            assert!(
+                plan_dynamic_guard(
+                    kind,
+                    "cmd-1",
+                    "conversation-rollout",
+                    &[Value::from("co1"), Value::from(fragment.clone())]
+                )
+                .is_none(),
+                "{kind}"
+            );
+            assert!(
+                plan_dynamic_guard(
+                    kind,
+                    "cmd-1",
+                    "conversation-rollout",
+                    &[Value::from("co1")]
+                )
+                .is_none(),
+                "{kind}"
+            );
+        }
+        for kind in [
+            ORG_GUARD_CONVERSATION_ROLLOUT_OPEN,
+            ORG_GUARD_CONVERSATION_ROLLOUT_PROD,
+            ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_OPEN,
+            ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_PROD,
+            ORG_LOCK_LEGACY_AUTHORITY,
+        ] {
+            assert!(!is_dynamic_guard(kind), "{kind}");
+            assert!(
+                plan_dynamic_guard(kind, "cmd-1", "conversation-rollout", &[Value::from("co1")])
+                    .is_none(),
+                "{kind}"
+            );
+        }
+        assert!(
+            plan_dynamic_guard(
+                ORG_GUARD_CONVERSATION_ROLLOUT_ENG,
+                "",
+                "conversation-rollout",
+                &[Value::from("co1"), Value::from(fragment)]
+            )
+            .is_none()
+        );
     }
 
 }

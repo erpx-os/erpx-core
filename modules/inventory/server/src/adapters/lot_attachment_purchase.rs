@@ -41,8 +41,7 @@
 //! generic scope decision), returning the selected capability for
 //! observability — retained callers ignore it.
 use crate::adapters::flow_purchase_guard::{
-    InventoryEnforcementMode, InventoryPackageDecisionCode, InventoryPurchasedAccessCodes,
-    InventoryPurchasedAccessCodesPort,
+    InventoryEnforcementMode, InventoryPackageDecisionCode, InventoryPurchasedAccessCodesPort,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
@@ -180,7 +179,9 @@ mod fixture;
 mod tests {
     use super::fixture;
     use super::*;
-    use crate::adapters::flow_purchase_guard::UnavailableInventoryPurchasedAccessCodesPort;
+    use crate::adapters::flow_purchase_guard::{
+        InventoryPurchasedAccessCodes, UnavailableInventoryPurchasedAccessCodesPort,
+    };
     use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};

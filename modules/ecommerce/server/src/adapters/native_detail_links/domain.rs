@@ -31,7 +31,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID_LEN
+        && value.chars().count() <= MAX_ID_LEN
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -47,6 +47,22 @@ pub fn validate_checkout(checkout_id: &str) -> Result<(), BusinessError> {
     Ok(())
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DetailLinkScope {
+    pub checkout_id: String,
+    pub company_id: String,
+}
+
+pub fn validate_scope(scope: &DetailLinkScope) -> Result<(), BusinessError> {
+    if !valid_id(&scope.checkout_id) || !valid_id(&scope.company_id) {
+        return Err(invalid(
+            "ECOMMERCE_DETAIL_LINKS_REQUEST_INVALID",
+            "Use one bounded Ecommerce checkout scope.",
+        ));
+    }
+    Ok(())
+}
+
 fn project_row(value: Value) -> Result<LinkRow, BusinessError> {
     let object = value.as_object().ok_or_else(|| {
         invalid(
@@ -57,11 +73,11 @@ fn project_row(value: Value) -> Result<LinkRow, BusinessError> {
     if object.len() > MAX_KEY_LEN
         || !matches!(object.get("id"), Some(Value::String(_)))
         || !matches!(object.get("checkout_id"), Some(Value::String(_)))
-        || object.keys().any(|key| key.len() > MAX_KEY_LEN)
+        || object.keys().any(|key| key.chars().count() > MAX_KEY_LEN)
         || object
             .values()
             .any(|item| !matches!(item, Value::String(_) | Value::Number(_) | Value::Null))
-        || serde_json::to_string(object).is_ok_and(|text| text.len() > MAX_JSON_LEN)
+        || serde_json::to_string(object).is_ok_and(|text| text.chars().count() > MAX_JSON_LEN)
     {
         return Err(invalid(
             "ECOMMERCE_DETAIL_LINKS_RESPONSE_INVALID",
@@ -128,6 +144,34 @@ mod tests {
             "ECOMMERCE_DETAIL_LINKS_REQUEST_INVALID"
         );
         assert!(validate_checkout(&"x".repeat(MAX_ID_LEN + 1)).is_err());
+    }
+
+    #[test]
+    fn scope_validation_requires_bounded_checkout_and_company() {
+        let scope = DetailLinkScope {
+            checkout_id: "checkout-1".to_owned(),
+            company_id: "company-1".to_owned(),
+        };
+        assert!(validate_scope(&scope).is_ok());
+        for bad in [
+            DetailLinkScope {
+                checkout_id: "bad id".to_owned(),
+                company_id: "company-1".to_owned(),
+            },
+            DetailLinkScope {
+                checkout_id: "checkout-1".to_owned(),
+                company_id: String::new(),
+            },
+            DetailLinkScope {
+                checkout_id: "checkout-1".to_owned(),
+                company_id: "x".repeat(MAX_ID_LEN + 1),
+            },
+        ] {
+            assert_eq!(
+                validate_scope(&bad).unwrap_err().code,
+                "ECOMMERCE_DETAIL_LINKS_REQUEST_INVALID"
+            );
+        }
     }
 
     #[test]

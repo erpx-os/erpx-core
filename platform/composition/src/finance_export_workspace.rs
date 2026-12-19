@@ -205,7 +205,7 @@ impl erpx_finance_server::public::finance_export_workspace_http::FinanceExportWo
                             };
                             let facts = FinanceGroupEditionReadFacts {
                                 read: read_facts,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforced: mode == PackageEnforcementMode::Enforced,
                             };
                             erpx_finance_server::public::finance_export_workspace::lock_finance_export_workspace_sources(c).await?;
@@ -464,7 +464,7 @@ impl erpx_finance_server::public::finance_export_workspace_http::FinanceExportWo
                             };
                             let facts = FinanceStatementExportReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                             };
                             erpx_finance_server::public::finance_export_workspace::lock_finance_export_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_export_workspace::read_finance_statement_package_export(
@@ -594,7 +594,7 @@ impl erpx_finance_server::public::finance_export_workspace_http::FinanceExportWo
                             };
                             let facts = FinanceThaiDocumentExportReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                             };
                             erpx_finance_server::public::finance_export_workspace::lock_finance_export_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_export_workspace::read_finance_thai_document_export(

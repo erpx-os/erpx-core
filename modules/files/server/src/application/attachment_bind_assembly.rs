@@ -1,5 +1,4 @@
 //! Files-side bind-path assembly: retained `bindRecordAttachmentSet`
-//! + `prepareAttachmentBinding` phase order over the landed
 //! dispatcher.
 //!
 //! Retained order (TypeScript `application/attachments/service.ts`):
@@ -98,6 +97,14 @@ pub struct BindPrepareQuery {
     pub skip_version_guard: bool,
 }
 
+pub struct StageGuard<'a> {
+    pub target_type: &'a str,
+    pub target_id: &'a str,
+    pub company_id: &'a str,
+    pub expected_version: i64,
+    pub index: usize,
+}
+
 /// Owner version-guard / version-step / prepare staging port.
 /// Composition resolves the retained per-family guard chain
 /// (specials first, then owner facts) and stages the files-owned
@@ -109,11 +116,7 @@ pub trait AttachmentBindPorts: Send + Sync {
         &'a self,
         c: &'a mut PgConnection,
         command_id: &'a str,
-        target_type: &'a str,
-        target_id: &'a str,
-        company_id: &'a str,
-        expected_version: i64,
-        index: usize,
+        call: StageGuard<'a>,
     ) -> PgWorkFuture<'a, Option<BindGuardStatement>, BusinessError>;
 
     fn stage_version_step<'a>(
@@ -148,11 +151,7 @@ impl AttachmentBindPorts for NoAttachmentBindPorts {
         &'a self,
         _c: &'a mut PgConnection,
         _command_id: &'a str,
-        _target_type: &'a str,
-        _target_id: &'a str,
-        _company_id: &'a str,
-        _expected_version: i64,
-        _index: usize,
+        _call: StageGuard<'a>,
     ) -> PgWorkFuture<'a, Option<BindGuardStatement>, BusinessError> {
         Box::pin(async move { Err(bind_unavailable().into()) })
     }
@@ -326,11 +325,13 @@ where
                 .stage_version_guard(
                     c,
                     &input.command_id,
-                    &input.target_type,
-                    &input.target_id,
-                    &actor.company_id,
-                    input.expected_target_version,
-                    0,
+                    StageGuard {
+                        target_type: &input.target_type,
+                        target_id: &input.target_id,
+                        company_id: &actor.company_id,
+                        expected_version: input.expected_target_version,
+                        index: 0,
+                    },
                 )
                 .await?;
             Some(staged.ok_or_else(|| {
@@ -1402,11 +1403,7 @@ mod tests {
             &'a self,
             _c: &'a mut PgConnection,
             _command_id: &'a str,
-            _target_type: &'a str,
-            _target_id: &'a str,
-            _company_id: &'a str,
-            _expected_version: i64,
-            _index: usize,
+            _call: StageGuard<'a>,
         ) -> PgWorkFuture<'a, Option<BindGuardStatement>, BusinessError> {
             Box::pin(async move {
                 self.record("stage_version_guard");

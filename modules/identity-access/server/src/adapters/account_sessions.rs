@@ -113,6 +113,7 @@ pub(crate) async fn proven_accounts(
     environment: &str,
     now: i64,
     renewal: SessionRenewalMode,
+    handle: Option<&str>,
 ) -> Result<Vec<LiveAccount>, sqlx::Error> {
     let tokens = proof
         .active
@@ -137,7 +138,8 @@ pub(crate) async fn proven_accounts(
       WHERE s.token=ANY($1::text[]) AND b.audience='account' AND b.environment=$2 AND b.parent_session_id IS NULL
       AND b.authenticated_at<=$3 AND b.absolute_expires_at>$3 AND b.absolute_expires_at<=b.authenticated_at+43200000
       AND s."expiresAt"::timestamptz>to_timestamp($3::double precision/1000) AND COALESCE(p.status,'active')='active'
-      ORDER BY u.name,a.handle"#).bind(tokens).bind(environment).bind(now).fetch_all(&mut *connection).await?;
+      AND ($4::text IS NULL OR a.handle=$4)
+      ORDER BY u.name,a.handle"#).bind(tokens).bind(environment).bind(now).bind(handle).fetch_all(&mut *connection).await?;
     let mut accounts = Vec::new();
     for row in rows {
         let digest: String = row.try_get("token")?;
@@ -186,12 +188,29 @@ pub(crate) async fn live_accounts(
         return Ok(Vec::new());
     };
     Ok(
-        proven_accounts(connection, proof, environment, now, renewal)
+        proven_accounts(connection, proof, environment, now, renewal, None)
             .await?
             .into_iter()
             .filter(|account| account.browser_id == id.as_str())
             .collect(),
     )
+}
+
+pub(crate) async fn live_account_by_handle(
+    connection: &mut PgConnection,
+    proof: &DeviceProof,
+    environment: &str,
+    now: i64,
+    renewal: SessionRenewalMode,
+    handle: &str,
+) -> Result<Option<LiveAccount>, sqlx::Error> {
+    let Some(id) = browser_key(connection, proof.browser.as_ref()).await? else {
+        return Ok(None);
+    };
+    Ok(proven_accounts(connection, proof, environment, now, renewal, Some(handle))
+        .await?
+        .into_iter()
+        .find(|account| account.browser_id == id.as_str()))
 }
 
 pub(crate) async fn device_snapshot(

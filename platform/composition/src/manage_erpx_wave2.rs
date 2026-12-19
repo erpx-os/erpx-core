@@ -56,12 +56,7 @@ impl EmailDeliveryHttpBackend for EmailDeliveryBackend {
         request: EmailDeliveryHttpRequest<'a>,
     ) -> EmailDeliveryHttpFuture<'a, EmailDeliveryHttpResponse> {
         Box::pin(async move {
-            let EmailDeliveryHttpKind::Reserve(input) = request.kind else {
-                return Err(BusinessError::invalid(
-                    "EMAIL_DELIVERY_REQUEST_INVALID",
-                    "Use one bounded sandbox email delivery command.",
-                ));
-            };
+            let EmailDeliveryHttpKind::Reserve(input) = request.kind;
             let control = self.control.clone();
             let data = PgUnitOfWork::new(control)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {

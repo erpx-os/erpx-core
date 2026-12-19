@@ -157,9 +157,7 @@ impl<C: Clock + Send + Sync + 'static> OrganizationSetupService<C> {
                         let actor = organization_actor(current)?;
                         let mut ports = PgOrganizationSetup::new(connection);
                         install_levels(&mut ports, actor, &key, clock.as_ref())
-                            .await
-                            .map_err(Error::from)
-                    })
+                            .await})
                 },
             )
             .await
@@ -212,9 +210,7 @@ impl<C: Clock + Send + Sync + 'static> OrganizationSetupService<C> {
                             template,
                             clock.as_ref(),
                         )
-                        .await
-                        .map_err(Error::from)
-                    })
+                        .await})
                 },
             )
             .await
@@ -260,9 +256,7 @@ impl<C: Clock + Send + Sync + 'static> OrganizationSetupService<C> {
                         let actor = organization_actor(current)?;
                         let mut ports = PgOrganizationSetup::new(connection);
                         apply_template(&mut ports, actor, &key, &id, template, clock.as_ref())
-                            .await
-                            .map_err(Error::from)
-                    })
+                            .await})
                 },
             )
             .await

@@ -12,7 +12,7 @@
 use crate::private_development_api::DevelopmentApiConfiguration;
 use erpx_agent_server::public::governance::{AssistantGovernance, AssistantPolicy};
 use erpx_agent_server::public::guided_intake_ports::{
-    AiProviderEnv, AiProviderKind, AiProviderSnapshot, AiUsageStatus,
+    AiProviderEnv, AiProviderKind, AiProviderSnapshot, AiUsageStatement, AiUsageStatus,
     AssistantInvocationOutcome, AssistantInvocationTurn, GuidedIntakeActor,
     ai_snapshot_guard, ai_usage_statement,
     assistant_governance_context, assistant_governance_guards, assistant_quota_guard,
@@ -32,7 +32,7 @@ use erpx_identity_access_server::public::{
 use erpx_operations_server::public::guided_intake::{
     ai_config_missing, ai_transport_failed, GuidedIntakeAction, GuidedIntakeAi,
     GuidedIntakeAiFuture, GuidedIntakeAiRequest, GuidedIntakeAiResponse, GuidedIntakeBackend,
-    GuidedIntakeHttpRequest, GuidedIntakeOptions, GuidedIntakeRequest,
+    CompleteGuidedIntake, GuidedIntakeHttpRequest, GuidedIntakeOptions, GuidedIntakeRequest,
     GuidedIntakeResult, GuidedIntakeRuntime, IntakeGovernance, IntakeIntent, IntakeProvider,
     IntakeSource, InvocationOutcome, PrepareInput, PreviousIntake, ai_http_client,
     fail_turn, guided_intake_options, prepare_guided_intake, read_previous, read_sources,
@@ -403,15 +403,18 @@ impl GuidedIntakeRuntime for GuidedIntakeUnitRuntime<'_> {
 
     async fn complete(
         &self,
-        request: &GuidedIntakeRequest,
-        path: &str,
-        governance: &IntakeGovernance,
-        provider: &IntakeProvider,
-        result: &GuidedIntakeResult,
-        sources_json: &str,
-        input_tokens: i64,
-        output_tokens: i64,
+        completion: CompleteGuidedIntake<'_>,
     ) -> Result<(), BusinessError> {
+        let CompleteGuidedIntake {
+            request,
+            path,
+            governance,
+            provider,
+            result,
+            sources_json,
+            input_tokens,
+            output_tokens,
+        } = completion;
         let mut connection = self.connection.lock().await;
         let guard_key = format!("{}:complete", request.key);
         let agent_governance = governance_to_agent(governance);
@@ -430,13 +433,16 @@ impl GuidedIntakeRuntime for GuidedIntakeUnitRuntime<'_> {
         ready_turn(&mut connection, request, result, sources_json, self.now).await?;
         usage_write(
             &mut connection,
-            &snapshot,
-            request.key.clone(),
-            AiUsageStatus::Succeeded,
-            input_tokens,
-            output_tokens,
-            request.branch_id.as_deref(),
-            self.now,
+            AiUsageStatement {
+                id: &request.key,
+                snapshot: &snapshot,
+                feature: "guided-intake",
+                status: AiUsageStatus::Succeeded,
+                input_tokens,
+                output_tokens,
+                branch_id: request.branch_id.as_deref(),
+                now: self.now,
+            },
         )
         .await
     }
@@ -452,13 +458,16 @@ impl GuidedIntakeRuntime for GuidedIntakeUnitRuntime<'_> {
         let snapshot = snapshot_from_value(&provider.snapshot)?;
         usage_write(
             &mut connection,
-            &snapshot,
-            request.key.clone(),
-            AiUsageStatus::Failed,
-            0,
-            0,
-            request.branch_id.as_deref(),
-            self.now,
+            AiUsageStatement {
+                id: &request.key,
+                snapshot: &snapshot,
+                feature: "guided-intake",
+                status: AiUsageStatus::Failed,
+                input_tokens: 0,
+                output_tokens: 0,
+                branch_id: request.branch_id.as_deref(),
+                now: self.now,
+            },
         )
         .await
     }
@@ -573,28 +582,12 @@ fn leap(year: i64) -> bool {
 
 async fn usage_write(
     connection: &mut PgConnection,
-    snapshot: &AiProviderSnapshot,
-    id: String,
-    status: AiUsageStatus,
-    input_tokens: i64,
-    output_tokens: i64,
-    branch_id: Option<&str>,
-    now: i64,
+    usage: AiUsageStatement<'_>,
 ) -> Result<(), BusinessError> {
-    ai_usage_statement(
-        connection,
-        &id,
-        snapshot,
-        "guided-intake",
-        status,
-        input_tokens,
-        output_tokens,
-        branch_id,
-        now,
-    )
-    .await
-    .map(|_| ())
-    .map_err(into_business)
+    ai_usage_statement(connection, usage)
+        .await
+        .map(|_| ())
+        .map_err(into_business)
 }
 
 // ---------------------------------------------------------------------------
@@ -700,14 +693,16 @@ impl GuidedIntakeAuthority {
                 move |connection: &mut PgConnection, current: &AuthorizedWorkContext| {
                     let facts = IntakeFacts::from_context(
                         current,
-                        &company,
-                        &holding,
-                        key.clone().unwrap_or_else(|| format!("intake:{now}")),
-                        input.clone(),
-                        ai.clone(),
-                        production,
-                        simulation,
-                        now,
+                        IntakeContext {
+                            company: &company,
+                            holding: &holding,
+                            key: key.clone().unwrap_or_else(|| format!("intake:{now}")),
+                            input: input.clone(),
+                            ai: ai.clone(),
+                            production,
+                            simulation,
+                            now,
+                        },
                     );
                     let _ = &origin;
                     Box::pin(async move {
@@ -851,18 +846,29 @@ struct IntakeFacts {
     simulation: bool,
 }
 
+struct IntakeContext<'a> {
+    company: &'a CompanyId,
+    holding: &'a HoldingId,
+    key: String,
+    input: Option<PrepareInput>,
+    ai: Arc<dyn GuidedIntakeAi>,
+    production: bool,
+    simulation: bool,
+    now: i64,
+}
+
 impl IntakeFacts {
-    fn from_context(
-        current: &AuthorizedWorkContext,
-        company: &CompanyId,
-        holding: &HoldingId,
-        key: String,
-        input: Option<PrepareInput>,
-        ai: Arc<dyn GuidedIntakeAi>,
-        production: bool,
-        simulation: bool,
-        now: i64,
-    ) -> Self {
+    fn from_context(current: &AuthorizedWorkContext, ctx: IntakeContext<'_>) -> Self {
+        let IntakeContext {
+            company,
+            holding,
+            key,
+            input,
+            ai,
+            production,
+            simulation,
+            now,
+        } = ctx;
         let selected = current.selection();
         let assignment = selected.assignment();
         let workspace = selected.workspace();
@@ -1242,6 +1248,7 @@ mod tests {
             model: "model".into(),
             kind: AiProviderKind::Text,
             deployment_digest: None,
+            funding_source: erpx_agent_server::public::guided_intake_ports::AiProviderFunding::Unknown,
         };
         assert!(transport_available(&snapshot).is_err());
         let deployment = AiProviderSnapshot { connection_id: None, deployment_digest: Some("digest".into()), ..snapshot };

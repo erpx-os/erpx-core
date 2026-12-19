@@ -33,8 +33,9 @@ use crate::adapters::startup_port_facts::{
     pos_source_state, require_queued_permission,
 };
 use crate::adapters::startup_reads_pg::{
-    References, commerce_authority_image, current_configuration, finance_authority_image,
-    json_authority, load_references, prereq_context_key, require_finance_authority,
+    PrereqContext, References, commerce_authority_image, current_configuration,
+    finance_authority_image, json_authority, load_references, prereq_context_key,
+    require_finance_authority,
 };
 use crate::adapters::startup_workspace_facts::{
     EFFECTIVE_SALES_DEFAULTS_SQL, EFFECTIVE_SETTINGS_IMAGE_SQL, finance_master_source,
@@ -347,13 +348,13 @@ fn decimal_units_18(value: &str) -> Option<i128> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > 18
+        || fraction.chars().count() > 18
     {
         return None;
     }
     let whole_units: i128 = whole.parse().ok()?;
     let mut padded = fraction.to_owned();
-    while padded.len() < 18 {
+    while padded.chars().count() < 18 {
         padded.push('0');
     }
     let fraction_units: i128 = if padded.is_empty() {
@@ -445,19 +446,33 @@ fn authority_field(actor: &StartupWorkspaceActor, key: &str) -> serde_json::Valu
         .unwrap_or(serde_json::Value::Null)
 }
 
+struct FinanceReceipt<'a> {
+    actor: &'a StartupWorkspaceActor,
+    key: &'a str,
+    operation: &'a str,
+    request_hash: &'a str,
+    record: &'a str,
+    result: &'a serde_json::Value,
+    version: i64,
+    now: i64,
+}
+
 /// Finance receipt + audit + outbox rows (mirrors the migrated
 /// `receipt()` writer in Finance `sales_invoice_create`).
 async fn write_finance_receipt(
     c: &mut PgConnection,
-    actor: &StartupWorkspaceActor,
-    key: &str,
-    operation: &str,
-    request_hash: &str,
-    record: &str,
-    result: &serde_json::Value,
-    version: i64,
-    now: i64,
+    r: &FinanceReceipt<'_>,
 ) -> Result<(), BusinessError> {
+    let FinanceReceipt {
+        actor,
+        key,
+        operation,
+        request_hash,
+        record,
+        result,
+        version,
+        now,
+    } = *r;
     let iam = actor.iam.clone().unwrap_or(serde_json::Value::Null);
     let authority = serde_json::json!({
         "role": actor.role,
@@ -529,18 +544,32 @@ async fn write_finance_receipt(
     Ok(())
 }
 
+struct CommerceReceipt<'a> {
+    key: &'a str,
+    operation: &'a str,
+    actor_id: &'a str,
+    company: &'a str,
+    request_hash: &'a str,
+    record: &'a str,
+    result: &'a serde_json::Value,
+    now: i64,
+}
+
 /// Commerce receipt row (mirrors the Commerce Rust writers).
 async fn write_commerce_receipt(
     c: &mut PgConnection,
-    key: &str,
-    operation: &str,
-    actor_id: &str,
-    company: &str,
-    request_hash: &str,
-    record: &str,
-    result: &serde_json::Value,
-    now: i64,
+    r: &CommerceReceipt<'_>,
 ) -> Result<(), BusinessError> {
+    let CommerceReceipt {
+        key,
+        operation,
+        actor_id,
+        company,
+        request_hash,
+        record,
+        result,
+        now,
+    } = *r;
     let authority = serde_json::json!({"companyId": company});
     let rows = sqlx::query(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,authority_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING",
@@ -654,18 +683,20 @@ fn context_key_for(
     prereq_context_key(
         holding_id,
         current,
-        &refs.image,
-        state.configured,
-        state.history,
-        state.chart_id.as_deref(),
-        state.inventory_account_id.as_deref(),
-        &state.mapping_image,
-        &state.financial_image,
-        &state.document_image,
-        &state.stock_image,
-        &state.production_image,
-        &state.combined_image,
-        state.unsupported,
+        &PrereqContext {
+            refs_image: &refs.image,
+            configured: state.configured,
+            history: state.history,
+            chart_id: state.chart_id.as_deref(),
+            inventory_account_id: state.inventory_account_id.as_deref(),
+            mapping_image: &state.mapping_image,
+            financial_image: &state.financial_image,
+            document_image: &state.document_image,
+            stock_image: &state.stock_image,
+            production_image: &state.production_image,
+            combined_image: &state.combined_image,
+            unsupported: state.unsupported,
+        },
     )
 }
 
@@ -1021,17 +1052,16 @@ async fn insert_chart(
         version: 1,
     };
     let hash = request_fingerprint(actor, operation, &id, request_json);
-    write_finance_receipt(
-        c,
+    write_finance_receipt(c, &FinanceReceipt {
         actor,
         key,
         operation,
-        &hash,
-        &id,
-        &result.value(),
-        1,
+        request_hash: &hash,
+        record: &id,
+        result: &result.value(),
+        version: 1,
         now,
-    )
+    })
     .await?;
     Ok(result)
 }
@@ -1117,17 +1147,16 @@ async fn insert_account(
         version: 1,
     };
     let hash = request_fingerprint(actor, operation, &id, request_json);
-    write_finance_receipt(
-        c,
+    write_finance_receipt(c, &FinanceReceipt {
         actor,
         key,
         operation,
-        &hash,
-        &id,
-        &result.value(),
-        1,
+        request_hash: &hash,
+        record: &id,
+        result: &result.value(),
+        version: 1,
         now,
-    )
+    })
     .await?;
     Ok(result)
 }
@@ -1179,17 +1208,16 @@ async fn insert_period(
         version: 0,
     };
     let hash = request_fingerprint(actor, operation, &id, request_json);
-    write_finance_receipt(
-        c,
+    write_finance_receipt(c, &FinanceReceipt {
         actor,
         key,
         operation,
-        &hash,
-        &id,
-        &result.value(),
-        0,
+        request_hash: &hash,
+        record: &id,
+        result: &result.value(),
+        version: 0,
         now,
-    )
+    })
     .await?;
     Ok(result)
 }
@@ -1232,34 +1260,48 @@ async fn insert_rate(
         confirmed_at: now,
     };
     let hash = request_fingerprint(actor, operation, &id, request_json);
-    write_finance_receipt(
-        c,
+    write_finance_receipt(c, &FinanceReceipt {
         actor,
         key,
         operation,
-        &hash,
-        &id,
-        &result.value(),
-        1,
+        request_hash: &hash,
+        record: &id,
+        result: &result.value(),
+        version: 1,
         now,
-    )
+    })
     .await?;
     Ok(result)
+}
+
+struct FinanceCommand<'a> {
+    holding_id: &'a str,
+    actor: &'a StartupWorkspaceActor,
+    input: &'a FinInput<'a>,
+    key: &'a str,
+    context_key: &'a str,
+    request_json: &'a str,
+    operation: &'a str,
+    permission: &'a str,
+    writer_sql: &'a str,
 }
 
 /// TS `withPosStartupPrerequisiteCommand` for one Finance kind.
 async fn finance_command(
     c: &mut PgConnection,
-    holding_id: &str,
-    actor: &StartupWorkspaceActor,
-    input: &FinInput<'_>,
-    key: &str,
-    context_key: &str,
-    request_json: &str,
-    operation: &str,
-    permission: &str,
-    writer_sql: &str,
+    cmd: &FinanceCommand<'_>,
 ) -> Result<StartupCommandResult, BusinessError> {
+    let FinanceCommand {
+        holding_id,
+        actor,
+        input,
+        key,
+        context_key,
+        request_json,
+        operation,
+        permission,
+        writer_sql,
+    } = *cmd;
     let company = actor.company_id.clone();
     finance_write_leases(c, &company, writer_sql).await?;
     let current = require_finance_authority(c, actor, permission).await?;
@@ -1478,7 +1520,7 @@ async fn require_money_scale(
     company: &str,
     currency: &str,
 ) -> Result<(), BusinessError> {
-    let valid = currency.len() == 3 && currency.bytes().all(|byte| byte.is_ascii_uppercase());
+    let valid = currency.chars().count() == 3 && currency.bytes().all(|byte| byte.is_ascii_uppercase());
     if !valid {
         return Err(BusinessError::invalid(
             "NATIVE_FINANCE_COMPANY_MONEY_UNAVAILABLE",
@@ -1807,17 +1849,16 @@ async fn mapping_command(
             version: 1,
         };
         let hash = request_fingerprint(actor, operation, &company, &request_json);
-        write_commerce_receipt(
-            c,
+        write_commerce_receipt(c, &CommerceReceipt {
             key,
             operation,
-            &actor.user_id,
-            &company,
-            &hash,
-            &company,
-            &done.value(),
+            actor_id: &actor.user_id,
+            company: &company,
+            request_hash: &hash,
+            record: &company,
+            result: &done.value(),
             now,
-        )
+        })
         .await
         .map_err(|_| {
             conflict(
@@ -1996,12 +2037,12 @@ fn decimal_to_minor(price: &str) -> Option<i64> {
         Some((whole, fraction)) => (whole, fraction),
         None => (price, ""),
     };
-    if whole.is_empty() || fraction.len() > 2 {
+    if whole.is_empty() || fraction.chars().count() > 2 {
         return None;
     }
     let whole: i64 = whole.parse().ok()?;
     let mut padded = fraction.to_owned();
-    while padded.len() < 2 {
+    while padded.chars().count() < 2 {
         padded.push('0');
     }
     let fraction_value: i64 = if padded.is_empty() {
@@ -2139,17 +2180,19 @@ async fn master_command(
         Vec::new()
     };
     let mut selected_branch: Option<crate::application::startup_workspace::RawOrgNode> = None;
-    if probe.is_none() {
-        if let Some(want) = warehouse {
-            if let Some(branch) = &actor.branch_id {
-                if !branch.is_empty() && branch != &want.branch_id {
-                    return Err(BusinessError::new(
-                        FailureKind::Forbidden,
-                        "SCOPE_FORBIDDEN",
-                        "Choose your assigned branch.",
-                    ));
-                }
-            }
+    if probe.is_none()
+        && let Some(want) = warehouse
+    {
+        if let Some(branch) = &actor.branch_id
+            && !branch.is_empty()
+            && branch != &want.branch_id
+        {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "SCOPE_FORBIDDEN",
+                "Choose your assigned branch.",
+            ));
+        }
             selected_branch = organization_nodes(c, &company)
                 .await?
                 .into_iter()
@@ -2160,7 +2203,6 @@ async fn master_command(
                     "Choose an active Branch in this Company.",
                 ));
             }
-        }
     }
     let result: MasterResult = if probe.is_some() {
         let replayed = replay_result(c, actor, key, operation, &id, &request_json).await?;
@@ -2223,17 +2265,16 @@ async fn master_command(
             version: 1,
         };
         let hash = request_fingerprint(actor, operation, &id, &request_json);
-        write_commerce_receipt(
-            c,
+        write_commerce_receipt(c, &CommerceReceipt {
             key,
             operation,
-            &actor.user_id,
-            &company,
-            &hash,
-            &id,
-            &done.value(),
+            actor_id: &actor.user_id,
+            company: &company,
+            request_hash: &hash,
+            record: &id,
+            result: &done.value(),
             now,
-        )
+        })
         .await?;
         done
     };
@@ -2362,69 +2403,65 @@ impl StartupCommandPort for PgStartupCommandPort {
                             StartupCommand::Chart { key, request } => {
                                 let request_json =
                                     chart_request_json(&request.context_key, &request.input);
-                                finance_command(
-                                    &mut *connection,
-                                    &holding_id,
-                                    &actor,
-                                    &FinInput::Chart(&request.input),
-                                    key.as_str(),
-                                    &request.context_key,
-                                    &request_json,
-                                    StartupAction::Charts.operation(),
-                                    "finance.write",
-                                    CHART_WRITER_SQL,
-                                )
+                                finance_command(&mut *connection, &FinanceCommand {
+                                    holding_id: &holding_id,
+                                    actor: &actor,
+                                    input: &FinInput::Chart(&request.input),
+                                    key: key.as_str(),
+                                    context_key: &request.context_key,
+                                    request_json: &request_json,
+                                    operation: StartupAction::Charts.operation(),
+                                    permission: "finance.write",
+                                    writer_sql: CHART_WRITER_SQL,
+                                })
                                 .await?
                             }
                             StartupCommand::Account { key, request } => {
                                 let request_json =
                                     account_request_json(&request.context_key, &request.input);
-                                finance_command(
-                                    &mut *connection,
-                                    &holding_id,
-                                    &actor,
-                                    &FinInput::Account(&request.input),
-                                    key.as_str(),
-                                    &request.context_key,
-                                    &request_json,
-                                    StartupAction::Accounts.operation(),
-                                    "finance.write",
-                                    ACCOUNT_WRITER_SQL,
-                                )
+                                finance_command(&mut *connection, &FinanceCommand {
+                                    holding_id: &holding_id,
+                                    actor: &actor,
+                                    input: &FinInput::Account(&request.input),
+                                    key: key.as_str(),
+                                    context_key: &request.context_key,
+                                    request_json: &request_json,
+                                    operation: StartupAction::Accounts.operation(),
+                                    permission: "finance.write",
+                                    writer_sql: ACCOUNT_WRITER_SQL,
+                                })
                                 .await?
                             }
                             StartupCommand::Period { key, request } => {
                                 let request_json =
                                     period_request_json(&request.context_key, &request.input);
-                                finance_command(
-                                    &mut *connection,
-                                    &holding_id,
-                                    &actor,
-                                    &FinInput::Period(&request.input),
-                                    key.as_str(),
-                                    &request.context_key,
-                                    &request_json,
-                                    StartupAction::Periods.operation(),
-                                    "finance.write",
-                                    PERIOD_WRITER_SQL,
-                                )
+                                finance_command(&mut *connection, &FinanceCommand {
+                                    holding_id: &holding_id,
+                                    actor: &actor,
+                                    input: &FinInput::Period(&request.input),
+                                    key: key.as_str(),
+                                    context_key: &request.context_key,
+                                    request_json: &request_json,
+                                    operation: StartupAction::Periods.operation(),
+                                    permission: "finance.write",
+                                    writer_sql: PERIOD_WRITER_SQL,
+                                })
                                 .await?
                             }
                             StartupCommand::Rate { key, request } => {
                                 let request_json =
                                     rate_request_json(&request.context_key, &request.input);
-                                finance_command(
-                                    &mut *connection,
-                                    &holding_id,
-                                    &actor,
-                                    &FinInput::Rate(&request.input),
-                                    key.as_str(),
-                                    &request.context_key,
-                                    &request_json,
-                                    StartupAction::Rates.operation(),
-                                    "finance.approve",
-                                    RATE_WRITER_SQL,
-                                )
+                                finance_command(&mut *connection, &FinanceCommand {
+                                    holding_id: &holding_id,
+                                    actor: &actor,
+                                    input: &FinInput::Rate(&request.input),
+                                    key: key.as_str(),
+                                    context_key: &request.context_key,
+                                    request_json: &request_json,
+                                    operation: StartupAction::Rates.operation(),
+                                    permission: "finance.approve",
+                                    writer_sql: RATE_WRITER_SQL,
+                                })
                                 .await?
                             }
                             StartupCommand::Mapping { key, input } => {

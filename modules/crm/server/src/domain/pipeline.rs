@@ -103,16 +103,16 @@ fn valid_identifier(value: &str) -> bool {
 }
 
 fn valid_text(value: &str, limit: usize) -> bool {
-    !value.is_empty() && value.len() <= limit && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= limit && !value.chars().any(char::is_control)
 }
 
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if value.chars().count() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
     if bytes
@@ -200,14 +200,14 @@ impl CrmPipelineQuery {
     }
 
     pub fn validate(&self) -> Result<(), BusinessError> {
-        if self.search.len() > SEARCH_LIMIT || self.search.chars().any(char::is_control) {
+        if self.search.chars().count() > SEARCH_LIMIT || self.search.chars().any(char::is_control) {
             return Err(request_invalid());
         }
         self.normalized_stage()?;
         if self
             .cursor
             .as_deref()
-            .is_some_and(|value| value.is_empty() || value.len() > CURSOR_LIMIT)
+            .is_some_and(|value| value.is_empty() || value.chars().count() > CURSOR_LIMIT)
         {
             return Err(cursor_invalid());
         }
@@ -376,14 +376,14 @@ pub(crate) fn encode_cursor(
         id: cursor.id.clone(),
     };
     let value = serde_json::to_string(&wire).map_err(|_| cursor_invalid())?;
-    if value.len() > CURSOR_LIMIT {
+    if value.chars().count() > CURSOR_LIMIT {
         return Err(cursor_invalid());
     }
     Ok(value)
 }
 
 pub(crate) fn decode_cursor(value: &str, scope: &str) -> Result<CrmPipelineCursor, BusinessError> {
-    if value.is_empty() || value.len() > CURSOR_LIMIT {
+    if value.is_empty() || value.chars().count() > CURSOR_LIMIT {
         return Err(cursor_invalid());
     }
     let wire: CursorWire = serde_json::from_str(value).map_err(|_| cursor_invalid())?;
@@ -603,4 +603,97 @@ pub struct CrmPipelinePage {
     pub next_cursor: Option<String>,
     #[serde(rename = "hasMore")]
     pub has_more: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn actor() -> CrmPipelineActor {
+        CrmPipelineActor {
+            user_id: "owner".into(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: None,
+            department_id: None,
+            permissions: vec!["commerce.read".into()],
+            modules: vec!["crm".into()],
+            expires_at: 100,
+        }
+    }
+
+    fn row() -> CrmPipelineRow {
+        CrmPipelineRow {
+            id: "lead-1".into(),
+            company_id: "company".into(),
+            branch_id: Some("branch".into()),
+            department_id: None,
+            title: "Office installation inquiry".into(),
+            contact_name: "Synthetic contact".into(),
+            status: "open".into(),
+            stage: None,
+            opportunity_id: None,
+            expected_minor: None,
+            currency: None,
+            close_date: None,
+            due_date: "2026-11-20".into(),
+            owner_id: "owner".into(),
+            owner_name: None,
+            customer_id: None,
+            customer_name: None,
+            version: 1,
+            opportunity_version: None,
+            updated_at: 10,
+        }
+    }
+
+    fn opportunity_row() -> CrmPipelineRow {
+        CrmPipelineRow {
+            status: "qualified".into(),
+            stage: Some("discovery".into()),
+            opportunity_id: Some("opportunity-1".into()),
+            expected_minor: Some(10_000),
+            currency: Some("THB".into()),
+            close_date: Some("2026-11-30".into()),
+            customer_id: Some("customer".into()),
+            opportunity_version: Some(1),
+            version: 2,
+            ..row()
+        }
+    }
+
+    #[test]
+    fn row_text_bounds_count_unicode_scalars() {
+        let actor = actor();
+        let mut at_limit = row();
+        at_limit.title = "ก".repeat(TITLE_LIMIT);
+        at_limit.contact_name = "ก".repeat(NAME_LIMIT);
+        at_limit.owner_name = Some("😀".repeat(NAME_LIMIT));
+        assert!(at_limit.validate(&actor, "", None).is_ok());
+        let mut long_title = row();
+        long_title.title = "ก".repeat(TITLE_LIMIT + 1);
+        assert!(long_title.validate(&actor, "", None).is_err());
+        let mut long_contact = row();
+        long_contact.contact_name = "😀".repeat(NAME_LIMIT + 1);
+        assert!(long_contact.validate(&actor, "", None).is_err());
+        let mut opportunity = opportunity_row();
+        opportunity.customer_name = Some("ก".repeat(NAME_LIMIT));
+        assert!(opportunity.validate(&actor, "", None).is_ok());
+        opportunity.customer_name = Some("ก".repeat(NAME_LIMIT + 1));
+        assert!(opportunity.validate(&actor, "", None).is_err());
+    }
+
+    #[test]
+    fn search_bound_counts_unicode_scalars() {
+        let at_limit = CrmPipelineQuery {
+            search: "ก".repeat(SEARCH_LIMIT),
+            stage: None,
+            cursor: None,
+        };
+        assert!(at_limit.validate().is_ok());
+        let over_limit = CrmPipelineQuery {
+            search: "😀".repeat(SEARCH_LIMIT + 1),
+            ..at_limit
+        };
+        assert!(over_limit.validate().is_err());
+    }
 }

@@ -58,7 +58,8 @@ pub use application::{
     PortalDownloadDeniedFacts, PortalDownloadRequest, PortalDownloadResult, PortalDownloadSource,
     PortalEnrollAccess, PortalEnrollAccount, PortalEnrollAccountInput, PortalEnrollAccountOutcome,
     PortalEnrollAttempt, PortalEnrollEmail, PortalEnrollEmailInput, PortalEnrollInvite,
-    PortalEnrollOutcome, PortalEnrollRequest, PortalFileBytes, PortalFileBytesWire,
+    PortalEnrollOutcome, PortalEnrollReceipt, PortalEnrollRequest, PortalFileBytes,
+    PortalFileBytesWire,
     PortalFileReadFacts, PortalFuture, PortalIdentifiers, PortalPreferences, PortalPurchasePorts,
     PortalReadRequest, PortalReceipt, PortalRecoveryReceipt, PortalRecoveryStageFacts,
     PortalSaveInput, PortalSaveRequest, PortalScanNow, PortalScanReadiness, PortalScanState,
@@ -67,9 +68,11 @@ pub use application::{
     PortalUploadRecoverySource, PortalUploadRequest, PortalUploadStage, PortalUploadStore,
     PortalVerified, PortalVerifyRequest, PortalViewFacts, StagedPortalAttachment,
     UnavailablePortalContinueSource, UnavailablePortalEnrollAccess, UnavailablePortalEnrollAccount,
-    UnavailablePortalEnrollAttempt, UnavailablePortalEnrollEmail, UnavailablePortalPurchasePorts,
-    UnavailablePortalScanNow, portal_command, portal_context_check, portal_continue, portal_detail,
-    portal_download, portal_enroll, portal_list, portal_quick_access_get, portal_quick_access_post,
+    UnavailablePortalEnrollAttempt, UnavailablePortalEnrollEmail,
+    UnavailablePortalEnrollReceipt, UnavailablePortalPurchasePorts, UnavailablePortalScanNow,
+    enroll_fingerprint, portal_command, portal_context_check, portal_continue, portal_detail,
+    portal_download, portal_enroll, portal_enroll_with_receipt, portal_list,
+    portal_quick_access_get, portal_quick_access_post,
     portal_snapshot, portal_upload, portal_upload_recovery, portal_upload_recovery_strict,
     resolve_portal_purchase_predicate, resolve_strict_history_predicate,
 };
@@ -119,7 +122,9 @@ pub use postgres::{
     snapshot_image_sql,
 };
 pub use purchase_ports::{
-    PURCHASE_PORT_BLOCKERS, PgPortalPurchasePorts, PortalCapabilityCandidate,
-    PortalCapabilityCatalogPort, PortalPackageDependency, PortalScheduledShapePort,
-    UnavailablePortalCapabilityCatalog, UnavailablePortalScheduledShapes,
+    PURCHASE_PORT_BLOCKERS, PgPortalCapabilityCatalog, PgPortalPurchasePorts,
+    PgPortalScheduledShapes, PortalCapabilityCandidate, PortalCapabilityCatalogPort,
+    PortalEngineeringAttestation, PortalEngineeringIdentity, PortalPackageDependency,
+    PortalRosterEntry, PortalScheduledShapePort, UnavailablePortalCapabilityCatalog,
+    UnavailablePortalScheduledShapes,
 };

@@ -54,8 +54,10 @@ pub mod sales_reservation_source;
 pub mod supplier_promise_version;
 
 pub mod commerce_invoicing;
+pub mod commerce_invoicing_backend;
 pub mod commerce_invoicing_http;
 pub mod commerce_masters;
+pub mod commerce_masters_backend;
 pub mod commerce_masters_http;
 pub mod commerce_returns;
 pub mod commerce_returns_backend;

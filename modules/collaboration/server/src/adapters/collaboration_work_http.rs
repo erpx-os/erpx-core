@@ -718,7 +718,7 @@ fn split_href(href: &str) -> (&str, &str, &str) {
         },
         None => ("", href),
     };
-    let end = rest.find(['?', '#']).map_or(rest.len(), |at| at);
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
     (origin, &rest[..end], &rest[end..])
 }
 
@@ -765,15 +765,13 @@ fn canonical_ui_href(href: &str) -> String {
             .nth(1)
             .unwrap_or_default()
             .split('@')
-            .last()
+            .next_back()
             .unwrap_or_default()
             .split(':')
             .next()
             .unwrap_or_default();
         let local = host == "127.0.0.1"
-            || host
-                .rsplitn(2, '.')
-                .nth(1)
+            || host.rsplit_once('.').map(|x| x.0)
                 .is_some_and(|top| top == "jesadakorn.com" || top == "localhost")
             || host == "jesadakorn.com"
             || host == "localhost"

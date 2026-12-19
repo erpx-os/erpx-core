@@ -45,7 +45,7 @@ const COST_ALLOCATIONS: &str = "SELECT a.id,a.project_id,a.journal_line_id,a.amo
 
 /// Byte-identical handoff list statement with the `SELECT *` projection made
 /// explicit so `snapshot_json` is transported as text.
-const HANDOFFS: &str = "SELECT id,company_id,project_id,source_project_version,recipient_id,status,version,snapshot_json::text snapshot_json,snapshot_sha256,evidence,prepared_by,prepared_at,decided_by,decided_at,decision_reason\
+const HANDOFFS: &str = "SELECT id,company_id,project_id,source_project_version,recipient_id,status,version,snapshot_json::text snapshot_json,snapshot_sha256,evidence,prepared_by,prepared_at,decided_by,decided_at,decision_reason \
      FROM staff_project_handoffs WHERE company_id=$1 AND project_id=$2 ORDER BY prepared_at DESC,id";
 
 /// The closed r33 point-read head with `project_id` as its only projection.
@@ -56,7 +56,7 @@ const HANDOFF_PROJECT: &str = "SELECT project_id FROM staff_project_handoffs WHE
 const HANDOFF_WORK: &str = "SELECT h.id,h.version,h.project_id,h.recipient_id,h.prepared_by,h.status,h.prepared_at,h.decided_at,p.title,p.lifecycle_status \
      FROM staff_project_handoffs h JOIN staff_projects p ON p.id=h.project_id AND p.company_id=h.company_id \
      WHERE h.company_id=$1 AND (iam_same_person(h.recipient_id,$2,h.company_id) OR iam_same_person(h.prepared_by,$3,h.company_id)) \
-       AND (p.owner_user_id=$4 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$5)) \
+       AND (iam_same_person(p.owner_user_id,$4,p.company_id) OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND iam_same_person(m.user_id,$5,p.company_id))) \
      ORDER BY COALESCE(h.decided_at,h.prepared_at) DESC,h.id LIMIT 200";
 
 /// The former byte-identical visible-row heads (`read-tail-r30.ts` plus the
@@ -65,11 +65,11 @@ const HANDOFF_WORK: &str = "SELECT h.id,h.version,h.project_id,h.recipient_id,h.
 /// for the point read and company,user,user for the list.
 const VISIBLE_PROJECT: &str = "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.title,p.description,p.owner_user_id,p.lifecycle_status,p.version,p.updated_at \
      FROM staff_projects p WHERE p.id=$1 AND p.company_id=$2 \
-       AND (p.owner_user_id=$3 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$4))";
+       AND (iam_same_person(p.owner_user_id,$3,p.company_id) OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND iam_same_person(m.user_id,$4,p.company_id)))";
 
-const VISIBLE_PROJECTS: &str = "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.title,p.description,p.owner_user_id,p.lifecycle_status,p.version,p.updated_at\
-     FROM staff_projects p WHERE p.company_id=$1\
-       AND (p.owner_user_id=$2 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$3))\
+const VISIBLE_PROJECTS: &str = "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.title,p.description,p.owner_user_id,p.lifecycle_status,p.version,p.updated_at \
+     FROM staff_projects p WHERE p.company_id=$1 \
+       AND (iam_same_person(p.owner_user_id,$2,p.company_id) OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND iam_same_person(m.user_id,$3,p.company_id))) \
      ORDER BY p.updated_at DESC";
 
 /// The narrow routine picker statement: the exact `listProjects`
@@ -77,7 +77,7 @@ const VISIBLE_PROJECTS: &str = "SELECT p.id,p.company_id,p.branch_id,p.departmen
 /// only `{id,title}`. It adds no privilege, ordering or cross-owner policy.
 const ROUTINE_PROJECT_OPTIONS: &str = "SELECT p.id,p.title \
       FROM staff_projects p WHERE p.company_id=$1 \
-        AND (p.owner_user_id=$2 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$3)) \
+        AND (iam_same_person(p.owner_user_id,$2,p.company_id) OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND iam_same_person(m.user_id,$3,p.company_id))) \
       ORDER BY p.updated_at DESC";
 
 pub struct PgProjectActualsRead {
@@ -546,8 +546,8 @@ mod tests {
         assert!(HANDOFFS.contains("company_id=$1 AND project_id=$2"));
         assert!(HANDOFF_PROJECT.ends_with("WHERE id=$1 AND company_id=$2"));
         assert!(HANDOFF_WORK.ends_with("ORDER BY COALESCE(h.decided_at,h.prepared_at) DESC,h.id LIMIT 200"));
-        assert!(HANDOFF_WORK.contains("p.owner_user_id=$4"));
-        assert!(HANDOFF_WORK.contains("m.user_id=$5"));
+        assert!(HANDOFF_WORK.contains("iam_same_person(p.owner_user_id,$4,p.company_id)"));
+        assert!(HANDOFF_WORK.contains("iam_same_person(m.user_id,$5,p.company_id)"));
         assert!(!HANDOFF_WORK.contains("$6"));
     }
 
@@ -555,12 +555,13 @@ mod tests {
     fn visible_project_statements_keep_owner_member_scope_and_bind_order() {
         assert!(VISIBLE_PROJECT.contains("p.updated_at FROM staff_projects"));
         assert!(VISIBLE_PROJECT.contains("p.id=$1 AND p.company_id=$2 AND"));
-        assert!(VISIBLE_PROJECT.contains("p.owner_user_id=$3"));
-        assert!(VISIBLE_PROJECT.contains("m.user_id=$4"));
+        assert!(VISIBLE_PROJECT.contains("iam_same_person(p.owner_user_id,$3,p.company_id)"));
+        assert!(VISIBLE_PROJECT.contains("iam_same_person(m.user_id,$4,p.company_id)"));
         assert!(!VISIBLE_PROJECT.contains("$5"));
         assert!(VISIBLE_PROJECTS.contains("p.company_id=$1"));
-        assert!(VISIBLE_PROJECTS.contains("p.owner_user_id=$2"));
-        assert!(VISIBLE_PROJECTS.contains("m.user_id=$3"));
+        assert!(VISIBLE_PROJECTS.contains("iam_same_person(p.owner_user_id,$2,p.company_id)"));
+        assert!(VISIBLE_PROJECTS.contains("iam_same_person(m.user_id,$3,p.company_id)"));
+        assert!(!VISIBLE_PROJECTS.contains("$4"));
         assert!(VISIBLE_PROJECTS.ends_with("ORDER BY p.updated_at DESC"));
         for sql in [VISIBLE_PROJECT, VISIBLE_PROJECTS] {
             assert!(sql.contains("p.lifecycle_status"));
@@ -570,7 +571,7 @@ mod tests {
 
     #[test]
     fn routine_picker_statement_keeps_the_list_projects_visibility_and_order() {
-        let predicate = "AND (p.owner_user_id=$2 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$3))";
+        let predicate = "AND (iam_same_person(p.owner_user_id,$2,p.company_id) OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND iam_same_person(m.user_id,$3,p.company_id)))";
         assert!(
             ROUTINE_PROJECT_OPTIONS
                 .starts_with("SELECT p.id,p.title FROM staff_projects p WHERE p.company_id=$1")

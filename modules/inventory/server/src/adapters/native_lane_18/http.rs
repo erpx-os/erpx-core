@@ -43,7 +43,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -52,7 +52,7 @@ fn valid_slug(slug: &str) -> bool {
 fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'+'))
@@ -69,18 +69,25 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
         .transpose()
 }
 
-/// Resolve the only accepted scope inputs. Each header must appear once and
-/// carry a bounded identity; an empty branch means the whole Company.
-fn scope_from_headers(headers: &HeaderMap) -> Result<Scope<'_>, BusinessError> {
+fn scope_from_headers(headers: &HeaderMap) -> Result<(String, Option<String>), BusinessError> {
+    let actor = crate::domain::native_command::ActorScope::from_headers(headers, CONTEXT_BRANCH)
+        .map_err(|_| invalid())?;
+    actor
+        .require(crate::application::native_command::READ_PERMISSION)
+        .map_err(|_| invalid())?;
     let company = unique_header(headers, CONTEXT_COMPANY)?
         .filter(|value| valid_id(value))
         .ok_or_else(invalid)?;
+    if company != actor.company {
+        return Err(invalid());
+    }
     let branch = match unique_header(headers, CONTEXT_BRANCH)? {
-        Some("") | None => None,
+        Some("") | Some("-") | None => None,
         Some(value) if valid_id(value) => Some(value),
         Some(_) => return Err(invalid()),
     };
-    Ok(Scope { company, branch })
+    let branch = actor.scope_branch(branch).map_err(|_| invalid())?;
+    Ok((actor.company.clone(), branch))
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -199,9 +206,15 @@ async fn current(
             .targets
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        let response =
-            read_stock_availability(reader.as_ref(), scope_from_headers(request.headers())?)
-                .await?;
+        let (company, branch) = scope_from_headers(request.headers())?;
+        let response = read_stock_availability(
+            reader.as_ref(),
+            Scope {
+                company: &company,
+                branch: branch.as_deref(),
+            },
+        )
+        .await?;
         let body = serde_json::to_value(response).map_err(|_| unavailable())?;
         Ok::<_, BusinessError>(body)
     }
@@ -222,6 +235,19 @@ mod tests {
             CONTEXT_COMPANY,
             HeaderValue::from_str(company).expect("company header"),
         );
+        for (name, value) in [
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-revision", "1"),
+            ("x-erpx-context-assignment-version", "1"),
+            ("x-erpx-context-permissions", "inventory.read"),
+            ("x-erpx-context-modules", "inventory"),
+        ] {
+            map.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_str(value).expect("actor header"),
+            );
+        }
         if let Some(branch) = branch {
             map.insert(
                 CONTEXT_BRANCH,
@@ -289,12 +315,12 @@ mod tests {
     #[test]
     fn scope_headers_are_unique_and_bounded() {
         let with_branch = headers("company-1", Some("branch_2"));
-        let scope = scope_from_headers(&with_branch).expect("valid");
-        assert_eq!(scope.company, "company-1");
-        assert_eq!(scope.branch, Some("branch_2"));
+        let (company, branch) = scope_from_headers(&with_branch).expect("valid");
+        assert_eq!(company, "company-1");
+        assert_eq!(branch.as_deref(), Some("branch_2"));
         let company_only = headers("company-1", None);
-        let scope = scope_from_headers(&company_only).expect("valid");
-        assert_eq!(scope.branch, None);
+        let (_, branch) = scope_from_headers(&company_only).expect("valid");
+        assert_eq!(branch, None);
         assert_eq!(
             scope_from_headers(&headers("bad/../company", None))
                 .unwrap_err()

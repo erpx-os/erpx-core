@@ -11,7 +11,8 @@
 mod fixture;
 
 use erpx_agent_server::public::guided_intake_ports::{
-    AiUsageStatus, AssistantInvocationOutcome, AssistantInvocationTurn, GuidedIntakeActor,
+    AiUsageStatement, AiUsageStatus, AssistantInvocationOutcome, AssistantInvocationTurn,
+    GuidedIntakeActor,
     ai_usage_statement, record_assistant_invocation,
 };
 use erpx_operations_server::public::guided_intake::{
@@ -148,14 +149,16 @@ impl GuidedIntakeRuntime for Runtime<'_> {
         ready_turn(&mut connection, request, result, sources_json, self.now()).await?;
         ai_usage_statement(
             &mut connection,
-            &request.key,
-            &snapshot,
-            "guided-intake",
-            AiUsageStatus::Succeeded,
-            input_tokens,
-            output_tokens,
-            request.branch_id.as_deref(),
-            self.now(),
+            AiUsageStatement {
+                id: &request.key,
+                snapshot: &snapshot,
+                feature: "guided-intake",
+                status: AiUsageStatus::Succeeded,
+                input_tokens,
+                output_tokens,
+                branch_id: request.branch_id.as_deref(),
+                now: self.now(),
+            },
         )
         .await
         .map(|_| ())

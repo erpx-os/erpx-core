@@ -101,7 +101,7 @@ pub fn require_lot_allocations(
         safe(lot.quantity_milli)?;
         safe(lot.balance_version)?;
         if lot.lot_id.is_empty()
-            || lot.lot_id.len() > 200
+            || lot.lot_id.chars().count() > 200
             || lot.lot_id.chars().any(char::is_control)
             || lot.quantity_milli <= 0
             || lot.balance_version <= 0

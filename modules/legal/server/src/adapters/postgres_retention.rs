@@ -8,7 +8,8 @@ use crate::adapters::postgres_destruction::PreparedLegalDestructionManifest;
 use crate::application::retention::execute_retention_command;
 use crate::{
     application::retention::{
-        LegalRetentionPorts, RetentionAssignmentFacts, RetentionDestructionRow, RetentionError,
+        DestructionRequest, LegalRetentionPorts, RetentionAssignmentFacts,
+        RetentionDestructionRow, RetentionError,
         RetentionFuture, RetentionPolicyRow,
     },
     domain::{auxiliary::LegalAuxiliaryActor, legal_records::sha256_hex},
@@ -334,14 +335,17 @@ impl LegalRetentionPorts for PgLegalRetention<'_> {
 
     fn request_destruction<'a>(
         &'a mut self,
-        actor: &'a LegalAuxiliaryActor,
-        item: &'a str,
-        policy_id: &'a str,
-        policy_version: i64,
-        manifest: &'a Value,
-        reason: &'a str,
-        now: i64,
+        req: DestructionRequest<'a>,
     ) -> RetentionFuture<'a, ()> {
+        let DestructionRequest {
+            actor,
+            item,
+            policy_id,
+            policy_version,
+            manifest,
+            reason,
+            now,
+        } = req;
         Box::pin(async move {
             self.ready().await?;
             let id = format!("destruction-{}", short_hash(&format!("{item}:{now}")));

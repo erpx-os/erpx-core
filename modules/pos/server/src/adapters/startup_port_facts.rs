@@ -309,7 +309,7 @@ fn is_release_module(module: &str) -> bool {
 /// itself is owner machinery this mirror does not rebuild.
 fn attestation_present() -> bool {
     let run = std::env::var("ERPX_ENGINEERING_VERIFICATION_RUN").unwrap_or_default();
-    let hex12 = run.len() == 12 && run.bytes().all(|b| b.is_ascii_hexdigit());
+    let hex12 = run.chars().count() == 12 && run.bytes().all(|b| b.is_ascii_hexdigit());
     let gateway = std::env::var("PORT").ok().as_deref() == Some("3104");
     let child = std::env::var("NODE_ENV").ok().as_deref() == Some("production")
         && std::env::var("ERPX_PRODUCT_ENVIRONMENT").ok().as_deref() == Some("development")
@@ -1139,10 +1139,10 @@ fn has_queued_permission(
     permission: &str,
     actor: &StartupWorkspaceActor,
 ) -> bool {
-    if let Some(scopes) = permitted_scopes(permission) {
-        if !scopes.contains(&scope_kind(actor)) {
-            return false;
-        }
+    if let Some(scopes) = permitted_scopes(permission)
+        && !scopes.contains(&scope_kind(actor))
+    {
+        return false;
     }
     current_permissions.iter().any(|held| held == permission)
 }
@@ -1303,28 +1303,26 @@ fn check_captured(
     let changed_iam = || queued_changed("The original queued IAM authority changed.");
     let captured = actor.iam.as_ref();
     let get = |field: &str| captured.and_then(|iam| iam_field(iam, field));
-    if let Some(value) = get("identityVersion").and_then(serde_json::Value::as_i64) {
-        if value != current.identity_version {
-            return Err(changed_iam());
-        }
+    if let Some(value) = get("identityVersion").and_then(serde_json::Value::as_i64)
+        && value != current.identity_version
+    {
+        return Err(changed_iam());
     }
-    if let Some(value) = get("roleRevision").and_then(serde_json::Value::as_i64) {
-        if value != current.role_revision {
-            return Err(changed_iam());
-        }
+    if let Some(value) = get("roleRevision").and_then(serde_json::Value::as_i64)
+        && value != current.role_revision
+    {
+        return Err(changed_iam());
     }
-    if let Some(value) = get("hrAppointmentVersion").and_then(serde_json::Value::as_i64) {
-        if Some(value) != current.hr_appointment_version {
-            return Err(changed_iam());
-        }
+    if let Some(value) = get("hrAppointmentVersion").and_then(serde_json::Value::as_i64)
+        && Some(value) != current.hr_appointment_version
+    {
+        return Err(changed_iam());
     }
-    if let Some(value) = get("emergencyUntil") {
-        let captured_until = value.as_i64();
-        if value.is_null() || captured_until.is_some() {
-            if captured_until != current.emergency_until {
-                return Err(changed_iam());
-            }
-        }
+    if let Some(value) = get("emergencyUntil")
+        && (value.is_null() || value.as_i64().is_some())
+        && value.as_i64() != current.emergency_until
+    {
+        return Err(changed_iam());
     }
     if !has_queued_permission(&current.permissions, permission, actor) {
         return Err(queued_changed(

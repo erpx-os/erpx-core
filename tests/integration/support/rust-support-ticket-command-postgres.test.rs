@@ -1002,16 +1002,11 @@ async fn records_request_team_sources_match_typescript_join_and_reject_invalid_f
         inspect_records_request_team_sources, lock_records_request_team_sources,
     };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let script = r#"if(process.version!=='v26.11.1')throw Error('PINNED_NODE_REQUIRED');const fs=await import('node:fs'),people=await import('./modules/people-payroll/server/src/adapters/final-root-owner-projection-sources.ts'),s=fs.readFileSync('./modules/support/server/src/adapters/service-team-reads.ts','utf8');const match=s.match(/prepare\(`(SELECT m\.user_id,m\.responsibility,[^`]+)`\)/);if(!match)throw Error('TEAM_QUERY_CHANGED');let sql=match[1].replace('${people_payrollProjectionSources.hr_people}',people.finalRootOwnerProjectionSources.hr_people);if(sql.includes('${')||(sql.match(/\?/g)||[]).length!==2)throw Error('TEAM_QUERY_BINDS_CHANGED');let n=0;process.stdout.write(sql.replace(/\?/g,()=>'$'+(++n)));"#;
+    let script = r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const fs=await import('node:fs'),people=await import('./modules/people-payroll/server/src/adapters/final-root-owner-projection-sources.ts');const seg=fs.readFileSync('./modules/support/server/src/adapters/native_support_read_sql.rs','utf8').split('const SQL_SERVICE_TEAM_MEMBERS_NAMED')[1];const m=seg&&seg.match(/=\s*"((?:[^"\\]|\\.)*)";/);if(!m)throw Error('TEAM_QUERY_CHANGED');let sql=JSON.parse('"'+m[1]+'"');if(sql.split('('+people.finalRootOwnerProjectionSources.hr_people+')').length!==2)throw Error('TEAM_PROJECTION_CHANGED');if((sql.match(/\?/g)||[]).length!==2)throw Error('TEAM_QUERY_BINDS_CHANGED');let n=0;process.stdout.write(sql.replace(/\?/g,()=>'$'+(++n)));"#;
     let oracle =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
+        std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
             .current_dir(root)
-            .args([
-                "--conditions=react-server",
-                "--input-type=module",
-                "-e",
-                script,
-            ])
+            .args(["--conditions=react-server", "-e", script])
             .output()
             .unwrap();
     assert!(
@@ -1051,16 +1046,11 @@ async fn support_service_membership_sql_matches_identity_assignment_source() {
     // r23 follow-up retired the TypeScript `serviceMemberSql` oracle. The native
     // registry now carries the byte-identical statement; only the closed Identity
     // assignment projection still comes from its owner so drift stays visible.
-    let script = r#"if(process.version!=='v26.11.1')throw Error('PINNED_NODE_REQUIRED');const i=await import('./modules/identity-access/server/src/adapters/final-root-owner-projection-sources.ts');process.stdout.write(JSON.stringify({projection:i.finalRootOwnerProjectionSources.assignments}));"#;
+    let script = r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const fs=await import('node:fs');const seg=fs.readFileSync('./modules/identity-access/server/src/adapters/control_read_plan.rs','utf8').split('const SQL_SRC_ASSIGNMENTS')[1];const m=seg&&seg.match(/=\s*"((?:[^"\\]|\\.)*)";/);if(!m)throw Error('ASSIGNMENTS_SQL_CHANGED');const sql=JSON.parse('"'+m[1]+'"');const {setIdentityControlReadForTest}=await import('./modules/identity-access/server/src/adapters/native-control-read-plan.ts');setIdentityControlReadForTest(async()=>({sql,values:[]}));const i=await import('./modules/identity-access/server/src/adapters/final-root-owner-projection-sources.ts');const v=i.finalRootOwnerProjectionSources.assignments;const projection=typeof v==='function'?await v():v;process.stdout.write(JSON.stringify({projection}));"#;
     let oracle =
-        std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))
+        std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
             .current_dir(root)
-            .args([
-                "--conditions=react-server",
-                "--input-type=module",
-                "-e",
-                script,
-            ])
+            .args(["--conditions=react-server", "-e", script])
             .output()
             .unwrap();
     assert!(

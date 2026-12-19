@@ -647,7 +647,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                     source_version,
                     ..
                 } => {
-                    let row:Option<(String,Option<String>,String)>=sqlx::query_as(
+                    let row:Option<(Option<String>,Option<String>,String)>=sqlx::query_as(
                         "SELECT o.branch_id,o.department_id,o.party_id FROM commerce_orders o JOIN finance_parties p ON p.id=o.party_id AND p.company_id=o.company_id WHERE o.id=$1 AND o.version=$2 AND o.company_id=$3 AND o.kind IN ('sales','quote') AND p.kind='customer' AND ($4::text IS NULL OR o.branch_id=$4) AND ($5::text IS NULL OR o.department_id=$5)",
                     )
                     .bind(order_id)
@@ -657,7 +657,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                     .bind(self.current.selection().workspace().department_id.as_ref().map(|v| v.as_str()))
                     .fetch_optional(&mut *c)
                     .await?;
-                    let Some((branch_id, department_id, customer_id)) = row else {
+                    let Some((Some(branch_id), department_id, customer_id)) = row else {
                         return Err(BusinessError::new(
                             FailureKind::NotFound,
                             "SUPPORT_ORDER_SOURCE_UNAVAILABLE",
@@ -1011,7 +1011,7 @@ async fn apply_create(
                 .bind(source_json)
                 .execute(&mut *c)
                 .await?;
-            sqlx::query("INSERT INTO support_ticket_events(id,ticket_id,version,action,actor_id,reason,owner_id,due_date,status,created_at,evidence_json) SELECT $1,id,version,'report',$2,$3,owner_id,due_date,status,updated_at,$4::jsonb FROM support_tickets WHERE id=$5")
+            sqlx::query("INSERT INTO support_ticket_events(id,ticket_id,version,action,actor_id,reason,owner_id,due_date,status,created_at,evidence_json) SELECT $1,id,version,'create',$2,$3,owner_id,due_date,status,updated_at,$4::jsonb FROM support_tickets WHERE id=$5")
                 .bind(&event_id)
                 .bind(&plan.created_by)
                 .bind(&plan.issue)

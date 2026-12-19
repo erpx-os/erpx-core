@@ -82,6 +82,16 @@ pub struct RetentionCommand {
     pub days: Option<i64>,
 }
 
+pub struct DestructionRequest<'a> {
+    pub actor: &'a LegalAuxiliaryActor,
+    pub item: &'a str,
+    pub policy_id: &'a str,
+    pub policy_version: i64,
+    pub manifest: &'a Value,
+    pub reason: &'a str,
+    pub now: i64,
+}
+
 /// One serializable Legal retention unit. Every method borrows the caller's
 /// connection; none opens an independent transaction or performs provider work.
 pub trait LegalRetentionPorts {
@@ -141,13 +151,7 @@ pub trait LegalRetentionPorts {
     ) -> RetentionFuture<'a, Option<RetentionAssignmentFacts>>;
     fn request_destruction<'a>(
         &'a mut self,
-        actor: &'a LegalAuxiliaryActor,
-        item: &'a str,
-        policy_id: &'a str,
-        policy_version: i64,
-        manifest: &'a Value,
-        reason: &'a str,
-        now: i64,
+        req: DestructionRequest<'a>,
     ) -> RetentionFuture<'a, ()>;
     fn destruction<'a>(
         &'a mut self,
@@ -206,8 +210,8 @@ pub fn parse_retention_command(raw: &Value) -> Result<RetentionCommand, Business
     let action = LegalRetentionAction::parse(&wire.action)
         .ok_or_else(|| invalid("LEGAL_REQUEST_INVALID", "Use a current retention action."))?;
     let reason = validate_reason(wire.reason.as_deref().unwrap_or_default())?;
-    if !action.policy_lifecycle() {
-        if wire
+    if !action.policy_lifecycle()
+        && wire
             .id
             .as_deref()
             .map(str::trim)
@@ -219,7 +223,6 @@ pub fn parse_retention_command(raw: &Value) -> Result<RetentionCommand, Business
                 "Choose the current Legal record.",
             ));
         }
-    }
     if let Some(name) = &wire.name {
         let length = name.trim().chars().count();
         if !(3..=200).contains(&length) {
@@ -229,14 +232,13 @@ pub fn parse_retention_command(raw: &Value) -> Result<RetentionCommand, Business
             ));
         }
     }
-    if let Some(days) = wire.days {
-        if !(1..=crate::domain::auxiliary::RETENTION_DAYS_MAX).contains(&days) {
+    if let Some(days) = wire.days
+        && !(1..=crate::domain::auxiliary::RETENTION_DAYS_MAX).contains(&days) {
             return Err(invalid(
                 "LEGAL_REQUEST_INVALID",
                 "Choose a retention period from 1 to 36,500 days.",
             ));
         }
-    }
     Ok(RetentionCommand {
         action,
         id: wire.id,
@@ -421,15 +423,15 @@ pub async fn execute_retention_command<P: LegalRetentionPorts>(
                 .manifest(item_id, actor.company_id.as_str(), now)
                 .await?;
             ports
-                .request_destruction(
+                .request_destruction(DestructionRequest {
                     actor,
-                    item_id,
-                    &assignment.policy_id,
-                    assignment.policy_version,
-                    &manifest,
-                    &command.reason,
+                    item: item_id,
+                    policy_id: &assignment.policy_id,
+                    policy_version: assignment.policy_version,
+                    manifest: &manifest,
+                    reason: &command.reason,
                     now,
-                )
+                })
                 .await?;
         }
         action => {
@@ -623,15 +625,10 @@ mod tests {
         }
         fn request_destruction<'a>(
             &'a mut self,
-            _: &'a LegalAuxiliaryActor,
-            _: &'a str,
-            policy: &'a str,
-            version: i64,
-            _: &'a Value,
-            _: &'a str,
-            _: i64,
+            req: DestructionRequest<'a>,
         ) -> RetentionFuture<'a, ()> {
-            self.calls.push(format!("request:{policy}:{version}"));
+            self.calls
+                .push(format!("request:{}:{}", req.policy_id, req.policy_version));
             Box::pin(async { Ok(()) })
         }
         fn destruction<'a>(

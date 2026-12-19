@@ -103,6 +103,15 @@ pub struct PreparedExpensePaymentEvidence {
     pub steps: Vec<PlannedExpensePaymentStep>,
 }
 
+pub struct ExpenseInvoiceSettlementRequest<'a> {
+    pub actor: &'a ExpensePurchaseAuthorityActor,
+    pub invoice_id: &'a str,
+    pub invoice_version: i64,
+    pub expense: &'a ExpenseRow,
+    pub input: &'a ExpensePaymentConfirmInput,
+    pub key: &'a str,
+}
+
 /// Composition-bound companions for the payment arms. Every
 /// default fails loud.
 pub trait ExpensePaymentPorts: Sync {
@@ -154,12 +163,7 @@ pub trait ExpensePaymentPorts: Sync {
     fn prepare_invoice_settlement<'a>(
         &'a self,
         _c: &'a mut PgConnection,
-        _actor: &'a ExpensePurchaseAuthorityActor,
-        _invoice_id: &'a str,
-        _invoice_version: i64,
-        _expense: &'a ExpenseRow,
-        _input: &'a ExpensePaymentConfirmInput,
-        _key: &'a str,
+        _request: ExpenseInvoiceSettlementRequest<'a>,
     ) -> PgWorkFuture<'a, PreparedExpensePaymentSettlement, BusinessError> {
         Box::pin(async move { Err(port_unavailable().into()) })
     }
@@ -240,14 +244,12 @@ pub fn expense_payment_confirm_decision(
             "An independent Treasury operator must prepare this payment.",
         ));
     }
-    if let Some(expected) = expense_id {
-        if expense.id != expected {
-            return ExpensePaymentConfirmDecision::Denied(BusinessError::new(
-                FailureKind::NotFound,
-                "PAYMENT_DRAFT_NOT_FOUND",
-                "Payment evidence does not belong to this claim.",
-            ));
-        }
+    if let Some(expected) = expense_id && expense.id != expected {
+        return ExpensePaymentConfirmDecision::Denied(BusinessError::new(
+            FailureKind::NotFound,
+            "PAYMENT_DRAFT_NOT_FOUND",
+            "Payment evidence does not belong to this claim.",
+        ));
     }
     ExpensePaymentConfirmDecision::Ready
 }
@@ -577,15 +579,16 @@ pub async fn confirm_expense_payment<P: ExpensePaymentPorts>(
     let settlement = ports
         .prepare_invoice_settlement(
             connection,
-            actor,
-            &invoice_id,
-            invoice_version,
-            expense,
-            input,
-            key,
+            ExpenseInvoiceSettlementRequest {
+                actor,
+                invoice_id: &invoice_id,
+                invoice_version,
+                expense,
+                input,
+                key,
+            },
         )
-        .await
-        .map_err(PgTransactionError::from)?;
+        .await?;
 
     // Staged order: payment guards, evidence guards, draft version,
     // slip guards, settlement steps, evidence steps, confirm stmt.
@@ -676,8 +679,7 @@ pub async fn confirm_expense_payment<P: ExpensePaymentPorts>(
             expense.version + 1,
             message,
         )
-        .await
-        .map_err(PgTransactionError::from)?;
+        .await?;
 
     Ok(ExpensePaymentConfirmOutcome {
         id: expense.id.clone(),
@@ -846,12 +848,7 @@ mod tests {
         fn prepare_invoice_settlement<'a>(
             &'a self,
             _c: &'a mut PgConnection,
-            _actor: &'a ExpensePurchaseAuthorityActor,
-            _invoice_id: &'a str,
-            _invoice_version: i64,
-            _expense: &'a ExpenseRow,
-            _input: &'a ExpensePaymentConfirmInput,
-            _key: &'a str,
+            _request: ExpenseInvoiceSettlementRequest<'a>,
         ) -> PgWorkFuture<'a, PreparedExpensePaymentSettlement, BusinessError> {
             Box::pin(async move {
                 let mut steps = vec![PlannedExpensePaymentStep {

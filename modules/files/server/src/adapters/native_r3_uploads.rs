@@ -37,7 +37,7 @@ use sqlx::{PgConnection, Row};
 
 use crate::adapters::attachment_create_set_postgres::PostgresAttachmentCreateSet;
 use crate::adapters::attachment_create_set_use_cases::{
-    AttachmentCreateSetEnvironment, create_attachment_set,
+    AttachmentCreateSetEnvironment, CreateSetCall, create_attachment_set,
 };
 use crate::adapters::attachment_reserve_postgres::PostgresAttachmentReserve;
 use crate::adapters::attachment_reserve_use_cases::{
@@ -185,7 +185,6 @@ fn task_state_unavailable() -> BusinessError {
 /// (`AttachmentCreateSetAuthority::intake_readiness`, composition probes:
 /// ClamAV ping + signature age, preview executables). The same triple
 /// feeds the reserve gate and the generic-upload environment.
-
 /// Compatibility-bind execution port (composition). Receives the exact
 /// facts the generic executor diverted (`set_id`, `expected_version`)
 /// plus the retained deterministic key `legacy-upload-bind-{upload_id}`,
@@ -229,6 +228,13 @@ pub trait UploadsPeelDispatch: Send + Sync {
 /// finance legs refuse as unavailable. No peeled id ever falls through.
 pub struct UnboundPeelDispatch;
 
+pub struct CompleteUpload {
+    pub upload_id: String,
+    pub content_type: Option<String>,
+    pub content_length: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
 /// Backend seam under the router. Returns the wire status and the full
 /// `{data: …}` body; business errors keep their retained codes (the PUT
 /// router maps `ATTACHMENT_NOT_AVAILABLE` → 423 and
@@ -247,10 +253,7 @@ pub trait UploadsBackend: Send + Sync {
         host: &'a str,
         holding_slug: &'a str,
         headers: &'a HeaderMap,
-        upload_id: String,
-        content_type: Option<String>,
-        content_length: Option<String>,
-        bytes: Vec<u8>,
+        call: CompleteUpload,
     ) -> UploadsFuture<'a, (u16, serde_json::Value)>;
 }
 
@@ -324,10 +327,10 @@ fn reader(context: &UploadsContext) -> Result<AttachmentReader, BusinessError> {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -456,10 +459,12 @@ where
                             &create_ports,
                             &reader,
                             &set_input,
-                            &format!("{key}:set"),
-                            &create_environment(),
-                            true,
-                            now,
+                            CreateSetCall {
+                                idempotency_key: &format!("{key}:set"),
+                                environment: &create_environment(),
+                                compatibility_adapter: true,
+                                now,
+                            },
                         )
                         .await?;
                         let reserve_input = ReserveFileInput {
@@ -504,11 +509,14 @@ where
         host: &'a str,
         holding_slug: &'a str,
         headers: &'a HeaderMap,
-        upload_id: String,
-        content_type: Option<String>,
-        content_length: Option<String>,
-        bytes: Vec<u8>,
+        call: CompleteUpload,
     ) -> UploadsFuture<'a, (u16, serde_json::Value)> {
+        let CompleteUpload {
+            upload_id,
+            content_type,
+            content_length,
+            bytes,
+        } = call;
         Box::pin(async move {
             let context = self
                 .ports
@@ -831,7 +839,7 @@ fn resolve_target<'a>(
     state
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(|| missing())
+        .ok_or_else(missing)
 }
 
 fn check_origin(target: &Target, headers: &HeaderMap) -> Result<(), BusinessError> {
@@ -943,10 +951,12 @@ async fn upload_content(
                 &target.host,
                 &target.holding_slug,
                 &headers,
-                upload_id,
-                content_type,
-                content_length,
-                bytes.to_vec(),
+                CompleteUpload {
+                    upload_id,
+                    content_type,
+                    content_length,
+                    bytes: bytes.to_vec(),
+                },
             )
             .await
     }
@@ -986,10 +996,7 @@ mod tests {
             _host: &'a str,
             _holding_slug: &'a str,
             _headers: &'a HeaderMap,
-            _upload_id: String,
-            _content_type: Option<String>,
-            _content_length: Option<String>,
-            _bytes: Vec<u8>,
+            _call: CompleteUpload,
         ) -> UploadsFuture<'a, (u16, serde_json::Value)> {
             *self.calls.lock().unwrap() += 1;
             let result = self.complete.clone();

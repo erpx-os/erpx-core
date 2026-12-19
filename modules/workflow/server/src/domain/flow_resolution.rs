@@ -545,7 +545,7 @@ pub fn parse_request_approval(text: &str) -> Result<RequestApprovalFact, Busines
                 .collect()
         });
     // Strict/policy verdicts from the raw snapshots (truthiness rules).
-    let (strict, policy) = match (object.get("route").and_then(serde_json::Value::as_object)) {
+    let (strict, policy) = match object.get("route").and_then(serde_json::Value::as_object) {
         Some(route) => {
             let steps = route.get("steps").and_then(serde_json::Value::as_array);
             let mut strict = false;
@@ -1824,13 +1824,15 @@ pub fn definitions(
                 ),
                 None,
             ));
-            if purchase && inputs.order_pending && !inputs.order_ready {
-                if let Some(invoicing) = steps.iter_mut().find(|step| step.key == "invoicing") {
-                    invoicing.blocker = Some(
-                        "Supplier invoice matching requires independent review or supplier correction before AP preparation."
-                            .to_owned(),
-                    );
-                }
+            if purchase
+                && inputs.order_pending
+                && !inputs.order_ready
+                && let Some(invoicing) = steps.iter_mut().find(|step| step.key == "invoicing")
+            {
+                invoicing.blocker = Some(
+                    "Supplier invoice matching requires independent review or supplier correction before AP preparation."
+                        .to_owned(),
+                );
             }
             if current == "fulfilled" && inputs.order_stock_gl {
                 current = "stock_gl".to_owned();

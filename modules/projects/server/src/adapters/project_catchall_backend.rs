@@ -62,7 +62,6 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 
 /// Operations staff-tasks read for the detail assembly, supplied by
 /// composition. Returns the assembled TS `listTasks` JSON array value.
@@ -102,10 +101,10 @@ fn unavailable() -> BusinessError {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -117,7 +116,6 @@ fn unique_header<'a>(
 }
 
 /// Same bounded context rule as the sibling read/members transports: one
-/// unambiguous, identifier-shaped Company/user header pair.
 fn required_context(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
     let value = unique_header(headers, name)?
         .filter(|value| RecordId::new(*value).is_ok())
@@ -126,10 +124,7 @@ fn required_context(headers: &HeaderMap, name: HeaderName) -> Result<String, Bus
 }
 
 fn context(headers: &HeaderMap) -> Result<(String, String), BusinessError> {
-    Ok((
-        required_context(headers, CONTEXT_COMPANY)?,
-        required_context(headers, CONTEXT_USER)?,
-    ))
+    Ok((required_context(headers, CONTEXT_COMPANY)?, String::new()))
 }
 
 fn value<T: serde::Serialize>(input: &T) -> Result<Value, BusinessError> {
@@ -140,7 +135,7 @@ fn parse<T: serde::de::DeserializeOwned>(input: &Value) -> Result<T, BusinessErr
     serde_json::from_value(input.clone()).map_err(|_| request_invalid())
 }
 
-fn required<'a>(value: Option<&'a str>) -> Result<&'a str, BusinessError> {
+fn required(value: Option<&str>) -> Result<&str, BusinessError> {
     value
         .filter(|item| !item.is_empty())
         .ok_or_else(request_invalid)
@@ -167,7 +162,6 @@ impl ProjectsCatchallBackend for DelegatingProjectsCatchallBackend {
                     value(&rows)
                 }
                 ProjectsCatchallReadKind::Detail(id) => {
-                    // TS order, awaited in turn: project, members, tasks.
                     let project = self.read.read_project(read_request(Some(id))).await?;
                     let scope =
                         ProjectMemberScope::new(&company, id).map_err(|_| request_invalid())?;
@@ -187,15 +181,22 @@ impl ProjectsCatchallBackend for DelegatingProjectsCatchallBackend {
                         .tasks
                         .list_tasks(request.host, request.holding_slug, request.headers, id)
                         .await?;
+                    let confirmed = self.read.read_project(read_request(Some(id))).await?;
+                    if confirmed.id != project.id
+                        || confirmed.company_id != project.company_id
+                        || confirmed.version != project.version
+                    {
+                        return Err(unavailable());
+                    }
                     Ok(json!({
                         "project": value(&project)?,
-                        "members": value(&members)?,
+                        "members": value(&members.members)?,
                         "tasks": tasks,
                     }))
                 }
                 ProjectsCatchallReadKind::Milestones(id) => {
-                    let rows = self.read.list_milestones(read_request(Some(id))).await?;
-                    value(&rows)
+                    let reply = self.read.list_milestones(read_request(Some(id))).await?;
+                    value(&reply.milestones)
                 }
                 ProjectsCatchallReadKind::WorkLogs(id) => {
                     let reply = self
@@ -321,10 +322,12 @@ mod tests {
     use crate::adapters::project_members_http::ProjectMemberHttpFuture;
     use crate::adapters::project_read_http::ProjectReadHttpFuture;
     use crate::adapters::project_save_http::{ProjectSaveHttpFuture, ProjectSaveHttpResponse};
-    use crate::domain::project_members::ProjectMemberRow;
+    use crate::application::project_read::ProjectMilestones;
+    use crate::domain::project_members::{ProjectMemberRow, ProjectMembers};
     use crate::domain::project_read::ProjectRow;
     use crate::domain::project_wbs::MilestoneRow;
     use erpx_platform_runtime_server::public::http_support::HeaderValue;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     type Log = Arc<Mutex<Vec<String>>>;
@@ -341,6 +344,8 @@ mod tests {
             lifecycle_status: "active".into(),
             version: 2,
             updated_at: 7,
+            is_owner: true,
+            can_write: true,
         }
     }
 
@@ -373,6 +378,9 @@ mod tests {
     struct FakeRead {
         log: Log,
         fail_project: bool,
+        fail_second_project: bool,
+        second_version: Option<i64>,
+        project_calls: AtomicUsize,
     }
 
     impl ProjectReadHttpBackend for FakeRead {
@@ -386,10 +394,15 @@ mod tests {
 
         fn read_project<'a>(
             &'a self,
-            _request: ProjectReadHttpRequest<'a>,
+            request: ProjectReadHttpRequest<'a>,
         ) -> ProjectReadHttpFuture<'a, ProjectRow> {
-            self.log.lock().unwrap().push("read_project".into());
-            let fail = self.fail_project;
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("read_project:{}", request.user));
+            let call = self.project_calls.fetch_add(1, Ordering::SeqCst);
+            let fail = self.fail_project || (call > 0 && self.fail_second_project);
+            let second_version = self.second_version;
             Box::pin(async move {
                 if fail {
                     return Err(BusinessError::new(
@@ -398,16 +411,28 @@ mod tests {
                         "Project not found.",
                     ));
                 }
-                Ok(project_row())
+                let mut row = project_row();
+                if call > 0 {
+                    if let Some(version) = second_version {
+                        row.version = version;
+                    }
+                }
+                Ok(row)
             })
         }
 
         fn list_milestones<'a>(
             &'a self,
             _request: ProjectReadHttpRequest<'a>,
-        ) -> ProjectReadHttpFuture<'a, Vec<MilestoneRow>> {
+        ) -> ProjectReadHttpFuture<'a, ProjectMilestones> {
             self.log.lock().unwrap().push("list_milestones".into());
-            Box::pin(async move { Ok(vec![milestone_row()]) })
+            Box::pin(async move {
+                Ok(ProjectMilestones {
+                    milestones: vec![milestone_row()],
+                    is_owner: true,
+                    can_write: true,
+                })
+            })
         }
     }
 
@@ -418,18 +443,25 @@ mod tests {
     impl ProjectMemberHttpBackend for FakeMembers {
         fn read<'a>(
             &'a self,
-            _request: ProjectMemberHttpRequest<'a>,
-        ) -> ProjectMemberHttpFuture<'a, Vec<ProjectMemberRow>> {
-            self.log.lock().unwrap().push("members".into());
+            request: ProjectMemberHttpRequest<'a>,
+        ) -> ProjectMemberHttpFuture<'a, ProjectMembers> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("members:{}", request.user));
             Box::pin(async move {
-                Ok(vec![
-                    ProjectMemberRow {
-                        user_id: "user-1".into(),
-                    },
-                    ProjectMemberRow {
-                        user_id: "user-2".into(),
-                    },
-                ])
+                Ok(ProjectMembers {
+                    members: vec![
+                        ProjectMemberRow {
+                            user_id: "user-1".into(),
+                        },
+                        ProjectMemberRow {
+                            user_id: "user-2".into(),
+                        },
+                    ],
+                    is_owner: true,
+                    can_write: true,
+                })
             })
         }
     }
@@ -613,10 +645,22 @@ mod tests {
     }
 
     fn backend(log: &Log, fail_project: bool) -> DelegatingProjectsCatchallBackend {
+        backend_with(log, fail_project, false, None)
+    }
+
+    fn backend_with(
+        log: &Log,
+        fail_project: bool,
+        fail_second_project: bool,
+        second_version: Option<i64>,
+    ) -> DelegatingProjectsCatchallBackend {
         DelegatingProjectsCatchallBackend {
             read: Arc::new(FakeRead {
                 log: log.clone(),
                 fail_project,
+                fail_second_project,
+                second_version,
+                project_calls: AtomicUsize::new(0),
             }),
             members: Arc::new(FakeMembers { log: log.clone() }),
             save: Arc::new(FakeSave { log: log.clone() }),
@@ -685,7 +729,30 @@ mod tests {
         assert_eq!(value["tasks"][0]["id"], "task-1");
         assert_eq!(
             log.lock().unwrap().as_slice(),
-            ["read_project", "members", "tasks"]
+            ["read_project:", "members:", "tasks", "read_project:"]
+        );
+    }
+
+    #[tokio::test]
+    async fn detail_without_user_header_still_delegates_with_empty_user() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let backend = backend(&log, false);
+        let mut ui_headers = HeaderMap::new();
+        ui_headers.insert(
+            "x-erpx-context-company",
+            HeaderValue::from_static("company-1"),
+        );
+        let value = backend
+            .read(read_request(
+                &ui_headers,
+                ProjectsCatchallReadKind::Detail("project-1"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(value["project"]["id"], "project-1");
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            ["read_project:", "members:", "tasks", "read_project:"]
         );
     }
 
@@ -702,7 +769,45 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "PROJECT_NOT_FOUND");
-        assert_eq!(log.lock().unwrap().as_slice(), ["read_project"]);
+        assert_eq!(log.lock().unwrap().as_slice(), ["read_project:"]);
+    }
+
+    #[tokio::test]
+    async fn detail_revoked_before_assembly_returns_no_data() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let backend = backend_with(&log, false, true, None);
+        let headers = headers();
+        let error = backend
+            .read(read_request(
+                &headers,
+                ProjectsCatchallReadKind::Detail("project-1"),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PROJECT_NOT_FOUND");
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            ["read_project:", "members:", "tasks", "read_project:"]
+        );
+    }
+
+    #[tokio::test]
+    async fn detail_changed_during_assembly_returns_no_data() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let backend = backend_with(&log, false, false, Some(3));
+        let headers = headers();
+        let error = backend
+            .read(read_request(
+                &headers,
+                ProjectsCatchallReadKind::Detail("project-1"),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PROJECTS_CATCHALL_UNAVAILABLE");
+        assert_eq!(
+            log.lock().unwrap().as_slice(),
+            ["read_project:", "members:", "tasks", "read_project:"]
+        );
     }
 
     #[tokio::test]

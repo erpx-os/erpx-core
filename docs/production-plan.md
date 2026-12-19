@@ -1,5 +1,13 @@
 # ERPX — Rust and Next.js capability integration
 
+> **Branch scope:** This file contains two delivery tracks. The **Foundation** section immediately below is the current track for `codex/erpx-dioxus-foundation` (ERPX 1.5). The **Migration-first execution** section below governs only `codex/rust-backend-migration` (branch, push, agent-roster, and ledger rules); do not apply its instructions on the Dioxus foundation branch. Dated addenda are preserved below as history.
+
+## Foundation
+
+Start with the [combined goal and WIP](../GOAL.md) and check the [latest handoff](status/foundation/delivery/muse-handoff.md). On the operator Mac, run the lead, all workers and application workloads natively. Keep only PostgreSQL, MinIO, Nginx and Cloudflare Tunnel in Docker under the [four-service policy](../GOAL.md#four-service-policy). P03-DEV retains the [migration safeguards](status/foundation/contracts/operations.md#erpx-development-infrastructure-migration). One owner-invoked Muse Ember 1.1 lead coordinates direct native Ember 1.1 children through P08 using the [continuous delivery procedure](../GOAL.md#execution-loop).
+
+The active delivery track on `codex/erpx-dioxus-foundation` is [ERPX 1.5](status/foundation/README.md). Use the [Community Roadmap](https://github.com/orgs/erpx-os/projects/1) for live task state. The old queue and migration ledger are historical evidence. Migration completion and production acceptance remain unverified. The migration instructions below govern work on `codex/rust-backend-migration`.
+
 <a id="rust-migration-current"></a>
 
 ## Migration-first execution — 2026-11-10

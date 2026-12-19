@@ -8,7 +8,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import {assignmentReadSql} from "@erpx/identity-access-server/public/record-source-authority";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {packageClockSql,nativeCommercialCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
 
 type SourceKind="run"|"correction"|"advance"|"final-pay"|"payment";

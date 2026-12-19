@@ -162,6 +162,7 @@ pub enum BindField {
     FromMs,
     /// Executive engagement range upper bound (exclusive), epoch milliseconds; bound as a PG integer.
     ToMs,
+    NowMs,
 }
 
 /// Scope facts a kind needs from its caller before its plan can be bound.
@@ -243,9 +244,7 @@ const PLAN_MODULE_MEMBER_ALLOWED: &str =
 // byte-exact statement the TypeScript authority executed before retirement.
 macro_rules! crm_candidates {
     () => {
-        concat!(
-            "SELECT candidate.* FROM marketing_lead_candidates candidate\n JOIN marketing_assets form ON form.id=candidate.form_id AND form.company_id=candidate.company_id AND form.kind='form' AND form.version>=candidate.form_version\n JOIN marketing_asset_events captured ON captured.asset_id=form.id AND captured.version=candidate.form_version AND captured.action='activate' AND captured.status='active'\n JOIN marketing_engagement_events submission ON submission.candidate_id=candidate.id AND submission.version=1 AND submission.event_type='form_submit'\n WHERE length(trim(candidate.consent_evidence))>=3"
-        )
+        "SELECT candidate.* FROM marketing_lead_candidates candidate\n JOIN marketing_assets form ON form.id=candidate.form_id AND form.company_id=candidate.company_id AND form.kind='form' AND form.version>=candidate.form_version\n JOIN marketing_asset_events captured ON captured.asset_id=form.id AND captured.version=candidate.form_version AND captured.action='activate' AND captured.status='active'\n JOIN marketing_engagement_events submission ON submission.candidate_id=candidate.id AND submission.version=1 AND submission.event_type='form_submit'\n WHERE length(trim(candidate.consent_evidence))>=3"
     };
 }
 macro_rules! candidate_sources {

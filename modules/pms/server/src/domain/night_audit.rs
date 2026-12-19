@@ -659,7 +659,7 @@ fn integer(data: &serde_json::Value, key: &'static str) -> Result<i64, BusinessE
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10 && parse_date(value).is_some()
+    value.chars().count() == 10 && parse_date(value).is_some()
 }
 
 fn plus_days(date: &str, days: i64) -> Result<String, BusinessError> {

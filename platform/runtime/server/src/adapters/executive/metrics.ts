@@ -36,7 +36,7 @@ import { nativeSupportReadPlan } from "@erpx/support-server/public/native-suppor
 import { supportTicketSourceIdSets } from "@erpx/support-server/public/ticket-source-read-policy";
 import { nativeMetricSources } from './native-reads';
 import { readExecutiveMetricProjection as owner13 } from '@erpx/assets-server/public/executive-metric-projections';
-import { readExecutiveMetricProjection as owner14 } from '@erpx/maintenance-server/adapters/executive-metric-projections';
+import { readExecutiveMetricProjection as owner14 } from '@erpx/maintenance-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner15 } from '@erpx/quality-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner16 } from '@erpx/crm-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner17 } from '@erpx/brand-server/public/executive-metric-projections';
@@ -51,7 +51,7 @@ import { readExecutiveMetricProjection as readLearningExecutiveMetric, learningM
 import { headers } from 'next/headers';
 import { randomUUID } from 'node:crypto';
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
-import { talentPackageEnforcementMode } from '@erpx/commercial-server/adapters/development-package-enforcement';
+import { talentPackageEnforcementMode } from '@erpx/commercial-server/public/development-package-enforcement';
 import { hasModuleAccess } from '@erpx/platform-catalogue/module-access';
 import { hasPermission } from '@erpx/identity-access-ui/lib/permissions';
 import { nativeFieldExecutiveRequest, type NativeFieldExecutiveQuery } from '@erpx/platform-native-sdk/field-service-parts';

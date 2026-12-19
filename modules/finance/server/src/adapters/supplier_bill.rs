@@ -287,7 +287,7 @@ pub async fn lock_supplier_bill_read_sources(c: &mut PgConnection) -> Result<(),
 }
 
 fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 64 {
+    if value.is_empty() || value.chars().count() > 64 {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL_AMOUNT",
             "Use a positive quantity and unit price.",
@@ -297,7 +297,7 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL_AMOUNT",
@@ -335,7 +335,7 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
 }
 
 fn decimal_units_nonnegative(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 64 {
+    if value.is_empty() || value.chars().count() > 64 {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL_AMOUNT",
             "Use a nonnegative tax amount.",
@@ -345,7 +345,7 @@ fn decimal_units_nonnegative(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL_AMOUNT",
@@ -383,7 +383,7 @@ fn decimal_units_nonnegative(value: &str, scale: u32) -> Result<i128, Error> {
 }
 
 fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 80 {
+    if value.is_empty() || value.chars().count() > 80 {
         return Err(invalid(
             "MANUAL_RATE_REQUIRED",
             "A confirmed manual currency rate is required.",
@@ -393,7 +393,7 @@ fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "MANUAL_RATE_REQUIRED",
@@ -453,7 +453,7 @@ fn minor_decimal(value: i64) -> String {
 /// `z.string().date()` / `z.iso.date()` schemas: the ten-byte shape alone
 /// would accept impossible days such as `2026-02-30`.
 fn valid_date(value: &str) -> bool {
-    if value.len() != 10
+    if value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || !value
@@ -517,15 +517,15 @@ fn validate_header(
 ) -> Result<(), Error> {
     if kind != "payable"
         || party_id.is_empty()
-        || party_id.len() > 200
+        || party_id.chars().count() > 200
         || invoice_number.trim().is_empty()
-        || invoice_number.trim().len() > 100
+        || invoice_number.trim().chars().count() > 100
         || !valid_date(invoice_date)
         || !valid_date(due_date)
         || due_date < invoice_date
-        || currency.len() != 3
+        || currency.chars().count() != 3
         || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
-        || tax_code.is_some_and(|value| value.trim().is_empty() || value.trim().len() > 64)
+        || tax_code.is_some_and(|value| value.trim().is_empty() || value.trim().chars().count() > 64)
         || debit_account_id.is_empty()
         || credit_account_id.is_empty()
         || debit_account_id == credit_account_id
@@ -997,7 +997,7 @@ async fn bill_line(
     input: &SupplierBillLine,
 ) -> Result<BillLine, Error> {
     if input.description.trim().is_empty()
-        || input.description.trim().len() > 1000
+        || input.description.trim().chars().count() > 1000
         || !(0..=10_000).contains(&input.tax_bps)
     {
         return Err(invalid(
@@ -1558,7 +1558,7 @@ pub async fn void_supplier_bill(
         actor,
         "Use a Company Finance assignment for supplier bills.",
     )?;
-    if id.is_empty() || id.len() > 128 || input.expected_version < 1 {
+    if id.is_empty() || id.chars().count() > 128 || input.expected_version < 1 {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL",
             "Use a current supplier bill draft and version.",
@@ -1582,9 +1582,9 @@ pub async fn void_supplier_bill(
     .ok_or_else(|| not_found("INVOICE_NOT_FOUND", "Supplier bill not found."))?;
     let status: String = row.try_get("status")?;
     let kind: String = row.try_get("kind")?;
-    let source_type: String = row.try_get("source_type")?;
+    let source_type: Option<String> = row.try_get("source_type")?;
     let version: i64 = row.try_get("version")?;
-    if kind != "payable" || !matches!(source_type.as_str(), "standalone" | "commerce_fulfillment") {
+    if kind != "payable" || !matches!(source_type.as_deref(), Some("standalone" | "commerce_fulfillment")) {
         return Err(not_found("INVOICE_NOT_FOUND", "Supplier bill not found."));
     }
     if status != "draft" {
@@ -1692,19 +1692,17 @@ pub trait PgSupplierBillSource: Send {
 
 struct UnmountedSupplierBillSource;
 impl PgSupplierBillSource for UnmountedSupplierBillSource {
-    fn load(
+    async fn load(
         &mut self,
         _c: &mut PgConnection,
         _company_id: &str,
         _source_type: &str,
         _source_id: &str,
-    ) -> impl Future<Output = Result<Option<SupplierBillSourceFacts>, Error>> + Send {
-        async move {
-            Err(invalid(
-                "SUPPLIER_BILL_SOURCE_UNSUPPORTED",
-                "This supplier-bill source is unavailable in this assembly.",
-            ))
-        }
+    ) -> Result<Option<SupplierBillSourceFacts>, Error> {
+        Err(invalid(
+            "SUPPLIER_BILL_SOURCE_UNSUPPORTED",
+            "This supplier-bill source is unavailable in this assembly.",
+        ))
     }
 }
 
@@ -1741,6 +1739,29 @@ pub struct SupplierBillMatchFacts {
     pub receipts: Vec<SupplierBillMatchReceiptFacts>,
 }
 
+pub struct SupplierBillMatchStagePost<'a> {
+    pub match_id: &'a str,
+    pub expected_version: i64,
+    pub invoice_id: &'a str,
+    pub actor_id: &'a str,
+    pub command_id: &'a str,
+    pub now: i64,
+    pub branch_id: &'a str,
+    pub department_id: Option<&'a str>,
+}
+
+pub struct SupplierBillMatchStageReturn<'a> {
+    pub match_id: &'a str,
+    pub expected_version: i64,
+    pub invoice_id: &'a str,
+    pub actor_id: &'a str,
+    pub command_id: &'a str,
+    pub now: i64,
+    pub reason: &'a str,
+    pub branch_id: &'a str,
+    pub department_id: Option<&'a str>,
+}
+
 /// Procurement-owned matched-bill witness and lifecycle port. Finance consumes
 /// the reviewed match facts and asks Procurement to advance/return the match in
 /// the same serializable unit.
@@ -1755,115 +1776,87 @@ pub trait PgSupplierBillMatch: Send {
         &mut self,
         c: &mut PgConnection,
         company_id: &str,
-        match_id: &str,
-        expected_version: i64,
-        invoice_id: &str,
-        actor_id: &str,
-        command_id: &str,
-        now: i64,
-        branch_id: &str,
-        department_id: Option<&str>,
+        post: SupplierBillMatchStagePost<'_>,
     ) -> impl Future<Output = Result<(), Error>> + Send;
     fn stage_return(
         &mut self,
         c: &mut PgConnection,
         company_id: &str,
-        match_id: &str,
-        expected_version: i64,
-        invoice_id: &str,
-        actor_id: &str,
-        command_id: &str,
-        now: i64,
-        reason: &str,
-        branch_id: &str,
-        department_id: Option<&str>,
+        ret: SupplierBillMatchStageReturn<'_>,
     ) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
 struct UnmountedSupplierBillMatch;
 impl PgSupplierBillMatch for UnmountedSupplierBillMatch {
-    fn load(
+    async fn load(
         &mut self,
         _c: &mut PgConnection,
         _company_id: &str,
         _invoice_id: &str,
-    ) -> impl Future<Output = Result<Option<SupplierBillMatchFacts>, Error>> + Send {
-        async move {
-            Err(invalid(
-                "SUPPLIER_BILL_MATCH_UNSUPPORTED",
-                "The Procurement supplier-bill match is unavailable in this assembly.",
-            ))
-        }
+    ) -> Result<Option<SupplierBillMatchFacts>, Error> {
+        Err(invalid(
+            "SUPPLIER_BILL_MATCH_UNSUPPORTED",
+            "The Procurement supplier-bill match is unavailable in this assembly.",
+        ))
     }
-    fn stage_post(
+    async fn stage_post(
         &mut self,
         _c: &mut PgConnection,
         _company_id: &str,
-        _match_id: &str,
-        _expected_version: i64,
-        _invoice_id: &str,
-        _actor_id: &str,
-        _command_id: &str,
-        _now: i64,
-        _branch_id: &str,
-        _department_id: Option<&str>,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move {
-            Err(invalid(
-                "SUPPLIER_BILL_MATCH_UNSUPPORTED",
-                "The Procurement supplier-bill match is unavailable in this assembly.",
-            ))
-        }
+        _post: SupplierBillMatchStagePost<'_>,
+    ) -> Result<(), Error> {
+        Err(invalid(
+            "SUPPLIER_BILL_MATCH_UNSUPPORTED",
+            "The Procurement supplier-bill match is unavailable in this assembly.",
+        ))
     }
-    fn stage_return(
+    async fn stage_return(
         &mut self,
         _c: &mut PgConnection,
         _company_id: &str,
-        _match_id: &str,
-        _expected_version: i64,
-        _invoice_id: &str,
-        _actor_id: &str,
-        _command_id: &str,
-        _now: i64,
-        _reason: &str,
-        _branch_id: &str,
-        _department_id: Option<&str>,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move {
-            Err(invalid(
-                "SUPPLIER_BILL_MATCH_UNSUPPORTED",
-                "The Procurement supplier-bill match is unavailable in this assembly.",
-            ))
-        }
+        _ret: SupplierBillMatchStageReturn<'_>,
+    ) -> Result<(), Error> {
+        Err(invalid(
+            "SUPPLIER_BILL_MATCH_UNSUPPORTED",
+            "The Procurement supplier-bill match is unavailable in this assembly.",
+        ))
     }
 }
 
 struct UnmountedSupplierBillEvidence;
 impl PgSupplierBillEvidence for UnmountedSupplierBillEvidence {
     type Prepared = ();
-    fn prepare(
+    async fn prepare(
         &mut self,
         _c: &mut PgConnection,
         request: SupplierBillEvidenceRequest,
-    ) -> impl Future<Output = Result<Self::Prepared, Error>> + Send {
-        async move {
-            if request.set_ids.is_empty() {
-                Ok(())
-            } else {
-                Err(invalid(
-                    "SUPPLIER_BILL_EVIDENCE_UNSUPPORTED",
-                    "Supplier-bill review evidence is unavailable in this assembly.",
-                ))
-            }
+    ) -> Result<Self::Prepared, Error> {
+        if request.set_ids.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid(
+                "SUPPLIER_BILL_EVIDENCE_UNSUPPORTED",
+                "Supplier-bill review evidence is unavailable in this assembly.",
+            ))
         }
     }
-    fn require_current(
+    async fn require_current(
         &mut self,
         _c: &mut PgConnection,
         _prepared: &Self::Prepared,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move { Ok(()) }
+    ) -> Result<(), Error> {
+        Ok(())
     }
+}
+
+pub struct VoidPostedSupplierBill<'a> {
+    pub actor: &'a SalesInvoiceCommandActor,
+    pub journal_actor: &'a FinanceActor,
+    pub command: &'a CommandKey,
+    pub id: &'a str,
+    pub same_person_as_creator: bool,
+    pub input: &'a SupplierBillVoidInput,
+    pub now: i64,
 }
 
 /// Void a posted standalone supplier bill by posting its exact reversing
@@ -1873,14 +1866,17 @@ impl PgSupplierBillEvidence for UnmountedSupplierBillEvidence {
 /// sign the correction; a draft keeps the plain draft-void path.
 pub async fn void_posted_supplier_bill(
     c: &mut PgConnection,
-    actor: &SalesInvoiceCommandActor,
-    journal_actor: &FinanceActor,
-    command: &CommandKey,
-    id: &str,
-    same_person_as_creator: bool,
-    input: &SupplierBillVoidInput,
-    now: i64,
+    args: VoidPostedSupplierBill<'_>,
 ) -> Result<SupplierBillResult, Error> {
+    let VoidPostedSupplierBill {
+        actor,
+        journal_actor,
+        command,
+        id,
+        same_person_as_creator,
+        input,
+        now,
+    } = args;
     serializable(c).await?;
     company_actor(
         actor,
@@ -1901,7 +1897,7 @@ pub async fn void_posted_supplier_bill(
         .period_id
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 128)
         .ok_or_else(|| {
             invalid(
                 "INVALID_SUPPLIER_BILL_VOID",
@@ -1919,13 +1915,13 @@ pub async fn void_posted_supplier_bill(
             )
         })?;
     let memo = input.memo.as_deref().unwrap_or("").trim().to_owned();
-    if memo.len() > 500 || memo.chars().any(char::is_control) {
+    if memo.chars().count() > 500 || memo.chars().any(char::is_control) {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL_VOID",
             "Use a reason of at most 500 characters.",
         ));
     }
-    if id.is_empty() || id.len() > 128 || input.expected_version < 1 {
+    if id.is_empty() || id.chars().count() > 128 || input.expected_version < 1 {
         return Err(invalid(
             "INVALID_SUPPLIER_BILL",
             "Use a current posted supplier bill and version.",
@@ -1950,14 +1946,14 @@ pub async fn void_posted_supplier_bill(
     .ok_or_else(|| not_found("INVOICE_NOT_FOUND", "Supplier bill not found."))?;
     let status: String = row.try_get("status")?;
     let kind: String = row.try_get("kind")?;
-    let source_type: String = row.try_get("source_type")?;
+    let source_type: Option<String> = row.try_get("source_type")?;
     let version: i64 = row.try_get("version")?;
     let journal_id: Option<String> = row.try_get("journal_id")?;
     let created_by: String = row.try_get("created_by")?;
     let approved_by: Option<String> = row.try_get("approved_by")?;
     let currency: String = row.try_get("currency")?;
     let debit_account_id: String = row.try_get("debit_account_id")?;
-    if kind != "payable" || !matches!(source_type.as_str(), "standalone" | "commerce_fulfillment") {
+    if kind != "payable" || !matches!(source_type.as_deref(), Some("standalone" | "commerce_fulfillment")) {
         return Err(not_found("INVOICE_NOT_FOUND", "Supplier bill not found."));
     }
     if status != "posted" {
@@ -1966,7 +1962,7 @@ pub async fn void_posted_supplier_bill(
             "Only a posted supplier bill can be reversed here.",
         ));
     }
-    if source_type == "commerce_fulfillment" {
+    if source_type.as_deref() == Some("commerce_fulfillment") {
         let base_currency: Option<String> = sqlx::query_scalar(
             "SELECT c.base_currency FROM finance_accounts a \
              JOIN finance_charts c ON c.id=a.chart_id \
@@ -2551,7 +2547,7 @@ where
         .into());
     }
     if input.period_id.trim().is_empty()
-        || input.period_id.len() > 128
+        || input.period_id.chars().count() > 128
         || !valid_date(&input.entry_date)
         || input.expected_version.is_some_and(|value| value < 1)
     {
@@ -2828,14 +2824,16 @@ where
             .stage_post(
                 c,
                 &actor.company_id,
-                &matched.match_id,
-                matched.match_version,
-                id,
-                actor.user_id.as_str(),
-                command.as_str(),
-                plan.now().get(),
-                &matched.branch_id,
-                matched.department_id.as_deref(),
+                SupplierBillMatchStagePost {
+                    match_id: &matched.match_id,
+                    expected_version: matched.match_version,
+                    invoice_id: id,
+                    actor_id: actor.user_id.as_str(),
+                    command_id: command.as_str(),
+                    now: plan.now().get(),
+                    branch_id: &matched.branch_id,
+                    department_id: matched.department_id.as_deref(),
+                },
             )
             .await?;
     }
@@ -2898,7 +2896,7 @@ pub async fn read_supplier_bill(
     id: &str,
 ) -> Result<SupplierBillDetail, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 || id.is_empty() || id.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 || id.is_empty() || id.chars().count() > 200 {
         return Err(BusinessError::new(
             FailureKind::NotFound,
             "INVOICE_NOT_FOUND",

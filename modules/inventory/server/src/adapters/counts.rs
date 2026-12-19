@@ -448,11 +448,13 @@ pub async fn apply_count_transition(
         c,
         record,
         effects,
-        expected_version,
-        actor,
-        journal_id,
-        now,
-        None,
+        TransitionCtx {
+            expected_version,
+            actor,
+            journal_id,
+            now,
+            quality_lot_id: None,
+        },
     )
     .await
 }
@@ -518,16 +520,27 @@ pub async fn apply_quality_count_decision(
         .await
 }
 
+struct TransitionCtx<'a> {
+    expected_version: i64,
+    actor: &'a str,
+    journal_id: Option<&'a str>,
+    now: i64,
+    quality_lot_id: Option<&'a str>,
+}
+
 async fn apply_count_transition_inner(
     c: &mut PgConnection,
     record: &CountRecord,
     effects: &CountTransitionEffects,
-    expected_version: i64,
-    actor: &str,
-    journal_id: Option<&str>,
-    now: i64,
-    quality_lot_id: Option<&str>,
+    ctx: TransitionCtx<'_>,
 ) -> Result<(), Error> {
+    let TransitionCtx {
+        expected_version,
+        actor,
+        journal_id,
+        now,
+        quality_lot_id,
+    } = ctx;
     serializable(c).await?;
     if record.id.is_empty() || record.company_id.is_empty() || actor.is_empty() {
         return Err(invalid(
@@ -857,16 +870,28 @@ fn seed_text<'a>(proof: &'a serde_json::Value, key: &'static str) -> Result<&'a 
 /// Admit a first-Count seed envelope against the draft that will be written.
 /// The caller passes the command-derived identity; the proof is never trusted as
 /// a label. Source reciprocity stays with the immutable PostgreSQL triggers.
+pub struct CountSeedIds<'a> {
+    pub count_id: &'a str,
+    pub company_id: &'a str,
+    pub warehouse_id: &'a str,
+    pub branch_id: &'a str,
+    pub product_id: &'a str,
+    pub count_command_id: &'a str,
+}
+
 pub fn plan_count_seed(
     kind: CountSeedKind,
     proof: &serde_json::Value,
-    count_id: &str,
-    company_id: &str,
-    warehouse_id: &str,
-    branch_id: &str,
-    product_id: &str,
-    count_command_id: &str,
+    ids: CountSeedIds<'_>,
 ) -> Result<CountSeedPlan, Error> {
+    let CountSeedIds {
+        count_id,
+        company_id,
+        warehouse_id,
+        branch_id,
+        product_id,
+        count_command_id,
+    } = ids;
     if proof.as_object().is_none() {
         return Err(invalid(
             "COUNT_SEED_PROOF_INVALID",
@@ -894,7 +919,7 @@ pub fn plan_count_seed(
         seed_text(proof, key)?;
     }
     let currency = seed_text(proof, "currency")?;
-    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+    if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
         return Err(invalid(
             "COUNT_SEED_PROOF_INVALID",
             "Use the captured first-Count source proof.",
@@ -1284,12 +1309,11 @@ impl erpx_quality_server::public::quality_commands::QualityCountDispositionSourc
     }
     async fn require_before(&self, c: &mut PgConnection) -> Result<(), Error> {
         self.guard.require_current(c).await?;
-        if let Some(image) = &self.reject_image {
-            if reject_inventory_image(c, &self.guard, self.facts.lot_id.as_deref()).await? != *image
+        if let Some(image) = &self.reject_image
+            && reject_inventory_image(c, &self.guard, self.facts.lot_id.as_deref()).await? != *image
             {
                 return Err(changed());
             }
-        }
         Ok(())
     }
     async fn require_count_before_decision(

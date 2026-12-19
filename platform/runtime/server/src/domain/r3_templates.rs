@@ -10,6 +10,7 @@
 //! - `R3_TRANSPORT`: server-side direct native transport only (the People
 //!   Payroll native client calls the native API base directly); no browser
 //!   gateway route. Paths are the exact Axum templates (`{group_id}`).
+//!
 //! Matching reuses `gateway_native_templates::gw_template_matches`.
 
 use super::gateway_native_templates::gw_template_matches;

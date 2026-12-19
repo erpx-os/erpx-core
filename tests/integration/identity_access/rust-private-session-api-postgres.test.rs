@@ -858,6 +858,8 @@ async fn signed_holding_company_selection_persists_only_authorized_company() {
         assert_eq!(status, StatusCode::OK, "{data}");
         assert_eq!(data["data"]["valid"], true);
         assert_eq!(data["data"]["assignmentId"], id);
+        drop(router);
+        runtime.close().await;
     })
     .await;
 }
@@ -7976,7 +7978,8 @@ async fn selected_brand_publication_binds_and_replays_without_bumping_owner() {
         HoldingWorkSourcePreparation, WorkAuthorizationRequest,
     };
     use erpx_platform_composition::generic_attachment_bind::{
-        PmsAttachmentPurchases, SharedGenericBindOutcome, bind_ready_shared_generic_in_unit,
+        BindReadyShared, PmsAttachmentPurchases, SharedGenericBindOutcome,
+        bind_ready_shared_generic_in_unit,
     };
     use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
     use erpx_platform_shared_server::public::{BusinessError, IdentifierSource, RecordId};
@@ -8048,11 +8051,11 @@ async fn selected_brand_publication_binds_and_replays_without_bumping_owner() {
                     let clock = clock.clone();
                     Box::pin(async move {
                         let catalogue = current_package_catalogue().unwrap();
-                        bind_ready_shared_generic_in_unit(
-                            c, actor, clock.as_ref(), &mut Ids,
-                            PmsAttachmentPurchases { catalogue: &catalogue, mode: PackageEnforcementMode::Disabled },
-                            "brand-files-set", "bind-brand-files-fixture", 1,
-                        ).await
+                        bind_ready_shared_generic_in_unit(BindReadyShared {
+                            connection: c, current: actor, clock: clock.as_ref(), identifiers: &mut Ids,
+                            purchases: PmsAttachmentPurchases { catalogue: &catalogue, mode: PackageEnforcementMode::Disabled },
+                            set_id: "brand-files-set", key: "bind-brand-files-fixture", expected: 1,
+                        }).await
                     })
                 },
             ).await.unwrap().unwrap();
@@ -8096,7 +8099,8 @@ async fn selected_pms_record_bind_checks_purchase_and_retains_one_version_step()
         HoldingWorkSourcePreparation, WorkAuthorizationRequest,
     };
     use erpx_platform_composition::generic_attachment_bind::{
-        PmsAttachmentPurchases, SharedGenericBindOutcome, bind_ready_shared_generic_in_unit,
+        BindReadyShared, PmsAttachmentPurchases, SharedGenericBindOutcome,
+        bind_ready_shared_generic_in_unit,
     };
     use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
     use erpx_platform_shared_server::public::{BusinessError, IdentifierSource, RecordId};
@@ -8172,10 +8176,10 @@ async fn selected_pms_record_bind_checks_purchase_and_retains_one_version_step()
                     let clock = clock.clone();
                     let catalogue = catalogue.clone();
                     Box::pin(async move {
-                        bind_ready_shared_generic_in_unit(
-                            c, actor, clock.as_ref(), &mut Ids, PmsAttachmentPurchases { catalogue: &catalogue, mode },
-                            "pms-files-set", "pms-files-reservation-bind", 1,
-                        ).await
+                        bind_ready_shared_generic_in_unit(BindReadyShared {
+                            connection: c, current: actor, clock: clock.as_ref(), identifiers: &mut Ids, purchases: PmsAttachmentPurchases { catalogue: &catalogue, mode },
+                            set_id: "pms-files-set", key: "pms-files-reservation-bind", expected: 1,
+                        }).await
                     })
                 },
             ).await;

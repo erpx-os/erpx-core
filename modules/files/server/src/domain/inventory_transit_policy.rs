@@ -184,7 +184,7 @@ pub fn inventory_transit_scope(
             "Transit record not found or unavailable.",
         ));
     };
-    if !actor.has_permission(&inventory_transit_required_permission(operation.is_read())) {
+    if !actor.has_permission(inventory_transit_required_permission(operation.is_read())) {
         return Err(err(
             FailureKind::Forbidden,
             "ATTACHMENT_TARGET_NOT_FOUND",

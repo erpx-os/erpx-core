@@ -188,7 +188,7 @@ impl erpx_finance_server::public::finance_withholding_month_workspace_http::Fina
                             };
                             let facts = WithholdingMonthReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                             };
                             erpx_finance_server::public::finance_withholding_month_workspace::lock_finance_withholding_month_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_withholding_month_workspace::read_finance_withholding_month_workspace(
@@ -317,7 +317,7 @@ impl erpx_finance_server::public::finance_withholding_month_workspace_http::Fina
                             };
                             let facts = WithholdingMonthReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                             };
                             erpx_finance_server::public::finance_withholding_month_workspace::lock_finance_withholding_month_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_withholding_month_workspace::read_finance_withholding_month_export(

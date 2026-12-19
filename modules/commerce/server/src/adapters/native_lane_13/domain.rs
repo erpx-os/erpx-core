@@ -84,7 +84,7 @@ pub fn invalid() -> BusinessError {
 /// Record identities are bounded before they reach a bind parameter.
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && RecordId::new(value).is_ok()
         && value
             .bytes()

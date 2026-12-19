@@ -66,7 +66,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -121,10 +121,16 @@ fn bounded(body: serde_json::Value) -> Response {
 pub fn router(pool: DatabasePool, targets: Vec<Lane28Target>) -> Result<Router, BusinessError> {
     let reader = Arc::new(PgStaffLevelRead::new(pool.clone()));
     let base = router_with_reader(reader, targets.clone())?;
+    let queue = queue_router_for_holdings(
+        &targets
+            .iter()
+            .map(|target| (target.clone(), pool.clone()))
+            .collect::<Vec<_>>(),
+    )?;
     let candidates = candidate_router_for_holdings(
         targets.into_iter().map(|target| (target, pool.clone())).collect(),
     )?;
-    Ok(base.merge(candidates))
+    Ok(base.merge(candidates).merge(queue))
 }
 
 /// The already-mounted lane-28 router also serves the owner-local exception
@@ -224,7 +230,8 @@ pub fn router_for_holdings(
         .with_state(Arc::new(Lane28State { targets: configured }));
     let candidates = candidate_router_for_holdings(targets.clone())?;
     let projection = projection_router_for_holdings(&targets)?;
-    Ok(base.merge(candidates).merge(projection))
+    let queue = queue_router_for_holdings(&targets)?;
+    Ok(base.merge(candidates).merge(projection).merge(queue))
 }
 
 /// The owner-local task projection source router over the same registered
@@ -244,6 +251,43 @@ fn projection_router_for_holdings(
                     },
                     pool.clone(),
                 )
+            })
+            .collect(),
+    )
+}
+
+fn queue_router_for_holdings(
+    targets: &[(Lane28Target, DatabasePool)],
+) -> Result<Router, BusinessError> {
+    crate::adapters::native_operations_queue_read::router_for_holdings(
+        targets
+            .iter()
+            .map(|(target, pool)| {
+                (
+                    crate::adapters::native_operations_queue_read::OperationsQueueReadTarget {
+                        host: target.host.clone(),
+                        holding_slug: target.holding_slug.clone(),
+                    },
+                    pool.clone(),
+                )
+            })
+            .collect(),
+    )
+}
+
+pub fn queue_router_with_reader(
+    reader: Arc<dyn crate::adapters::native_operations_queue_read::OperationsQueueRead>,
+    targets: Vec<Lane28Target>,
+) -> Result<Router, BusinessError> {
+    crate::adapters::native_operations_queue_read::router_with_reader(
+        reader,
+        targets
+            .into_iter()
+            .map(|target| {
+                crate::adapters::native_operations_queue_read::OperationsQueueReadTarget {
+                    host: target.host,
+                    holding_slug: target.holding_slug,
+                }
             })
             .collect(),
     )
@@ -637,5 +681,158 @@ mod tests {
         server.abort();
         assert_eq!(status, 422);
         assert_eq!(body["error"]["code"], "OPERATIONS_LANE28_COMPANY_INVALID");
+    }
+
+    use crate::adapters::native_operations_queue_read::{
+        ExceptionEventRow, OperationsQueueRead, OperationsQueueReadFuture, QueuePolicyRow,
+    };
+
+    #[derive(Clone)]
+    struct QueueProbe {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl OperationsQueueRead for QueueProbe {
+        fn policies<'a>(
+            &'a self,
+            company_id: &'a str,
+        ) -> OperationsQueueReadFuture<'a, Vec<QueuePolicyRow>> {
+            let seen = self.seen.clone();
+            let company_id = company_id.to_owned();
+            Box::pin(async move {
+                seen.lock().unwrap().push(company_id.clone());
+                Ok(vec![QueuePolicyRow {
+                    id: "policy:1".into(),
+                    company_id,
+                    area: "service".into(),
+                    name: "Service queue".into(),
+                    revision: 2,
+                    source_kinds_json: "[\"staff_task\"]".into(),
+                    target_minutes: 60,
+                    status: "published".into(),
+                    created_by: "maker".into(),
+                    reviewed_by: Some("reviewer".into()),
+                    version: 3,
+                    created_at: 1,
+                    updated_at: 2,
+                }])
+            })
+        }
+
+        fn events<'a>(
+            &'a self,
+            exception_id: &'a str,
+        ) -> OperationsQueueReadFuture<'a, Vec<ExceptionEventRow>> {
+            let seen = self.seen.clone();
+            let exception_id = exception_id.to_owned();
+            Box::pin(async move {
+                seen.lock().unwrap().push(exception_id.clone());
+                Ok(vec![ExceptionEventRow {
+                    id: "event:1".into(),
+                    exception_id,
+                    version: 1,
+                    action: "open".into(),
+                    actor_id: "maker".into(),
+                    reason: "Synthetic open issue".into(),
+                    status: "open".into(),
+                    details_json: "{}".into(),
+                    created_at: 0,
+                }])
+            })
+        }
+    }
+
+    async fn merged_server(
+        queue_seen: Arc<Mutex<Vec<String>>>,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        let staff = router_with_reader(
+            Arc::new(Probe {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            }),
+            vec![target()],
+        )
+        .unwrap();
+        let queue = queue_router_with_reader(Arc::new(QueueProbe { seen: queue_seen }), vec![target()])
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, staff.merge(queue)).await;
+        });
+        (port, server)
+    }
+
+    fn queue_request(host: &str, path: &str, body: &str) -> String {
+        format!(
+            "POST /api/v1/holdings/acme/operations/{path} HTTP/1.1\r\n\
+             Host: {host}\r\nAccept: application/json\r\nContent-Type: application/json\r\n\
+             Connection: close\r\nContent-Length: {length}\r\n\r\n{body}",
+            length = body.len(),
+        )
+    }
+
+    #[tokio::test]
+    async fn merged_queue_policies_route_serves_owner_rows() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (port, server) = merged_server(seen.clone()).await;
+        let raw = queue_request(
+            "acme.example.test",
+            "queue-policies",
+            "{\"company_id\":\"company\"}",
+        );
+        let (status, body) = http(std::net::SocketAddr::from(([127, 0, 0, 1], port)), raw).await;
+        server.abort();
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["policies"][0]["id"], "policy:1");
+        assert_eq!(body["data"]["policies"][0]["company_id"], "company");
+        assert_eq!(body["data"]["policies"][0]["revision"], 2);
+        assert_eq!(*seen.lock().unwrap(), vec!["company".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn merged_exception_events_route_serves_owner_rows() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (port, server) = merged_server(seen.clone()).await;
+        let raw = queue_request(
+            "acme.example.test",
+            "exception-events",
+            "{\"exception_id\":\"exception:1\"}",
+        );
+        let (status, body) = http(std::net::SocketAddr::from(([127, 0, 0, 1], port)), raw).await;
+        server.abort();
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["events"][0]["id"], "event:1");
+        assert_eq!(body["data"]["events"][0]["exception_id"], "exception:1");
+        assert_eq!(body["data"]["events"][0]["version"], 1);
+        assert_eq!(*seen.lock().unwrap(), vec!["exception:1".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn merged_queue_routes_fail_closed_on_wrong_host() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (port, server) = merged_server(seen.clone()).await;
+        let raw = queue_request(
+            "attacker.example.test",
+            "queue-policies",
+            "{\"company_id\":\"company\"}",
+        );
+        let (status, body) = http(std::net::SocketAddr::from(([127, 0, 0, 1], port)), raw).await;
+        server.abort();
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn merged_router_still_serves_staff_levels() {
+        let (port, server) = merged_server(Arc::new(Mutex::new(Vec::new()))).await;
+        let (status, body) = http(
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            request("acme.example.test", "company"),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["activeCount"], 2);
     }
 }

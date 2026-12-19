@@ -11,9 +11,10 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::BusinessError;
 use erpx_workflow_server::public::staff_approval::{
-    DecisionOverride, OpenStaffApproval, StaffApprovalStep, StaffApprovalView, StaffDecision,
-    close_staff_approvals, open_staff_approval, prepare_staff_decision,
-    prepare_staff_decision_override, prepare_staff_decision_with_evidence, staff_approval_view,
+    CloseStaffApprovals, DecisionOverride, OpenStaffApproval, PrepareStaffDecision,
+    StaffApprovalStep, StaffApprovalView, StaffDecision, ViewStaffApproval, close_staff_approvals,
+    open_staff_approval, prepare_staff_decision, prepare_staff_decision_override,
+    prepare_staff_decision_with_evidence, staff_approval_view,
 };
 
 type Error = PgTransactionError<BusinessError>;
@@ -117,10 +118,16 @@ async fn view(
             let role = role.clone();
             let task = task.clone();
             Box::pin(async move {
-                Ok(
-                    staff_approval_view(c, "company", &user, "assignment", &role, &task, 100)
-                        .await?,
+                Ok(staff_approval_view(
+                    c,
+                    ViewStaffApproval {
+                        company_id: "company",
+                        user_id: &user,
+                        role: &role,
+                        task_id: &task,
+                    },
                 )
+                .await?)
             })
         })
         .await
@@ -149,16 +156,17 @@ async fn decide(
             Box::pin(async move {
                 Ok(prepare_staff_decision(
                     c,
-                    "company",
-                    &user,
-                    "assignment",
-                    "admin",
-                    &key,
-                    &task,
-                    approve,
-                    &note,
-                    version,
-                    200,
+                    PrepareStaffDecision {
+                        company_id: "company",
+                        user_id: &user,
+                        role: "admin",
+                        key: &key,
+                        task_id: &task,
+                        approve,
+                        note: &note,
+                        expected_version: version,
+                        now: 200,
+                    },
                 )
                 .await?)
             })
@@ -184,13 +192,15 @@ async fn close(
             Box::pin(async move {
                 Ok(close_staff_approvals(
                     c,
-                    "company",
-                    &key,
-                    &task,
-                    "requester",
-                    &reason,
-                    version,
-                    300,
+                    CloseStaffApprovals {
+                        company_id: "company",
+                        key: &key,
+                        task_id: &task,
+                        user_id: "requester",
+                        reason: &reason,
+                        expected_version: version,
+                        now: 300,
+                    },
                 )
                 .await?)
             })
@@ -716,16 +726,17 @@ async fn override_decision_swaps_actor_and_records_evidence() {
                 Box::pin(async move {
                     Ok(prepare_staff_decision_override(
                         c,
-                        "company",
-                        "carol",
-                        "assignment",
-                        "admin",
-                        "decision:override:0001",
-                        "task-override",
-                        true,
-                        "Manager reviewed this fully",
-                        1,
-                        200,
+                        PrepareStaffDecision {
+                            company_id: "company",
+                            user_id: "carol",
+                            role: "admin",
+                            key: "decision:override:0001",
+                            task_id: "task-override",
+                            approve: true,
+                            note: "Manager reviewed this fully",
+                            expected_version: 1,
+                            now: 200,
+                        },
                         DecisionOverride {
                             can_override: true,
                             evidence_json: "{\"override\":true,\"outcome\":\"approve\",\"originalApproverUserId\":\"alice\",\"actualApproverUserId\":\"carol\",\"activeAuthority\":{\"role\":\"admin\",\"assignmentId\":\"assignment\"}}",
@@ -809,16 +820,17 @@ async fn plain_decision_evidence_verbatim_and_legacy_null() {
                 Box::pin(async move {
                     Ok(prepare_staff_decision_with_evidence(
                         c,
-                        "company",
-                        "alice",
-                        "assignment",
-                        "admin",
-                        "decision:evidenced:0001",
-                        "task-evidenced",
-                        true,
-                        "",
-                        1,
-                        200,
+                        PrepareStaffDecision {
+                            company_id: "company",
+                            user_id: "alice",
+                            role: "admin",
+                            key: "decision:evidenced:0001",
+                            task_id: "task-evidenced",
+                            approve: true,
+                            note: "",
+                            expected_version: 1,
+                            now: 200,
+                        },
                         evidence,
                     )
                     .await?)

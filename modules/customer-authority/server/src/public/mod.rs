@@ -15,6 +15,7 @@ pub mod portal_evidence;
 pub mod portal_invitation_delivery;
 pub mod portal_invitations;
 pub mod portal_read;
+pub mod read_execute;
 pub mod portal_signup;
 pub use crate::adapters::portal_read::{BoundPlan, ReadScope, bind, pg_sql};
 pub mod portal_session;

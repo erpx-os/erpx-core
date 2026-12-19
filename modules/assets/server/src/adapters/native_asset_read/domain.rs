@@ -39,7 +39,7 @@ pub fn unavailable() -> BusinessError {
 
 /// The retained route rejects empty, oversized and control-character ids.
 pub fn validate_id(id: &str) -> Result<(), BusinessError> {
-    if id.is_empty() || id.len() > MAX_ASSET_ID_LEN || id.chars().any(char::is_control) {
+    if id.is_empty() || id.chars().count() > MAX_ASSET_ID_LEN || id.chars().any(char::is_control) {
         return Err(invalid_request());
     }
     Ok(())
@@ -47,7 +47,7 @@ pub fn validate_id(id: &str) -> Result<(), BusinessError> {
 
 fn valid_token(value: &str, max: usize) -> bool {
     !value.is_empty()
-        && value.len() <= max
+        && value.chars().count() <= max
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -58,7 +58,7 @@ pub fn valid_slug(slug: &str) -> bool {
 }
 
 pub fn valid_host(host: &str) -> bool {
-    !host.is_empty() && host.len() <= 512 && !host.chars().any(char::is_control)
+    !host.is_empty() && host.chars().count() <= 512 && !host.chars().any(char::is_control)
 }
 
 #[cfg(test)]
@@ -81,6 +81,24 @@ mod tests {
         assert!(!valid_slug(""));
         assert!(valid_host("acme.example.test"));
         assert!(!valid_host("acme.example.test\n"));
+    }
+
+    #[test]
+    fn host_bound_counts_unicode_scalars() {
+        assert!(valid_host(&"\u{00e9}".repeat(512)));
+        assert!(!valid_host(&"\u{00e9}".repeat(513)));
+    }
+
+    #[test]
+    fn asset_id_bound_counts_unicode_scalars() {
+        assert!(validate_id(&"é".repeat(MAX_ASSET_ID_LEN)).is_ok());
+        assert!(validate_id(&"\u{1f600}".repeat(MAX_ASSET_ID_LEN)).is_ok());
+        assert_eq!(
+            validate_id(&"é".repeat(MAX_ASSET_ID_LEN + 1))
+                .unwrap_err()
+                .code,
+            "ASSETS_NATIVE_READ_INVALID"
+        );
     }
 
     #[test]

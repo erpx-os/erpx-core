@@ -11,7 +11,7 @@ interface CommandPorts<Effect> {
   digest(value:unknown):Promise<string>;
   workContextGuards(actor:CommandActor,id:string):Effect[];
   iamMutationGuards(actor:CommandActor,id:string):Effect[];
-  batch(effects:Effect[]):Promise<unknown>;
+  batch(effects:Effect[],actor?:CommandActor):Promise<unknown>;
 }
 export function createCommandApplication<Effect>(ports:CommandPorts<Effect>) {
   const repository=ports.repository;
@@ -19,7 +19,7 @@ export function createCommandApplication<Effect>(ports:CommandPorts<Effect>) {
   async function validateReplayAuthority(actor:CommandActor){
     if(!actor.authority&&actor.iam?.queuedAssignmentVersion===undefined)return;
     const key=ports.identifiers.next();
-    try{await ports.batch([...ports.workContextGuards(actor,key),...ports.iamMutationGuards(actor,key),await repository.clearAssertions(key, actor.companyId)]);}
+    try{await ports.batch([...ports.workContextGuards(actor,key),...ports.iamMutationGuards(actor,key),await repository.clearAssertions(key, actor.companyId)],actor);}
     catch(error){if((error as {code?:string}).code==='23514')throw new BusinessRuleError(409,'WORK_CONTEXT_CHANGED','Your access changed. Reload and review before retrying.');throw error;}
   }
   async function replayCommand<Result=Record<string,unknown>>(actor:CommandActor,id:string,operation:string,recordId:string,input:unknown):Promise<Result|null>{

@@ -814,8 +814,8 @@ const GUARD_FILES_GUARD_BINDING_LINK_ATTACHMENT: NativeGuard = NativeGuard {
 pub const FILES_GUARD_DOCUMENT_PAGE_COUNT: &str = "files_guard_document_page_count";
 const GUARD_FILES_GUARD_DOCUMENT_PAGE_COUNT: NativeGuard = NativeGuard {
     kind: FILES_GUARD_DOCUMENT_PAGE_COUNT,
-    condition: "NOT EXISTS(SELECT 1 FROM attachment_documents WHERE attachment_id=? AND (original_checksum!=? OR page_count!=?))",
-    bind_count: 3,
+    condition: "NOT EXISTS(SELECT 1 FROM attachment_documents WHERE attachment_id=? AND company_id=? AND (original_checksum!=? OR page_count!=?))",
+    bind_count: 4,
 };
 pub const FILES_GUARD_DOCUMENT_STORAGE: &str = "files_guard_document_storage";
 const GUARD_FILES_GUARD_DOCUMENT_STORAGE: NativeGuard = NativeGuard {
@@ -1385,35 +1385,204 @@ pub const READS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Exact orphan-reference probe for one table/column pair enumerated by
-/// `RD_FILES_ORPHAN_COLUMNS`. The pair is validated here before it is rendered;
-/// no caller SQL, arbitrary identifier or bind list is accepted.
-pub fn orphan_reference_sql(table: &str, column: &str) -> Option<String> {
-    fn identifier(value: &str) -> bool {
-        !value.is_empty()
-            && value.len() <= 63
-            && value.bytes().enumerate().all(|(index, byte)| {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_uppercase()
-                    || byte == b'_'
-                    || (index > 0 && byte.is_ascii_digit())
-            })
-    }
-    if !identifier(table)
-        || !identifier(column)
-        || table.starts_with("pg_")
-        || matches!(
-            table,
-            "attachment_orphan_preservations"
-                | "attachment_orphan_preservation_events"
-                | "attachment_reconciliation_runs"
-        )
+pub const ORPHAN_REFERENCE_PAIRS: &[(&str, &[&str])] = &[
+    ("attachments", &["object_key", "preview_object_key"]),
+    ("attachment_derivatives", &["object_key"]),
+    ("attachment_storage_ledger", &["object_key"]),
+    ("attachment_publications", &["derivative_object_key"]),
+    (
+        "upload_intents",
+        &["staging_key", "final_key", "quarantine_key"],
+    ),
+];
+
+pub fn orphan_reference_pair_allowed(table: &str, column: &str) -> bool {
+    ORPHAN_REFERENCE_PAIRS
+        .iter()
+        .any(|(allowed_table, columns)| {
+            *allowed_table == table && columns.contains(&column)
+        })
+}
+
+pub fn orphan_reference_sql(table: &str, column: &str, company: &str) -> Option<String> {
+    if !orphan_reference_pair_allowed(table, column)
+        || company.is_empty()
+        || company.chars().count() > 200
+        || company.bytes().any(|byte| byte.is_ascii_control())
     {
         return None;
     }
     Some(format!(
-        "SELECT candidate.key,COUNT(*)::int rows FROM \"{table}\" source JOIN jsonb_array_elements_text($1::jsonb) candidate(key) ON strpos(source.\"{column}\"::text,candidate.key)>0 GROUP BY candidate.key"
+        "SELECT candidate.key,COUNT(*)::int rows FROM \"{table}\" source JOIN jsonb_array_elements_text($1::jsonb) candidate(key) ON strpos(source.\"{column}\"::text,candidate.key)>0 WHERE source.company_id=$2 GROUP BY candidate.key"
     ))
+}
+
+fn company_bind_at(lower: &[u8], mut position: usize) -> Option<usize> {
+    while position < lower.len() && lower[position] == b' ' {
+        position += 1;
+    }
+    if position >= lower.len() || lower[position] != b'=' {
+        return None;
+    }
+    position += 1;
+    while position < lower.len() && lower[position] == b' ' {
+        position += 1;
+    }
+    if position < lower.len() && lower[position] == b'$' {
+        let start = position + 1;
+        let mut end = start;
+        while end < lower.len() && lower[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end == start {
+            return None;
+        }
+        return std::str::from_utf8(&lower[start..end]).ok().and_then(|s| s.parse().ok());
+    }
+    if position < lower.len() && lower[position] == b'?' {
+        return Some(
+            lower[..position]
+                .iter()
+                .filter(|byte| **byte == b'?')
+                .count()
+                + 1,
+        );
+    }
+    None
+}
+
+fn split_top_level(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0_i32;
+    let mut quoted = false;
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if quoted {
+            current.push(ch);
+            if ch == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    current.push(chars.next().unwrap());
+                } else {
+                    quoted = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => {
+                quoted = true;
+                current.push(ch);
+            }
+            '(' => {
+                depth += 1;
+                current.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                current.push(ch);
+            }
+            ',' if depth == 0 => {
+                parts.push(current.trim().to_owned());
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() {
+        parts.push(current.trim().to_owned());
+    }
+    parts
+}
+
+fn paren_group(text: &str, from: usize) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let mut position = from;
+    while position < bytes.len() && bytes[position] != b'(' {
+        position += 1;
+    }
+    if position >= bytes.len() {
+        return None;
+    }
+    let start = position + 1;
+    let mut depth = 1_i32;
+    let mut quoted = false;
+    position = start;
+    while position < bytes.len() {
+        let byte = bytes[position];
+        if quoted {
+            if byte == b'\'' {
+                quoted = false;
+            }
+        } else if byte == b'\'' {
+            quoted = true;
+        } else if byte == b'(' {
+            depth += 1;
+        } else if byte == b')' {
+            depth -= 1;
+            if depth == 0 {
+                return Some((text[start..position].to_owned(), position));
+            }
+        }
+        position += 1;
+    }
+    None
+}
+
+fn insert_company_bind(statement: &str) -> Option<usize> {
+    let lower = statement.to_ascii_lowercase();
+    let insert = lower.find("insert into")?;
+    let (columns, after_columns) = paren_group(statement, insert)?;
+    let values_at = lower[after_columns..].find("values")? + after_columns;
+    let (values, _) = paren_group(statement, values_at)?;
+    let column_parts = split_top_level(&columns);
+    let value_parts = split_top_level(&values);
+    let position = column_parts
+        .iter()
+        .position(|column| column.trim().eq_ignore_ascii_case("company_id"))?;
+    let token = value_parts.get(position)?.trim();
+    let token = token.strip_prefix('$')?;
+    let digits: String = token.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+pub fn company_bind_indexes(statement: &str) -> Vec<usize> {
+    let lower = statement.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut indexes = Vec::new();
+    let mut from = 0_usize;
+    while let Some(found) = lower[from..].find("company_id") {
+        let at = from + found;
+        if let Some(index) = company_bind_at(bytes, at + "company_id".len()) {
+            indexes.push(index);
+        }
+        from = at + "company_id".len();
+    }
+    let mut from = 0_usize;
+    while let Some(found) = lower[from..].find("as company_id") {
+        let at = from + found;
+        let prefix = lower[..at].trim_end();
+        if let Some(dollar) = prefix.rfind('$') {
+            let digits: String = prefix[dollar + 1..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            if let Ok(index) = digits.parse::<usize>() {
+                if !indexes.contains(&index) {
+                    indexes.push(index);
+                }
+            }
+        }
+        from = at + "as company_id".len();
+    }
+    if let Some(index) = insert_company_bind(statement)
+        && !indexes.contains(&index)
+    {
+        indexes.push(index);
+    }
+    indexes.sort_unstable();
+    indexes.dedup();
+    indexes
 }
 
 pub fn is_read(kind: &str) -> bool {
@@ -1717,17 +1886,13 @@ mod tests {
 
     #[test]
     fn orphan_reference_probe_is_exact_and_rejects_unlisted_or_unsafe_pairs() {
-        use sha2::{Digest, Sha256};
-        let statement = orphan_reference_sql("attachments", "object_key").expect("owner pair");
+        let statement =
+            orphan_reference_sql("attachments", "object_key", "company").expect("owner pair");
         assert_eq!(
             statement,
-            "SELECT candidate.key,COUNT(*)::int rows FROM \"attachments\" source JOIN jsonb_array_elements_text($1::jsonb) candidate(key) ON strpos(source.\"object_key\"::text,candidate.key)>0 GROUP BY candidate.key"
+            "SELECT candidate.key,COUNT(*)::int rows FROM \"attachments\" source JOIN jsonb_array_elements_text($1::jsonb) candidate(key) ON strpos(source.\"object_key\"::text,candidate.key)>0 WHERE source.company_id=$2 GROUP BY candidate.key"
         );
-        assert_eq!(
-            format!("{:x}", Sha256::digest(statement.as_bytes())),
-            "8438417be5b807d88d5e6ba3c59c318670894caf8958e086658640fbb167da2f"
-        );
-        assert_eq!(statement.matches('$').count(), 1);
+        assert_eq!(statement.matches('$').count(), 2);
         assert!(!statement.contains(';'));
         for (table, column) in [
             ("pg_catalog", "object_key"),
@@ -1736,14 +1901,51 @@ mod tests {
             ("", "object_key"),
             ("attachment_orphan_preservations", "object_key"),
             ("attachment_reconciliation_runs", "report_json"),
-            ("attachments", "x".repeat(64).as_str()),
+            ("attachments", "owner_id"),
+            ("legal_file_preservations", "object_key"),
+            ("companies", "object_key"),
         ] {
             assert!(
-                orphan_reference_sql(table, column).is_none(),
+                orphan_reference_sql(table, column, "company").is_none(),
                 "{table}.{column}"
             );
         }
+        assert!(orphan_reference_sql("attachments", "object_key", "").is_none());
         assert!(is_read(RD_FILES_ORPHAN_REFERENCE));
+        assert!(orphan_reference_pair_allowed("upload_intents", "final_key"));
+        assert!(!orphan_reference_pair_allowed("upload_intents", "owner_id"));
+    }
+
+    #[test]
+    fn company_bind_indexes_cover_comparisons_inserts_and_aliases() {
+        assert_eq!(
+            company_bind_indexes("SELECT * FROM attachment_sets WHERE id=$1 AND company_id=$2"),
+            vec![2]
+        );
+        assert_eq!(
+            company_bind_indexes(
+                "INSERT INTO attachment_sets(id,company_id,state) VALUES($1,$2,'draft')"
+            ),
+            vec![2]
+        );
+        assert_eq!(
+            company_bind_indexes("WITH tgt AS (SELECT $2::text AS company_id) SELECT $1"),
+            vec![2]
+        );
+        assert_eq!(
+            company_bind_indexes("SELECT 1 FROM t WHERE company_id=? AND id=? AND x.company_id=?"),
+            vec![1, 3]
+        );
+        assert_eq!(
+            company_bind_indexes("SELECT company_id FROM attachment_sets WHERE id=$1"),
+            vec![]
+        );
+        assert_eq!(
+            company_bind_indexes(
+                "EXISTS(SELECT 1 FROM attachment_documents WHERE attachment_id=? AND company_id=? AND (original_checksum!=? OR page_count!=?))"
+            ),
+            vec![2]
+        );
     }
 
     #[test]

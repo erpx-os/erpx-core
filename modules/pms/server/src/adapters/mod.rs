@@ -45,6 +45,7 @@ pub mod payment_status_postgres;
 pub(crate) mod pms_command_http;
 pub(crate) mod pms_command_postgres;
 pub mod pms_http;
+pub mod pms_plan_execute;
 pub(crate) mod pms_import_http;
 pub(crate) mod pms_import_postgres;
 pub(crate) mod pms_owner_write_http;

@@ -2,7 +2,7 @@ import "server-only";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
-import {manufacturingPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {manufacturingPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {requireManufacturingPurchasedRead,manufacturingSourceAccess} from "@erpx/manufacturing-server/adapters/purchases";
 /** Native-gate shim: the aggregate reads are owner RD_METRIC_* plans
  * (enforced variants carry the purchased-source predicates in Rust).

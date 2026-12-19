@@ -25,6 +25,7 @@ pub struct IncidentAttachmentScope {
 }
 
 /// The Support package rollout defaults to disabled and may only run locally.
+#[cfg(feature = "private-field-api")]
 pub fn incident_attachment_package_mode(
     environment: &str,
 ) -> Result<PackageEnforcementMode, BusinessError> {

@@ -144,7 +144,7 @@ impl RecordOperatingCost {
                 "infrastructure" | "backup" | "stripe" | "support"
             )
             || !valid_amount(self.amount_satang)
-            || self.evidence_id.as_str().len() > 100
+            || self.evidence_id.as_str().chars().count() > 100
         {
             return Err(request_invalid());
         }
@@ -167,7 +167,7 @@ impl ReviewTargetCapacity {
             || !valid_bytes(self.backup_available_bytes)
             || !valid_bytes(self.reserved_bytes)
             || !valid_bytes(self.company_limit_bytes)
-            || self.evidence_id.as_str().len() > 100
+            || self.evidence_id.as_str().chars().count() > 100
         {
             return Err(request_invalid());
         }
@@ -195,7 +195,7 @@ impl ApproveTargetExtra {
             || note.is_empty()
             || note.chars().count() > REASON_LIMIT
             || note.chars().any(char::is_control)
-            || self.evidence_id.as_str().len() > 100
+            || self.evidence_id.as_str().chars().count() > 100
         {
             return Err(extra_approval_required());
         }

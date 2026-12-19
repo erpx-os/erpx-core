@@ -58,7 +58,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 /// reach this validator; a request may never supply SQL or a relation name.
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID_LEN
+        && value.chars().count() <= MAX_ID_LEN
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')

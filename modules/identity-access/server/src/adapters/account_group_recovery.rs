@@ -125,6 +125,7 @@ pub(crate) async fn browser_discovery(
         environment,
         now,
         SessionRenewalMode::Renew,
+        None,
     )
     .await?;
     let summaries = accounts
@@ -228,6 +229,7 @@ pub(crate) async fn recovery_snapshot(
         environment,
         now,
         SessionRenewalMode::Renew,
+        None,
     )
     .await?;
     let accounts = snapshot_accounts(proven, &group.id);

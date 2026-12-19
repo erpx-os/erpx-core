@@ -332,7 +332,7 @@ pub struct ValidatedReview {
 fn validated_reason(value: &str) -> Result<String, BusinessError> {
     let value = js_trim(value);
     let chars = value.chars().count();
-    if chars < 3 || value.len() > MAX_REASON || value.chars().any(char::is_control) {
+    if !(3..=MAX_REASON).contains(&chars) || value.chars().any(char::is_control) {
         return Err(request_invalid());
     }
     Ok(value.to_owned())
@@ -350,7 +350,7 @@ pub fn parse_quantity_milli(value: &str) -> Option<i64> {
     let fraction = match fraction {
         Some(fraction) => {
             if fraction.is_empty()
-                || fraction.len() > 3
+                || fraction.chars().count() > 3
                 || !fraction.bytes().all(|byte| byte.is_ascii_digit())
             {
                 return None;
@@ -651,4 +651,29 @@ pub fn parse_stored_shortages(value: &str) -> Result<Vec<PlanningShortage>, Busi
     let parsed: Vec<PlanningShortage> =
         serde_json::from_str(value).map_err(|_| source_unavailable())?;
     Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reason_bounds_count_unicode_scalars() {
+        assert!(validated_reason("abc").is_ok());
+        assert!(validated_reason("ab").is_err());
+        assert!(validated_reason(&"ก".repeat(3_000)).is_ok());
+        assert!(validated_reason(&"ก".repeat(3_001)).is_err());
+        assert!(validated_reason(&"😀".repeat(3_000)).is_ok());
+        assert!(validated_reason("bad\u{0007}reason").is_err());
+        assert_eq!(validated_reason("  abc  ").unwrap(), "abc");
+    }
+
+    #[test]
+    fn quantity_fraction_bounds_count_unicode_scalars() {
+        assert_eq!(parse_quantity_milli("12.345"), Some(12345));
+        assert_eq!(parse_quantity_milli("12.3456"), None);
+        assert_eq!(parse_quantity_milli("12.1ก"), None);
+        assert_eq!(parse_quantity_milli("12.กก"), None);
+        assert_eq!(parse_quantity_milli("12.😀😀😀"), None);
+    }
 }

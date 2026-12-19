@@ -43,8 +43,10 @@ pub struct MoneyReadsTarget {
     pub holding_slug: String,
 }
 
+type MoneyReaders = BTreeMap<(String, String), Arc<dyn PayrollMoneyRead>>;
+
 struct MoneyState {
-    targets: BTreeMap<(String, String), Arc<dyn PayrollMoneyRead>>,
+    targets: MoneyReaders,
 }
 
 fn missing() -> BusinessError {
@@ -120,11 +122,11 @@ fn actor(headers: &HeaderMap) -> Result<MoneyActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (MoneyReadsTarget, Arc<dyn PayrollMoneyRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn PayrollMoneyRead>>, BusinessError> {
+) -> Result<MoneyReaders, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
-            || target.host.len() > 253
+            || target.host.chars().count() > 253
             || !valid_slug(&target.holding_slug)
             || configured
                 .insert((target.host.clone(), target.holding_slug.clone()), reader)
@@ -139,7 +141,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), Arc<dyn PayrollMoneyRead>>) -> Router {
+fn finish(configured: MoneyReaders) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/payroll/payslips",
@@ -199,7 +201,7 @@ fn reader_for<'a>(
     slug: &str,
 ) -> Result<&'a Arc<dyn PayrollMoneyRead>, BusinessError> {
     let host = unique(headers, header::HOST)?
-        .filter(|host| !host.is_empty() && host.len() <= 253)
+        .filter(|host| !host.is_empty() && host.chars().count() <= 253)
         .ok_or_else(missing)?;
     state
         .targets
@@ -240,7 +242,7 @@ async fn payslips(
         let rows: Vec<PayslipListItem> = reader
             .payslips(&who.company_id, &who.user_id, None, broad)
             .await?;
-        Ok::<_, BusinessError>(serde_json::to_value(rows).map_err(|_| invalid())?)
+        serde_json::to_value(rows).map_err(|_| invalid())
     }
     .await;
     match result {
@@ -262,7 +264,7 @@ async fn run_payslips(
         let rows: Vec<PayslipListItem> = reader
             .payslips(&who.company_id, &who.user_id, Some(&run_id), broad)
             .await?;
-        Ok::<_, BusinessError>(serde_json::to_value(rows).map_err(|_| invalid())?)
+        serde_json::to_value(rows).map_err(|_| invalid())
     }
     .await;
     match result {
@@ -285,7 +287,7 @@ async fn payslip_detail(
             .payslip(&who.company_id, &who.user_id, &id, broad)
             .await?
             .ok_or_else(payslip_not_found)?;
-        Ok::<_, BusinessError>(serde_json::to_value(detail).map_err(|_| invalid())?)
+        serde_json::to_value(detail).map_err(|_| invalid())
     }
     .await;
     match result {
@@ -428,12 +430,9 @@ async fn recovery_agreement(
         let reader = reader_for(&state, &headers, &slug)?;
         let who = actor(&headers)?;
         let broad = recovery_broad(&who)?;
-        let items = reader
-            .recovery_items(&who.company_id, &who.user_id, broad)
-            .await?;
-        let row = items
-            .iter()
-            .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        let row = reader
+            .recovery_item(&who.company_id, &who.user_id, &id, broad)
+            .await?
             .ok_or_else(recovery_not_found)?;
         let html = row
             .get("consent_html")
@@ -583,6 +582,25 @@ mod tests {
                     "consent_html": "<html>agreement</html>",
                     "consent_sha256": "cafe",
                 })])
+            })
+        }
+
+        fn recovery_item<'a>(
+            &'a self,
+            _company: &'a str,
+            _user: &'a str,
+            id: &'a str,
+            _broad: bool,
+        ) -> MoneyReadFuture<'a, Option<Value>> {
+            let found = id == "rec-1";
+            Box::pin(async move {
+                Ok(found.then(|| {
+                    json!({
+                        "id": "rec-1",
+                        "consent_html": "<html>agreement</html>",
+                        "consent_sha256": "cafe",
+                    })
+                }))
             })
         }
 
@@ -762,6 +780,17 @@ mod tests {
         assert_eq!(agreement.0, 200, "{}", agreement.2);
         assert_eq!(agreement.2, "<html>agreement</html>");
         assert!(agreement.1.contains("x-content-sha256: cafe"));
+
+        let missing_agreement = http(
+            addr,
+            get(
+                &format!("{base}/payroll/recoveries/rec-missing/agreement"),
+                "payroll.read",
+            ),
+        )
+        .await;
+        assert_eq!(missing_agreement.0, 404, "{}", missing_agreement.2);
+        assert!(missing_agreement.2.contains("PAYROLL_RECOVERY_NOT_FOUND"));
 
         let run_slips = http(
             addr,

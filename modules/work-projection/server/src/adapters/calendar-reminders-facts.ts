@@ -1,7 +1,7 @@
 import "server-only";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import type {Row} from "@erpx/work-projection-server/public/calendar/reminders";
-import {appsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {appsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {readOccurrenceResponse,readOccurrenceException,readMovedOccurrences} from "./calendar-availability-facts";
 import {nativeOwnerWrite,nativeOwnerWriteRow} from "./native-owner-write";
 import {nativeWorkAll,WP_RD_CALENDAR_REMINDER_CANDIDATES,WP_RD_CALENDAR_REMINDER_CANDIDATES_ENFORCED,WP_RD_CALENDAR_REMINDER_CANDIDATES_ENFORCED_PROD} from "./native-work-plan";

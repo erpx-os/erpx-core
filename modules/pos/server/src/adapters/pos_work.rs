@@ -16,7 +16,7 @@
 
 use crate::adapters::owner_writes::{
     POS_READPOSCASHMOVEMENTS2_242, POS_READPOSJOBS1_245, POS_READPOSREFUNDS3_230,
-    POS_READPOSSHIFTS1_236, owner_write_statement, supported,
+    POS_READPOSSHIFTS1_236, owner_write_statement,
 };
 use crate::application::pos_work::{PosWorkFuture, PosWorkRead};
 use crate::domain::pos_work::{PosWorkRow, source_invalid_work};
@@ -192,6 +192,7 @@ impl PosWorkRead for PgPosWork<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::owner_writes::supported;
 
     #[test]
     fn resolver_pins_the_four_registered_work_plans() {

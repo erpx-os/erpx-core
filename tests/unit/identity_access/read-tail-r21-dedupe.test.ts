@@ -12,10 +12,6 @@ const authSrc = readAbsent('adapters/iam-auth.ts');
 const recoverySrc = readAbsent('adapters/account-recovery.ts');
 const startupSrc = readAbsent('adapters/project-worker-startup-subject.ts');
 
-// Lane 174 parity rewrite: userAttributeByIdExtendedSql is retired (zero
-// production call sites; iam-auth kept only a dead import). This local
-// builder keeps the historical byte oracle, pinned against the native
-// registries below.
 type ExtendedUserAttributeProjection = 'id' | 'name,email' | 'email' | 'id,name,email,"updatedAt"';
 const userAttributeByIdExtendedSql = (columns: ExtendedUserAttributeProjection) =>
   `SELECT ${columns} FROM "user" WHERE id=?`;
@@ -26,8 +22,6 @@ describe('Identity access read-tail r21 extended single-id user attribute family
     expect(userAttributeByIdExtendedSql('name,email')).toBe('SELECT name,email FROM "user" WHERE id=?');
     expect(userAttributeByIdExtendedSql('email')).toBe('SELECT email FROM "user" WHERE id=?');
     expect(userAttributeByIdExtendedSql('id,name,email,"updatedAt"')).toBe('SELECT id,name,email,"updatedAt" FROM "user" WHERE id=?');
-    // The same statements live byte-identically in the native registries
-    // (regular Rust strings escape the embedded quotes in file text).
     const port = readAbsent('adapters/control_read_plan.rs');
     expect(port).toContain('pub const SQL_USER_ID_ATTRIBUTE');
     expect(port).toContain('SELECT id FROM \\"user\\" WHERE id=?');
@@ -61,25 +55,30 @@ describe('Identity access read-tail r21 extended single-id user attribute family
     }
   });
 
-  test('introduces no write or lock and leaves r18 (retired lane 174), locks and r2-r20 helpers untouched', () => {
+  test('introduces no write or lock and leaves r18, locks and r2-r20 helpers untouched', () => {
     expect(family21Src).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
-    // r18's closed union and helper were retired in lane 174; its byte
-    // oracles live in read-tail-r18-dedupe.test.ts.
     expect((family18Src.match(/export const userAttributeByIdSql =/g) ?? []).length).toBe(0);
     expect(family18Src).not.toContain("export type UserAttributeProjection = 'id,email' | 'id,name' | 'id,name,email';");
-    // The duplicate FOR UPDATE / FOR SHARE lock families stay inline; no lock changed.
     expect(readAbsent('adapters/account_profile_http.rs')).toContain('FOR UPDATE');
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readAbsent('adapters/product-sso-store.ts')).not.toContain('FOR UPDATE');
     expect(readAbsent('adapters/account_sso_postgres.rs')).toContain('FOR UPDATE');
-    // Earlier-round iam-probe helpers are retired in lane 142.
     for (const h of [
       'roleAllowsSql', 'samePersonSql', 'samePersonQuerySql', 'assignmentActiveQuerySql',
       'memberForShareSql', 'protectedMigrationIdentitySql', 'activeRecipientsSql',
       'idNameByUserIdsSql', 'verifiedUserEmailSql', 'idNameEmailByUserIdsSql', 'publishedRoleSql',
       'grantProbeSql',
     ]) expect((readAbsent('adapters/iam-probe-sql.ts').match(new RegExp(`export const ${h} =`, 'g')) ?? []).length, h).toBe(0);
-    expect((readAbsent('adapters/iam-probe-sql.ts').match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect((readAbsent('adapters/iam-probe-sql.ts').match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(0);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    const plan = readAbsent('adapters/control_read_plan.rs');
+    expect(plan).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe"');
+    expect(plan).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =');
+    expect(plan.match(/pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g, '"')).toBe('SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?');
+    expect(plan.match(/pub const SQL_REVOKED_SESSION_QUERY: &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g, '"')).toBe('SELECT 1 FROM iam_revoked_sessions WHERE session_id=$1 AND company_id=$2 AND user_id=$3');
+    const authority = readAbsent('adapters/record-source-authority.ts');
+    expect(authority).toContain("NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect((authority.match(/\brevokedSessionProbeSql\b/g) ?? []).length).toBe(0);
   });
 });
 

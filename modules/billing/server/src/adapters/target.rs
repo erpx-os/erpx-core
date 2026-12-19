@@ -3,6 +3,7 @@
 //! writes. The caller owns the Control connection and transaction; this
 //! adapter never commits or calls a provider (the Stripe customer mint is
 //! a composition port, never faked here).
+use crate::application::approve_target::{InvoiceInsert, NewPeriod, ScheduledChange};
 use crate::application::target::TargetBillingRepository;
 use crate::domain::target::{
     ApprovedExtrasRow, ApprovedInvoiceRow, ApprovedRatingRow, AssignmentRow, CostRow,
@@ -11,7 +12,7 @@ use crate::domain::target::{
     TargetBillingPeriodView,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis, UserId};
 use sqlx::{Connection, PgConnection, Row};
 use std::future::Future;
 
@@ -122,47 +123,75 @@ fn statement(
     })
 }
 
+pub struct LicenseProof {
+    actor_user_id: UserId,
+    holding_id: HoldingId,
+    entitled: bool,
+}
+
 pub struct PgTargetBillingRepository<'c> {
     connection: &'c mut PgConnection,
+    license_proof: Option<LicenseProof>,
 }
 
 impl<'c> PgTargetBillingRepository<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            license_proof: None,
+        }
+    }
+
+    pub fn license_proof(
+        actor_user_id: UserId,
+        holding_id: HoldingId,
+        entitled: bool,
+    ) -> LicenseProof {
+        LicenseProof {
+            actor_user_id,
+            holding_id,
+            entitled,
+        }
+    }
+
+    pub fn new_with_license_proof(
+        connection: &'c mut PgConnection,
+        proof: LicenseProof,
+    ) -> Self {
+        Self {
+            connection,
+            license_proof: Some(proof),
+        }
     }
 }
 
 impl TargetBillingRepository for PgTargetBillingRepository<'_> {
     type Error = PgTransactionError<BusinessError>;
 
-    fn operating_costs(
+    async fn operating_costs(
         &mut self,
         holding: &HoldingId,
         month: &str,
-    ) -> impl Future<Output = Result<Vec<OperatingCostsRow>, Self::Error>> + Send {
-        async move {
-            let rows = sqlx::query(
-                "SELECT o.category,o.amount_satang::text amount_satang,e.source_state \
-                 FROM billing_target_operating_costs o \
-                 JOIN billing_evidence e ON e.id=o.evidence_id \
-                 WHERE o.holding_id=$1 AND o.month=$2",
-            )
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_all(&mut *self.connection)
-            .await?;
-            rows.into_iter()
-                .map(|row| {
-                    Ok(OperatingCostsRow {
-                        category: row.try_get("category")?,
-                        amount_satang: row
-                            .try_get("amount_satang")
-                            .map_err(|_| source_invalid())?,
-                        source_state: row.try_get("source_state")?,
-                    })
+    ) -> Result<Vec<OperatingCostsRow>, Self::Error> {
+        let rows = sqlx::query(
+            "SELECT o.category,o.amount_satang::text amount_satang,e.source_state \
+             FROM billing_target_operating_costs o \
+             JOIN billing_evidence e ON e.id=o.evidence_id \
+             WHERE o.holding_id=$1 AND o.month=$2",
+        )
+        .bind(holding.as_str())
+        .bind(month)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(OperatingCostsRow {
+                    category: row.try_get("category")?,
+                    amount_satang: row.try_get("amount_satang").map_err(|_| source_invalid())?,
+                    source_state: row.try_get("source_state")?,
                 })
-                .collect()
-        }
+            })
+            .collect()
     }
 
     fn measured_snapshot(
@@ -186,33 +215,31 @@ impl TargetBillingRepository for PgTargetBillingRepository<'_> {
         }
     }
 
-    fn current_seats(
+    async fn current_seats(
         &mut self,
         holding: &HoldingId,
         billing_month: &str,
-    ) -> impl Future<Output = Result<Option<CurrentSeatsRow>, Self::Error>> + Send {
-        async move {
-            let row = sqlx::query(
-                "SELECT active_seat_count::bigint active_seat_count,\
-                 active_seat_observed_at::text active_seat_observed_at \
-                 FROM billing_usage_snapshots WHERE holding_id=$1 AND month=$2",
-            )
-            .bind(holding.as_str())
-            .bind(billing_month)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            row.map(|row| {
-                Ok(CurrentSeatsRow {
-                    active_seat_count: row
-                        .try_get("active_seat_count")
-                        .map_err(|_| source_invalid())?,
-                    active_seat_observed_at: row
-                        .try_get("active_seat_observed_at")
-                        .map_err(|_| source_invalid())?,
-                })
+    ) -> Result<Option<CurrentSeatsRow>, Self::Error> {
+        let row = sqlx::query(
+            "SELECT active_seat_count::bigint active_seat_count,\
+             active_seat_observed_at::text active_seat_observed_at \
+             FROM billing_usage_snapshots WHERE holding_id=$1 AND month=$2",
+        )
+        .bind(holding.as_str())
+        .bind(billing_month)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        row.map(|row| {
+            Ok(CurrentSeatsRow {
+                active_seat_count: row
+                    .try_get("active_seat_count")
+                    .map_err(|_| source_invalid())?,
+                active_seat_observed_at: row
+                    .try_get("active_seat_observed_at")
+                    .map_err(|_| source_invalid())?,
             })
-            .transpose()
-        }
+        })
+        .transpose()
     }
 
     fn measured_meters(
@@ -246,239 +273,219 @@ impl TargetBillingRepository for PgTargetBillingRepository<'_> {
         }
     }
 
-    fn measured_seat_intervals(
+    async fn measured_seat_intervals(
         &mut self,
         holding: &HoldingId,
         month: &str,
-    ) -> impl Future<Output = Result<Vec<MeasuredSeatIntervalsRow>, Self::Error>> + Send {
-        async move {
-            let rows = sqlx::query(
-                "SELECT intervals_json,snapshot_id FROM billing_seat_usage \
-                 WHERE holding_id=$1 AND month=$2",
-            )
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_all(&mut *self.connection)
-            .await?;
-            rows.iter()
-                .map(|row| {
-                    Ok(MeasuredSeatIntervalsRow {
-                        intervals_json: row.try_get("intervals_json")?,
-                        snapshot_id: row.try_get("snapshot_id")?,
-                    })
-                })
-                .collect()
-        }
-    }
-
-    fn assignment(
-        &mut self,
-        holding: &HoldingId,
-        month: &str,
-    ) -> impl Future<Output = Result<Option<AssignmentRow>, Self::Error>> + Send {
-        async move {
-            let row = sqlx::query(
-                "SELECT holding_id,effective_month,price_id,mode,\
-                 service_started_at::text service_started_at \
-                 FROM billing_target_assignments WHERE holding_id=$1 \
-                 AND effective_month<=$2 ORDER BY effective_month DESC LIMIT 1",
-            )
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            row.map(|row| {
-                Ok(AssignmentRow {
-                    holding_id: row.try_get("holding_id")?,
-                    effective_month: row.try_get("effective_month")?,
-                    price_id: row.try_get("price_id")?,
-                    mode: row.try_get("mode")?,
-                    service_started_at: row
-                        .try_get("service_started_at")
-                        .map_err(|_| source_invalid())?,
+    ) -> Result<Vec<MeasuredSeatIntervalsRow>, Self::Error> {
+        let rows = sqlx::query(
+            "SELECT intervals_json,snapshot_id FROM billing_seat_usage \
+             WHERE holding_id=$1 AND month=$2",
+        )
+        .bind(holding.as_str())
+        .bind(month)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(MeasuredSeatIntervalsRow {
+                    intervals_json: row.try_get("intervals_json")?,
+                    snapshot_id: row.try_get("snapshot_id")?,
                 })
             })
-            .transpose()
-        }
+            .collect()
     }
 
-    fn assigned_price(
+    async fn assignment(
+        &mut self,
+        holding: &HoldingId,
+        month: &str,
+    ) -> Result<Option<AssignmentRow>, Self::Error> {
+        let row = sqlx::query(
+            "SELECT holding_id,effective_month,price_id,mode,\
+             service_started_at::text service_started_at \
+             FROM billing_target_assignments WHERE holding_id=$1 \
+             AND effective_month<=$2 ORDER BY effective_month DESC LIMIT 1",
+        )
+        .bind(holding.as_str())
+        .bind(month)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        row.map(|row| {
+            Ok(AssignmentRow {
+                holding_id: row.try_get("holding_id")?,
+                effective_month: row.try_get("effective_month")?,
+                price_id: row.try_get("price_id")?,
+                mode: row.try_get("mode")?,
+                service_started_at: row
+                    .try_get("service_started_at")
+                    .map_err(|_| source_invalid())?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn assigned_price(
         &mut self,
         price_id: &str,
         month: &str,
-    ) -> impl Future<Output = Result<Option<PriceRow>, Self::Error>> + Send {
-        async move {
-            let row = sqlx::query(
-                "SELECT id,effective_month,base_monthly_satang::text base_monthly_satang,\
-                 included_original_bytes::text included_original_bytes,\
-                 storage_satang_per_gb_month::text storage_satang_per_gb_month,\
-                 ai_markup_percent::bigint ai_markup_percent,seat_terms_status,\
-                 included_seats::bigint included_seats,\
-                 seat_monthly_satang::text seat_monthly_satang,\
-                 storage_allowance_mode,rating_enabled FROM billing_target_prices \
-                 WHERE id=$1 AND effective_month<=$2",
-            )
-            .bind(price_id)
-            .bind(month)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            row.as_ref().map(price).transpose()
-        }
+    ) -> Result<Option<PriceRow>, Self::Error> {
+        let row = sqlx::query(
+            "SELECT id,effective_month,base_monthly_satang::text base_monthly_satang,\
+             included_original_bytes::text included_original_bytes,\
+             storage_satang_per_gb_month::text storage_satang_per_gb_month,\
+             ai_markup_percent::bigint ai_markup_percent,seat_terms_status,\
+             included_seats::bigint included_seats,\
+             seat_monthly_satang::text seat_monthly_satang,\
+             storage_allowance_mode,rating_enabled FROM billing_target_prices \
+             WHERE id=$1 AND effective_month<=$2",
+        )
+        .bind(price_id)
+        .bind(month)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        row.as_ref().map(price).transpose()
     }
 
-    fn approved_rating(
+    async fn approved_rating(
         &mut self,
         holding: &HoldingId,
         month: &str,
-    ) -> impl Future<Output = Result<Option<ApprovedRatingRow>, Self::Error>> + Send {
-        async move {
-            let row = sqlx::query(
-                "SELECT state,missing_json,lines_json,total_satang::text total_satang,\
-                 meter_snapshot_id,invoice_id FROM billing_target_rated_periods \
-                 WHERE holding_id=$1 AND month=$2 AND state='approved'",
-            )
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            row.map(|row| {
-                Ok(ApprovedRatingRow {
-                    state: row.try_get("state")?,
-                    missing_json: row.try_get("missing_json")?,
-                    lines_json: row.try_get("lines_json")?,
-                    total_satang: row.try_get("total_satang").map_err(|_| source_invalid())?,
-                    meter_snapshot_id: row.try_get("meter_snapshot_id")?,
-                    invoice_id: row.try_get("invoice_id")?,
-                })
+    ) -> Result<Option<ApprovedRatingRow>, Self::Error> {
+        let row = sqlx::query(
+            "SELECT state,missing_json,lines_json,total_satang::text total_satang,\
+             meter_snapshot_id,invoice_id FROM billing_target_rated_periods \
+             WHERE holding_id=$1 AND month=$2 AND state='approved'",
+        )
+        .bind(holding.as_str())
+        .bind(month)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        row.map(|row| {
+            Ok(ApprovedRatingRow {
+                state: row.try_get("state")?,
+                missing_json: row.try_get("missing_json")?,
+                lines_json: row.try_get("lines_json")?,
+                total_satang: row.try_get("total_satang").map_err(|_| source_invalid())?,
+                meter_snapshot_id: row.try_get("meter_snapshot_id")?,
+                invoice_id: row.try_get("invoice_id")?,
             })
-            .transpose()
-        }
+        })
+        .transpose()
     }
 
-    fn approved_invoice(
+    async fn approved_invoice(
         &mut self,
         invoice_id: &str,
-    ) -> impl Future<Output = Result<Option<ApprovedInvoiceRow>, Self::Error>> + Send {
-        async move {
-            let row = sqlx::query(
-                "SELECT id,total_satang::text total_satang,status,stripe_id \
-                 FROM billing_invoices WHERE id=$1",
-            )
-            .bind(invoice_id)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            row.map(|row| {
-                Ok(ApprovedInvoiceRow {
-                    id: row.try_get("id")?,
-                    total_satang: row.try_get("total_satang").map_err(|_| source_invalid())?,
-                    status: row.try_get("status")?,
-                    stripe_id: row.try_get("stripe_id")?,
-                })
+    ) -> Result<Option<ApprovedInvoiceRow>, Self::Error> {
+        let row = sqlx::query(
+            "SELECT id,total_satang::text total_satang,status,stripe_id \
+             FROM billing_invoices WHERE id=$1",
+        )
+        .bind(invoice_id)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        row.map(|row| {
+            Ok(ApprovedInvoiceRow {
+                id: row.try_get("id")?,
+                total_satang: row.try_get("total_satang").map_err(|_| source_invalid())?,
+                status: row.try_get("status")?,
+                stripe_id: row.try_get("stripe_id")?,
             })
-            .transpose()
-        }
+        })
+        .transpose()
     }
 
-    fn approved_statements(
+    async fn approved_statements(
         &mut self,
         holding: &HoldingId,
         month: &str,
-    ) -> impl Future<Output = Result<Vec<StatementRow>, Self::Error>> + Send {
-        async move {
-            let rows = sqlx::query(
-                "SELECT provider,statement_id,original_currency,\
-                 provider_total_minor::text provider_total_minor,\
-                 reconciled_total_minor::text reconciled_total_minor,evidence_id,\
-                 verified_at::text verified_at FROM billing_target_statements \
-                 WHERE holding_id=$1 AND month=$2",
-            )
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_all(&mut *self.connection)
-            .await?;
-            rows.iter().map(statement).collect()
-        }
+    ) -> Result<Vec<StatementRow>, Self::Error> {
+        let rows = sqlx::query(
+            "SELECT provider,statement_id,original_currency,\
+             provider_total_minor::text provider_total_minor,\
+             reconciled_total_minor::text reconciled_total_minor,evidence_id,\
+             verified_at::text verified_at FROM billing_target_statements \
+             WHERE holding_id=$1 AND month=$2",
+        )
+        .bind(holding.as_str())
+        .bind(month)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        rows.iter().map(statement).collect()
     }
 
-    fn rollout_eligibility(
+    async fn rollout_eligibility(
         &mut self,
         holding: &HoldingId,
         month: &str,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
-        async move {
-            let row = sqlx::query(
-                "SELECT 1 FROM billing_target_sandbox_holdings WHERE holding_id=$1 \
-                 UNION ALL SELECT 1 FROM billing_target_rollout_approvals \
-                 WHERE holding_id=$1 AND effective_month<=$2 LIMIT 1",
-            )
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            Ok(row.is_some())
-        }
+    ) -> Result<bool, Self::Error> {
+        let row = sqlx::query(
+            "SELECT 1 FROM billing_target_sandbox_holdings WHERE holding_id=$1 \
+             UNION ALL SELECT 1 FROM billing_target_rollout_approvals \
+             WHERE holding_id=$1 AND effective_month<=$2 LIMIT 1",
+        )
+        .bind(holding.as_str())
+        .bind(month)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        Ok(row.is_some())
     }
 
-    fn legacy_enrollment_overlap(
+    async fn legacy_enrollment_overlap(
         &mut self,
         holding: &HoldingId,
         start: i64,
         end: i64,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
-        async move {
-            let row = sqlx::query(
-                "SELECT 1 FROM billing_enrollments WHERE holding_id=$1 \
-                 AND plan_id<>'platform_usage' AND started_at<$3 \
-                 AND COALESCE(ended_at,effective_at,9223372036854775807)>$2 LIMIT 1",
-            )
-            .bind(holding.as_str())
-            .bind(start)
-            .bind(end)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            Ok(row.is_some())
-        }
+    ) -> Result<bool, Self::Error> {
+        let row = sqlx::query(
+            "SELECT 1 FROM billing_enrollments WHERE holding_id=$1 \
+             AND plan_id<>'platform_usage' AND started_at<$3 \
+             AND COALESCE(ended_at,effective_at,9223372036854775807)>$2 LIMIT 1",
+        )
+        .bind(holding.as_str())
+        .bind(start)
+        .bind(end)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        Ok(row.is_some())
     }
 
-    fn month_invoices(
+    async fn month_invoices(
         &mut self,
         holding: &HoldingId,
         month: &str,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
-        async move {
-            let row = sqlx::query(
-                "SELECT 1 FROM billing_invoices i JOIN billing_periods p ON p.id=i.period_id \
-                 WHERE i.holding_id=$1 AND p.month=$2 AND i.status<>'void' LIMIT 1",
-            )
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            Ok(row.is_some())
-        }
+    ) -> Result<bool, Self::Error> {
+        let row = sqlx::query(
+            "SELECT 1 FROM billing_invoices i JOIN billing_periods p ON p.id=i.period_id \
+             WHERE i.holding_id=$1 AND p.month=$2 AND i.status<>'void' LIMIT 1",
+        )
+        .bind(holding.as_str())
+        .bind(month)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        Ok(row.is_some())
     }
 
-    fn payment_consent(
+    async fn payment_consent(
         &mut self,
         holding: &HoldingId,
-    ) -> impl Future<Output = Result<Option<PaymentConsentRow>, Self::Error>> + Send {
-        async move {
-            let row = sqlx::query(
-                "SELECT payment_mode,consent_at::text consent_at,card_json \
-                 FROM billing_accounts WHERE holding_id=$1",
-            )
-            .bind(holding.as_str())
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            row.map(|row| {
-                Ok(PaymentConsentRow {
-                    payment_mode: row.try_get("payment_mode")?,
-                    consent_at: row.try_get("consent_at").map_err(|_| source_invalid())?,
-                    card_json: row.try_get("card_json")?,
-                })
+    ) -> Result<Option<PaymentConsentRow>, Self::Error> {
+        let row = sqlx::query(
+            "SELECT payment_mode,consent_at::text consent_at,card_json \
+             FROM billing_accounts WHERE holding_id=$1",
+        )
+        .bind(holding.as_str())
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        row.map(|row| {
+            Ok(PaymentConsentRow {
+                payment_mode: row.try_get("payment_mode")?,
+                consent_at: row.try_get("consent_at").map_err(|_| source_invalid())?,
+                card_json: row.try_get("card_json")?,
             })
-            .transpose()
-        }
+        })
+        .transpose()
     }
 
     fn rating_snapshot(
@@ -521,118 +528,108 @@ impl TargetBillingRepository for PgTargetBillingRepository<'_> {
         }
     }
 
-    fn provider_costs(
+    async fn provider_costs(
         &mut self,
         holding: &HoldingId,
         month: &str,
-    ) -> impl Future<Output = Result<Vec<CostRow>, Self::Error>> + Send {
-        async move {
-            let rows = sqlx::query(
-                "SELECT source_key,provider,statement_id,original_currency,\
-                 original_minor::text original_minor,\
-                 provider_cost_satang::text provider_cost_satang,evidence_id \
-                 FROM billing_target_provider_costs WHERE holding_id=$1 AND month=$2",
-            )
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_all(&mut *self.connection)
-            .await?;
-            rows.iter()
-                .map(|row| {
-                    Ok(CostRow {
-                        source_key: row.try_get("source_key")?,
-                        provider: row.try_get("provider")?,
-                        statement_id: row.try_get("statement_id")?,
-                        original_currency: row.try_get("original_currency")?,
-                        original_minor: row
-                            .try_get("original_minor")
-                            .map_err(|_| source_invalid())?,
-                        provider_cost_satang: row
-                            .try_get("provider_cost_satang")
-                            .map_err(|_| source_invalid())?,
-                        evidence_id: row.try_get("evidence_id")?,
-                    })
+    ) -> Result<Vec<CostRow>, Self::Error> {
+        let rows = sqlx::query(
+            "SELECT source_key,provider,statement_id,original_currency,\
+             original_minor::text original_minor,\
+             provider_cost_satang::text provider_cost_satang,evidence_id \
+             FROM billing_target_provider_costs WHERE holding_id=$1 AND month=$2",
+        )
+        .bind(holding.as_str())
+        .bind(month)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(CostRow {
+                    source_key: row.try_get("source_key")?,
+                    provider: row.try_get("provider")?,
+                    statement_id: row.try_get("statement_id")?,
+                    original_currency: row.try_get("original_currency")?,
+                    original_minor: row
+                        .try_get("original_minor")
+                        .map_err(|_| source_invalid())?,
+                    provider_cost_satang: row
+                        .try_get("provider_cost_satang")
+                        .map_err(|_| source_invalid())?,
+                    evidence_id: row.try_get("evidence_id")?,
                 })
-                .collect()
-        }
+            })
+            .collect()
     }
 
-    fn provider_statements(
+    async fn provider_statements(
         &mut self,
         holding: &HoldingId,
         month: &str,
-    ) -> impl Future<Output = Result<Vec<StatementRow>, Self::Error>> + Send {
-        async move {
-            let rows = sqlx::query(
-                "SELECT provider,statement_id,original_currency,\
-                 provider_total_minor::text provider_total_minor,\
-                 reconciled_total_minor::text reconciled_total_minor,evidence_id,\
-                 verified_at::text verified_at FROM billing_target_statements \
-                 WHERE holding_id=$1 AND month=$2",
-            )
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_all(&mut *self.connection)
-            .await?;
-            rows.iter().map(statement).collect()
-        }
+    ) -> Result<Vec<StatementRow>, Self::Error> {
+        let rows = sqlx::query(
+            "SELECT provider,statement_id,original_currency,\
+             provider_total_minor::text provider_total_minor,\
+             reconciled_total_minor::text reconciled_total_minor,evidence_id,\
+             verified_at::text verified_at FROM billing_target_statements \
+             WHERE holding_id=$1 AND month=$2",
+        )
+        .bind(holding.as_str())
+        .bind(month)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        rows.iter().map(statement).collect()
     }
 
-    fn approved_extras(
+    async fn approved_extras(
         &mut self,
         holding: &HoldingId,
         month: &str,
-    ) -> impl Future<Output = Result<Vec<ApprovedExtrasRow>, Self::Error>> + Send {
-        async move {
-            let rows = sqlx::query(
-                "SELECT id,kind,description,amount_satang::text amount_satang,evidence_id \
-                 FROM billing_target_extras WHERE holding_id=$1 AND month=$2 \
-                 ORDER BY approved_at,id",
-            )
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_all(&mut *self.connection)
-            .await?;
-            rows.iter()
-                .map(|row| {
-                    Ok(ApprovedExtrasRow {
-                        id: row.try_get("id")?,
-                        kind: row.try_get("kind")?,
-                        description: row.try_get("description")?,
-                        amount_satang: row
-                            .try_get("amount_satang")
-                            .map_err(|_| source_invalid())?,
-                        evidence_id: row.try_get("evidence_id")?,
-                    })
+    ) -> Result<Vec<ApprovedExtrasRow>, Self::Error> {
+        let rows = sqlx::query(
+            "SELECT id,kind,description,amount_satang::text amount_satang,evidence_id \
+             FROM billing_target_extras WHERE holding_id=$1 AND month=$2 \
+             ORDER BY approved_at,id",
+        )
+        .bind(holding.as_str())
+        .bind(month)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(ApprovedExtrasRow {
+                    id: row.try_get("id")?,
+                    kind: row.try_get("kind")?,
+                    description: row.try_get("description")?,
+                    amount_satang: row.try_get("amount_satang").map_err(|_| source_invalid())?,
+                    evidence_id: row.try_get("evidence_id")?,
                 })
-                .collect()
-        }
+            })
+            .collect()
     }
 
-    fn rating_seat_intervals(
+    async fn rating_seat_intervals(
         &mut self,
         holding: &HoldingId,
         month: &str,
-    ) -> impl Future<Output = Result<Vec<RatingSeatIntervalsRow>, Self::Error>> + Send {
-        async move {
-            let rows = sqlx::query(
-                "SELECT user_key,intervals_json,snapshot_id FROM billing_seat_usage \
-                 WHERE holding_id=$1 AND month=$2 ORDER BY user_key",
-            )
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_all(&mut *self.connection)
-            .await?;
-            rows.iter()
-                .map(|row| {
-                    Ok(RatingSeatIntervalsRow {
-                        user_key: row.try_get("user_key")?,
-                        intervals_json: row.try_get("intervals_json")?,
-                        snapshot_id: row.try_get("snapshot_id")?,
-                    })
+    ) -> Result<Vec<RatingSeatIntervalsRow>, Self::Error> {
+        let rows = sqlx::query(
+            "SELECT user_key,intervals_json,snapshot_id FROM billing_seat_usage \
+             WHERE holding_id=$1 AND month=$2 ORDER BY user_key",
+        )
+        .bind(holding.as_str())
+        .bind(month)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(RatingSeatIntervalsRow {
+                    user_key: row.try_get("user_key")?,
+                    intervals_json: row.try_get("intervals_json")?,
+                    snapshot_id: row.try_get("snapshot_id")?,
                 })
-                .collect()
-        }
+            })
+            .collect()
     }
 }
 
@@ -680,6 +677,25 @@ async fn serializable(
 impl crate::application::target_rate_command::RateTargetRepository
     for PgTargetBillingRepository<'_>
 {
+    fn license_entitled<'a>(
+        &'a mut self,
+        actor: &'a crate::domain::actor::BillingActor,
+        target: &'a HoldingId,
+    ) -> crate::application::BillingFuture<'a, bool, Self::Error> {
+        Box::pin(async move {
+            serializable(&mut *self.connection).await?;
+            Ok(match &self.license_proof {
+                Some(proof) => {
+                    proof.entitled
+                        && proof.actor_user_id == actor.user_id
+                        && proof.holding_id == *target
+                        && actor.holding_id.as_ref() == Some(target)
+                }
+                None => false,
+            })
+        })
+    }
+
     fn record_rating_run<'a>(
         &'a mut self,
         draft: &'a crate::application::target_rate_command::RateTargetDraft,
@@ -977,9 +993,7 @@ pub async fn execute_rate_target(
 
 type ApproveError = PgTransactionError<BusinessError>;
 
-impl crate::application::approve_target::ApproveTargetRepository
-    for PgTargetBillingRepository<'_>
-{
+impl crate::application::approve_target::ApproveTargetRepository for PgTargetBillingRepository<'_> {
     fn digest<'a>(
         &'a mut self,
         value: &'a str,
@@ -1080,15 +1094,13 @@ impl crate::application::approve_target::ApproveTargetRepository
             .fetch_optional(&mut *self.connection)
             .await?;
             row.map(|row| {
-                Ok::<_, ApproveError>(
-                    crate::application::approve_target::ApproveAccountSnapshot {
-                        version: i64::from(row.try_get::<i32, _>("version")?),
-                        payment_mode: row.try_get("payment_mode")?,
-                        consent_at: row.try_get("consent_at")?,
-                        card_json: row.try_get("card_json")?,
-                        customer_id: row.try_get("customer_id")?,
-                    },
-                )
+                Ok::<_, ApproveError>(crate::application::approve_target::ApproveAccountSnapshot {
+                    version: i64::from(row.try_get::<i32, _>("version")?),
+                    payment_mode: row.try_get("payment_mode")?,
+                    consent_at: row.try_get("consent_at")?,
+                    card_json: row.try_get("card_json")?,
+                    customer_id: row.try_get("customer_id")?,
+                })
             })
             .transpose()
         })
@@ -1218,14 +1230,17 @@ impl crate::application::approve_target::ApproveTargetRepository
 
     fn record_scheduled_change<'a>(
         &'a mut self,
-        id: &'a str,
-        holding: &'a HoldingId,
-        actor: &'a str,
-        kind: &'a str,
-        reason: &'a str,
-        details_json: &'a str,
-        now: TimestampMillis,
+        change: ScheduledChange<'a>,
     ) -> crate::application::BillingFuture<'a, bool, Self::Error> {
+        let ScheduledChange {
+            id,
+            holding,
+            actor,
+            kind,
+            reason,
+            details_json,
+            now,
+        } = change;
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let changed = sqlx::query(
@@ -1314,16 +1329,19 @@ impl crate::application::approve_target::ApproveTargetRepository
 
     fn create_billing_period<'a>(
         &'a mut self,
-        id: &'a str,
-        holding: &'a HoldingId,
-        enrollment_id: &'a str,
-        month: &'a str,
-        start: i64,
-        end: i64,
-        plan_id: &'a str,
-        plan_revision: i64,
-        support_satang: i64,
+        period: NewPeriod<'a>,
     ) -> crate::application::BillingFuture<'a, bool, Self::Error> {
+        let NewPeriod {
+            id,
+            holding,
+            enrollment_id,
+            month,
+            start,
+            end,
+            plan_id,
+            plan_revision,
+            support_satang,
+        } = period;
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let changed = sqlx::query(
@@ -1455,29 +1473,31 @@ impl crate::application::approve_target::ApproveTargetRepository
     ) -> crate::application::BillingFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
-            let changed = sqlx::query(
-                "UPDATE billing_accounts SET customer_id=$2 WHERE holding_id=$1",
-            )
-            .bind(holding.as_str())
-            .bind(customer_id)
-            .execute(&mut *self.connection)
-            .await?
-            .rows_affected();
+            let changed =
+                sqlx::query("UPDATE billing_accounts SET customer_id=$2 WHERE holding_id=$1")
+                    .bind(holding.as_str())
+                    .bind(customer_id)
+                    .execute(&mut *self.connection)
+                    .await?
+                    .rows_affected();
             Ok(changed == 1)
         })
     }
 
     fn insert_target_invoice<'a>(
         &'a mut self,
-        id: &'a str,
-        holding: &'a HoldingId,
-        period_id: &'a str,
-        total_satang: i64,
-        lines_json: &'a str,
-        payment_mode: &'a str,
-        now: TimestampMillis,
-        actor: &'a str,
+        invoice: InvoiceInsert<'a>,
     ) -> crate::application::BillingFuture<'a, bool, Self::Error> {
+        let InvoiceInsert {
+            id,
+            holding,
+            period_id,
+            total_satang,
+            lines_json,
+            payment_mode,
+            now,
+            actor,
+        } = invoice;
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let changed = sqlx::query(

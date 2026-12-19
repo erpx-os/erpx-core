@@ -11,23 +11,30 @@
 
 #[cfg(feature = "private-field-api")]
 use crate::private_development_api::DevelopmentApiConfiguration;
+#[cfg(feature = "private-field-api")]
 use axum::Router;
 use erpx_agent_server::public::assistant_ask::{
     AssistantAskContext, AssistantAskGenerator, AssistantAskHttpBackend, AssistantAskHttpFuture,
-    AssistantAskHttpRequest, AssistantAskHttpTarget, AssistantAskSources,
-    AssistantAskSourcesFuture, GeneratedAnswer, PgAssistantAsk, PgAssistantAskContext,
-    ask_assistant, assistant_ask_router_for_holdings,
+    AssistantAskHttpRequest, AssistantAskSources, AssistantAskSourcesFuture, GeneratedAnswer,
+    PgAssistantAsk, PgAssistantAskContext, ask_assistant,
+};
+#[cfg(any(feature = "private-field-api", test))]
+use erpx_agent_server::public::assistant_ask::{
+    AssistantAskHttpTarget, assistant_ask_router_for_holdings,
 };
 use erpx_agent_server::public::assistant_view::{
-    AssistantViewContext, AssistantViewHttpBackend, AssistantViewHttpFuture,
-    AssistantViewHttpTarget, PgAssistantView, assistant_view,
+    AssistantViewContext, AssistantViewHttpBackend, AssistantViewHttpFuture, PgAssistantView,
+    assistant_view,
 };
+#[cfg(any(feature = "private-field-api", test))]
+use erpx_agent_server::public::assistant_view::AssistantViewHttpTarget;
 #[cfg(feature = "private-field-api")]
 use erpx_agent_server::public::guided_intake_ports::THAI_HOTEL_SIMULATION_SLUG;
 use erpx_agent_server::public::guided_intake_ports::{AiProviderEnv, AiProviderSnapshot};
 use erpx_agent_server::public::native_assistant_sources::{
     AssistantSourceQuery, PgAssistantSourcesRead, assistant_sources,
 };
+#[cfg(any(feature = "private-field-api", test))]
 use erpx_agent_server::public::native_r3_assistant_get::assistant_get_router_for_holdings;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience, SystemAccountClock,
@@ -53,6 +60,7 @@ use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+#[cfg(feature = "private-field-api")]
 const ERROR: &str = "PRIVATE_API_AGENT_ASSISTANT_INVALID";
 
 fn unavailable() -> BusinessError {
@@ -206,6 +214,7 @@ impl AssistantAuthority {
             .ok_or_else(not_found)
     }
 
+    #[cfg(feature = "private-field-api")]
     fn view_targets(&self) -> Vec<AssistantViewHttpTarget> {
         let backend: Arc<dyn AssistantViewHttpBackend> = Arc::new(self.clone());
         self.targets
@@ -220,6 +229,7 @@ impl AssistantAuthority {
             .collect()
     }
 
+    #[cfg(feature = "private-field-api")]
     fn ask_targets(&self) -> Vec<AssistantAskHttpTarget> {
         let backend: Arc<dyn AssistantAskHttpBackend> = Arc::new(self.clone());
         self.targets
@@ -234,6 +244,7 @@ impl AssistantAuthority {
             .collect()
     }
 
+    #[cfg(feature = "private-field-api")]
     fn routers(&self) -> Result<Router, BusinessError> {
         Ok(assistant_get_router_for_holdings(self.view_targets())?
             .merge(assistant_ask_router_for_holdings(self.ask_targets())?))
@@ -695,6 +706,7 @@ mod tests {
             model: "simulation".into(),
             kind: erpx_agent_server::public::guided_intake_ports::AiProviderKind::Text,
             deployment_digest: Some("digest".into()),
+            funding_source: erpx_agent_server::public::guided_intake_ports::AiProviderFunding::Unknown,
         };
         let generated = runtime
             .block_on(generator.generate(&snapshot, &json!([{"role": "user", "content": "{}"}])))

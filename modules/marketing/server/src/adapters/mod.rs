@@ -1,3 +1,4 @@
+pub mod actor_context;
 pub mod campaign_attribution;
 pub mod campaign_attribution_http;
 pub mod crm_handoff;
@@ -9,6 +10,7 @@ pub mod link_cost;
 pub mod marketing_route_command_http;
 pub mod marketing_route_http;
 pub mod marketing_workspace;
+pub mod marketing_plan_execute;
 pub mod marketing_select_head;
 pub mod native_command_http;
 pub mod native_command_postgres;
@@ -23,4 +25,5 @@ pub mod native_public_presentation;
 pub mod native_public_submission;
 pub mod native_read;
 pub mod native_read_http;
+pub mod native_read_postgres;
 pub mod native_r3_marketing;

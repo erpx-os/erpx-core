@@ -199,7 +199,7 @@ impl ServiceCompletionCommand {
         let note = self.evidence_note.trim();
         if !valid_date(&self.date)
             || self.expected_version < 1
-            || note.len() < NOTE_MIN
+            || note.chars().count() < NOTE_MIN
             || note.chars().count() > NOTE_MAX
             || self.lines.is_empty()
             || self.lines.len() > COMPLETION_LINES_LIMIT

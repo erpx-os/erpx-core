@@ -4,6 +4,9 @@ import { nativeApiError } from './native-api-proxy';
 const deviceAccounts = '/api/v1/account/device-accounts';
 const invitationPath = '/api/v1/account-invitations';
 const securityPath = '/api/v1/account/security';
+const signInPath = '/api/auth/sign-in/email';
+const signOutPath = '/api/auth/sign-out';
+const sessionPath = '/api/auth/get-session';
 const deviceActions = new Set(['initialize', 'active', 'sign-in'].map(action => `${deviceAccounts}/${action}`));
 
 export function accountNativeRoute(url: string) {
@@ -12,6 +15,8 @@ export function accountNativeRoute(url: string) {
   if (path === securityPath) return 'security';
   if (path === deviceAccounts) return 'device-read';
   if (path && deviceActions.has(path)) return 'device-write';
+  if (path === signInPath || path === signOutPath) return 'auth-write';
+  if (path === sessionPath) return 'auth-read';
   return accountSsoRoute(url);
 }
 
@@ -26,6 +31,8 @@ const allowedMethods = {
   security: ['GET', 'POST'],
   'device-read': ['GET', 'DELETE', 'OPTIONS'],
   'device-write': ['POST', 'OPTIONS'],
+  'auth-write': ['POST', 'OPTIONS'],
+  'auth-read': ['GET'],
   'sso-authorize': ['GET'],
   'sso-client': ['GET'],
 } as const;

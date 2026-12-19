@@ -23,6 +23,9 @@ pub use domain::{
 };
 pub use http::{LaneTarget, router, router_for_holdings, router_with_reader};
 pub use postgres::PgCustomerNoteRead;
+pub use read_execute::{
+    PgSalesReadExecute, SalesReadExecute, SalesReadExecuteFuture, is_read_execute_kind,
+};
 pub use pricing_application::{PriceListRead, PriceListReadFuture, read_workspace};
 pub use pricing_domain::{
     ORACLE_PRICE_ITEMS_SQL, ORACLE_PRICE_LISTS_SQL, PriceListItemRow, PriceListQuery, PriceListRow,

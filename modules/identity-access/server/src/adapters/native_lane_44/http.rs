@@ -6,7 +6,7 @@
 //! SQL and never calls a TypeScript route.
 
 use super::application::{
-    NativeRouteBackend, RouteFuture, RouteReply, RouteRequest, missing_key, valid_key,
+    NativeRouteBackend, RouteReply, RouteRequest, missing_key, valid_key,
 };
 use super::domain::{
     IamOperation, LaneTarget, RouteCookie, RouteFamily, RouteInput, RouteMethod, iam_operation,
@@ -179,10 +179,10 @@ fn valid_origin(origin: &str) -> bool {
         .is_some_and(|host| !host.is_empty() && !host.contains('/') && !host.contains('@'))
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: header::HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -197,11 +197,11 @@ fn target<'a>(
     state: &'a LaneState,
     headers: &HeaderMap,
     slug: &str,
-    family: RouteFamily,
+    _family: RouteFamily,
     method: RouteMethod,
 ) -> Result<&'a (LaneTarget, Arc<dyn NativeRouteBackend>), BusinessError> {
     let host = unique_header(headers, header::HOST)?
-        .filter(|host| !host.is_empty() && host.len() <= 255)
+        .filter(|host| !host.is_empty() && host.chars().count() <= 255)
         .ok_or_else(missing)?;
     let found = state
         .targets
@@ -216,12 +216,7 @@ fn target<'a>(
                 "Use the registered Holding origin.",
             ));
         }
-    } else if method == RouteMethod::Post
-        && matches!(
-            family,
-            RouteFamily::AssignmentsActive | RouteFamily::CompaniesActive
-        )
-    {
+    } else if method == RouteMethod::Post {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
             "ORIGIN_FORBIDDEN",
@@ -378,6 +373,7 @@ async fn companies_active(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::native_lane_44::application::RouteFuture;
     use erpx_platform_runtime_server::public::http_support::serve;
     use std::net::SocketAddr;
 

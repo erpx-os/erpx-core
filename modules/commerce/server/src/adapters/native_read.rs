@@ -38,7 +38,7 @@ fn scope_required(field: BindField) -> BusinessError {
     BusinessError::invalid("COMMERCE_READ_SCOPE_REQUIRED", message)
 }
 
-fn bind_value<'a>(field: BindField, scope: &'a ReadScope<'_>) -> Option<String> {
+fn bind_value(field: BindField, scope: &ReadScope<'_>) -> Option<String> {
     match field {
         BindField::RecordId => scope.record_id.map(str::to_owned),
         BindField::CompanyId => scope.company_id.map(str::to_owned),

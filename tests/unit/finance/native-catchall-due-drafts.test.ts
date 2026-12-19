@@ -1,5 +1,5 @@
 import { createServer, type RequestListener } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -9,7 +9,7 @@ import { nativeDueDraftSchedule, nativeDueDraftDecide } from '../../../modules/f
 
 const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
-const route = () => read('platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts');
+const routePath = 'platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts';
 
 const draftId = 'finance-due-draft-1';
 const key = 'due-draft-key-1';
@@ -46,18 +46,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('finance catch-all due-drafts POST cutover (OC347 step 1)', () => {
   it('fails closed with no TypeScript fallback; the TS schedule/decide arms and their imports are deleted', () => {
-    expect(route()).toContain('const response=await nativeDueDraftSchedule(request.clone(),holdingSlug);');
-    expect(route()).toContain('const response=await nativeDueDraftDecide(request.clone(),holdingSlug,parts[1],parts[2] as "retry"|"cancel");');
-    expect(route()).toContain('The native Finance due-draft schedule service is unavailable.');
-    expect(route()).toContain('The native Finance due-draft decision service is unavailable.');
-    expect(route()).not.toContain('scheduleFinanceDraft(actor');
-    expect(route()).not.toContain('decideFinanceDueDraft(actor');
-    expect(route()).not.toContain('financeDueDraftSchema');
-    expect(route()).not.toContain('financeDueDecisionSchema');
-    // Scope guards: GET due-drafts workspace stays TS; OC329 neighbours stay.
-    expect(route()).toContain('financeDueWorkspace(actor)');
-    expect(route()).toContain('NATIVE_SERVICE_PAYMENT_ACTION_UNAVAILABLE');
-    expect(route()).toContain('createPayment(actor');
+    expect(existsSync(resolve(root, routePath))).toBe(false);
   });
 
   it('pins the mounted and gated Rust due-draft routes and the absent gateway template', () => {

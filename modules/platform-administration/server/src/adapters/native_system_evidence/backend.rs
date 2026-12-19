@@ -39,12 +39,15 @@ use erpx_identity_access_server::public::effective_authority::{
     AuthorizedWorkContext, HoldingWorkAuthorizer, WorkAuthorizationRequest,
     WorkPermissionRequirement,
 };
+use erpx_identity_access_server::public::control_read_plan::{
+    ControlReadExecutePort, ControlReadExecuteRequest, PC_FRESH_MFA, PgControlReadExecutor,
+};
 use erpx_identity_access_server::public::work_context::{
-    HoldingWorkspaceRequest, probe_fresh_until,
+    HoldingWorkspaceRequest, fresh_mfa_cutoff, probe_fresh_until,
 };
 use erpx_identity_access_server::public::{AccountPolicy, RequestAudience};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::Value;
 use std::future::Future;
@@ -89,7 +92,7 @@ fn optional_slug(headers: &HeaderMap, name: &str) -> Result<Option<String>, Busi
         None => Ok(None),
         Some(value)
             if !value.is_empty()
-                && value.len() <= 128
+                && value.chars().count() <= 128
                 && value.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -168,6 +171,84 @@ impl FreshMfaProbe for UnavailableFreshMfaProbe {
         _now: i64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, BusinessError>> + Send + 'a>> {
         Box::pin(async move { Ok(false) })
+    }
+}
+
+pub fn iso_now(now: i64) -> String {
+    let days = now.div_euclid(86_400_000);
+    let rem = now.rem_euclid(86_400_000);
+    let hour = rem / 3_600_000;
+    let minute = rem % 3_600_000 / 60_000;
+    let second = rem % 60_000 / 1_000;
+    let milli = rem % 1_000;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{milli:03}Z")
+}
+
+pub fn fresh_mfa_values(user_id: &str, session_id: &str, now: i64) -> Vec<Value> {
+    vec![
+        Value::String(user_id.to_owned()),
+        Value::String(session_id.to_owned()),
+        serde_json::json!(fresh_mfa_cutoff(now)),
+        Value::String(iso_now(now)),
+    ]
+}
+
+fn probe_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PLATFORM_FRESH_MFA_PROBE_UNAVAILABLE",
+        "The fresh MFA probe is unavailable.",
+    )
+}
+
+pub struct PgFreshMfaProbe {
+    executor: PgControlReadExecutor,
+}
+
+impl PgFreshMfaProbe {
+    pub fn new(control: DatabasePool) -> Self {
+        Self {
+            executor: PgControlReadExecutor::new(control),
+        }
+    }
+}
+
+impl FreshMfaProbe for PgFreshMfaProbe {
+    fn probe<'a>(
+        &'a self,
+        user_id: &'a str,
+        session_id: &'a str,
+        now: i64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, BusinessError>> + Send + 'a>> {
+        Box::pin(async move {
+            let values = fresh_mfa_values(user_id, session_id, now);
+            let headers = HeaderMap::new();
+            let outcome = self
+                .executor
+                .execute_read(ControlReadExecuteRequest {
+                    host: "",
+                    holding_slug: "",
+                    headers: &headers,
+                    actor: user_id,
+                    kind: PC_FRESH_MFA,
+                    values: &values,
+                })
+                .await?;
+            match outcome {
+                Some(_) => Ok(true),
+                None => Err(probe_unavailable()),
+            }
+        })
     }
 }
 
@@ -580,5 +661,46 @@ mod tests {
 
         // Mint preserves the widened facts untouched.
         assert_eq!(local.work.session_id, "session-1");
+    }
+
+    use erpx_identity_access_server::public::control_read_plan::{SQL_FRESH_MFA, pg_sql, plan};
+
+    #[test]
+    fn iso_now_matches_known_instants() {
+        assert_eq!(iso_now(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_now(1), "1970-01-01T00:00:00.001Z");
+        assert_eq!(iso_now(86_400_000), "1970-01-02T00:00:00.000Z");
+        assert_eq!(iso_now(1_700_000_100_000), "2023-11-14T22:15:00.000Z");
+        assert_eq!(iso_now(-1), "1969-12-31T23:59:59.999Z");
+        assert_eq!(iso_now(951_782_400_000), "2000-02-29T00:00:00.000Z");
+        assert_eq!(iso_now(1_709_164_800_000), "2024-02-29T00:00:00.000Z");
+    }
+
+    #[test]
+    fn fresh_mfa_values_bind_user_session_cutoff_and_iso() {
+        let now = 1_700_000_100_000;
+        let values = fresh_mfa_values("user-1", "session-1", now);
+        assert_eq!(values.len(), 4);
+        assert_eq!(values[0], serde_json::json!("user-1"));
+        assert_eq!(values[1], serde_json::json!("session-1"));
+        assert_eq!(values[2], serde_json::json!(1_699_999_800_000_i64));
+        assert_eq!(values[3], serde_json::json!("2023-11-14T22:15:00.000Z"));
+    }
+
+    #[test]
+    fn fresh_mfa_plan_is_the_registered_statement() {
+        let values = fresh_mfa_values("user-1", "session-1", 1_700_000_100_000);
+        let planned = plan(PC_FRESH_MFA, &values).unwrap();
+        assert_eq!(planned.sql, SQL_FRESH_MFA);
+        assert_eq!(
+            pg_sql(planned.sql),
+            "SELECT 1 FROM iam_mfa_sessions f JOIN iam_mfa m ON m.user_id=f.user_id AND m.enabled=true JOIN session s ON s.id=f.session_id AND s.\"userId\"=f.user_id WHERE f.user_id=$1 AND f.session_id=$2 AND f.verified_at>$3 AND s.\"expiresAt\"::timestamptz>$4::timestamptz"
+        );
+    }
+
+    #[test]
+    fn fresh_mfa_plan_rejects_non_positive_cutoff() {
+        let values = fresh_mfa_values("user-1", "session-1", 0);
+        assert!(plan(PC_FRESH_MFA, &values).is_err());
     }
 }

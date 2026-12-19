@@ -168,19 +168,23 @@ pub trait StaffOrganizationPort: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<(), StaffOrgError>> + Send + 'a>>;
 }
 
+pub struct RetirementNotifyRequest<'a> {
+    pub actor: &'a LifecycleActor,
+    pub key: &'a str,
+    pub company_id: &'a str,
+    pub owner: &'a str,
+    pub task_id: &'a str,
+    pub message: &'a str,
+    pub now_ms: i64,
+}
+
 /// Collaboration notification planner port (composition binds
 /// the native notification-statement planner; retained retirement
 /// staging awaits it before commit, failures abort the save).
 pub trait NotificationPort: Send + Sync {
     fn plan_retirement<'a>(
         &'a self,
-        actor: &'a LifecycleActor,
-        key: &'a str,
-        company_id: &'a str,
-        owner: &'a str,
-        task_id: &'a str,
-        message: &'a str,
-        now_ms: i64,
+        request: &'a RetirementNotifyRequest<'a>,
     ) -> CaseFuture<'a, PlannedStatement>;
 }
 
@@ -322,13 +326,15 @@ async fn preview_internal(
         ));
     }
     let incoming = input.incoming();
-    let recommended_pay = if incoming && position.is_some() && actor.has("people.compensation.read")
+    let recommended_pay = if incoming
+        && let Some(position) = &position
+        && actor.has("people.compensation.read")
     {
         ports
             .reads
             .recommended_pay(
                 &actor.company_id,
-                &position.as_ref().unwrap().id,
+                &position.id,
                 actor.branch_id.as_deref(),
                 actor.department_id.as_deref(),
             )
@@ -336,10 +342,10 @@ async fn preview_internal(
     } else {
         None
     };
-    let recommended_leave = if incoming && position.is_some() {
+    let recommended_leave = if incoming && let Some(position) = &position {
         ports
             .reads
-            .recommended_leave(&actor.company_id, &position.as_ref().unwrap().level_id)
+            .recommended_leave(&actor.company_id, &position.level_id)
             .await?
     } else {
         None
@@ -614,15 +620,15 @@ async fn prepare_save_plan(
                 let message = format!("{} · {}", task.label, engagement.legal_name);
                 let planned = ports
                     .notify
-                    .plan_retirement(
+                    .plan_retirement(&RetirementNotifyRequest {
                         actor,
-                        &notify_key,
-                        &actor.company_id,
-                        &owner,
-                        &task.task_id,
-                        &message,
+                        key: &notify_key,
+                        company_id: &actor.company_id,
+                        owner: &owner,
+                        task_id: &task.task_id,
+                        message: &message,
                         now_ms,
-                    )
+                    })
                     .await?;
                 task.notify = Some(planned);
             }

@@ -68,7 +68,7 @@ impl GrantSaveInput {
         let updated_at = integer(raw, "updatedAt")?;
         let actor_id = text(raw, "actorId", MAX_ID)?;
         let idempotency_key = text(raw, "idempotencyKey", 128)?;
-        if idempotency_key.len() < 16
+        if idempotency_key.chars().count() < 16
             || !idempotency_key
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -76,16 +76,20 @@ impl GrantSaveInput {
             return Err(invalid());
         }
         let request_hash = text(raw, "requestHash", 128)?;
-        if request_hash.len() != 64 || !request_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if request_hash.chars().count() != 64
+            || !request_hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return Err(invalid());
         }
         let before_json = match raw.get("beforeJson") {
             None | Some(Value::Null) => None,
-            Some(Value::String(value)) if value.len() <= MAX_TEXT => Some(value.clone()),
+            Some(Value::String(value)) if value.chars().count() <= MAX_TEXT => Some(value.clone()),
             _ => return Err(invalid()),
         };
         let after_json = match raw.get("afterJson") {
-            Some(Value::String(value)) if !value.is_empty() && value.len() <= MAX_TEXT => {
+            Some(Value::String(value))
+                if !value.is_empty() && value.chars().count() <= MAX_TEXT =>
+            {
                 value.clone()
             }
             _ => return Err(invalid()),
@@ -127,7 +131,9 @@ impl GrantSaveInput {
 
 fn text(raw: &Value, field: &str, max: usize) -> Result<String, BusinessError> {
     match raw.get(field) {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= max => Ok(value.clone()),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= max => {
+            Ok(value.clone())
+        }
         _ => Err(invalid()),
     }
 }
@@ -143,14 +149,6 @@ pub fn invalid() -> BusinessError {
     BusinessError::invalid(
         "COMMERCIAL_GRANT_SAVE_INVALID",
         "Review the Company package grant write.",
-    )
-}
-
-pub fn unavailable() -> BusinessError {
-    BusinessError::new(
-        erpx_platform_shared_server::public::FailureKind::Unavailable,
-        "COMMERCIAL_WAVE2_UNAVAILABLE",
-        "The native Commercial service is unavailable.",
     )
 }
 
@@ -185,6 +183,20 @@ mod tests {
         assert_eq!(input.company_id, "company-1");
         assert_eq!(input.record_id(), "company-1:supply.receiving");
         assert_eq!(input.plan().unwrap().next_version, 1);
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let mut value = raw();
+        value["reason"] = json!("ก".repeat(4000));
+        value["evidence"] = json!("😀".repeat(4000));
+        assert!(GrantSaveInput::parse(&value).is_ok());
+        let mut value = raw();
+        value["reason"] = json!("ก".repeat(4001));
+        assert!(GrantSaveInput::parse(&value).is_err());
+        let mut value = raw();
+        value["afterJson"] = json!("ก".repeat(4001));
+        assert!(GrantSaveInput::parse(&value).is_err());
     }
 
     #[test]

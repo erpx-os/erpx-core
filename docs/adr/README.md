@@ -1,8 +1,8 @@
 # Architecture decisions
 
-Current development reading order: [ADR-051 Holding addresses](ADR-051-holding-addresses-and-workspace-paths.md), [ADR-050 Apps/Work](ADR-050-apps-feed-and-work-retirement.md), then [ADR-049 independent apps](ADR-049-product-app-workspaces-and-development-verification.md). There are21 active apps plus retained non-product compatibility source, and three Holding hosts plus Account. Historical decisions retain their original text; supersession notices identify the parts that no longer govern development. [README recovery](../../README.md#recovery) replaces the removed standalone cutover document.
+Current development reading order on `codex/erpx-dioxus-foundation`: [ADR-059 Dioxus Foundation](ADR-059-dioxus-foundation.md), then [ADR-052 Rust backend and domain-aligned frontend](ADR-052-rust-backend-and-domain-aligned-frontend.md), then [ADR-051 Holding addresses](ADR-051-holding-addresses-and-workspace-paths.md), [ADR-050 Apps/Work](ADR-050-apps-feed-and-work-retirement.md), and [ADR-049 independent apps](ADR-049-product-app-workspaces-and-development-verification.md) where not superseded below. Historical decisions retain their original text; supersession notices identify the parts that no longer govern development. [README recovery](../../README.md#recovery) replaces the removed standalone cutover document.
 
-Reviewed 2026-10-03. Decisions retain their identifiers and original rationale; implementation acceptance is recorded separately. Current stack: ADR-020/024/032; configured file storage: ADR-035/036; Sandbox pricing: ADR-037; manual currencies and immutable money snapshots: ADR-038.
+Reviewed 2026-12-17. Decisions retain their identifiers and original rationale; implementation acceptance is recorded separately. Current direction: ADR-059 (Dioxus foundation) over ADR-052 (Rust modular monolith); ADR-020/024 describe the retained Next.js runtime during migration, not the target stack on this branch; configured file storage: ADR-035/036; Sandbox pricing: ADR-037; manual currencies and immutable money snapshots: ADR-038.
 
 | Decision | Current disposition |
 | --- | --- |
@@ -21,11 +21,11 @@ Reviewed 2026-10-03. Decisions retain their identifiers and original rationale; 
 | [ADR-017: Universal record collaboration and human-approved AI](ADR-017-universal-record-collaboration-and-human-approved-ai.md) | Retained decision; apply current owner contract |
 | [ADR-018: Modular AI and separately reviewed hosted commercial offerings](ADR-018-open-source-modular-ai-and-hosted-stepper-pricing.md) | Product boundaries retained; prices superseded by ADR-028/037 |
 | [ADR-019: Typed record mentions and human-reviewed field proposals](ADR-019-universal-record-mentions-and-per-module-field-ai.md) | Retained decision; apply current owner contract |
-| [ADR-020: Next.js App Router stack](ADR-020-nextjs-stack.md) | Retained decision; apply current owner contract |
+| [ADR-020: Next.js App Router stack](ADR-020-nextjs-stack.md) | Retained only for legacy Next.js routes during migration; target direction is ADR-052/059 |
 | [ADR-021: Social engagement layer (ERP as social network)](ADR-021-social-engagement-layer.md) | Retained decision; apply current owner contract |
 | [ADR-022: Cloudflare runtime and persistence](ADR-022-cloudflare-runtime.md) | Runtime superseded by ADR-024 |
 | [ADR-023: Three-level workspace authorization and canonical slug routing](ADR-023-three-level-workspace-routing.md) | Retained decision; apply current owner contract |
-| [ADR-024: Local Node.js and PostgreSQL behind Cloudflare Tunnel](ADR-024-local-postgresql-runtime.md) | Current runtime; topology/storage amended by ADR-032/035 |
+| [ADR-024: Local Node.js and PostgreSQL behind Cloudflare Tunnel](ADR-024-local-postgresql-runtime.md) | Legacy Next.js runtime during migration; topology/storage amended by ADR-032/035; target stack superseded by ADR-052/059 |
 | [ADR-025: Multiple identity providers and scoped identity replacement](ADR-025-multiple-identity-providers-and-scoped-replacement.md) | Retained decision; apply current owner contract |
 | [ADR-026: Reviewed local access policies](ADR-026-reviewed-local-access-policies.md) | Retained decision; apply current owner contract |
 | [ADR-027: Separate product, workspace and legal document identity](ADR-027-workspace-and-document-branding.md) | Retained decision; apply current owner contract |
@@ -77,3 +77,5 @@ Historical Rust terms and dated rollout evidence in older decisions apply to tha
 - [ADR-054: Competing delta CRLs](ADR-054-preserve-proved-revocation-across-competing-delta-crls.md) — preserve independently proved revocation and record its separate legacy-oracle exception.
 
 - [ADR-058: Module-first workspaces](ADR-058-module-first-workspaces.md)
+
+- [ADR-059 — Dioxus Foundation](ADR-059-dioxus-foundation.md)

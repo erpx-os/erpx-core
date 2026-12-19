@@ -73,6 +73,22 @@ pub trait ServiceTeamHttpBackend: Send + Sync {
     ) -> SupportHttpFuture<'a, ServiceTeamResult>;
 }
 
+pub struct SupportPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub sql: &'a str,
+    pub values: &'a [Value],
+}
+
+pub trait SupportPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: SupportPlanExecuteRequest<'a>,
+    ) -> SupportHttpFuture<'a, Value>;
+}
+
 pub struct ServiceTeamHttpTarget {
     pub host: String,
     pub holding_slug: String,
@@ -95,10 +111,18 @@ impl SupportHttpTargetSpec for ServiceTeamHttpTarget {
 
 struct ServiceTeamHttpState {
     targets: BTreeMap<(String, String), ServiceTeamHttpTarget>,
+    plan_executor: Option<Arc<dyn SupportPlanExecutePort>>,
 }
 
 pub fn service_teams_http_router(
     targets: Vec<ServiceTeamHttpTarget>,
+) -> Result<Router, BusinessError> {
+    service_teams_http_router_with_plan_executor(targets, None)
+}
+
+pub fn service_teams_http_router_with_plan_executor(
+    targets: Vec<ServiceTeamHttpTarget>,
+    plan_executor: Option<Arc<dyn SupportPlanExecutePort>>,
 ) -> Result<Router, BusinessError> {
     let configured = configure_targets(targets, "SERVICE_TEAMS_HTTP_CONFIGURATION_INVALID")?;
     Ok(Router::new()
@@ -132,6 +156,7 @@ pub fn service_teams_http_router(
         )
         .with_state(Arc::new(ServiceTeamHttpState {
             targets: configured,
+            plan_executor,
         })))
 }
 
@@ -145,7 +170,7 @@ async fn plan_read(
     request: Request,
 ) -> Response {
     let result = async move {
-        let _target = selected_target(&state.targets, request.headers(), &slug)?;
+        let target = selected_target(&state.targets, request.headers(), &slug)?;
         no_query(request.uri().query())?;
         let headers = request.headers().clone();
         if !unique_header(&headers, header::CONTENT_TYPE)?
@@ -186,25 +211,89 @@ async fn plan_read(
                     scheduled,
                 )
                 .ok_or_else(validation_failed)?;
-            return Ok(json!({
-                "statements": [{ "sql": sql, "values": values[..4].to_vec() }]
-            }));
+            let bound = values[..4].to_vec();
+            return match &state.plan_executor {
+                Some(executor) => {
+                    let rows = executor
+                        .execute_plan(SupportPlanExecuteRequest {
+                            host: &target.host,
+                            holding_slug: &target.holding_slug,
+                            headers: &headers,
+                            kind,
+                            sql: &sql,
+                            values: &bound,
+                        })
+                        .await?;
+                    Ok(json!({
+                        "statements": [{ "sql": sql, "values": bound }],
+                        "rows": rows
+                    }))
+                }
+                None => Ok(json!({
+                    "statements": [{ "sql": sql, "values": bound }]
+                })),
+            };
         }
         if let Some(guard) = crate::adapters::native_support_read_sql::guard_statement(kind) {
             if values.len() != guard.bind_count {
                 return Err(validation_failed());
             }
-            return Ok(json!({
-                "statements": [{ "sql": guard.condition, "values": values, "guard": true }]
-            }));
+            return match &state.plan_executor {
+                Some(executor) => {
+                    let wrapped = format!("SELECT ({})", guard.condition);
+                    let rows = executor
+                        .execute_plan(SupportPlanExecuteRequest {
+                            host: &target.host,
+                            holding_slug: &target.holding_slug,
+                            headers: &headers,
+                            kind,
+                            sql: &wrapped,
+                            values: &values,
+                        })
+                        .await?;
+                    let satisfied = rows
+                        .as_array()
+                        .and_then(|rows| rows.first())
+                        .and_then(Value::as_object)
+                        .and_then(|object| object.values().next())
+                        .and_then(Value::as_bool)
+                        .ok_or_else(crate::adapters::support_plan_execute::unavailable)?;
+                    Ok(json!({
+                        "statements": [{ "sql": guard.condition, "values": values, "guard": true }],
+                        "rows": rows,
+                        "guardSatisfied": satisfied
+                    }))
+                }
+                None => Ok(json!({
+                    "statements": [{ "sql": guard.condition, "values": values, "guard": true }]
+                })),
+            };
         }
         if let Some(statement) = crate::adapters::native_support_read_sql::read_statement(kind) {
             if values.len() != statement.bind_count {
                 return Err(validation_failed());
             }
-            return Ok(json!({
-                "statements": [{ "sql": statement.sql, "values": values }]
-            }));
+            return match &state.plan_executor {
+                Some(executor) => {
+                    let rows = executor
+                        .execute_plan(SupportPlanExecuteRequest {
+                            host: &target.host,
+                            holding_slug: &target.holding_slug,
+                            headers: &headers,
+                            kind,
+                            sql: statement.sql,
+                            values: &values,
+                        })
+                        .await?;
+                    Ok(json!({
+                        "statements": [{ "sql": statement.sql, "values": values }],
+                        "rows": rows
+                    }))
+                }
+                None => Ok(json!({
+                    "statements": [{ "sql": statement.sql, "values": values }]
+                })),
+            };
         }
         Err(validation_failed())
     }
@@ -224,7 +313,7 @@ async fn plan_lock(
     request: Request,
 ) -> Response {
     let result = async move {
-        let _target = selected_target(&state.targets, request.headers(), &slug)?;
+        let target = selected_target(&state.targets, request.headers(), &slug)?;
         no_query(request.uri().query())?;
         let headers = request.headers().clone();
         if !unique_header(&headers, header::CONTENT_TYPE)?
@@ -259,9 +348,28 @@ async fn plan_lock(
         if values.len() != lock.bind_count {
             return Err(validation_failed());
         }
-        Ok(json!({
-            "statements": [{ "sql": lock.sql, "values": values }]
-        }))
+        match &state.plan_executor {
+            Some(executor) => {
+                let rows = executor
+                    .execute_plan(SupportPlanExecuteRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        kind,
+                        sql: lock.sql,
+                        values: &values,
+                    })
+                    .await?;
+                Ok(json!({
+                    "statements": [{ "sql": lock.sql, "values": values }],
+                    "rows": rows,
+                    "locked": true
+                }))
+            }
+            None => Ok(json!({
+                "statements": [{ "sql": lock.sql, "values": values }]
+            })),
+        }
     }
     .await;
     match result {
@@ -277,7 +385,7 @@ fn response_value<T: serde::Serialize>(value: T) -> Result<Value, BusinessError>
 }
 
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 async fn options(
@@ -449,6 +557,8 @@ mod tests {
     use super::*;
     use crate::adapters::support_http::block_on;
     use erpx_platform_runtime_server::public::http_support::{body::Body, json};
+    use erpx_platform_runtime_server::public::http_support::StatusCode;
+    use erpx_platform_shared_server::public::FailureKind;
     use std::sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -527,6 +637,18 @@ mod tests {
         let target = target(backend);
         Arc::new(ServiceTeamHttpState {
             targets: BTreeMap::from([((target.host.clone(), target.holding_slug.clone()), target)]),
+            plan_executor: None,
+        })
+    }
+
+    fn plan_state(
+        backend: Arc<Backend>,
+        executor: Option<Arc<dyn SupportPlanExecutePort>>,
+    ) -> Arc<ServiceTeamHttpState> {
+        let target = target(backend);
+        Arc::new(ServiceTeamHttpState {
+            targets: BTreeMap::from([((target.host.clone(), target.holding_slug.clone()), target)]),
+            plan_executor: executor,
         })
     }
 
@@ -975,6 +1097,217 @@ mod tests {
         let condition = body["data"]["statements"][0]["sql"].as_str().unwrap();
         assert!(condition.starts_with("EXISTS(SELECT 1 FROM support_tickets t WHERE t.id=?"));
         assert!(condition.ends_with("AND t.owner_id=?)"));
+    }
+
+    struct PlanExecutor {
+        seen: Arc<Mutex<Vec<String>>>,
+        deny: bool,
+    }
+
+    impl SupportPlanExecutePort for PlanExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: SupportPlanExecuteRequest<'a>,
+        ) -> SupportHttpFuture<'a, Value> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}|{}|{}|{}|{}",
+                    request.host,
+                    request.holding_slug,
+                    request.kind,
+                    request.sql,
+                    serde_json::to_string(request.values).unwrap()
+                ));
+                if self.deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                if request.sql.starts_with("SELECT (") {
+                    return Ok(json!([{"guard": true}]));
+                }
+                Ok(json!([{"id": "ticket-1", "version": 1}]))
+            })
+        }
+    }
+
+    fn plan_body(response: Response) -> (StatusCode, Value) {
+        let status = response.status();
+        let bytes = block_on(to_bytes(response.into_body(), SERVICE_TEAM_BODY_LIMIT)).unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[test]
+    fn command_plan_with_executor_executes_owner_reads_and_guards() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let executor: Arc<dyn SupportPlanExecutePort> = Arc::new(PlanExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let state = plan_state(Arc::new(Backend::default()), Some(executor));
+        let (status, body) = plan_body(block_on(plan_read(
+            State(state.clone()),
+            Path("acme".into()),
+            plan_post(
+                "/support/command-plan",
+                json!({"kind": "support_rd_service_coverage_history", "values": ["company-1"]}),
+            ),
+        )));
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["rows"][0]["id"], json!("ticket-1"));
+        assert!(body["data"]["statements"][0]["sql"]
+            .as_str()
+            .unwrap()
+            .starts_with("SELECT"));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(seen.lock().unwrap()[0]
+            .contains("acme.example.test|acme|support_rd_service_coverage_history"));
+
+        let (status, body) = plan_body(block_on(plan_read(
+            State(state.clone()),
+            Path("acme".into()),
+            plan_post(
+                "/support/command-plan",
+                json!({"kind": "support_gd_evidence_owner", "values": [1, 2, 3, 4, 5, 6, 7, 8]}),
+            ),
+        )));
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["statements"][0]["guard"], Value::Bool(true));
+        assert_eq!(body["data"]["guardSatisfied"], Value::Bool(true));
+        assert_eq!(body["data"]["rows"][0]["guard"], Value::Bool(true));
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert!(seen.lock().unwrap()[1].contains("SELECT (EXISTS(SELECT 1 FROM support_tickets"));
+
+        let (status, _) = plan_body(block_on(plan_read(
+            State(state.clone()),
+            Path("acme".into()),
+            plan_post(
+                "/support/command-plan",
+                json!({"kind": "bogus.read", "values": []}),
+            ),
+        )));
+        assert_eq!(status, 422);
+        let (status, _) = plan_body(block_on(plan_read(
+            State(state),
+            Path("unknown".into()),
+            plan_post(
+                "/support/command-plan",
+                json!({"kind": "support_rd_service_coverage_history", "values": ["company-1"]}),
+            ),
+        )));
+        assert_eq!(status, 404);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn lock_plan_with_executor_executes_and_without_executor_plans() {
+        let (status, body) = plan_body(block_on(plan_lock(
+            State(state(Arc::new(Backend::default()))),
+            Path("acme".into()),
+            plan_post(
+                "/support/lock-plan",
+                json!({"kind": "support_lock_ticket_portal_unit", "values": []}),
+            ),
+        )));
+        assert_eq!(status, 200);
+        assert!(body["data"]["statements"][0]["sql"]
+            .as_str()
+            .unwrap()
+            .starts_with("LOCK TABLE"));
+        assert!(body["data"].get("locked").is_none());
+        assert!(body["data"].get("rows").is_none());
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let executor: Arc<dyn SupportPlanExecutePort> = Arc::new(PlanExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let state = plan_state(Arc::new(Backend::default()), Some(executor));
+        let (status, body) = plan_body(block_on(plan_lock(
+            State(state.clone()),
+            Path("acme".into()),
+            plan_post(
+                "/support/lock-plan",
+                json!({"kind": "support_lock_ticket_source_row", "values": ["ticket-1", "company-1"]}),
+            ),
+        )));
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["locked"], Value::Bool(true));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(seen.lock().unwrap()[0].contains("support_lock_ticket_source_row"));
+
+        let (status, _) = plan_body(block_on(plan_lock(
+            State(state.clone()),
+            Path("acme".into()),
+            plan_post(
+                "/support/lock-plan",
+                json!({"kind": "support_lock_unknown", "values": []}),
+            ),
+        )));
+        assert_eq!(status, 422);
+        let (status, _) = plan_body(block_on(plan_lock(
+            State(state),
+            Path("acme".into()),
+            plan_post(
+                "/support/lock-plan",
+                json!({"kind": "support_lock_ticket_source_row", "values": ["ticket-1"]}),
+            ),
+        )));
+        assert_eq!(status, 422);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn lock_plan_with_denying_executor_fails_closed() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let executor: Arc<dyn SupportPlanExecutePort> = Arc::new(PlanExecutor {
+            seen: seen.clone(),
+            deny: true,
+        });
+        let state = plan_state(Arc::new(Backend::default()), Some(executor));
+        let (status, body) = plan_body(block_on(plan_lock(
+            State(state),
+            Path("acme".into()),
+            plan_post(
+                "/support/lock-plan",
+                json!({"kind": "support_lock_ticket_portal_unit", "values": []}),
+            ),
+        )));
+        assert_eq!(status, 403);
+        assert_eq!(body["error"]["code"], json!("PLAN_DENIED"));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn command_plan_with_denying_executor_fails_closed() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let executor: Arc<dyn SupportPlanExecutePort> = Arc::new(PlanExecutor {
+            seen: seen.clone(),
+            deny: true,
+        });
+        let state = plan_state(Arc::new(Backend::default()), Some(executor));
+        let (status, body) = plan_body(block_on(plan_read(
+            State(state),
+            Path("acme".into()),
+            plan_post(
+                "/support/command-plan",
+                json!({"kind": "support_rd_service_coverage_history", "values": ["company-1"]}),
+            ),
+        )));
+        assert_eq!(status, 403);
+        assert_eq!(body["error"]["code"], json!("PLAN_DENIED"));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn valid_id_bounds_count_unicode_scalars() {
+        assert!(valid_id(&"ก".repeat(200)));
+        assert!(valid_id(&"😀".repeat(200)));
+        assert!(!valid_id(&"😀".repeat(201)));
+        assert!(valid_id("ticket-1"));
+        assert!(!valid_id(""));
     }
 
     #[test]

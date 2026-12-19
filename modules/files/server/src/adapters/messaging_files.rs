@@ -480,17 +480,29 @@ impl MessagingFileVariant {
     }
 }
 
+pub struct MessagingSource<'a> {
+    pub source_state: Option<&'a str>,
+    pub scanned_at: Option<i64>,
+    pub scanner_definition_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+    pub destroyed_at: Option<i64>,
+    pub bytes: Option<i64>,
+    pub checksum_sha256: Option<&'a str>,
+    pub media_type: Option<&'a str>,
+}
+
 /// Pure quarantine/scan policy shared by bind and content reads.
-pub fn valid_messaging_attachment_source(
-    source_state: Option<&str>,
-    scanned_at: Option<i64>,
-    scanner_definition_at: Option<i64>,
-    revoked_at: Option<i64>,
-    destroyed_at: Option<i64>,
-    bytes: Option<i64>,
-    checksum_sha256: Option<&str>,
-    media_type: Option<&str>,
-) -> bool {
+pub fn valid_messaging_attachment_source(source: MessagingSource<'_>) -> bool {
+    let MessagingSource {
+        source_state,
+        scanned_at,
+        scanner_definition_at,
+        revoked_at,
+        destroyed_at,
+        bytes,
+        checksum_sha256,
+        media_type,
+    } = source;
     source_state == Some("available")
         && scanned_at.is_some()
         && scanner_definition_at.is_some()
@@ -504,7 +516,7 @@ pub fn valid_messaging_attachment_source(
 }
 
 fn valid_command(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 fn command_key(
@@ -1012,14 +1024,16 @@ async fn upload_attachment<A: MessagingFilesAudience>(
             .ok_or_else(changed)?;
         if source.object_key != file.get::<String, _>("object_key")
             || !valid_messaging_attachment_source(
-                Some(&source.source_state),
-                source.scanned_at,
-                source.scanner_definition_at,
-                source.revoked_at,
-                source.destroyed_at,
-                Some(source.bytes),
-                Some(&source.checksum_sha256),
-                Some(&source.media_type),
+                MessagingSource {
+                    source_state: Some(&source.source_state),
+                    scanned_at: source.scanned_at,
+                    scanner_definition_at: source.scanner_definition_at,
+                    revoked_at: source.revoked_at,
+                    destroyed_at: source.destroyed_at,
+                    bytes: Some(source.bytes),
+                    checksum_sha256: Some(&source.checksum_sha256),
+                    media_type: Some(&source.media_type),
+                },
             )
         {
             return Err(changed().into());
@@ -1053,14 +1067,16 @@ async fn upload_attachment<A: MessagingFilesAudience>(
                 });
                 if !intent_matches
                     || !valid_messaging_attachment_source(
-                        Some(&source.source_state),
-                        source.scanned_at,
-                        source.scanner_definition_at,
-                        source.revoked_at,
-                        source.destroyed_at,
-                        Some(source.bytes),
-                        Some(&source.checksum_sha256),
-                        Some(&source.media_type),
+                        MessagingSource {
+                            source_state: Some(&source.source_state),
+                            scanned_at: source.scanned_at,
+                            scanner_definition_at: source.scanner_definition_at,
+                            revoked_at: source.revoked_at,
+                            destroyed_at: source.destroyed_at,
+                            bytes: Some(source.bytes),
+                            checksum_sha256: Some(&source.checksum_sha256),
+                            media_type: Some(&source.media_type),
+                        },
                     )
                 {
                     return Err(changed().into());
@@ -1750,14 +1766,16 @@ async fn bind_attachment<A: MessagingFilesAudience>(
         let source_id = source_id.ok_or_else(changed)?;
         if link_state != "draft"
             || !valid_messaging_attachment_source(
-                link.get::<Option<String>, _>("source_state").as_deref(),
-                link.get("scanned_at"),
-                link.get("scanner_definition_at"),
-                link.get("revoked_at"),
-                link.get("destroyed_at"),
-                link.get("bytes"),
-                link.get::<Option<String>, _>("checksum_sha256").as_deref(),
-                link.get::<Option<String>, _>("media_type").as_deref(),
+                MessagingSource {
+                    source_state: link.get::<Option<String>, _>("source_state").as_deref(),
+                    scanned_at: link.get("scanned_at"),
+                    scanner_definition_at: link.get("scanner_definition_at"),
+                    revoked_at: link.get("revoked_at"),
+                    destroyed_at: link.get("destroyed_at"),
+                    bytes: link.get("bytes"),
+                    checksum_sha256: link.get::<Option<String>, _>("checksum_sha256").as_deref(),
+                    media_type: link.get::<Option<String>, _>("media_type").as_deref(),
+                },
             )
         {
             return Err(scan_pending().into());
@@ -1872,7 +1890,7 @@ async fn read_content<A: MessagingFilesAudience, S: OriginalByteStore>(
     now: i64,
 ) -> Result<MessagingFileContent, PgTransactionError<BusinessError>> {
     if file_id.is_empty()
-        || file_id.len() > 200
+        || file_id.chars().count() > 200
         || file_id.chars().any(char::is_control)
         || !(0..=9_007_199_254_740_991).contains(&now)
     {
@@ -1932,14 +1950,16 @@ async fn read_content<A: MessagingFilesAudience, S: OriginalByteStore>(
         || binding_id.is_none()
         || message_id.is_none() && created_by != actor.user_id
         || !valid_messaging_attachment_source(
-            source_state.as_deref(),
-            scanned_at,
-            scanner_definition_at,
-            revoked_at,
-            destroyed_at,
-            source_bytes,
-            source_checksum.as_deref(),
-            source_media_type.as_deref(),
+            MessagingSource {
+                source_state: source_state.as_deref(),
+                scanned_at,
+                scanner_definition_at,
+                revoked_at,
+                destroyed_at,
+                bytes: source_bytes,
+                checksum_sha256: source_checksum.as_deref(),
+                media_type: source_media_type.as_deref(),
+            },
         )
     {
         return Err(not_found().into());

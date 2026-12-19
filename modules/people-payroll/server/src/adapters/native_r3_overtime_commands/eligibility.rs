@@ -73,6 +73,7 @@ fn quoted(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
+#[cfg(test)]
 pub(crate) fn map_err(error: TxError) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -270,16 +271,29 @@ fn result_json(id: &str, version: i64) -> String {
     format!("{{\"id\":{},\"version\":{}}}", quoted(id), version)
 }
 
-async fn insert_eligibility_ledger(
-    connection: &mut PgConnection,
-    actor: &OvertimeActor,
-    key: &str,
-    id: &str,
-    request_hash: &str,
-    result: &Value,
+struct Ledger<'a> {
+    actor: &'a OvertimeActor,
+    key: &'a str,
+    id: &'a str,
+    hash: &'a str,
+    result: &'a Value,
     version: i64,
     now: TimestampMillis,
+}
+
+async fn insert_eligibility_ledger(
+    connection: &mut PgConnection,
+    ledger: Ledger<'_>,
 ) -> Result<(), TxError> {
+    let Ledger {
+        actor,
+        key,
+        id,
+        hash: request_hash,
+        result,
+        version,
+        now,
+    } = ledger;
     let authority = serde_json::json!({
         "role": "",
         "assignmentId": actor.assignment_id,
@@ -473,13 +487,15 @@ pub(crate) async fn run_eligibility(
         .map_err(|_| biz(unavailable()))?;
     insert_eligibility_ledger(
         &mut *connection,
-        actor,
-        key,
-        &input.engagement_id,
-        &hash,
-        &result,
-        version,
-        now,
+        Ledger {
+            actor,
+            key,
+            id: &input.engagement_id,
+            hash: &hash,
+            result: &result,
+            version,
+            now,
+        },
     )
     .await?;
     Ok(result)
@@ -783,9 +799,11 @@ mod tests {
             .unwrap();
             assert_eq!(receipt.try_get::<String, _>("operation").unwrap(), "overtime.eligibility");
             assert_eq!(receipt.try_get::<String, _>("record_id").unwrap(), "e-req");
-            let stored: Value =
-                serde_json::from_str(&receipt.try_get::<String, _>("result_json").unwrap())
-                    .unwrap();
+            let stored_raw = receipt
+                .try_get::<Option<String>, _>("result_json")
+                .unwrap()
+                .unwrap();
+            let stored: Value = serde_json::from_str(&stored_raw).unwrap();
             assert_eq!(stored, result);
             assert_eq!(count(&pool, format!("SELECT count(*) FROM audit_events WHERE command_id='{key}'")).await, 1);
             assert_eq!(count(&pool, format!("SELECT count(*) FROM outbox_events WHERE command_id='{key}'")).await, 1);

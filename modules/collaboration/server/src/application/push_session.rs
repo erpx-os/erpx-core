@@ -139,16 +139,28 @@ fn bad_actor<E: From<BusinessError>>(error: BusinessError) -> E {
 
 /// `registerPush`: disabled (503) before origin (403), validation (422)
 /// before session context (403), then previous-owner eviction, enable, store.
+pub struct RegisterPush<'a> {
+    pub actor: &'a PushActor,
+    pub origin: &'a str,
+    pub inbox_path: &'a str,
+    pub raw: &'a RawJson,
+    pub now: i64,
+    pub new_id: &'a str,
+}
+
 pub async fn register_push<U: PushSessionUnit, P: PushSessionPorts>(
     unit: &mut U,
     ports: &P,
-    actor: &PushActor,
-    origin: &str,
-    inbox_path: &str,
-    raw: &RawJson,
-    now: i64,
-    new_id: &str,
+    register: RegisterPush<'_>,
 ) -> Result<RegisterPushReceipt, U::Error> {
+    let RegisterPush {
+        actor,
+        origin,
+        inbox_path,
+        raw,
+        now,
+        new_id,
+    } = register;
     if !ports.configured().await {
         return Err(bad_actor::<U::Error>(push_disabled()));
     }
@@ -159,8 +171,8 @@ pub async fn register_push<U: PushSessionUnit, P: PushSessionPorts>(
     let session_id = require_session_id(actor.session_id.as_deref()).map_err(U::Error::from)?;
     let hash = endpoint_hash_js(&input.endpoint);
     // A browser's single endpoint cannot keep queued work for a previous owner.
-    if let Some(previous) = unit.endpoint_owner(&actor.company_id, &hash).await? {
-        if previous.user_id != actor.user_id || previous.session_id != session_id {
+    if let Some(previous) = unit.endpoint_owner(&actor.company_id, &hash).await?
+        && (previous.user_id != actor.user_id || previous.session_id != session_id) {
             unit.remove_previous_jobs(&previous.id).await?;
             unit.remove_previous_subscription(&previous.id).await?;
             if previous.user_id != actor.user_id {
@@ -168,7 +180,6 @@ pub async fn register_push<U: PushSessionUnit, P: PushSessionPorts>(
                     .await?;
             }
         }
-    }
     unit.enable_preferences(&actor.company_id, &actor.user_id, now)
         .await?;
     let sealed = ports.seal(&input).await.map_err(U::Error::from)?;
@@ -415,12 +426,14 @@ mod tests {
         let receipt = register_push(
             &mut fake,
             &ports(),
-            &actor(),
-            "https://work.example.test",
-            "/holdings/test/inbox?tab=updates",
-            &raw(),
-            10,
-            "sub-1",
+            RegisterPush {
+                actor: &actor(),
+                origin: "https://work.example.test",
+                inbox_path: "/holdings/test/inbox?tab=updates",
+                raw: &raw(),
+                now: 10,
+                new_id: "sub-1",
+            },
         )
         .await
         .unwrap();
@@ -461,12 +474,14 @@ mod tests {
         register_push(
             &mut fake,
             &seal,
-            &actor(),
-            "https://work.example.test",
-            "/inbox",
-            &raw,
-            10,
-            "sub-1",
+            RegisterPush {
+                actor: &actor(),
+                origin: "https://work.example.test",
+                inbox_path: "/inbox",
+                raw: &raw,
+                now: 10,
+                new_id: "sub-1",
+            },
         )
         .await
         .unwrap();
@@ -491,12 +506,14 @@ mod tests {
         register_push(
             &mut fake,
             &ports(),
-            &actor(),
-            "https://work.example.test",
-            "/inbox",
-            &raw(),
-            10,
-            "sub-1",
+            RegisterPush {
+                actor: &actor(),
+                origin: "https://work.example.test",
+                inbox_path: "/inbox",
+                raw: &raw(),
+                now: 10,
+                new_id: "sub-1",
+            },
         )
         .await
         .unwrap();
@@ -523,12 +540,14 @@ mod tests {
         register_push(
             &mut fake,
             &ports(),
-            &actor(),
-            "https://work.example.test",
-            "/inbox",
-            &raw(),
-            10,
-            "sub-1",
+            RegisterPush {
+                actor: &actor(),
+                origin: "https://work.example.test",
+                inbox_path: "/inbox",
+                raw: &raw(),
+                now: 10,
+                new_id: "sub-1",
+            },
         )
         .await
         .unwrap();
@@ -550,12 +569,14 @@ mod tests {
         register_push(
             &mut fake,
             &ports(),
-            &actor(),
-            "https://work.example.test",
-            "/inbox",
-            &raw(),
-            10,
-            "sub-1",
+            RegisterPush {
+                actor: &actor(),
+                origin: "https://work.example.test",
+                inbox_path: "/inbox",
+                raw: &raw(),
+                now: 10,
+                new_id: "sub-1",
+            },
         )
         .await
         .unwrap();
@@ -571,12 +592,14 @@ mod tests {
                 configured: false,
                 allowed: false,
             },
-            &actor(),
-            "https://evil.test",
-            "/inbox",
-            &RawJson::Obj(vec![]),
-            10,
-            "sub-1",
+            RegisterPush {
+                actor: &actor(),
+                origin: "https://evil.test",
+                inbox_path: "/inbox",
+                raw: &RawJson::Obj(vec![]),
+                now: 10,
+                new_id: "sub-1",
+            },
         )
         .await
         .unwrap_err();
@@ -588,12 +611,14 @@ mod tests {
                 configured: true,
                 allowed: false,
             },
-            &actor(),
-            "https://evil.test",
-            "/inbox",
-            &RawJson::Obj(vec![]),
-            10,
-            "sub-1",
+            RegisterPush {
+                actor: &actor(),
+                origin: "https://evil.test",
+                inbox_path: "/inbox",
+                raw: &RawJson::Obj(vec![]),
+                now: 10,
+                new_id: "sub-1",
+            },
         )
         .await
         .unwrap_err();
@@ -602,15 +627,17 @@ mod tests {
         let error = register_push(
             &mut fake,
             &ports(),
-            &PushActor {
-                session_id: None,
-                ..actor()
+            RegisterPush {
+                actor: &PushActor {
+                    session_id: None,
+                    ..actor()
+                },
+                origin: "https://work.example.test",
+                inbox_path: "/inbox",
+                raw: &RawJson::Obj(vec![]),
+                now: 10,
+                new_id: "sub-1",
             },
-            "https://work.example.test",
-            "/inbox",
-            &RawJson::Obj(vec![]),
-            10,
-            "sub-1",
         )
         .await
         .unwrap_err();
@@ -619,15 +646,17 @@ mod tests {
         let error = register_push(
             &mut fake,
             &ports(),
-            &PushActor {
-                session_id: None,
-                ..actor()
+            RegisterPush {
+                actor: &PushActor {
+                    session_id: None,
+                    ..actor()
+                },
+                origin: "https://work.example.test",
+                inbox_path: "/inbox",
+                raw: &raw(),
+                now: 10,
+                new_id: "sub-1",
             },
-            "https://work.example.test",
-            "/inbox",
-            &raw(),
-            10,
-            "sub-1",
         )
         .await
         .unwrap_err();
@@ -644,7 +673,7 @@ mod tests {
             &mut fake,
             &ports(),
             &actor(),
-            Some(&JsString::from_str(
+            Some(&JsString::from_text(
                 "https://fcm.googleapis.com/fcm/send/test-token",
             )),
             20,

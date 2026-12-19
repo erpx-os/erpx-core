@@ -171,7 +171,7 @@ async fn payment_runtime<C: Clock + Send + Sync + 'static>(
                         {
                             return Err(missing().into());
                         }
-                        let source: Option<String> = sqlx::query_scalar(
+                        let source: Option<Option<String>> = sqlx::query_scalar::<_, Option<String>>(
                             "SELECT source_type FROM finance_invoices i WHERE i.id=$1 AND i.company_id=$2 \
                              AND i.kind IN ('payable','receivable') AND i.status IN ('posted','partially_paid') \
                              AND i.source_type IS DISTINCT FROM 'expense_claim'",
@@ -181,6 +181,7 @@ async fn payment_runtime<C: Clock + Send + Sync + 'static>(
                         .fetch_optional(&mut *c)
                         .await?;
                         let native = source.is_some();
+                        let source = source.flatten();
                         let path = if source.as_deref() == Some("field_service") { "field" } else { "generic" };
                         Ok(serde_json::json!({"data":{"id":id,"runtime":if native{"rust"}else{"legacy"},"path":path}}))
                     })

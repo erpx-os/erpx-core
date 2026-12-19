@@ -25,7 +25,7 @@ use erpx_finance_server::public::pms_entry_money::{
     PmsEntryMoneyInput as FinanceEntryMoneyInput,
 };
 use erpx_finance_server::public::pms_import_opening::{
-    FinancePmsImportOpeningFactsRepository, FinancePmsImportOpeningFuture,
+    FinancePmsImportOpeningFactsRepository,
     PgFinancePmsImportOpeningFacts,
 };
 use erpx_finance_server::public::pms_money_capture::{
@@ -35,7 +35,7 @@ use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
     account_inbound_http::parse_inbound_account_request,
     effective_authority::{
-        AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
+        HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
     work_context::HoldingWorkspaceRequest,
@@ -308,6 +308,16 @@ fn receivable_party<'a>(
         .and_then(|record| record.data.get("partyId").and_then(Value::as_str))
 }
 
+struct SimulateVerify<'a> {
+    company: &'a CompanyId,
+    context: &'a OpeningContext,
+    batch_id: &'a str,
+    journal_id: Option<&'a str>,
+    simulate_user: &'a str,
+    now: i64,
+    can_approve_message: &'static str,
+}
+
 /// Re-simulate the stored definition as the preparer, gate on
 /// `canApprove`, then run `verify_opening` on the Finance facts bound to
 /// this unit — the retained approve/applied order after the independence
@@ -315,13 +325,7 @@ fn receivable_party<'a>(
 /// output applied's money capture plans over.
 async fn simulate_and_verify(
     repository: &mut PgPmsImportCommand<'_>,
-    company: &CompanyId,
-    context: &OpeningContext,
-    batch_id: &str,
-    journal_id: Option<&str>,
-    simulate_user: &str,
-    now: i64,
-    can_approve_message: &'static str,
+    request: SimulateVerify<'_>,
 ) -> Result<
     (
         Vec<erpx_pms_server::public::room_board::PmsRecord>,
@@ -329,6 +333,15 @@ async fn simulate_and_verify(
     ),
     Error,
 > {
+    let SimulateVerify {
+        company,
+        context,
+        batch_id,
+        journal_id,
+        simulate_user,
+        now,
+        can_approve_message,
+    } = request;
     static DEADLINE_PORT: JiffLocalDeadline = JiffLocalDeadline;
     let initial = repository.snapshot_records(&context.property_id).await?;
     let borrowed = context.definition.borrowed_rows();
@@ -559,21 +572,35 @@ fn semantic_applied_facts(input: &Value, now: i64) -> Result<(String, i64, Value
     ))
 }
 
+struct ApprovePrepare<'a> {
+    actor: &'a PmsImportActor,
+    company: &'a CompanyId,
+    key: &'a str,
+    id: &'a str,
+    expected: Option<i64>,
+    journal: Option<&'a str>,
+    semantic: bool,
+    now: i64,
+}
+
 /// Run the approve bind gates in retained order and answer the semantic
 /// replay shortcut when this key already committed. `Ok(Some(result))`
 /// is the replayed receipt; `Ok(None)` means the owner approve command
 /// should run (its own gates re-check everything on this unit).
 async fn approve_prepare(
     repository: &mut PgPmsImportCommand<'_>,
-    actor: &PmsImportActor,
-    company: &CompanyId,
-    key: &str,
-    id: &str,
-    expected: Option<i64>,
-    journal: Option<&str>,
-    semantic: bool,
-    now: i64,
+    request: ApprovePrepare<'_>,
 ) -> Result<Option<Value>, Error> {
+    let ApprovePrepare {
+        actor,
+        company,
+        key,
+        id,
+        expected,
+        journal,
+        semantic,
+        now,
+    } = request;
     let native_key = native_command_id(key, PmsImportCommandKind::Approve);
     if let Some(result) = receipt_result(repository, &native_key).await? {
         if !semantic {
@@ -618,13 +645,15 @@ async fn approve_prepare(
     let simulate_user = context.created_by.clone();
     simulate_and_verify(
         repository,
-        company,
-        &context,
-        id,
-        journal,
-        &simulate_user,
-        now,
-        "Correct all preview errors before approval.",
+        SimulateVerify {
+            company,
+            context: &context,
+            batch_id: id,
+            journal_id: journal,
+            simulate_user: &simulate_user,
+            now,
+            can_approve_message: "Correct all preview errors before approval.",
+        },
     )
     .await?;
     Ok(None)
@@ -679,13 +708,15 @@ async fn applied_prepare<C: Clock + Send + Sync + 'static>(
     let simulate_user = context.created_by.clone();
     let (initial, output) = simulate_and_verify(
         repository,
-        company,
-        &context,
-        id,
-        journal.as_deref(),
-        &simulate_user,
-        now,
-        "Preview contains errors.",
+        SimulateVerify {
+            company,
+            context: &context,
+            batch_id: id,
+            journal_id: journal.as_deref(),
+            simulate_user: &simulate_user,
+            now,
+            can_approve_message: "Preview contains errors.",
+        },
     )
     .await?;
     capture_import_money(repository, clock, company, &context, &initial, &output).await?;
@@ -793,6 +824,18 @@ impl PmsImportConfiguration {
     }
 }
 
+pub struct PmsImportCommandRequest<'a, Input> {
+    pub host: &'a str,
+    pub proof: DeviceProof,
+    pub input: Input,
+    pub context_user_id: &'a str,
+    pub context_assignment_id: &'a str,
+    pub key: String,
+    pub kind: PmsImportCommandKind,
+    pub facts: Value,
+    pub semantic: bool,
+}
+
 pub struct PmsImportService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: PmsImportConfiguration,
@@ -845,19 +888,22 @@ impl<C: Clock + Send + Sync + 'static> PmsImportService<C> {
 
     pub async fn command<Input>(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        input: Input,
-        context_user_id: &str,
-        context_assignment_id: &str,
-        key: String,
-        kind: PmsImportCommandKind,
-        facts: Value,
-        semantic: bool,
+        request: PmsImportCommandRequest<'_, Input>,
     ) -> Result<PmsImportHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let PmsImportCommandRequest {
+            host,
+            proof,
+            input,
+            context_user_id,
+            context_assignment_id,
+            key,
+            kind,
+            facts,
+            semantic,
+        } = request;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -963,14 +1009,16 @@ impl<C: Clock + Send + Sync + 'static> PmsImportService<C> {
                                 };
                                 match approve_prepare(
                                     &mut repository,
-                                    &actor,
-                                    &company,
-                                    &key,
-                                    &id,
-                                    expected,
-                                    journal.as_deref(),
-                                    semantic,
-                                    now,
+                                    ApprovePrepare {
+                                        actor: &actor,
+                                        company: &company,
+                                        key: &key,
+                                        id: &id,
+                                        expected,
+                                        journal: journal.as_deref(),
+                                        semantic,
+                                        now,
+                                    },
                                 )
                                 .await?
                                 {
@@ -1091,21 +1139,35 @@ impl<C: Clock + Send + Sync + 'static> PmsImportHttpBackend for PmsImportBackend
         Box::pin(async move {
             let (proof, selection) = self.context(request.headers)?;
             self.service
-                .command(
-                    request.host,
+                .command(PmsImportCommandRequest {
+                    host: request.host,
                     proof,
-                    move || Ok(selection),
-                    &request.context.user_id,
-                    &request.context.assignment_id,
-                    request.key.as_str().to_owned(),
-                    request.kind,
-                    request.facts,
-                    request.semantic,
-                )
+                    input: move || Ok(selection),
+                    context_user_id: &request.context.user_id,
+                    context_assignment_id: &request.context.assignment_id,
+                    key: request.key.as_str().to_owned(),
+                    kind: request.kind,
+                    facts: request.facts,
+                    semantic: request.semantic,
+                })
                 .await
                 .map_err(business)
         })
     }
+}
+
+pub fn pms_import_router(
+    host: impl Into<String>,
+    holding_slug: impl Into<String>,
+    origin: impl Into<String>,
+    backend: Arc<dyn PmsImportHttpBackend>,
+) -> Result<erpx_platform_runtime_server::public::http_support::Router, BusinessError> {
+    erpx_pms_server::public::pms_import::pms_import_router(vec![PmsImportHttpTarget {
+        host: host.into(),
+        holding_slug: holding_slug.into(),
+        origin: origin.into(),
+        backend,
+    }])
 }
 
 #[cfg(test)]
@@ -1157,19 +1219,4 @@ mod tests {
         assert_eq!((id.as_str(), expected), ("b", 2));
         assert_eq!(direct, json!({"now": 7, "expectedVersion": 2, "id": "b"}));
     }
-}
-
-/// Build the owner router bound to a backend; the lead mounts the result.
-pub fn pms_import_router(
-    host: impl Into<String>,
-    holding_slug: impl Into<String>,
-    origin: impl Into<String>,
-    backend: Arc<dyn PmsImportHttpBackend>,
-) -> Result<erpx_platform_runtime_server::public::http_support::Router, BusinessError> {
-    erpx_pms_server::public::pms_import::pms_import_router(vec![PmsImportHttpTarget {
-        host: host.into(),
-        holding_slug: holding_slug.into(),
-        origin: origin.into(),
-        backend,
-    }])
 }

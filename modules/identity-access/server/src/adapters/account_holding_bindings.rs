@@ -32,7 +32,7 @@ impl ConfiguredHoldingRegistry {
         let mut bindings = BTreeSet::new();
         for entry in configured {
             if entry.slug.is_empty()
-                || entry.slug.len() > 64
+                || entry.slug.chars().count() > 64
                 || !entry
                     .slug
                     .bytes()
@@ -48,7 +48,7 @@ impl ConfiguredHoldingRegistry {
                 &entry.files_binding,
             ] {
                 if key.is_empty()
-                    || key.len() > 128
+                    || key.chars().count() > 128
                     || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
                     || !bindings.insert(key.clone())
                 {

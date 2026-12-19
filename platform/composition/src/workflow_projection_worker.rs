@@ -15,10 +15,14 @@ use erpx_people_payroll_server::public::workflow_projection_source::{
 };
 use erpx_platform_runtime_server::public::postgres::{
     CUSTOMER_NOTIFICATION_QUEUE, CUSTOMER_NOTIFICATION_RECONCILE, CUSTOMER_NOTIFICATION_RETRY,
-    DatabasePool, MigrationFile, MigrationTrack, OutboxAttestation, OutboxHandlerRegistry,
-    OutboxHolding, OutboxJob, OutboxJobHandler, OutboxSupervisor, OutboxSupervisorPolicy,
-    PersistenceError, REQUEST_AI_PREPARE, WorkerFuture, WorkerOutcome, attest_outbox_holding,
-    record_outbox_attestation, run_outbox_supervisor, worker_failure,
+    DatabasePool, OutboxAttestation, OutboxHandlerRegistry, OutboxHolding, OutboxJob,
+    OutboxJobHandler, OutboxSupervisor, OutboxSupervisorPolicy, PersistenceError,
+    REQUEST_AI_PREPARE, WorkerFuture, WorkerOutcome, worker_failure,
+};
+#[cfg(feature = "private-field-api")]
+use erpx_platform_runtime_server::public::postgres::{
+    MigrationFile, MigrationTrack, attest_outbox_holding, record_outbox_attestation,
+    run_outbox_supervisor,
 };
 use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
 use erpx_workflow_server::public::job_projector::{
@@ -660,6 +664,7 @@ pub async fn run_workflow_projection_once(
 
 /// Build and run the native projection supervisor for every registered
 /// Holding. The caller owns process supervision and restart policy.
+#[cfg(feature = "private-field-api")]
 pub(crate) async fn run_workflow_projection_supervisor(
     holdings: Vec<ProjectionHolding>,
     clock: Arc<dyn Clock + Send + Sync>,
@@ -673,6 +678,7 @@ pub(crate) async fn run_workflow_projection_supervisor(
 }
 
 /// Attest one Holding writer before it can project.
+#[cfg(feature = "private-field-api")]
 pub(crate) async fn attest_projection_holding(
     pool: &DatabasePool,
     holding_id: &str,
@@ -692,6 +698,7 @@ pub(crate) async fn attest_projection_holding(
 
 /// Persist the supervisor attestation row in Control. Kept here so the worker
 /// entrypoint and production supervisor share one implementation.
+#[cfg(feature = "private-field-api")]
 pub(crate) async fn record_projection_attestation(
     control: &DatabasePool,
     holdings: Vec<ProjectionHolding>,

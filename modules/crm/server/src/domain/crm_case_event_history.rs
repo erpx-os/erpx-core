@@ -90,7 +90,7 @@ fn valid_identifier(value: &str) -> bool {
 }
 
 fn valid_text(value: &str, limit: usize) -> bool {
-    !value.is_empty() && value.len() <= limit && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= limit && !value.chars().any(char::is_control)
 }
 
 /// One immutable `crm_case_events` row. Field names and JSON types match the
@@ -117,7 +117,7 @@ impl CrmCaseEventRow {
             || !valid_identifier(&self.id)
             || !valid_identifier(&self.actor_id)
             || !valid_text(&self.action, ACTION_LIMIT)
-            || self.reason.len() > REASON_LIMIT
+            || self.reason.chars().count() > REASON_LIMIT
             || self.reason.chars().any(char::is_control)
             || self.version < 1
             || self.created_at < 0

@@ -32,11 +32,12 @@ pub use crate::adapters::legacy_approval_init::{
     initialize_legacy_approval,
 };
 pub use crate::adapters::staff_approval::{
-    ApprovalInstance, ApprovalStepInfo, DecisionOverride, OpenOwnerApproval, StaffApprovalStep,
-    StaffApprovalView, StaffDecision, StepBlockFacts, approval_step_block, close_owner_approvals,
-    current_approval, expense_approval_batch_views, open_owner_approval, owner_approval_view,
-    prepare_owner_decision, prepare_owner_decision_override, prepare_owner_decision_with_evidence,
-    route_blocked,
+    ApprovalInstance, ApprovalStepInfo, CloseOwnerApprovals, DecisionOverride,
+    ExpenseApprovalBatchViews, OpenOwnerApproval, PrepareOwnerDecision, StaffApprovalStep,
+    StaffApprovalView, StaffDecision, StepBlockFacts, ViewOwnerApproval, approval_step_block,
+    close_owner_approvals, current_approval, expense_approval_batch_views, open_owner_approval,
+    owner_approval_view, prepare_owner_decision, prepare_owner_decision_override,
+    prepare_owner_decision_with_evidence, route_blocked,
 };
 pub use crate::adapters::staff_override::can_override_staff_step;
 pub use crate::adapters::task_route::{

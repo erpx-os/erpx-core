@@ -289,7 +289,6 @@ const KINDS: &[&str] = &[
 ];
 
 /// Every allow-listed owner plan kind in registry order.
-
 /// Built rollout segment template for the people-evaluation scheduled kinds
 /// (POS/PMS pattern): the release literal is stamped from the same compiled
 /// artifact at plan time and the built kinds fail closed while unbuilt.
@@ -405,7 +404,7 @@ pub fn people_evaluation_artifact_version() -> &'static str {
 }
 
 fn pe_is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.chars().count() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn pe_extract_literal<'a>(s: &'a str, marker: &str) -> Option<&'a str> {
@@ -491,7 +490,7 @@ fn pe_validate_roster_identity(identity: &str) -> bool {
 /// so the accepted side of the wrapper is the fixed `FALSE` render; the
 /// segment is reconstructed identity-exact before substitution.
 fn pe_validate_eng_scheduled(scheduled: &str, artifact: &str, subject: &str) -> bool {
-    if scheduled.is_empty() || scheduled.len() > 32768 {
+    if scheduled.is_empty() || scheduled.chars().count() > 32768 {
         return false;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";
@@ -551,7 +550,7 @@ fn pe_validate_eng_scheduled(scheduled: &str, artifact: &str, subject: &str) -> 
 fn pe_valid_read_value(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Null => true,
-        serde_json::Value::String(s) => !s.is_empty() && s.len() <= 1_000_000,
+        serde_json::Value::String(s) => !s.is_empty() && s.chars().count() <= 1_000_000,
         serde_json::Value::Number(n) => n.as_i64().is_some_and(|v| v >= 0),
         _ => false,
     }
@@ -710,6 +709,10 @@ pub fn plan_learning_scheduled_compiled(
     kind: &str,
     values: &[serde_json::Value],
 ) -> Option<(String, Vec<serde_json::Value>)> {
+    if PEOPLE_EVALUATION_ENG_KINDS.contains(&kind) || PEOPLE_EVALUATION_BUILT_KINDS.contains(&kind)
+    {
+        return plan_people_evaluation_scheduled_compiled(kind, values);
+    }
     plan_learning_scheduled(kind, values, people_evaluation_artifact_version())
 }
 
@@ -737,7 +740,7 @@ fn scheduled_kind(kind: &str) -> bool {
 fn valid_plain_value(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Null => true,
-        serde_json::Value::String(s) => s.len() <= 1_000_000,
+        serde_json::Value::String(s) => s.chars().count() <= 1_000_000,
         serde_json::Value::Number(n) => {
             n.as_u64().is_some_and(|v| v <= 9_007_199_254_740_991)
         }
@@ -761,7 +764,7 @@ pub fn plan_kind_compiled(
         .or_else(|| lock_statement(kind))
         .or_else(|| write_statement(kind))?;
     if sql.is_empty()
-        || sql.len() > 12_000
+        || sql.chars().count() > 12_000
         || sql.contains(';')
         || sql.contains("__LEARNING_SCHEDULED__")
     {

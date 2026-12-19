@@ -279,13 +279,15 @@ fn receipt(
 ) -> ReceiptSnapshot {
     ReceiptSnapshot {
         request_hash: DIGEST.into(),
-        result_json: RequisitionReceipt::new(id.into(), status, version)
-            .to_wire()
-            .to_string(),
+        result_json: Some(
+            RequisitionReceipt::new(id.into(), status, version)
+                .to_wire()
+                .to_string(),
+        ),
         operation: operation.into(),
         actor_id: actor.user_id.as_str().to_owned(),
         record_id: id.into(),
-        authority_json: actor.authority_json(),
+        authority_json: Some(actor.authority_json()),
     }
 }
 

@@ -123,14 +123,14 @@ fn bounded(body: serde_json::Value) -> Response {
 /// Single shared validation and state construction. Every public constructor
 /// funnels through here, so target isolation and error mapping stay identical
 /// for all owner-local reads on this router.
-fn configure_entries(
-    entries: Vec<(
-        LaneTarget,
-        Arc<dyn CalendarAvailabilityRead>,
-        Arc<dyn CalendarPersonScopeRead>,
-        Arc<dyn CalendarPeopleRead>,
-    )>,
-) -> Result<Arc<LaneState>, BusinessError> {
+type Entry = (
+    LaneTarget,
+    Arc<dyn CalendarAvailabilityRead>,
+    Arc<dyn CalendarPersonScopeRead>,
+    Arc<dyn CalendarPeopleRead>,
+);
+
+fn configure_entries(entries: Vec<Entry>) -> Result<Arc<LaneState>, BusinessError> {
     let mut configured = BTreeMap::new();
     let mut scope_configured = BTreeMap::new();
     let mut people_configured = BTreeMap::new();

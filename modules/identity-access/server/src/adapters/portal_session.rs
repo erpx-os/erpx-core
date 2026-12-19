@@ -93,11 +93,10 @@ pub async fn verify_portal_session(
     if now <= 0 || !valid_session_token(request.token) {
         return Ok(None);
     }
-    if let Some(audience) = request.audience {
-        if !valid_audience(audience) {
+    if let Some(audience) = request.audience
+        && !valid_audience(audience) {
             return Ok(None);
         }
-    }
     // Interconversion: this owner's contract historically took the stored
     // `session.token` verbatim (callers pre-digest native wires). Existing
     // rows hold three live forms, so also try the deterministic stored
@@ -190,7 +189,7 @@ async fn verify_audience_session(
 
 async fn verify_direct_session(
     connection: &mut PgConnection,
-    request: &PortalSessionReadRequest<'_>,
+    _request: &PortalSessionReadRequest<'_>,
     stored: &str,
     now: i64,
 ) -> Result<Option<PortalSessionProof>, PgTransactionError<BusinessError>> {

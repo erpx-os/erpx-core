@@ -127,6 +127,7 @@ impl<'c> PgCompanySubscriptionReader<'c> {
                     ));
                 }
                 Ok(SubscriptionTransition {
+                    company_id,
                     package_id,
                     package_version: grant.package_version,
                     state: grant.state,
