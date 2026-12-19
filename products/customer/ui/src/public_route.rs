@@ -4,7 +4,6 @@ use std::str::FromStr;
 use erpx_client::wire::escape;
 
 const MAX_RAW_LEN: usize = 24_576;
-const MAX_SLUG_LEN: usize = 128;
 const MAX_FORM_ID_LEN: usize = 200;
 const MAX_OPAQUE_UTF16: usize = 200;
 const MAX_ATTEMPT_UTF16: usize = 200;
@@ -85,14 +84,6 @@ impl fmt::Debug for EnrollToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("EnrollToken").field(&"***").finish()
     }
-}
-
-fn valid_holding_slug(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= MAX_SLUG_LEN
-        && value.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
-        })
 }
 
 fn valid_form_id(value: &str) -> bool {
@@ -273,7 +264,7 @@ impl PublicRoute {
     ) -> Result<Self, PublicRouteError> {
         let holding_slug = holding_slug.into();
         let form_id = form_id.into();
-        if !valid_holding_slug(&holding_slug) {
+        if !erpx_client::slug(&holding_slug) {
             return Err(PublicRouteError::InvalidHoldingSlug);
         }
         if !valid_form_id(&form_id) {
@@ -287,7 +278,7 @@ impl PublicRoute {
 
     pub fn booking_catalog(holding_slug: impl Into<String>) -> Result<Self, PublicRouteError> {
         let holding_slug = holding_slug.into();
-        if !valid_holding_slug(&holding_slug) {
+        if !erpx_client::slug(&holding_slug) {
             return Err(PublicRouteError::InvalidHoldingSlug);
         }
         Ok(Self::BookingCatalog { holding_slug })
@@ -300,7 +291,7 @@ impl PublicRoute {
     ) -> Result<Self, PublicRouteError> {
         let holding_slug = holding_slug.into();
         let property_id = property_id.into();
-        if !valid_holding_slug(&holding_slug) {
+        if !erpx_client::slug(&holding_slug) {
             return Err(PublicRouteError::InvalidHoldingSlug);
         }
         if !valid_property_id(&property_id) {
@@ -315,7 +306,7 @@ impl PublicRoute {
 
     pub fn booking_manage(holding_slug: impl Into<String>) -> Result<Self, PublicRouteError> {
         let holding_slug = holding_slug.into();
-        if !valid_holding_slug(&holding_slug) {
+        if !erpx_client::slug(&holding_slug) {
             return Err(PublicRouteError::InvalidHoldingSlug);
         }
         Ok(Self::BookingManage { holding_slug })
@@ -323,7 +314,7 @@ impl PublicRoute {
 
     pub fn ticket_list(holding_slug: impl Into<String>) -> Result<Self, PublicRouteError> {
         let holding_slug = holding_slug.into();
-        if !valid_holding_slug(&holding_slug) {
+        if !erpx_client::slug(&holding_slug) {
             return Err(PublicRouteError::InvalidHoldingSlug);
         }
         Ok(Self::TicketList {
@@ -337,7 +328,7 @@ impl PublicRoute {
         binding_id: &str,
     ) -> Result<Self, PublicRouteError> {
         let holding_slug = holding_slug.into();
-        if !valid_holding_slug(&holding_slug) {
+        if !erpx_client::slug(&holding_slug) {
             return Err(PublicRouteError::InvalidHoldingSlug);
         }
         if !valid_ticket_binding(binding_id) {
@@ -354,7 +345,7 @@ impl PublicRoute {
         share_id: Option<&str>,
     ) -> Result<Self, PublicRouteError> {
         let holding_slug = holding_slug.into();
-        if !valid_holding_slug(&holding_slug) {
+        if !erpx_client::slug(&holding_slug) {
             return Err(PublicRouteError::InvalidHoldingSlug);
         }
         let share_id = share_id.map(str::to_owned);

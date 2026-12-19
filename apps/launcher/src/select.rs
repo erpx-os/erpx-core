@@ -140,6 +140,12 @@ pub fn selection() -> Selection {
             return Selection::None;
         };
         if !search_has_product(&search) {
+            if web_sys::window()
+                .and_then(|window| window.location().pathname().ok())
+                .is_some_and(|path| crate::customer::ticket_entry_path(&path))
+            {
+                return Selection::Product(Product::Customer);
+            }
             return Selection::None;
         }
         resolve(

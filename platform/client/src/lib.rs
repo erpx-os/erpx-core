@@ -192,7 +192,7 @@ pub fn fingerprint_matches(pinned: &str, presented: &str) -> bool {
     diff == 0
 }
 
-fn slug(value: &str) -> bool {
+pub fn slug(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value.bytes().all(|byte| {

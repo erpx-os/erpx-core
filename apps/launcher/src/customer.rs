@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
+use erpx_client::Transport as _;
 use erpx_customer_product_ui::{
     BookingPanel, BookingPort, CustomerDuplicates, CustomerHomeWithPorts, CustomerList,
     CustomerNotes, CustomerPort, CustomerPublicRoute, CustomerRecord, CustomerRouteUnavailable,
@@ -188,6 +189,17 @@ impl Screen {
     fn share_lookup(self) -> bool {
         matches!(self, Screen::LegalShare)
     }
+
+    fn portal_surface(self) -> bool {
+        matches!(
+            self,
+            Screen::Home
+                | Screen::Documents
+                | Screen::Document
+                | Screen::Tickets
+                | Screen::Ticket
+        )
+    }
 }
 
 fn lookup_ready(value: &str) -> bool {
@@ -225,6 +237,11 @@ fn strip_base(raw: &str) -> &str {
     raw
 }
 
+pub(crate) fn ticket_entry_path(path: &str) -> bool {
+    path.starts_with("/dom/customer-portal/")
+        && matches!(PublicRoute::parse(strip_base(path)), Ok(PublicRoute::TicketList { .. }))
+}
+
 fn entry_for(stand: &crate::select::Stand, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
@@ -240,14 +257,60 @@ fn entry_for(stand: &crate::select::Stand, raw: Option<String>) -> Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Gate {
     Open(erpx_client::Context),
+    Portal,
     SignInRequired,
 }
 
-fn gate(context: Option<erpx_client::Context>) -> Gate {
+fn gate(context: Option<erpx_client::Context>, portal: bool) -> Gate {
     match context {
         Some(context) => Gate::Open(context),
+        None if portal => Gate::Portal,
         None => Gate::SignInRequired,
     }
+}
+
+fn portal_open(slug: &str, status: Option<u16>) -> bool {
+    erpx_client::slug(slug) && matches!(status, Some(200..300))
+}
+
+fn portal_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| {
+            ![
+                "x-erpx-context-company",
+                "x-erpx-context-assignment",
+                "x-erpx-context-revision",
+                "x-erpx-context-assignment-version",
+                "x-erpx-workspace-branch",
+                "x-erpx-workspace-department",
+            ]
+            .iter()
+            .any(|seen| seen.eq_ignore_ascii_case(name))
+        })
+        .cloned()
+        .collect();
+    if !out.iter().any(|(name, _)| name.eq_ignore_ascii_case("accept")) {
+        out.push(("accept".to_owned(), "application/json".to_owned()));
+    }
+    out
+}
+
+fn portal_session_valid(base: &str, slug: &str, headers: &[(String, String)]) -> bool {
+    if !erpx_client::slug(slug) {
+        return false;
+    }
+    let transport = erpx_ui::live_transport();
+    let url = format!(
+        "{}/api/v1/holdings/{}/customer-portal",
+        base.trim_end_matches('/'),
+        erpx_client::wire::escape(slug)
+    );
+    let status = transport
+        .get(&url, &portal_headers(headers))
+        .ok()
+        .map(|reply| reply.status);
+    portal_open(slug, status)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -412,13 +475,25 @@ fn LookupPanel(
 pub fn CustomerStandalone() -> Element {
     let stand = crate::select::stand("CUSTOMER");
     let fallback = crate::select::context("CUSTOMER");
-    let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
     let entry = entry_for(&stand, raw_route(&stand));
-    let opened = match gate(held.read().clone()) {
-        Gate::Open(context) => Some(context),
-        Gate::SignInRequired => None,
+    let nav_entry = matches!(&entry, Entry::Nav);
+    let boot_base = stand.base.clone();
+    let boot_slug = stand.slug.clone();
+    let boot_headers = stand.headers.clone();
+    let decided = use_signal(move || {
+        let staff = live_context(&boot_base, &boot_slug, &boot_headers, fallback);
+        let portal = staff.is_none()
+            && nav_entry
+            && portal_session_valid(&boot_base, &boot_slug, &boot_headers);
+        gate(staff, portal)
+    });
+    let decided_value = decided.read().clone();
+    let opened = match &decided_value {
+        Gate::Open(context) => Some(context.clone()),
+        Gate::Portal | Gate::SignInRequired => None,
     };
-    if matches!(&entry, Entry::Nav) && opened.is_none() {
+    let portal_only = matches!(&decided_value, Gate::Portal);
+    if matches!(&entry, Entry::Nav) && matches!(&decided_value, Gate::SignInRequired) {
         return rsx! {
             div { class: "cus-root",
                 section { class: "cus-card", aria_label: "Customer sign in required",
@@ -485,7 +560,12 @@ pub fn CustomerStandalone() -> Element {
         headers: stand.headers.clone(),
     };
     let enroll_memo = use_signal(move || enroll_port(&enroll_stand));
-    let active = *screen.read();
+    let raw_active = *screen.read();
+    let active = if portal_only && !raw_active.portal_surface() {
+        Screen::Home
+    } else {
+        raw_active
+    };
     let customer_value = customer_text.read().clone();
     let open_customer = customer_id.read().clone();
     let notes_value = notes_text.read().clone();
@@ -515,6 +595,15 @@ pub fn CustomerStandalone() -> Element {
     let enroll_value = enroll_memo.read().clone();
     let view = Port(port.clone());
     let body = match active {
+        Screen::Home if portal_only => rsx! {
+            section { class: "cus-card",
+                h2 { class: "cus-h2", "Customer home" }
+                DocumentsView { port: view.clone(), slug: slug.clone() }
+                if let Some(tickets) = &tickets_value {
+                    TicketsView { port: Tickets(tickets.clone()), slug: slug.clone() }
+                }
+            }
+        },
         Screen::Home => rsx! {
             div { key: "{Screen::Home.key()}",
                 HomeView {
@@ -702,6 +791,10 @@ pub fn CustomerStandalone() -> Element {
             }
         }
     };
+    let tabs: Vec<Screen> = Screen::all()
+        .into_iter()
+        .filter(|tab| !portal_only || tab.portal_surface())
+        .collect();
     match entry {
         Entry::Public(route) => {
             let ports = route_ports(&stand, &port, &route);
@@ -715,7 +808,7 @@ pub fn CustomerStandalone() -> Element {
         Entry::Nav => rsx! {
             nav { class: "cus-nav", aria_label: "Customer screens",
                 ul { class: "cus-nav-list",
-                    for tab in Screen::all() {
+                    for tab in tabs {
                         li {
                             button {
                                 key: "{tab.key()}",
@@ -1112,8 +1205,8 @@ mod screen_tests {
     use std::sync::Arc;
 
     use super::{
-        Entry, Gate, Screen, entry_for, gate, lookup_ready, public_headers, route_ports,
-        synthesized_form_route, token_ready,
+        Entry, Gate, Screen, entry_for, gate, lookup_ready, portal_headers, portal_open,
+        public_headers, route_ports, synthesized_form_route, token_ready,
     };
     use erpx_customer_product_ui::{
         CustomerPort, EnrollToken, HttpCustomerPort, PublicRoute,
@@ -1213,9 +1306,16 @@ mod screen_tests {
 
     #[test]
     fn entry_routes_portal_tickets_and_legal_links() {
+        assert!(super::ticket_entry_path("/dom/customer-portal/acme/tickets"));
+        assert!(!super::ticket_entry_path("/dom/customer-portal/acme/tickets/extra"));
+        assert!(!super::ticket_entry_path("/dom/admin/acme/tickets"));
         let stand = stand("acme");
         assert_eq!(
             entry_for(&stand, Some("/customer-portal/acme/tickets".to_owned())),
+            Entry::Public(PublicRoute::ticket_list("acme").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/dom/customer-portal/acme/tickets".to_owned())),
             Entry::Public(PublicRoute::ticket_list("acme").expect("ticket route"))
         );
         assert_eq!(
@@ -1311,17 +1411,101 @@ mod screen_tests {
     }
 
     #[test]
-    fn gate_requires_a_live_context_and_open_carries_the_four_stamps() {
-        assert_eq!(gate(None), Gate::SignInRequired);
+    fn gate_staff_context_opens_with_stamps_and_portal_flag_cannot_replace_it() {
         let context =
             erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
-        let Gate::Open(open) = gate(Some(context)) else {
+        let Gate::Open(open) = gate(Some(context.clone()), false) else {
             panic!("held context must open the gate");
         };
         assert_eq!(open.company(), "co-acme");
         assert_eq!(open.assignment(), "as-7");
         assert_eq!(open.revision(), 4);
         assert_eq!(open.assignment_version(), 2);
+        assert_eq!(gate(Some(context), true), Gate::Open(open));
+    }
+
+    #[test]
+    fn gate_opens_portal_only_without_staff_context_and_valid_portal() {
+        assert_eq!(gate(None, true), Gate::Portal);
+        assert_eq!(gate(None, false), Gate::SignInRequired);
+    }
+
+    #[test]
+    fn portal_open_requires_correct_holding_and_success_status() {
+        assert!(erpx_client::slug("acme"));
+        assert!(portal_open("acme", Some(200)));
+        assert!(portal_open("local", Some(299)));
+        assert!(!portal_open("acme", Some(401)));
+        assert!(!portal_open("acme", Some(403)));
+        assert!(!portal_open("acme", Some(404)));
+        assert!(!portal_open("acme", Some(409)));
+        assert!(!portal_open("acme", Some(500)));
+        assert!(!portal_open("acme", None));
+        assert!(!portal_open("", Some(200)));
+        assert!(!portal_open("Acme", Some(200)));
+        assert!(!portal_open("a/b", Some(200)));
+        assert!(!portal_open("a b", Some(200)));
+        assert!(!erpx_client::slug(&"x".repeat(129)));
+    }
+
+    #[test]
+    fn portal_surface_keeps_only_docs_and_tickets_screens() {
+        let portal: Vec<Screen> = Screen::all()
+            .into_iter()
+            .filter(|tab| tab.portal_surface())
+            .collect();
+        assert_eq!(
+            portal,
+            vec![
+                Screen::Home,
+                Screen::Documents,
+                Screen::Document,
+                Screen::Tickets,
+                Screen::Ticket,
+            ]
+        );
+        for staff in [
+            Screen::Customers,
+            Screen::Customer,
+            Screen::Notes,
+            Screen::Duplicates,
+            Screen::DuplicateReview,
+            Screen::Booking,
+            Screen::ContactForm,
+            Screen::PortalEnroll,
+            Screen::LegalPortal,
+            Screen::LegalShare,
+            Screen::LegalEnroll,
+        ] {
+            assert!(!staff.portal_surface());
+        }
+    }
+
+    #[test]
+    fn portal_headers_drop_staff_stamps_and_keep_session_headers() {
+        let stripped = portal_headers(&[
+            ("cookie".to_owned(), "session=secret".to_owned()),
+            ("host".to_owned(), "acme.example".to_owned()),
+            ("x-erpx-context-company".to_owned(), "co-acme".to_owned()),
+            ("X-Erpx-Context-Assignment".to_owned(), "as-7".to_owned()),
+            ("accept".to_owned(), "application/vnd.example".to_owned()),
+        ]);
+        assert_eq!(
+            stripped,
+            vec![
+                ("cookie".to_owned(), "session=secret".to_owned()),
+                ("host".to_owned(), "acme.example".to_owned()),
+                ("accept".to_owned(), "application/vnd.example".to_owned()),
+            ]
+        );
+        let accepted = portal_headers(&[("host".to_owned(), "acme.example".to_owned())]);
+        assert_eq!(
+            accepted,
+            vec![
+                ("host".to_owned(), "acme.example".to_owned()),
+                ("accept".to_owned(), "application/json".to_owned()),
+            ]
+        );
     }
 
     #[test]
@@ -1332,13 +1516,16 @@ mod screen_tests {
         let end = rest.find("#[cfg(test)]").expect("tests");
         let mount = &rest[..end];
         let boot = mount.find("live_context").expect("bootstrap");
+        let probe = mount.find("portal_session_valid").expect("portal probe");
         let gate_at = mount.find("Gate::Open").expect("gate");
         let port = mount.find("HttpCustomerPort::new").expect("port");
         let view = mount.find("HomeView").expect("view");
-        assert!(boot < gate_at && gate_at < port && port < view);
+        assert!(boot < probe && probe < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains("Sign in required"));
         assert!(mount.contains("matches!(&entry, Entry::Nav)"));
+        assert!(mount.contains("Gate::Portal"));
+        assert!(mount.contains("portal_surface()"));
     }
 }
 
