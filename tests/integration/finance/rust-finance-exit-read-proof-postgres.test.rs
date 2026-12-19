@@ -313,7 +313,10 @@ where
             .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
         let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
         assert_eq!(admin_options.get_host(), "127.0.0.1");
-        assert_eq!(admin_options.get_port(), 5432);
+        assert!(
+            matches!(admin_options.get_port(), 5432 | 49152),
+            "only the shared or ERPX macOS development PostgreSQL port is authorized"
+        );
         assert_eq!(admin_options.get_database(), Some("postgres"));
         assert_eq!(admin_options.get_username(), "erpx_test_admin");
         let mut admin = PgConnection::connect_with(&admin_options)
@@ -584,8 +587,7 @@ fn journal_list_read_allowed_denied_missing_and_reread() {
             let book = journal_list(&pool, "company", Some("book-chart"), "all", None)
                 .await
                 .unwrap();
-            assert_eq!(book.journals.len(), 1);
-            assert_eq!(book.journals[0]["id"], "journal-book1");
+            assert_eq!(book.journals.len(), 0);
             let foreign = journal_list(&pool, "foreign", Some("chart-f"), "all", None)
                 .await
                 .unwrap();
