@@ -17,8 +17,9 @@ use erpx_identity_access_server::public::permission_catalog::{
     PermissionNamespace,
 };
 use erpx_platform_composition::pair_command_transport::{
-    HttpPairCommandTransport, PairCommandBackend, PairCommandDestination,
-    PairInstallationIdentity, pair_command_router,
+    DeniedPairCommandOwner, HttpPairCommandTransport, PairCommandBackend,
+    PairCommandDestination, PairInstallationIdentity, PairPeerDestination,
+    pair_command_router,
 };
 use erpx_platform_composition::pair_pms_owner::{PmsPairChargeTarget, PmsPairCommandOwner};
 use erpx_platform_runtime_server::public::postgres::{
@@ -718,3 +719,358 @@ async fn pos_pair_cross_server_charge_to_room_two_installations() {
     .await;
 }
 
+type Seen = Arc<std::sync::Mutex<Vec<String>>>;
+
+async fn record(
+    axum::extract::State(seen): axum::extract::State<Seen>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    seen.lock().unwrap().push(format!(
+        "{} {}",
+        request.method().as_str(),
+        request.uri().path()
+    ));
+    next.run(request).await
+}
+
+fn seen_log(seen: &Seen) -> Vec<String> {
+    seen.lock().unwrap().clone()
+}
+
+fn sender_backend(pool: &DatabasePool, port: u16, configured: bool) -> PairCommandBackend {
+    let peers = if configured {
+        BTreeMap::from([(
+            "pair-1".to_owned(),
+            PairPeerDestination::new(format!("http://127.0.0.1:{port}")),
+        )])
+    } else {
+        BTreeMap::new()
+    };
+    PairCommandBackend::new(
+        [("holding-1".to_owned(), pool.clone())],
+        Arc::new(DeniedPairCommandOwner),
+        Some(source_identity()),
+        peers,
+    )
+}
+
+fn propose2() -> ProposePair {
+    ProposePair {
+        id: RecordId::new("pair-2").unwrap(),
+        holding_id: HoldingId::new("holding-1").unwrap(),
+        company_id: CompanyId::new("company-1").unwrap(),
+        initiator_company_id: CompanyId::new("company-1").unwrap(),
+        peer_company_id: CompanyId::new("company-1").unwrap(),
+        initiator_installation_id: InstallationId::new("install-a").unwrap(),
+        peer_installation_id: InstallationId::new("install-c").unwrap(),
+        peer_fingerprint: "c".repeat(64),
+        confirmed_fingerprint: "c".repeat(64),
+        agreement_ref: "agreement-2".to_owned(),
+        grant_revision: revision(),
+        initiator_person_id: "person-initiator".to_owned(),
+        initiator_user_id: UserId::new("user-initiator").unwrap(),
+        proposed_at: 100,
+        effective_at: None,
+        expires_at: None,
+    }
+}
+
+fn decide2() -> DecidePair {
+    DecidePair {
+        approver_person_id: "person-peer".to_owned(),
+        approver_user_id: UserId::new("user-peer").unwrap(),
+        peer_fingerprint: "c".repeat(64),
+        peer_grant_revision: revision(),
+        expected_version: 1,
+    }
+}
+
+async fn seed_pair2(pool: &DatabasePool) {
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let input = propose2();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                propose_installation_pair(&mut repository, input).await
+            })
+        })
+        .await
+        .unwrap();
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let input = decide2();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                decide_installation_pair(&mut repository, "pair-2", &input, 200).await
+            })
+        })
+        .await
+        .unwrap();
+}
+
+struct FailBeforeSend;
+
+impl PairCommandTransport for FailBeforeSend {
+    type Error = FieldSharingError;
+
+    fn send<'a>(
+        &'a mut self,
+        _envelope: &'a CommandEnvelope,
+    ) -> PairFuture<'a, TransportReply, Self::Error> {
+        Box::pin(async move {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PAIR_TRANSPORT_UNAVAILABLE",
+                "The peer installation did not answer.",
+            )
+            .into())
+        })
+    }
+
+    fn lookup_receipt<'a>(
+        &'a mut self,
+        _command_id: &'a str,
+    ) -> PairFuture<
+        'a,
+        Option<erpx_identity_access_server::public::field_sharing::CommandReceipt>,
+        Self::Error,
+    > {
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+#[tokio::test]
+async fn pos_pair_backend_verify_restart_no_resend() {
+    fixture::with_database(6, |pos| async move {
+        fixture::with_database(6, |pms| async move {
+            migrate(&pos).await;
+            migrate(&pms).await;
+            seed_pair(&pos).await;
+            seed_pair(&pms).await;
+            seed_pair2(&pos).await;
+            seed_pms(&pms).await;
+            let seen: Seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let backend = PairCommandBackend::new(
+                [("holding-1".to_owned(), pms.clone())],
+                owner(&pms),
+                Some(local_identity()),
+                BTreeMap::new(),
+            );
+            let destination: Arc<dyn PairCommandDestination> = Arc::new(backend);
+            let app = pair_command_router(destination)
+                .layer(axum::middleware::from_fn_with_state(seen.clone(), record));
+            let addr = serve(app).await;
+            let port = addr.port();
+            let receipts =
+                "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1";
+            let entries = "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1";
+
+            let mut dropping = DropReply {
+                inner: http_transport(port, source_identity()),
+                armed: true,
+            };
+            let lost = run_prepare(
+                &pos,
+                &mut dropping,
+                cmd_input("pair-restart-0001", 1500),
+                300,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost.status, CommandStatus::AwaitingOutcome, "{lost:?}");
+            assert!(lost.receipt.is_none());
+            assert_eq!(count(&pos, receipts, "pair-restart-0001").await, 0);
+            assert_eq!(count(&pms, entries, "pair-restart-0001").await, 1);
+            assert_eq!(due(&pms).await, 1500);
+            assert_eq!(
+                seen_log(&seen),
+                vec!["POST /internal/installation-pairs/pair-1/commands".to_owned()]
+            );
+
+            let restarted = sender_backend(&pos, port, true);
+            let verified = restarted
+                .verify_pair_command("pair-1", "pair-restart-0001", 400)
+                .await
+                .unwrap();
+            assert_eq!(verified.status, CommandStatus::Confirmed, "{verified:?}");
+            assert_eq!(
+                verified.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(
+                verified.receipt.as_ref().unwrap().command_id,
+                "pair-restart-0001"
+            );
+            assert_eq!(count(&pos, receipts, "pair-restart-0001").await, 1);
+            assert_eq!(count(&pms, receipts, "pair-restart-0001").await, 1);
+            assert_eq!(count(&pms, entries, "pair-restart-0001").await, 1);
+            assert_eq!(due(&pms).await, 1500);
+            assert_eq!(
+                seen_log(&seen),
+                vec![
+                    "POST /internal/installation-pairs/pair-1/commands".to_owned(),
+                    "GET /internal/installation-pairs/pair-1/commands/pair-restart-0001"
+                        .to_owned(),
+                ]
+            );
+
+            let restarted = sender_backend(&pos, port, true);
+            let again = restarted
+                .verify_pair_command("pair-1", "pair-restart-0001", 500)
+                .await
+                .unwrap();
+            assert_eq!(again.status, CommandStatus::Confirmed, "{again:?}");
+            assert_eq!(seen_log(&seen).len(), 2);
+            assert_eq!(count(&pos, receipts, "pair-restart-0001").await, 1);
+
+            let restarted = sender_backend(&pos, port, true);
+            let unknown = restarted
+                .verify_pair_command("pair-1", "pair-restart-unknown", 600)
+                .await;
+            assert_eq!(unknown.unwrap_err().code, "PAIR_COMMAND_NOT_FOUND");
+            assert_eq!(seen_log(&seen).len(), 2);
+            assert_eq!(count(&pos, receipts, "pair-restart-unknown").await, 0);
+
+            let restarted = sender_backend(&pos, port, true);
+            let crossed = restarted
+                .verify_pair_command("pair-2", "pair-restart-0001", 700)
+                .await;
+            assert_eq!(
+                crossed.unwrap_err().code,
+                "INSTALLATION_PAIR_NOT_FOUND"
+            );
+            assert_eq!(seen_log(&seen).len(), 2);
+            assert!(
+                seen_log(&seen)
+                    .iter()
+                    .all(|line| !line.contains("pair-2"))
+            );
+            assert_eq!(count(&pos, receipts, "pair-restart-0001").await, 1);
+            assert_eq!(count(&pms, entries, "pair-restart-0001").await, 1);
+            assert_eq!(due(&pms).await, 1500);
+
+            let bare = sender_backend(&pos, port, false);
+            let short = bare
+                .verify_pair_command("pair-1", "pair-restart-0001", 800)
+                .await
+                .unwrap();
+            assert_eq!(short.status, CommandStatus::Confirmed, "{short:?}");
+            assert_eq!(seen_log(&seen).len(), 2);
+            assert_eq!(count(&pos, receipts, "pair-restart-0001").await, 1);
+
+            let mut dropping2 = DropReply {
+                inner: http_transport(port, source_identity()),
+                armed: true,
+            };
+            let lost2 = run_prepare(
+                &pos,
+                &mut dropping2,
+                cmd_input("pair-restart-0002", 500),
+                900,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost2.status, CommandStatus::AwaitingOutcome, "{lost2:?}");
+            assert_eq!(count(&pms, entries, "pair-restart-0002").await, 1);
+            assert_eq!(due(&pms).await, 2000);
+            assert_eq!(seen_log(&seen).len(), 3);
+
+            let bare = sender_backend(&pos, port, false);
+            let awaiting = bare
+                .verify_pair_command("pair-1", "pair-restart-0002", 1000)
+                .await
+                .unwrap();
+            assert_eq!(
+                awaiting.status,
+                CommandStatus::AwaitingOutcome,
+                "{awaiting:?}"
+            );
+            assert!(awaiting.receipt.is_none());
+            assert_eq!(count(&pos, receipts, "pair-restart-0002").await, 0);
+            assert_eq!(due(&pms).await, 2000);
+            assert_eq!(
+                seen_log(&seen),
+                vec![
+                    "POST /internal/installation-pairs/pair-1/commands".to_owned(),
+                    "GET /internal/installation-pairs/pair-1/commands/pair-restart-0001"
+                        .to_owned(),
+                    "POST /internal/installation-pairs/pair-1/commands".to_owned(),
+                ]
+            );
+
+            let restarted = sender_backend(&pos, port, true);
+            let replayed = restarted
+                .replay_pair_commands("pair-1", QueuedReplayTrigger::NetworkRecovered, 1100)
+                .await
+                .unwrap();
+            assert_eq!(replayed.outcomes.len(), 1, "{replayed:?}");
+            assert_eq!(replayed.outcomes[0].command_id, "pair-restart-0002");
+            assert_eq!(
+                replayed.outcomes[0].status,
+                CommandStatus::Confirmed,
+                "{replayed:?}"
+            );
+            assert!(!replayed.outcomes[0].resent, "{replayed:?}");
+            assert_eq!(replayed.outcomes[0].held, None, "{replayed:?}");
+            assert_eq!(count(&pos, receipts, "pair-restart-0002").await, 1);
+            assert_eq!(count(&pms, entries, "pair-restart-0002").await, 1);
+            assert_eq!(due(&pms).await, 2000);
+            assert_eq!(seen_log(&seen).len(), 4);
+            assert_eq!(
+                seen_log(&seen)[3],
+                "GET /internal/installation-pairs/pair-1/commands/pair-restart-0002"
+            );
+
+            let mut plain = http_transport(port, source_identity());
+            let mismatch = run_prepare(
+                &pos,
+                &mut plain,
+                cmd_input("pair-restart-0001", 1400),
+                1200,
+            )
+            .await
+            .unwrap();
+            assert_eq!(mismatch.status, CommandStatus::Conflicted, "{mismatch:?}");
+            assert_eq!(seen_log(&seen).len(), 4);
+            assert_eq!(count(&pos, receipts, "pair-restart-0001").await, 1);
+            assert_eq!(count(&pms, entries, "pair-restart-0001").await, 1);
+            assert_eq!(due(&pms).await, 2000);
+
+            let mut fail_before = FailBeforeSend;
+            let unsent = run_prepare(
+                &pos,
+                &mut fail_before,
+                cmd_input("pair-restart-0003", 700),
+                1300,
+            )
+            .await
+            .unwrap();
+            assert_eq!(unsent.status, CommandStatus::AwaitingOutcome, "{unsent:?}");
+            assert!(unsent.receipt.is_none());
+            assert_eq!(count(&pos, receipts, "pair-restart-0003").await, 0);
+            assert_eq!(count(&pms, entries, "pair-restart-0003").await, 0);
+            assert_eq!(seen_log(&seen).len(), 4);
+            assert_eq!(due(&pms).await, 2000);
+
+            let mut fresh = http_transport(port, source_identity());
+            let delivered = run_reconcile(&pos, &mut fresh, "pair-restart-0003", 1400)
+                .await
+                .unwrap();
+            assert_eq!(delivered.outcomes.len(), 1, "{delivered:?}");
+            assert_eq!(delivered.outcomes[0].status, CommandStatus::Confirmed);
+            assert!(delivered.outcomes[0].resent, "{delivered:?}");
+            assert_eq!(delivered.outcomes[0].held, None, "{delivered:?}");
+            assert_eq!(count(&pos, receipts, "pair-restart-0003").await, 1);
+            assert_eq!(count(&pms, entries, "pair-restart-0003").await, 1);
+            assert_eq!(due(&pms).await, 2700);
+            assert_eq!(seen_log(&seen).len(), 5);
+            assert_eq!(
+                seen_log(&seen)[4],
+                "POST /internal/installation-pairs/pair-1/commands"
+            );
+        })
+        .await
+    })
+    .await;
+}
