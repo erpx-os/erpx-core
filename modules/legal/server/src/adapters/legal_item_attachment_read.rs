@@ -404,7 +404,10 @@ mod tests {
         use std::str::FromStr;
         let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
         assert_eq!(admin_options.get_host(), "127.0.0.1");
-        assert_eq!(admin_options.get_port(), 5432);
+        assert!(
+            matches!(admin_options.get_port(), 5432 | 49152),
+            "only the shared or ERPX macOS development PostgreSQL port is authorized"
+        );
         assert_eq!(admin_options.get_database(), Some("postgres"));
         assert_eq!(admin_options.get_username(), "erpx_test_admin");
         let token = format!(
