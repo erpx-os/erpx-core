@@ -16,7 +16,6 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-const KIND: &str = "charge_to_room";
 const CONFLICTED: &str = "PAIR_COMMAND_CONFLICTED";
 const UNAVAILABLE: &str = "PAIR_DESTINATION_UNAVAILABLE";
 const NOT_FOUND: &str = "PMS_NOT_FOUND";
@@ -55,7 +54,7 @@ impl PmsPairCommandOwner {
 
     fn validate(&self, envelope: &CommandEnvelope) -> Result<i64, String> {
         let invalid = || transport_invalid().code.to_owned();
-        if envelope.kind != KIND {
+        if envelope.kind != crate::pair_command_transport::CHARGE_TO_ROOM_KIND {
             return Err(invalid());
         }
         if envelope.company_id != self.company_id {
@@ -184,12 +183,8 @@ impl PairCommandOwner for PmsPairCommandOwner {
 }
 
 fn key() -> FieldSharingKey {
-    FieldSharingKey {
-        app_id: "pos".to_owned(),
-        module_id: "pos".to_owned(),
-        record_type: "room_charge".to_owned(),
-        field_id: "room_charge.amount".to_owned(),
-    }
+    let publications = crate::pair_command_transport::charge_to_room_field_publications();
+    publications[0].key.clone()
 }
 
 fn amount(envelope: &CommandEnvelope) -> Option<i64> {

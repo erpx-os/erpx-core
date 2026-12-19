@@ -2212,6 +2212,43 @@ pub fn apply_app_grant_batch(
     })
 }
 
+pub const PAIR_MANAGE_PERMISSION: &str = "pair.manage";
+pub const PAIR_APP_GRANT_MANAGE_PERMISSION: &str = "pair.app_grant.manage";
+pub const PAIR_FIELD_SHARING_MANAGE_PERMISSION: &str = "pair.field_sharing.manage";
+
+pub fn pair_management_permission_ids() -> [&'static str; 3] {
+    [
+        PAIR_MANAGE_PERMISSION,
+        PAIR_APP_GRANT_MANAGE_PERMISSION,
+        PAIR_FIELD_SHARING_MANAGE_PERMISSION,
+    ]
+}
+
+pub fn pair_app_permission_ids(package_id: &str) -> Option<&'static [&'static str]> {
+    match package_id {
+        "crm" => Some(&["module.crm.read"]),
+        "pms" => Some(&["pms.cashier"]),
+        "pos" => Some(&["pos.sell"]),
+        _ => None,
+    }
+}
+
+pub fn validate_pair_app_permissions(
+    catalog: &PermissionCatalog,
+    package_id: &str,
+    permission_ids: &[String],
+) -> Result<(), BusinessError> {
+    let defined = pair_app_permission_ids(package_id).ok_or_else(app_permission_unknown)?;
+    validate_permission_refs(catalog, permission_ids)?;
+    if permission_ids
+        .iter()
+        .any(|id| !defined.iter().any(|known| *known == id.as_str()))
+    {
+        return Err(app_permission_unknown());
+    }
+    Ok(())
+}
+
 pub fn app_grant_invalid() -> BusinessError {
     BusinessError::invalid(
         "PAIR_APP_GRANT_INVALID",
@@ -3711,6 +3748,66 @@ mod tests {
         assert_eq!(
             code(&admits(&pair, &grants, "crm", PairDirection::Send, 300).unwrap_err()),
             "PAIR_APP_DIRECTION_DENIED"
+        );
+    }
+
+    #[test]
+    fn pair_management_permissions_resolve_live() {
+        let catalog = PermissionCatalog::new(
+            pair_management_permission_ids()
+                .iter()
+                .map(|id| permission(id, PermissionAvailability::Live))
+                .collect(),
+        )
+        .unwrap();
+        let ids: Vec<String> = pair_management_permission_ids()
+            .iter()
+            .map(|id| id.to_string())
+            .collect();
+        validate_permission_refs(&catalog, &ids).unwrap();
+        assert_eq!(
+            code(&validate_permission_refs(&catalog, &["pair.unknown".to_owned()]).unwrap_err()),
+            "PAIR_APP_PERMISSION_UNKNOWN"
+        );
+    }
+
+    #[test]
+    fn pair_app_permissions_are_defined_per_package() {
+        assert_eq!(pair_app_permission_ids("pos"), Some(&["pos.sell"][..]));
+        assert_eq!(pair_app_permission_ids("pms"), Some(&["pms.cashier"][..]));
+        assert_eq!(
+            pair_app_permission_ids("crm"),
+            Some(&["module.crm.read"][..])
+        );
+        assert_eq!(pair_app_permission_ids("unknown"), None);
+        let mut definitions = catalog().definitions().to_vec();
+        for id in ["pos.sell", "pms.cashier", "module.crm.read"] {
+            definitions.push(permission(id, PermissionAvailability::Live));
+        }
+        let catalog = PermissionCatalog::new(definitions).unwrap();
+        validate_pair_app_permissions(&catalog, "pos", &["pos.sell".to_owned()]).unwrap();
+        validate_pair_app_permissions(&catalog, "pms", &["pms.cashier".to_owned()]).unwrap();
+        validate_pair_app_permissions(&catalog, "crm", &["module.crm.read".to_owned()]).unwrap();
+        assert_eq!(
+            code(
+                &validate_pair_app_permissions(&catalog, "pos", &["pms.cashier".to_owned()])
+                    .unwrap_err()
+            ),
+            "PAIR_APP_PERMISSION_UNKNOWN"
+        );
+        assert_eq!(
+            code(
+                &validate_pair_app_permissions(&catalog, "unknown", &["pos.sell".to_owned()])
+                    .unwrap_err()
+            ),
+            "PAIR_APP_PERMISSION_UNKNOWN"
+        );
+        assert_eq!(
+            code(
+                &validate_pair_app_permissions(&catalog, "pos", &["pos.charge".to_owned()])
+                    .unwrap_err()
+            ),
+            "PAIR_APP_PERMISSION_UNKNOWN"
         );
     }
 

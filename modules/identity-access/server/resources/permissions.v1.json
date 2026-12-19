@@ -3504,5 +3504,44 @@
     "risk": "normal",
     "availability": "live",
     "namespace": "customer"
+  },
+  {
+    "id": "pair.manage",
+    "label": "Manage installation pairings",
+    "module": "identity_access",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "pair.app_grant.manage",
+    "label": "Manage per-app pair grants",
+    "module": "identity_access",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "pair.field_sharing.manage",
+    "label": "Manage pair field sharing policies",
+    "module": "identity_access",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
   }
 ]
