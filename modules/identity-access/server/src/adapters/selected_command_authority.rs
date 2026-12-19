@@ -286,6 +286,7 @@ mod tests {
     use super::*;
     use crate::domain::{
         effective_authority::CommandIamMetadata,
+        permission_catalog::PermissionEdition,
         work_context::{CurrentWorkSelection, WorkAssignmentFact, WorkspaceLineageFact},
     };
     use erpx_platform_shared_server::public::{
@@ -342,6 +343,7 @@ mod tests {
                 expires_at: NOW + 60_000,
             },
             beta: false,
+            edition: PermissionEdition::Community,
             permissions: BTreeSet::from(["finance.read".to_owned(), "finance.write".to_owned()]),
             grantable_permissions: vec![],
             modules: vec!["finance".to_owned()],

@@ -309,6 +309,7 @@ pub(crate) fn authorize_effective_work_tagged(
         emergency_until: evaluated.emergency_until,
         grantable_permissions: facts.iam.role.grantable_permissions,
         beta: facts.beta,
+        edition: facts.edition,
         selection: facts.selection,
         permissions,
         modules: effective_modules,

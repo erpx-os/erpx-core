@@ -4,8 +4,9 @@ use crate::domain::field_sharing::{
     FieldAccessGrant, FieldRevocationTombstone, FieldSharingKey, FieldSharingPolicy,
     InstallationPair, PairAppGrant, PairDirection, ProposePair, PublicationRegistry,
     RevocationScope, SharingDecision, TransportReply, admit_field_write, admits,
-    app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch,
-    command_payload_hash_targeted, cross_company_forbidden, decide_field_sharing,
+    app_grant_batch_digest, app_grant_idempotency_conflict, apply_app_grant_batch, assess_freshness,
+    caller_binding_required, command_payload_hash_targeted, cross_company_forbidden,
+    decide_field_sharing,
     detach_revision_stale, field_not_registered, field_policy_expired, field_policy_stale,
     field_revoked, field_write_denied, pair_expired, pair_revision_stale, pending_tombstones_since,
     project_publication, propose_pair, require_field_not_revoked, transport_command_not_found,
@@ -1258,6 +1259,30 @@ fn intent_identity_matches(left: &CommandIntent, right: &CommandIntent) -> bool 
         && left.fields == right.fields
 }
 
+fn caller_binding_current(
+    pair: &InstallationPair,
+    intent: &CommandIntent,
+    binding: Option<&CommandCallerBinding>,
+    now: i64,
+) -> Result<(), BusinessError> {
+    let Some(binding) = binding else {
+        return Err(caller_binding_required());
+    };
+    binding.validate()?;
+    if binding.command_id != intent.command_id
+        || binding.pair_id != intent.pair_id
+        || binding.company_id != intent.company_id
+        || binding.company_id != pair.company_id
+        || binding.holding_id != pair.holding_id
+        || binding.user_id.as_str().is_empty()
+        || binding.branch_id.as_str().is_empty()
+        || binding.submitted_at > now
+    {
+        return Err(caller_binding_required());
+    }
+    Ok(())
+}
+
 fn revalidate_queued_intent(
     pair: &InstallationPair,
     grants: &[PairAppGrant],
@@ -1424,6 +1449,10 @@ where
         }
         Ok(None) => {}
     }
+    let binding = repository.load_command_caller_binding(command_id).await?;
+    if let Err(error) = caller_binding_current(&pair, &intent, binding.as_ref(), now) {
+        return Ok(held_outcome(&intent, error.code));
+    }
     let grants = repository.load_app_grants(pair.id.as_str()).await?;
     let Some(registry) = repository
         .load_publication_registry(pair.id.as_str())
@@ -1431,6 +1460,10 @@ where
     else {
         return Ok(held_outcome(&intent, field_not_registered().code));
     };
+    if let Err(error) = assess_freshness(&pair, Some(&registry.freshness), &registry.freshness, now)
+    {
+        return Ok(held_outcome(&intent, error.code));
+    }
     let policies = repository.load_policies(pair.id.as_str()).await?;
     let tombstones = repository
         .load_revocation_tombstones(pair.id.as_str())
@@ -2627,6 +2660,8 @@ mod tests {
         intents: Vec<CommandIntent>,
         receipts: Vec<CommandReceipt>,
         race_intent: Option<CommandIntent>,
+        bindings: Vec<CommandCallerBinding>,
+        no_binding: bool,
     }
 
     fn cmd_repo() -> FakeCommands {
@@ -2731,6 +2766,64 @@ mod tests {
                     None => self.intents.push(intent.clone()),
                 }
                 Ok(())
+            })
+        }
+
+        fn load_command_caller_binding<'a>(
+            &'a mut self,
+            command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandCallerBinding>, Self::Error> {
+            Box::pin(async move {
+                if let Some(binding) = self
+                    .bindings
+                    .iter()
+                    .find(|row| row.command_id == command_id)
+                {
+                    return Ok(Some(binding.clone()));
+                }
+                if self.no_binding {
+                    return Ok(None);
+                }
+                let Some(intent) = self
+                    .intents
+                    .iter()
+                    .find(|row| row.command_id == command_id)
+                    .cloned()
+                else {
+                    return Ok(None);
+                };
+                let Some(pair) = self.pair.clone() else {
+                    return Ok(None);
+                };
+                Ok(Some(CommandCallerBinding {
+                    command_id: intent.command_id.clone(),
+                    pair_id: intent.pair_id.clone(),
+                    company_id: intent.company_id.clone(),
+                    holding_id: pair.holding_id.clone(),
+                    branch_id: RecordId::new("branch-1").unwrap(),
+                    user_id: pair.initiator_user_id.clone(),
+                    submitted_at: intent.prepared_at,
+                }))
+            })
+        }
+
+        fn save_command_caller_binding<'a>(
+            &'a mut self,
+            binding: &'a CommandCallerBinding,
+        ) -> PairFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                match self
+                    .bindings
+                    .iter()
+                    .find(|row| row.command_id == binding.command_id)
+                {
+                    Some(row) if row == binding => Ok(()),
+                    Some(_) => Err(transport_invalid()),
+                    None => {
+                        self.bindings.push(binding.clone());
+                        Ok(())
+                    }
+                }
             })
         }
 
@@ -3487,6 +3580,86 @@ mod tests {
         assert_eq!(transport.sent.len(), 1);
         assert_eq!(transport.dest.len(), 1);
         assert_eq!(repo.receipts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn queued_replay_without_caller_binding_holds_without_resend() {
+        let mut repo = cmd_repo();
+        repo.no_binding = true;
+        repo.intents = vec![cmd_intent(1500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("PAIR_CALLER_BINDING_REQUIRED")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn queued_replay_with_mismatched_caller_binding_holds_without_resend() {
+        let mut repo = cmd_repo();
+        repo.intents = vec![cmd_intent(1500, None)];
+        repo.bindings = vec![CommandCallerBinding {
+            command_id: "cmd-0001".to_owned(),
+            pair_id: RecordId::new("pair-1").unwrap(),
+            company_id: CompanyId::new("company-2").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            branch_id: RecordId::new("branch-1").unwrap(),
+            user_id: UserId::new("user-initiator").unwrap(),
+            submitted_at: 200,
+        }];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        assert_eq!(
+            report.outcomes[0].held.as_deref(),
+            Some("PAIR_CALLER_BINDING_REQUIRED")
+        );
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn queued_replay_with_stale_snapshot_holds_without_resend() {
+        let mut repo = cmd_repo();
+        repo.registry.as_mut().unwrap().freshness.fresh_until = 300;
+        repo.intents = vec![cmd_intent(1500, None)];
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let report = drain_pair_command_queue(
+            &mut repo,
+            &mut transport,
+            "pair-1",
+            QueuedReplayTrigger::NetworkRecovered,
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        assert_eq!(report.outcomes[0].held.as_deref(), Some("SNAPSHOT_STALE"));
+        assert!(!report.outcomes[0].resent);
+        assert_eq!(transport.sent.len(), 0);
+        assert!(repo.receipts.is_empty());
     }
 
     #[tokio::test]

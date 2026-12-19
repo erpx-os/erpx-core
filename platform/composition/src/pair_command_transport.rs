@@ -2253,7 +2253,13 @@ impl PairCommandBackend {
                 })
                 .await;
             match result {
-                Ok(report) => outcomes.extend(report.outcomes),
+                Ok(report) => {
+                    for outcome in &report.outcomes {
+                        crate::pair_pos_inbox::sync_drain_outcome(pool.clone(), outcome, intent_now)
+                            .await;
+                    }
+                    outcomes.extend(report.outcomes);
+                }
                 Err(error) => {
                     let code = match &error {
                         PgTransactionError::Business(business) => business.code.to_owned(),
@@ -3165,7 +3171,7 @@ pub fn pair_detach_router(backend: Arc<PairCommandBackend>) -> Router {
 mod tests {
     use super::*;
     use erpx_identity_access_server::public::field_sharing::{
-        CommandInput, CommandStatus, FieldAccess, FieldAccessGrant, FieldClass,
+        CommandCallerBinding, CommandInput, CommandStatus, FieldAccess, FieldAccessGrant, FieldClass,
         FieldDisposition, FieldSharingPolicy, InstallationId, InstallationPair, PairAppGrant,
         PairAppGrantState, PairState, PublicationRegistry, PublishedField, SharingDisposition,
         SnapshotFreshness, command_payload_hash, prepare_and_send_pair_command,
@@ -3534,6 +3540,34 @@ mod tests {
                     None => self.intents.push(intent.clone()),
                 }
                 Ok(())
+            })
+        }
+
+        fn load_command_caller_binding<'a>(
+            &'a mut self,
+            command_id: &'a str,
+        ) -> PairFuture<'a, Option<CommandCallerBinding>, Self::Error> {
+            Box::pin(async move {
+                let Some(intent) = self
+                    .intents
+                    .iter()
+                    .find(|row| row.command_id == command_id)
+                    .cloned()
+                else {
+                    return Ok(None);
+                };
+                let Some(pair) = self.pair.clone() else {
+                    return Ok(None);
+                };
+                Ok(Some(CommandCallerBinding {
+                    command_id: intent.command_id.clone(),
+                    pair_id: intent.pair_id.clone(),
+                    company_id: intent.company_id.clone(),
+                    holding_id: pair.holding_id.clone(),
+                    branch_id: RecordId::new("branch-1").unwrap(),
+                    user_id: pair.initiator_user_id.clone(),
+                    submitted_at: intent.prepared_at,
+                }))
             })
         }
 

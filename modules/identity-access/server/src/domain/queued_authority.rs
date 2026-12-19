@@ -177,6 +177,7 @@ mod tests {
     use super::*;
     use crate::domain::{
         effective_authority::{CommandIamMetadata, WorkAuthorizationRequest, WorkPermissionRequirement},
+        permission_catalog::PermissionEdition,
         work_context::{CurrentWorkSelection, WorkAssignmentFact, WorkScopeKind, WorkspaceLineageFact},
     };
     use erpx_platform_shared_server::public::{AssignmentId, CompanyId};
@@ -227,6 +228,7 @@ mod tests {
                 expires_at: NOW + 60_000,
             },
             beta: false,
+            edition: PermissionEdition::Community,
             permissions: BTreeSet::from(["inventory.read".to_owned()]),
             grantable_permissions: vec![],
             modules: vec!["inventory".to_owned()],

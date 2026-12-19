@@ -32,6 +32,7 @@ ON pair_outcome_inbox_cases(company_id,assignee_user_id,sent_at,command_id)";
 
 const SQL_ACTOR_CURRENT: &str = "SELECT EXISTS(SELECT 1 FROM assignments a WHERE a.id=$1 AND a.company_id=$2 AND a.user_id=$3 AND a.revoked_at IS NULL AND a.valid_from<=$4 AND a.valid_until>$4 AND iam_assignment_active(a.id,$4) AND iam_principal_active(a.user_id,a.company_id,$4))";
 const SQL_ASSIGNEE_CURRENT: &str = "SELECT EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 AND a.revoked_at IS NULL AND a.valid_from<=$3 AND a.valid_until>$3 AND iam_assignment_active(a.id,$3) AND iam_principal_active(a.user_id,a.company_id,$3))";
+const SQL_ASSIGNEE_ID: &str = "SELECT a.id FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 AND a.revoked_at IS NULL AND a.valid_from<=$3 AND a.valid_until>$3 AND iam_assignment_active(a.id,$3) AND iam_principal_active(a.user_id,a.company_id,$3) LIMIT 2";
 const SQL_INSERT_CASE: &str = "INSERT INTO pair_outcome_inbox_cases(command_id,company_id,pair_id,branch_id,package_id,kind,payload,sent_at,latest_query_at,assignee_user_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (command_id) DO NOTHING";
 const SQL_SELECT_CASE: &str = "SELECT command_id,company_id,pair_id,branch_id,package_id,kind,payload,sent_at,latest_query_at,assignee_user_id,status,receipt_outcome,receipt_reason,receipt_at FROM pair_outcome_inbox_cases WHERE command_id=$1";
 const SQL_SELECT_CASE_FOR_UPDATE: &str = "SELECT command_id,company_id,pair_id,branch_id,package_id,kind,payload,sent_at,latest_query_at,assignee_user_id,status,receipt_outcome,receipt_reason,receipt_at FROM pair_outcome_inbox_cases WHERE command_id=$1 FOR UPDATE";
@@ -222,6 +223,32 @@ async fn verify_actor(c: &mut PgConnection, actor: &Actor) -> Result<(), Error> 
         return Err(membership_required());
     }
     Ok(())
+}
+
+fn only_assignment(rows: Vec<String>) -> Result<Option<AssignmentId>, Error> {
+    match rows.as_slice() {
+        [] => Ok(None),
+        [id] => match AssignmentId::new(id.clone()) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => Err(error.into()),
+        },
+        _ => Ok(None),
+    }
+}
+
+pub async fn current_assignment_id(
+    c: &mut PgConnection,
+    company: &CompanyId,
+    user: &UserId,
+    now: i64,
+) -> Result<Option<AssignmentId>, Error> {
+    let rows: Vec<String> = sqlx::query_scalar(SQL_ASSIGNEE_ID)
+        .bind(company.as_str())
+        .bind(user.as_str())
+        .bind(now)
+        .fetch_all(&mut *c)
+        .await?;
+    only_assignment(rows)
 }
 
 async fn verify_assignee(c: &mut PgConnection, actor: &Actor, assignee: &UserId) -> Result<(), Error> {
@@ -510,6 +537,18 @@ mod tests {
         let error = business(invalid());
         assert_eq!(error.kind, FailureKind::InvalidInput);
         assert_eq!(error.code, "PAIR_OUTCOME_CASE_INVALID");
+    }
+
+    #[test]
+    fn only_assignment_requires_exactly_one_current_row() {
+        assert!(only_assignment(vec![]).unwrap().is_none());
+        let only = only_assignment(vec!["assignment-1".to_owned()]).unwrap();
+        assert_eq!(only.map(|value| value.as_str().to_owned()), Some("assignment-1".to_owned()));
+        assert!(
+            only_assignment(vec!["assignment-1".to_owned(), "assignment-2".to_owned()])
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ use erpx_identity_access_server::public::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
+    permission_catalog::PermissionEdition,
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_administration_server::public::agent_evidence::{
@@ -376,6 +377,10 @@ fn context_value(current: &AuthorizedWorkContext) -> Value {
         },
         "modules": current.modules(),
         "permissions": current.command_iam_metadata().permissions,
+        "edition": match current.edition() {
+            PermissionEdition::Community => "community",
+            PermissionEdition::Enterprise => "enterprise",
+        },
         "expiresAt": current.expires_at(),
     })
 }

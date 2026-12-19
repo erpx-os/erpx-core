@@ -1619,6 +1619,7 @@ mod tests {
             session_id: RecordId::new("session-1").unwrap(),
             selection: selection(),
             beta: false,
+            edition: PermissionEdition::Community,
             permissions: BTreeSet::from(["inventory.read".to_owned()]),
             grantable_permissions: vec![],
             modules: vec!["inventory".to_owned()],

@@ -2716,6 +2716,14 @@ pub fn transport_invalid() -> BusinessError {
     )
 }
 
+pub fn caller_binding_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PAIR_CALLER_BINDING_REQUIRED",
+        "This queued command has no verified caller for resend on this pair.",
+    )
+}
+
 pub fn transport_command_not_found() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
