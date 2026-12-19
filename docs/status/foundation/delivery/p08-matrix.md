@@ -4,14 +4,14 @@ Task `P08-MATRIX` ("Build a readiness matrix by app, version, operating system, 
 
 This document is the design and the current fill state only. It records no pass mark that the queue does not support: every cell below that lacks reviewed queue evidence reads `unrun` or `blocked`, never `pass`. Development readiness and release approval stay separate throughout, per the P08 row in [GOAL.md](../../../../GOAL.md) ("P08-RELEASE records readiness and approval status. Never infer release authorization") and the `P08-RELEASE` row in [queue.json](../queue.json) ("Separate release approval from development completion").
 
-**Current-state update at HEAD `d69d134b3f625723e103640129b1daff43a9ebaf` (2026-12-19, docs-only refresh; this block supersedes the counts in sections 3–5 below, which remain the dated inventory at `9e1f5abb9f`; the schema in sections 1–2 is unchanged).** Live board re-read was attempted read-only with `python3 scripts/community/board.py P08-MATRIX` and `python3 scripts/community/board.py P08-NOTES` and failed on a GitHub GraphQL API rate limit, so the live board states for those two IDs are **pending re-read** and are not quoted here. The board facts used below are the lead snapshot supplied for this lane, corroborated by the 2026-12-19 snapshot recorded in [GOAL.md](../../../../GOAL.md) ("60 Verification, 22 Blocked and 0 Done. All 18 family submissions and P04-LOCAL, P04-READY, P07-ENT and P08-NOTES were blocked"): all 18 families sit at **Verification** for `-02`/`-03`/`-04` and **Blocked** for `-05`; `P04-READY` is **Blocked**; final CI is **deferred** to the final gate. A local recompute of the historical [queue.json](../queue.json) at this HEAD (44 `done` / 82 `review` / 7 `in_progress` / 6 `planned` / 1 `blocked` / 1 `waived`; every family `-01` `done`, `-02`..`-05` `review`; `P08-MATRIX` `review`, `P08-UPGRADE` `in_progress`, `P08-NOTES` `review`, `P08-RELEASE` `planned`) agrees that no `-02`..`-05` task is `done`, but its vocabulary differs from the board and it is historical only — where the two diverge (`P04-READY`, `-05`), the board snapshot governs pending the live re-read. Result unchanged: **0 of 216 cells pass, 0 fail, 216 pending (`blocked`/`unrun`); approval `not-submitted` for all 18 products.** `P08-RELEASE` stays Backlog/planned; no approval, release decision, measurement, or authorization is inferred anywhere below.
+**Current-state update at HEAD `1533437154` (2026-12-20, matrix33 audit integrated by lead; this block supersedes the counts in sections 3–5 below, which remain the dated inventory at `9e1f5abb9f`; the schema in sections 1–2 is unchanged).** Live board re-read by the lead on 2026-12-20 (`scripts/community/board.py` full read + lead-executed status moves): POS and CUSTOMER `-02`/`-03`/`-04` are **In Review** (status; moved from In Progress by the lead on 2026-12-19 with proof commits `449fff1ea1`, `04aeb9af10`, `fb5c635cf9`); all other families remain **Verification** for `-02`/`-03`/`-04`; every `-05` remains **Blocked**; `P04-READY` remains **Blocked** (device gate); final CI remains **deferred**. In Review is a workflow state, not Done, not a cell pass, and not approval — implementation, verification, and release readiness stay separate, and no unverified scope is marked passed here. Result unchanged: **0 of 216 cells pass, 0 fail, 216 pending (`blocked`/`unrun`); approval `not-submitted` for all 18 products.** No `P08-UPGRADE` rehearsal row exists at any SHA (catalog-plane and synthetic data-plane mechanism partials in `p08upg31` earn 0 cells); the CSV register remains spec-only (section 2). Per-family live-leg evidence is now uneven and is tabled after the per-product table below: 7 families hold bounded executed trips, 11 are crate-only or live-failed/never-run — none of that evidence completes a cell.
 
 Per-product readiness at this HEAD (each row: 12 cells = 2 version relations × 3 OS × 2 install modes; every cell pending with its gate):
 
 | Product | Standalone `-02` | Shell `-03` | Correctness `-04` | Submission `-05` | Cells | Approval |
 | --- | --- | --- | --- | --- | --- | --- |
 | APPS | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
-| POS | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
+| POS | In Review — pending | In Review — pending; gate `P04-READY` Blocked | In Review — pending | Blocked — pending | 0/12 pending | `not-submitted` |
 | PMS | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
 | FINANCE | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
 | PEOPLE | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
@@ -27,7 +27,32 @@ Per-product readiness at this HEAD (each row: 12 cells = 2 version relations × 
 | MANUFACTURING | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
 | IT | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
 | CRM | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
-| CUSTOMER | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
+| CUSTOMER | In Review — pending | In Review — pending; gate `P04-READY` Blocked | In Review — pending | Blocked — pending | 0/12 pending | `not-submitted` |
+
+Live-leg evidence per family at this HEAD (bounded `-04` trips only; a trip is evidence toward `-04`, never a cell pass — cells additionally need install/upgrade/restore/data/denial on one candidate SHA per OS × version relation). `MISSING` = no executed real PG/HTTP/browser proof in native-wave reports (`native/*/REPORT.md`) or proof commits; crate and fake-transport greens do not count. Source audit: matrix33 lane synthesis of `famgap33` + `finlive32`/`peoplelive31`/`saleslive31`/`supportlive31`/`cust31` + family verifier lanes (`fama31`/`famb31`/`famc31`), all read-only.
+
+| Family | Live-leg state | Pointer |
+| --- | --- | --- |
+| APPS | MISSING — executed FAIL (PG pilot 8 attempts connection-refused) | `86bfd107ff` crate 303/0 (famc31); delivery §7 |
+| ASSETS | MISSING at frozen HEAD (build2 vintage only) | famb31 crate 223/0 |
+| CRM | MISSING native-wave (lane334 vintage PASS; HEAD rerun owed) | `794fcb2ef4` crate 357/0 (famc31) |
+| CUSTOMER | PROVEN (bounded): Chrome 17 driven, 15 PASS + 2 PARTIAL (Blitz, traversal-param owed) | cust31; `fb5c635cf9`; launcher 15/0 |
+| FINANCE | PROVEN (bounded): PG trip 1/1 non-vacuous; exit-proof 5/5. Beacon/Enforced probe still BLOCKED | finlive32 (`017e5f897f`), `13bd1735f5` |
+| IT | MISSING — executed FAIL 503 `IAM_CONSOLE_PERSISTENCE_UNAVAILABLE` | famc31 crate 326/0; RUN4-IT-LIVE-50 |
+| LEARN | MISSING: live suite PENDING (delivery assertion ≠ executed proof) | famb31 crate 224/0 |
+| LEGAL | MISSING domain-write trip (stamped reads only, lane257) | famc31 crate 327/0 |
+| MANUFACTURING | MISSING: named PG suite 0 executed; live CAS never exercised | famc31 crate 184/0 |
+| PEOPLE | PROVEN (bounded): PG 1/1 + exit-proof 4/4 non-vacuous; Shell browser leg BLOCKED (inbox settle) | peoplelive31 |
+| PMS | MISSING: both PG suites 0 executions | tier-1 236/0 vintage (`6518dd0de1`) |
+| POS | PROVEN (bounded): pair HTTP over real TCP 16/16, suite 1/1. Crate HEAD rerun post-`449fff1ea1` owed | `04aeb9af10`, `449fff1ea1` |
+| PROJECTS | MISSING: live trip never executed (0/0/0) | famb31 crate 289/0 |
+| RECRUIT | MISSING beyond requisition slice (vintage only) | famb31 crate 246/0 |
+| SALES | PROVEN (bounded): PG price-list trip 1/1 non-vacuous (create→replay→edit→activate→revocation). B01–B05 unrecorded | saleslive31 |
+| SERVICE | MISSING: live trip never passed, 0 executed (RUN-42 OOM) | famc31 crate 440/0 |
+| SUPPLY | PROVEN (bounded): RFQ standalone PG 2/2. Composition trip rerun owed | `2d99129c89` |
+| SUPPORT | PROVEN (bounded): PG 1/1 + exit-read 6/6 + ticket-cmd 4/4 + read/SLA/incident/session/evidence suites green | supportlive31/32 |
+
+Counts: LIVE-PROVEN (bounded) 7 · CRATE-ONLY / MISSING live-leg 11 · DOCS-ONLY 0. The 11 MISSING families must not advance `-04` on crate evidence alone (APPS and IT would certify executed-failed trips). Every family's 12 cells stay `blocked`/`unrun` and every approval stays `not-submitted` regardless of this table.
 
 Evidence basis for every row above: lead board snapshot and [GOAL.md](../../../../GOAL.md) snapshot (above); local [queue.json](../queue.json) recompute at `d69d134b3f`; [p08-matrix-evidence.md](p08-matrix-evidence.md) section 7 (same 0/12 per product at `3a6a6ab39c`); family docs `p05-<family>.md` for `-01` scope identity only. Install and N/N−1 upgrade status at this HEAD: **all pending, no cell rehearsed** — `install_result` gated on `-02`/`-03` reaching `done` plus `P04-READY` and a `P08-UPGRADE` rehearsal row; `upgrade_result` (N and N−1→N, interrupted-upgrade retention, rollback) gated on `P08-UPGRADE` with no CSV register rows yet (catalog-plane diagnostics in [p08-upgrade-evidence.md](p08-upgrade-evidence.md) earn 0 cells until re-run on a clean candidate with the authenticated verify plane and the data plane); `restore_result` and `data_verification_result` additionally gated on P06 sharing/revocation proof and executed data-migration evidence (catalog `enable` does not run product migrations, [p08-upgrade.md](p08-upgrade.md) section 1); `denial_probe_result` gated on per-cell probe records from the same rehearsal. Final CI remains deferred by policy ([GOAL.md](../../../../GOAL.md) final-CI entry); a skipped or missing check at that gate reads pending, never pass.
 
@@ -203,9 +228,25 @@ Scope (`-01`) is the only P05 step done for any product: **18 of 18** scope defi
 | CRM | done ([p05-crm.md](p05-crm.md)) | planned ×4 | 0/12 | not-submitted |
 | CUSTOMER | done ([p05-customer.md](p05-customer.md)) | planned ×4 | 0/12 | not-submitted |
 
-CORE is not counted in the 216. Its gate state today: `P03-CUT` and `P03-DEV` `blocked`, `P03-RENDER` and `P03-CAT` in `review`, `P03-QUALITY` `in_progress`, `P04-LOGIN`/`P04-SHELL`/`P04-LOCAL` `in_progress`, `P04-READY` `planned` — 0 of 9 CORE/base tasks `done`. Every product cell inherits this gate: a product cannot be evidenced standalone or in Shell on a base whose sign-in, Shell opening, and install modes are uncertified. Prototype-level evidence recorded in [p03.md](p03.md) (catalog install/rollback/trust tests, Blitz and DOM rendering, edge proxy cases) and audited in [p04-local.md](p04-local.md) ("no user-facing run mode exists yet") is real but uncredited until review closes; it must not be copied into cells as pass marks.
+CORE is not counted in the 216. Its gate state at `1533437154`: `P04-READY` **Blocked** on the device gate (0 certified rows; C2/C3 proven-now modulo a leased rerun, C1 proven on both bootstrap shapes, C9 launchd + health-full legs proven, Blitz/native/device (R2/R3/R5) and canonical clean-fork (R4) rows still missing — verifier lane `p04ready31`); `P04-LOCAL`/`P04-SHELL` Blocked with it. `P03-CAT` library contract PASS (persist/rollback/trust mechanism) but deployment **OPEN**: live trust-key supply to a running host external/unproven (`p03cat31`), so no `install_result` may pass on catalog evidence alone. `P03-DEV` infrastructure legs PASS on the macOS host only (four containers, PostgreSQL, MinIO, Nginx — `p03dev31`); native Linux AMD64 and WSL 2 product runs do not exist and macOS-host results never convert. `P03-RENDER` Blitz/DOM fallback executed on macOS with named defects (Blitz no text semantics, loading state gap — `render31`). Every product cell inherits this gate: a product cannot be evidenced standalone or in Shell on a base whose certification, trust supply, and install modes are uncertified. Prototype evidence (catalog install/rollback/trust tests, Blitz and DOM rendering, edge proxy cases) is real but uncredited until review closes; it must not be copied into cells as pass marks.
 
 What can be evidenced today, exactly: (a) 18/18 product scope rows with evidence links; (b) the design contracts `P02-APP`, `P02-OPS`, `P02-TEST` (all `done`, design only per their own status lines); (c) the schema, CSV spec, counts, and gap order in this document. Everything else — all 216 cells, all 5 sub-results per cell, all 18 approvals — is `unrun`/`blocked`/`not-submitted` as tabled above.
+
+
+Platform gate rows at `1533437154` (prerequisites for any cell pass; none is a 19th product):
+
+| Gate row | State | Cells affected |
+| --- | --- | --- |
+| `P04-READY` (device gate) | Blocked; 0 certified (see above) | All 216 indirectly; 108 `shell` directly |
+| `P03-CAT` deployment trust | OPEN — external trust material, running-host supply unproven | `install_result` in all 216 |
+| `P08-UPGRADE` rehearsal | No CSV rows; catalog-plane filters + synthetic dump/restore mechanism only (`p08upg31`, 0 cells) | All five sub-results in all 216 |
+| `P06-*` sharing/offline/revocation | Unproven on product data (revoked values must not resurrect via restore) | `restore_result`, `data_verification_result` |
+| `P07-*` AI menus/Enterprise | Open; limitations recorded per product or P07 completed (G10) | `known_limitations` only |
+| `P05-EXIT-NEXT-*` | Runtime/deps/build retirement queued; only builder still builds Next | Clean-install claims in all 216 |
+| `linux` / `wsl2` execution | No native run exists (macOS-host infra PASS ≠ OS cell) | 72 + 72 cells |
+| Final CI | Deferred by policy to the single candidate gate (section 5) | Certification of every cell |
+
+Must-not-be-ready (binding until each named gate closes with same-SHA evidence): all 216 cells and all 18 approvals — including POS and CUSTOMER, whose In Review board state is not Done and whose `-05` cards are Blocked; the 11 families without an executed live trip (APPS, ASSETS, CRM, IT, LEARN, LEGAL, MANUFACTURING, PMS, PROJECTS, RECRUIT, SERVICE), whose `-04` cards must not advance on crate evidence (APPS/IT live legs executed-failed); PEOPLE's Shell dimension (browser leg BLOCKED, inbox settle); every `linux`/`wsl2` cell (no native run); every `shell` cell while `P04-READY` is Blocked. Approval transitions follow section 1.3 only; readiness evidence in this document never sets `approved`.
 
 ### 3.4 Existing release/install tooling: what it is and is not
 
