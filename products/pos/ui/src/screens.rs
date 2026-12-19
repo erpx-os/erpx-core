@@ -9,7 +9,8 @@ use crate::port::{
     FlowView, InitialPage, InitialRecord, KitchenItem, KitchenPage, Line, OpsPage, PackageNotice,
     Pay, PendingPage, PosError, PosPort, ProviderConnectionPage, ProviderJob, ReceiptPay, Refund,
     RoomChargeReview, Sale, SalePage, SeatTable, ServicePolicy, SettlementPage, SettlementRow,
-    SettingsPage, SettingsRegister, Shift, ShiftPage, StartupPage, Ticket,
+    SettingsPage, SettingsRegister, SettingsSave, Shift, ShiftPage, StartupPage, Ticket,
+    SETTINGS_ACCOUNT_KEYS,
 };
 
 const CSS: &str = include_str!("pos.css");
@@ -1500,8 +1501,69 @@ pub fn catalog_landed(page: &SettingsPage, held: &CatAct) -> bool {
     })
 }
 
+pub const SETTINGS_ACCOUNT_ROLES: [(&str, &str); 18] = [
+    ("chartId", "Chart"),
+    ("cash", "Cash"),
+    ("bank", "Bank"),
+    ("edc", "Card clearing"),
+    ("stripe", "Stripe clearing"),
+    ("receivable", "Receivable"),
+    ("revenue", "Revenue"),
+    ("outputTax", "Output tax"),
+    ("inventory", "Inventory"),
+    ("cogs", "Cost of sales"),
+    ("advance", "Customer advances"),
+    ("wip", "Work in progress"),
+    ("waste", "Waste"),
+    ("refund", "Refunds"),
+    ("fees", "Fees"),
+    ("cashDifference", "Cash variance"),
+    ("cashTransfer", "Cash transfers"),
+    ("disputes", "Disputes pending"),
+];
+
+pub type SetupAct = SettingsSave;
+
+pub fn settings_setup_ready(
+    currency: &str,
+    discount_bps: &str,
+    accounts: &[(String, String)],
+) -> bool {
+    let currency = currency.trim();
+    let discount = discount_bps.trim();
+    if currency.chars().count() != 3
+        || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
+        || discount.is_empty()
+        || !discount.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let Ok(bps) = discount.parse::<i64>() else {
+        return false;
+    };
+    if !(0..=10000).contains(&bps) {
+        return false;
+    }
+    SETTINGS_ACCOUNT_KEYS.iter().all(|key| {
+        accounts
+            .iter()
+            .find(|(name, _)| name == key)
+            .is_some_and(|(_, value)| {
+                let value = value.trim();
+                !value.is_empty() && value.chars().count() <= 200
+            })
+    })
+}
+
+pub fn settings_landed(page: &SettingsPage, held: &SetupAct) -> bool {
+    page.settings_version > held.expected_version
+        && page.currency == held.currency.trim()
+        && page.timezone == held.timezone.trim()
+}
+
 pub fn settings_done_text(kind: &str) -> &'static str {
     match kind {
+        "settings" => "POS settings saved.",
         "register" => "Sales point saved.",
         "catalog" => "Menu item saved.",
         "table" => "Table added.",
@@ -6679,6 +6741,17 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let mut setup_act = use_signal(|| None::<SetupAct>);
+    let ninth = port.clone();
+    let setup_save = use_resource(move || {
+        let p = ninth.clone();
+        async move {
+            match setup_act.read().clone() {
+                Some(save) => p.save_settings(&save).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let mut ops_enabled = use_signal(|| false);
     let mut ops_discount = use_signal(String::new);
     let mut sched_text = use_signal(String::new);
@@ -6694,6 +6767,16 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let mut pol_subs = use_signal(|| false);
     let mut pol_sub_price = use_signal(String::new);
     let mut pol_provenance = use_signal(String::new);
+    let mut setup_currency = use_signal(String::new);
+    let mut setup_timezone = use_signal(|| "Asia/Bangkok".to_owned());
+    let mut setup_discount = use_signal(String::new);
+    let mut setup_enabled = use_signal(|| true);
+    let mut setup_accounts = use_signal(|| {
+        SETTINGS_ACCOUNT_KEYS
+            .iter()
+            .map(|key| (key.to_string(), String::new()))
+            .collect::<Vec<(String, String)>>()
+    });
     let mut reg_pick = use_signal(|| None::<String>);
     let mut reg_warehouse = use_signal(String::new);
     let mut reg_name = use_signal(String::new);
@@ -6761,6 +6844,12 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         _ => None,
     };
     let pol_done = matches!(view((*got_pol).as_ref()), View::Ready(Some(_)));
+    let got_setup = setup_save.read();
+    let setup_error = match view((*got_setup).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let setup_done = matches!(view((*got_setup).as_ref()), View::Ready(Some(_)));
     let reg_uncertain_now =
         reg_act.read().is_some() && reg_error.as_ref().is_some_and(uncertain);
     let cat_uncertain_now =
@@ -6773,12 +6862,15 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         sched_act.read().is_some() && sched_error.as_ref().is_some_and(uncertain);
     let pol_uncertain_now =
         pol_act.read().is_some() && pol_error.as_ref().is_some_and(uncertain);
+    let setup_uncertain_now =
+        setup_act.read().is_some() && setup_error.as_ref().is_some_and(uncertain);
     let busy = (reg_act.read().is_some() && (*got_reg).is_none())
         || (cat_act.read().is_some() && (*got_cat).is_none())
         || (table_act.read().is_some() && (*got_table).is_none())
         || (ops_act.read().is_some() && (*got_ops_save).is_none())
         || (sched_act.read().is_some() && (*got_sched).is_none())
-        || (pol_act.read().is_some() && (*got_pol).is_none());
+        || (pol_act.read().is_some() && (*got_pol).is_none())
+        || (setup_act.read().is_some() && (*got_setup).is_none());
     let reg_warehouse_value = reg_warehouse.read().clone();
     let reg_name_value = reg_name.read().clone();
     let reg_mode_value = reg_mode.read().clone();
@@ -6862,12 +6954,26 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             &pol_provenance_value,
         )
     });
+    let setup_currency_value = setup_currency.read().clone();
+    let setup_timezone_value = setup_timezone.read().clone();
+    let setup_discount_value = setup_discount.read().clone();
+    let setup_enabled_value = *setup_enabled.read();
+    let setup_accounts_value = setup_accounts.read().clone();
+    let setup_ready_now = settings_setup_ready(
+        &setup_currency_value,
+        &setup_discount_value,
+        &setup_accounts_value,
+    );
+    let setup_form_now =
+        page_ready.is_none() && matches!(page_error, Some(PosError::Invalid(_)));
     let ops_version_now = ops_ready_page.as_ref().map(|page| page.version).unwrap_or(0);
     let can_configure = page_ready.as_ref().map(|page| page.can_configure).unwrap_or(false);
     let registers_empty = page_ready.as_ref().map(|page| page.registers.is_empty()).unwrap_or(false);
     let items_empty = page_ready.as_ref().map(|page| page.items.is_empty()).unwrap_or(false);
     let recovered_text = recovered.read().clone();
-    let done_text = if reg_done {
+    let done_text = if setup_done {
+        settings_done_text("settings").to_owned()
+    } else if reg_done {
         settings_done_text("register").to_owned()
     } else if cat_done {
         settings_done_text("catalog").to_owned()
@@ -6882,8 +6988,14 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     } else {
         recovered_text.clone().unwrap_or_default()
     };
-    let show_done =
-        reg_done || cat_done || table_done || ops_done || sched_done || pol_done || recovered_text.is_some();
+    let show_done = setup_done
+        || reg_done
+        || cat_done
+        || table_done
+        || ops_done
+        || sched_done
+        || pol_done
+        || recovered_text.is_some();
     let register_rows: Vec<(String, String, String, String, String, String, bool, i64)> =
         page_ready
             .as_ref()
@@ -7000,6 +7112,10 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         let mut r = pol_save;
         r.restart();
     });
+    let retry_setup = Callback::new(move |_: ()| {
+        let mut r = setup_save;
+        r.restart();
+    });
     let refresh = Callback::new(move |_: ()| {
         if !reg_uncertain_now {
             reg_act.set(None);
@@ -7018,6 +7134,9 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         }
         if !pol_uncertain_now {
             pol_act.set(None);
+        }
+        if !setup_uncertain_now {
+            setup_act.set(None);
         }
         recovered.set(None);
         let mut r = settings;
@@ -7042,6 +7161,13 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             if catalog_landed(&fresh, &held) {
                 cat_act.set(None);
                 recovered.set(Some(settings_done_text("catalog").to_owned()));
+            }
+        }
+        let held = (*setup_act.read()).clone();
+        if let Some(held) = held {
+            if settings_landed(&fresh, &held) {
+                setup_act.set(None);
+                recovered.set(Some(settings_done_text("settings").to_owned()));
             }
         }
     });
@@ -7101,6 +7227,103 @@ pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                 }
                 if let Some(error) = &page_error {
                     {fail_block(error, retry_settings)}
+                }
+                if setup_form_now {
+                    p { class: "pos-muted", "POS is not configured for this company yet. Save the company POS settings to unlock sales points and selling." }
+                    div { class: "pos-lookup",
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{setup_currency_value}",
+                            placeholder: "Currency (THB)",
+                            aria_label: "Currency",
+                            disabled: busy,
+                            oninput: move |evt| setup_currency.set(evt.value()),
+                        }
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{setup_timezone_value}",
+                            placeholder: "Timezone",
+                            aria_label: "Timezone",
+                            disabled: busy,
+                            oninput: move |evt| setup_timezone.set(evt.value()),
+                        }
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{setup_discount_value}",
+                            placeholder: "Cashier discount limit (bps)",
+                            aria_label: "Cashier discount limit in basis points",
+                            disabled: busy,
+                            oninput: move |evt| setup_discount.set(evt.value()),
+                        }
+                    }
+                    label { class: "pos-check",
+                        input {
+                            r#type: "checkbox",
+                            checked: setup_enabled_value,
+                            disabled: busy,
+                            onclick: move |_| {
+                                let now = *setup_enabled.read();
+                                setup_enabled.set(!now);
+                            },
+                        }
+                        span { class: "pos-muted", "Enabled" }
+                    }
+                    for (role_key, role_label) in SETTINGS_ACCOUNT_ROLES {
+                        div { class: "pos-lookup", key: "setup-{role_key}",
+                            span { class: "pos-muted", "{role_label}" }
+                            input {
+                                class: "pos-input",
+                                type: "text",
+                                value: "{setup_accounts_value.iter().find(|(name, _)| name == role_key).map(|(_, value)| value.as_str()).unwrap_or_default()}",
+                                placeholder: "Account reference",
+                                aria_label: "{role_label} account",
+                                disabled: busy,
+                                oninput: move |evt| {
+                                    let role_key = role_key.to_owned();
+                                    let mut rows = setup_accounts.read().clone();
+                                    if let Some(row) = rows.iter_mut().find(|(name, _)| *name == role_key) {
+                                        row.1 = evt.value();
+                                    }
+                                    setup_accounts.set(rows);
+                                },
+                            }
+                        }
+                    }
+                    button {
+                        class: "pos-btn",
+                        type: "button",
+                        disabled: !setup_ready_now || busy || setup_uncertain_now,
+                        onclick: move |_| {
+                            recovered.set(None);
+                            let bps = setup_discount.read().trim().parse::<i64>().unwrap_or(0);
+                            setup_act.set(Some(SettingsSave {
+                                enabled: *setup_enabled.read(),
+                                currency: setup_currency.read().trim().to_owned(),
+                                timezone: setup_timezone.read().trim().to_owned(),
+                                cashier_discount_bps: bps,
+                                accounts: setup_accounts.read().iter().map(|(name, value)| (name.clone(), value.trim().to_owned())).collect(),
+                                expected_version: 0,
+                            }));
+                        },
+                        "Save POS settings"
+                    }
+                    if let Some(error) = &setup_error {
+                        {fail_block(error, retry_setup)}
+                    }
+                    if setup_uncertain_now {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same settings save once — it will not save the settings twice. Refresh the settings to check whether they landed; saving stays locked until the outcome is known." }
+                    }
+                    if setup_done || setup_uncertain_now {
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            onclick: move |_| refresh.call(()),
+                            "Refresh settings"
+                        }
+                    }
                 }
                 if let Some(page) = &page_ready {
                     p { class: "pos-muted", "{page.currency} · {page.timezone} · settings version {page.settings_version}" }

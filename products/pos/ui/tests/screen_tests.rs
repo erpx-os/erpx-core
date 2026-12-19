@@ -7,15 +7,16 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pos_product_ui::port::{
     CashMovement, CatalogEdit, CatalogItem, DayBlocker, DayClose, DayClosePage, DayReport,
     DayTotals, Fut, HttpPosPort, KitchenItem, KitchenPage, Line, OpsPage, Pay, PosError, PosPort,
-    Refund, Register, Sale, SalePage, ServicePolicy, SettingsPage, SettingsRegister, Shift,
-    ShiftPage, Ticket,
+    Refund, Register, Sale, SalePage, ServicePolicy, SettingsPage, SettingsRegister, SettingsSave,
+    Shift, ShiftPage, Ticket, SETTINGS_ACCOUNT_KEYS,
 };
 use erpx_pos_product_ui::screens::{
     add_landed, add_line_ready, add_product_ok, blockers, cash_amount_ok, cash_count_ok,
     create_locked, create_sale_ready, day_branch_ok, day_can_confirm, day_can_prepare,
     day_close_for, day_conf_landed, day_date_ok, day_done_text, day_load_ready, day_prep_landed,
     catalog_landed, catalog_ready, day_recent_closes, day_state_label, due_minor, error_line,
-    guests_from_text, history_rows, register_landed, seats_from_text, settings_done_text, RegAct,
+    guests_from_text, history_rows, register_landed, seats_from_text, settings_done_text,
+    settings_landed, settings_setup_ready, RegAct,
     settings_item_pick, settings_mode_ok, settings_register_ready, settings_register_pick,
     table_ready,
     history_sale_id,
@@ -507,6 +508,13 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
+fn header_count(headers: &[(String, String)], name: &str) -> usize {
+    headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+        .count()
+}
+
 #[test]
 fn http_list_sales_request_shape() {
     let rec = Rec::new(
@@ -749,34 +757,52 @@ fn http_validation_errors_stay_local() {
 }
 
 #[test]
-fn http_port_emits_stamp_when_context_carries_it() {
+fn http_port_emits_only_explicit_context_stamp_values() {
     let rec = Rec::new(
         200,
         r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
     );
     let context = ctx()
-        .with_module("pos")
-        .with_destination("pos")
-        .with_proof("__Host-erpx-product=proof-1");
+        .with_module("pos-2")
+        .with_destination("drawer-1")
+        .with_proof("__Host-erpx-product=explicit-1");
     let port = HttpPosPort::new(
         "http://127.0.0.1:4100",
         "acme",
-        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "cookie".to_owned(),
+                "__Host-erpx-product=cookie-1".to_owned(),
+            ),
+            ("x-erpx-context-module".to_owned(), "forged".to_owned()),
+            (
+                "x-erpx-context-destination".to_owned(),
+                "forged".to_owned(),
+            ),
+            ("x-erpx-context-proof".to_owned(), "forged".to_owned()),
+        ],
         rec.clone(),
     )
     .with_context(context);
     run(port.list_sales(None)).expect("page");
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
-    assert_eq!(header(&calls[0].2, "x-erpx-context-module"), Some("pos"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-module"),
+        Some("pos-2")
+    );
     assert_eq!(
         header(&calls[0].2, "x-erpx-context-destination"),
-        Some("pos")
+        Some("drawer-1")
     );
     assert_eq!(
         header(&calls[0].2, "x-erpx-context-proof"),
-        Some("__Host-erpx-product=proof-1")
+        Some("__Host-erpx-product=explicit-1")
     );
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-module"), 1);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-destination"), 1);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-proof"), 1);
 }
 
 #[test]
@@ -792,6 +818,99 @@ fn http_port_omits_stamp_when_context_has_none() {
     assert_eq!(header(&calls[0].2, "x-erpx-context-module"), None);
     assert_eq!(header(&calls[0].2, "x-erpx-context-destination"), None);
     assert_eq!(header(&calls[0].2, "x-erpx-context-proof"), None);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-module"), 0);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-destination"), 0);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-proof"), 0);
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+    );
+    let port = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-destination".to_owned(), "forged".to_owned()),
+            ("x-erpx-context-proof".to_owned(), "forged".to_owned()),
+            (
+                "cookie".to_owned(),
+                "__Host-erpx-product=tok-1".to_owned(),
+            ),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx().with_module("pos"));
+    run(port.list_sales(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-module"), Some("pos"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-destination"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-proof"), None);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-module"), 1);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-destination"), 0);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-proof"), 0);
+}
+
+#[test]
+fn http_port_never_derives_proof_from_cookie_header() {
+    for headers in [
+        vec![(
+            "cookie".to_owned(),
+            "session=x; __Host-erpx-product=tok-1".to_owned(),
+        )],
+        vec![
+            ("Cookie".to_owned(), "__Host-erpx-product=tok-2".to_owned()),
+            ("x-erpx-context-proof".to_owned(), "forged".to_owned()),
+        ],
+    ] {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+        );
+        let port = HttpPosPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            headers,
+            rec.clone(),
+        )
+        .with_context(ctx().with_module("pos").with_destination("pos"));
+        run(port.list_sales(None)).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(header(&calls[0].2, "x-erpx-context-module"), Some("pos"));
+        assert_eq!(
+            header(&calls[0].2, "x-erpx-context-destination"),
+            Some("pos")
+        );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-proof"), None);
+        assert_eq!(header_count(&calls[0].2, "x-erpx-context-proof"), 0);
+    }
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#,
+    );
+    let port = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            (
+                "cookie".to_owned(),
+                "__Host-erpx-product=tok-3".to_owned(),
+            ),
+            ("x-erpx-context-module".to_owned(), "forged".to_owned()),
+            ("x-erpx-context-destination".to_owned(), "forged".to_owned()),
+            ("x-erpx-context-proof".to_owned(), "forged".to_owned()),
+        ],
+        rec.clone(),
+    );
+    run(port.list_sales(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-module"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-destination"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-proof"), None);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-module"), 0);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-destination"), 0);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-proof"), 0);
 }
 
 #[test]
@@ -4271,6 +4390,129 @@ fn http_save_ops_validation_receipt_and_denied_fail_closed() {
 
 fn http_cmd_body(body: &str) -> HttpPosPort<CmdRec> {
     cmd_http(CmdRec::new(200, body))
+}
+
+fn setup_save() -> SettingsSave {
+    SettingsSave {
+        enabled: true,
+        currency: "THB".to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        cashier_discount_bps: 500,
+        accounts: SETTINGS_ACCOUNT_KEYS
+            .iter()
+            .map(|key| (key.to_string(), format!("acc-{key}")))
+            .collect(),
+        expected_version: 0,
+    }
+}
+
+#[test]
+fn http_save_settings_sends_keyed_command_and_replays() {
+    let body = r#"{"data":{"id":"co1","version":1,"state":"prepared"},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    run(port.save_settings(&setup_save())).expect("save settings");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/settings.save"
+    );
+    assert!(calls[0].0.contains(r#""expectedVersion":0"#));
+    assert!(calls[0].0.contains(r#""currency":"THB""#));
+    assert!(calls[0].0.contains(r#""cashierDiscountBps":500"#));
+    assert!(calls[0].0.contains(r#""chartId":"acc-chartId""#));
+    assert!(calls[0].0.contains(r#""cashDifference":"acc-cashDifference""#));
+    let key = header(&calls[0].2, "idempotency-key").expect("key").to_owned();
+    let retry_rec = CmdRec::new(200, body);
+    let retry_port = cmd_http(retry_rec.clone());
+    run(retry_port.save_settings(&setup_save())).expect("replayed settings save");
+    assert_eq!(
+        header(&retry_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+}
+
+#[test]
+fn http_save_settings_validation_receipt_and_denied_fail_closed() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    let mut bad_currency = setup_save();
+    bad_currency.currency = "thb".to_owned();
+    assert_eq!(
+        run(port.save_settings(&bad_currency)).expect_err("currency must stay local"),
+        PosError::Invalid("Review the POS settings.".to_owned())
+    );
+    let mut short_accounts = setup_save();
+    short_accounts.accounts.pop();
+    assert_eq!(
+        run(port.save_settings(&short_accounts)).expect_err("accounts must stay local"),
+        PosError::Invalid("Choose the POS accounts.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let wrong_state = http_cmd_body(
+        r#"{"data":{"id":"co1","version":1,"state":"approved"},"context":{}}"#,
+    );
+    assert_eq!(
+        run(wrong_state.save_settings(&setup_save())).expect_err("receipt state must bind"),
+        PosError::Unavailable("POS settings receipt mismatch".to_owned())
+    );
+    let wrong_company = http_cmd_body(
+        r#"{"data":{"id":"co9","version":1,"state":"prepared"},"context":{}}"#,
+    );
+    assert_eq!(
+        run(wrong_company.save_settings(&setup_save()))
+            .expect_err("receipt company must bind"),
+        PosError::Unavailable("POS settings receipt mismatch".to_owned())
+    );
+    let extra_key = http_cmd_body(
+        r#"{"data":{"id":"co1","version":1,"state":"prepared","extra":1},"context":{}}"#,
+    );
+    assert_eq!(
+        run(extra_key.save_settings(&setup_save())).expect_err("receipt keys must bind"),
+        PosError::Unavailable("POS settings receipt mismatch".to_owned())
+    );
+    let denied = cmd_http(CmdRec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    assert_eq!(
+        run(denied.save_settings(&setup_save())).expect_err("denied settings save must fail"),
+        PosError::Forbidden
+    );
+}
+
+#[test]
+fn settings_setup_ready_and_landed_bind_the_producer_form() {
+    let save = setup_save();
+    assert!(settings_setup_ready(
+        &save.currency,
+        &save.cashier_discount_bps.to_string(),
+        &save.accounts,
+    ));
+    assert!(!settings_setup_ready(
+        "thb",
+        "500",
+        &save.accounts,
+    ));
+    assert!(!settings_setup_ready("THB", "10001", &save.accounts));
+    let mut missing = save.accounts.clone();
+    missing.pop();
+    assert!(!settings_setup_ready("THB", "500", &missing));
+    let page = SettingsPage {
+        company_id: "co1".to_owned(),
+        currency: "THB".to_owned(),
+        timezone: "Asia/Bangkok".to_owned(),
+        settings_version: 1,
+        registers: Vec::new(),
+        items: Vec::new(),
+        can_configure: true,
+    };
+    assert!(settings_landed(&page, &save));
+    let mut stale = page;
+    stale.settings_version = 0;
+    assert!(!settings_landed(&stale, &save));
+    assert_eq!(settings_done_text("settings"), "POS settings saved.");
 }
 
 #[test]

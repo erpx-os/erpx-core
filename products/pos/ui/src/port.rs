@@ -287,6 +287,37 @@ pub struct ServicePolicy {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsSave {
+    pub enabled: bool,
+    pub currency: String,
+    pub timezone: String,
+    pub cashier_discount_bps: i64,
+    pub accounts: Vec<(String, String)>,
+    pub expected_version: i64,
+}
+
+pub const SETTINGS_ACCOUNT_KEYS: [&str; 18] = [
+    "chartId",
+    "cash",
+    "bank",
+    "edc",
+    "stripe",
+    "receivable",
+    "revenue",
+    "outputTax",
+    "inventory",
+    "cogs",
+    "advance",
+    "wip",
+    "waste",
+    "refund",
+    "fees",
+    "cashDifference",
+    "cashTransfer",
+    "disputes",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartupChart {
     pub id: String,
     pub name: String,
@@ -1160,6 +1191,13 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Saving the service policy is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn save_settings<'a>(&'a self, _save: &'a SettingsSave) -> Fut<'a, ()> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Saving POS settings is not available on this connection.".to_owned(),
             ))
         })
     }
@@ -3159,6 +3197,57 @@ fn ops_receipt(body: &str, company: Option<&str>, version: i64) -> Result<(), Po
 fn policy_receipt(body: &str, company: Option<&str>, version: i64) -> Result<(), PosError> {
     let data = data_of(body)?;
     let mismatch = || PosError::Unavailable("service policy receipt mismatch".to_owned());
+    let found = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    if found.is_empty() || found.chars().count() > 200 {
+        return Err(mismatch());
+    }
+    if company.is_some_and(|want| found != want) {
+        return Err(mismatch());
+    }
+    if data.get("version").and_then(Value::as_i64) != version.checked_add(1) {
+        return Err(mismatch());
+    }
+    if data.get("state").and_then(Value::as_str) != Some("prepared") {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+fn settings_accounts_value(save: &SettingsSave) -> Result<Value, PosError> {
+    let invalid = || PosError::Invalid("Choose the POS accounts.".to_owned());
+    if save.accounts.len() != SETTINGS_ACCOUNT_KEYS.len() {
+        return Err(invalid());
+    }
+    let mut map = serde_json::Map::new();
+    for key in SETTINGS_ACCOUNT_KEYS {
+        let value = save
+            .accounts
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.trim())
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+            .ok_or_else(invalid)?;
+        map.insert(key.to_owned(), Value::String(value.to_owned()));
+    }
+    if map.len() != SETTINGS_ACCOUNT_KEYS.len() {
+        return Err(invalid());
+    }
+    Ok(Value::Object(map))
+}
+
+fn settings_save_receipt(body: &str, company: Option<&str>, version: i64) -> Result<(), PosError> {
+    let data = data_of(body)?;
+    let mismatch = || PosError::Unavailable("POS settings receipt mismatch".to_owned());
+    let Some(fields) = data.as_object() else {
+        return Err(mismatch());
+    };
+    if fields.len() != 3
+        || !fields.contains_key("id")
+        || !fields.contains_key("version")
+        || !fields.contains_key("state")
+    {
+        return Err(mismatch());
+    }
     let found = data.get("id").and_then(Value::as_str).unwrap_or_default();
     if found.is_empty() || found.chars().count() > 200 {
         return Err(mismatch());
@@ -5677,6 +5766,53 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 .map(|context| context.company().to_owned());
             let reply = self.post_cmd("settings.service_policy", &body, &key)?;
             policy_receipt(&reply.body, company.as_deref(), version)
+        })
+    }
+
+    fn save_settings<'a>(&'a self, save: &'a SettingsSave) -> Fut<'a, ()> {
+        Box::pin(async move {
+            let currency = save.currency.trim();
+            let timezone = save.timezone.trim();
+            if currency.chars().count() != 3
+                || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
+                || timezone.is_empty()
+                || timezone.chars().count() > 100
+                || !(0..=10000).contains(&save.cashier_discount_bps)
+                || save.expected_version < 0
+                || save.expected_version == i64::MAX
+            {
+                return Err(PosError::Invalid("Review the POS settings.".into()));
+            }
+            let accounts = settings_accounts_value(save)?;
+            let body = serde_json::json!({
+                "enabled": save.enabled,
+                "currency": currency,
+                "timezone": timezone,
+                "cashierDiscountBps": save.cashier_discount_bps,
+                "accounts": accounts,
+                "expectedVersion": save.expected_version
+            });
+            let enabled_text = save.enabled.to_string();
+            let bps_text = save.cashier_discount_bps.to_string();
+            let version_text = save.expected_version.to_string();
+            let accounts_text = body["accounts"].to_string();
+            let key = command_key(
+                "pos.settings.save",
+                &[
+                    &enabled_text,
+                    currency,
+                    timezone,
+                    &bps_text,
+                    &accounts_text,
+                    &version_text,
+                ],
+            );
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            let reply = self.post_cmd("settings.save", &body, &key)?;
+            settings_save_receipt(&reply.body, company.as_deref(), save.expected_version)
         })
     }
 
