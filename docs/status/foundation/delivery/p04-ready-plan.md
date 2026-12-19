@@ -265,6 +265,37 @@ Lane 93's list, in the order the G0 rerun consumes it. Certification (moving `P0
 
 Next action: dispatch the G0 rerun lane to collect items 1–7 at one HEAD. `P04-READY` remains `review` until that evidence exists; no P05 `-02` dispatch rides on this re-score.
 
+#### Close-out map at HEAD `915b479d3b` (lane 210, read-only review, 2026-12-19)
+
+Per-criterion state (C1 first-admin, C2 branch login, C3 holding login proven-now via lane 190; C0 = item 1 one-HEAD consolidation, still owed):
+
+| # | Verdict | Exact missing leg |
+|---|---|---|
+| C0 one-HEAD | partial | Single-HEAD rerun of every item; receipts fragmented across five SHAs |
+| C1/C2/C3 | proven-now | Only the C0 rerun at certification HEAD |
+| C4 offline expiry | partial | Blitz + native stop-server/offline + `SESSION_EXPIRED` recovery rows |
+| C5 role Tiles/Inbox | partial | Partial-permission denied-area UI row (R1), opened product destination, Blitz/native rows |
+| C6 start-page choice | partial (DOM closed) | Blitz/native save→relaunch receipt |
+| C7 window contexts | partial (DOM closed) | In-app company switch re-stamping only own window; Blitz/native two-window |
+| C8 deep links | partial | Post-fix (`f32ce06aad`) deep-link rerun receipt (R0); Thai IME cell on real build |
+| C9 macOS Local | partial | Clean-Mac `--load` under launchd full round trip (R4) |
+| C10 macOS Server | partial | Full native↔web round trip; native schema-refusal row (R3) |
+| C11 free LAN | partial | Physical second-device pinned join + sign-in + expiry/revoke/close legs (R5) |
+
+Remaining legs as lanes (lane 210 designs; `foundation.rs` stays one-writer serial only if a code gap surfaces):
+
+- **R0 deep-link rerun** — container harness as lane 198; DOM+Blitz loads with valid/unknown/denied `?task=`; zero foreign rows. No blocker.
+- **R1 denied-area fixture** — leased PG; synthetic partial-permission user via invitation-approval path (never sign-up); UI denied line + empty denied sections; API cross-check. Credential scratch 0600 only.
+- **R2 Blitz matrix** — headless Blitz rows for C4/C6/C7/C8; needs R1 fixture.
+- **R4 host-Mac Local** — this host (arm64, `192.168.31.170`), fresh scratch data home, unique launchd label, owned PG on ephemeral `databasePort`; ports 3100/3101/5432 untouched; shared services snapshotted before/after. Lead accepts fresh-data-home on this dev host as the C9 leg (literal second clean Mac unavailable); the substitution is recorded, not hidden.
+- **R3 native matrix** — host-native macOS launcher build at cert HEAD; needs R4 install + R1 fixture; Thai IME via a real Thai input source may need an interactive desktop session.
+- **R5 physical LAN** — host server on RFC1918 + second physical device. Device verdicts: second Mac or spare Linux works today with zero code change (container on this host does not count, bridge-isolated); iPhone does not work as coded (wasm rejects the fingerprint pin; no iOS build) and choosing it converts R5 into a code lane, never a plaintext downgrade. Device-class pick is owed by the owner; R5 is not dispatched until then.
+- **R6 G0 consolidation** — lead-owned gate review at one HEAD, rerunning items 1–7 including the C1–C3 leased suites.
+
+Sequence: R0 ∥ R1 ∥ R4 now → R2 after R1 → R3 after R4+R1 → R5 after device pick + R4 → R6 last. Tier note (lane 210, no mark decided): `P04-READY` is `review` without `integrated`; tier-1 still owes lead acceptance of the G0 receipts and the R0 rerun covering `f32ce06aad`; `P04-LOCAL` already carries `integrated:true` with C9–C11 partial, so tier-1 precedes tier-2 legs in this queue.
+
+Risks carried forward: lane 198 health decays to 503 without a jobs worker refreshing heartbeat (R4/R6 must run one or record the decay); guest-Wi-Fi client isolation can silently block R5 (prove inter-device TCP first); Thai IME likely needs a human desktop session.
+
 ```bash
 git rev-parse HEAD
 git log --oneline -1 776553f403
