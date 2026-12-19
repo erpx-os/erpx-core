@@ -5274,6 +5274,85 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct Port(Arc<dyn SupplyPort>);
+
+impl PartialEq for Port {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn StockMovementJourneyView(port: Port) -> Element {
+    StockMovementJourney(port.0)
+}
+
+#[component]
+fn StockRegisterJourneyView(port: Port) -> Element {
+    StockRegisterJourney(port.0)
+}
+
+#[component]
+fn TransferJourneyView(port: Port) -> Element {
+    TransferJourney(port.0)
+}
+
+#[component]
+fn TransitJourneyView(port: Port) -> Element {
+    TransitJourney(port.0)
+}
+
+#[component]
+fn StockCountJourneyView(port: Port) -> Element {
+    StockCountJourney(port.0)
+}
+
+#[component]
+fn SupplierPromiseJourneyView(port: Port) -> Element {
+    SupplierPromiseJourney(port.0)
+}
+
+#[component]
+fn PurchaseOrderListJourneyView(port: Port) -> Element {
+    PurchaseOrderListJourney(port.0)
+}
+
+#[component]
+fn SupplierJourneyView(port: Port) -> Element {
+    SupplierJourney(port.0)
+}
+
+#[component]
+fn ProductJourneyView(port: Port) -> Element {
+    ProductJourney(port.0)
+}
+
+#[component]
+fn WarehouseJourneyView(port: Port) -> Element {
+    WarehouseJourney(port.0)
+}
+
+#[component]
+fn QualityJourneyView(port: Port) -> Element {
+    QualityJourney(port.0)
+}
+
+#[component]
+fn LandedJourneyView(port: Port) -> Element {
+    LandedJourney(port.0)
+}
+
+#[component]
+fn ReorderJourneyView(port: Port) -> Element {
+    ReorderJourney(port.0)
+}
+
+#[component]
+fn PostingSetupJourneyView(port: Port) -> Element {
+    PostingSetupJourney(port.0)
+}
+
 #[allow(non_snake_case)]
 pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -5310,20 +5389,20 @@ pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
                     span { class: "sup-tile-caption", "{bill_caption}" }
                 }
             }
-            {StockMovementJourney(port.clone())}
-            {StockRegisterJourney(port.clone())}
-            {TransferJourney(port.clone())}
-            {TransitJourney(port.clone())}
-            {StockCountJourney(port.clone())}
-            {SupplierPromiseJourney(port.clone())}
-            {PurchaseOrderListJourney(port.clone())}
-            {SupplierJourney(port.clone())}
-            {ProductJourney(port.clone())}
-            {WarehouseJourney(port.clone())}
-            {QualityJourney(port.clone())}
-            {LandedJourney(port.clone())}
-            {ReorderJourney(port.clone())}
-            {PostingSetupJourney(port.clone())}
+            StockMovementJourneyView { port: Port(port.clone()) }
+            StockRegisterJourneyView { port: Port(port.clone()) }
+            TransferJourneyView { port: Port(port.clone()) }
+            TransitJourneyView { port: Port(port.clone()) }
+            StockCountJourneyView { port: Port(port.clone()) }
+            SupplierPromiseJourneyView { port: Port(port.clone()) }
+            PurchaseOrderListJourneyView { port: Port(port.clone()) }
+            SupplierJourneyView { port: Port(port.clone()) }
+            ProductJourneyView { port: Port(port.clone()) }
+            WarehouseJourneyView { port: Port(port.clone()) }
+            QualityJourneyView { port: Port(port.clone()) }
+            LandedJourneyView { port: Port(port.clone()) }
+            ReorderJourneyView { port: Port(port.clone()) }
+            PostingSetupJourneyView { port: Port(port.clone()) }
         }
     }
 }
@@ -12138,6 +12217,33 @@ pub fn PurchaseOrderReviseJourney(
     }
 }
 
+#[component]
+fn PurchaseOrderReviseJourneyView(
+    port: Port,
+    detail: PurchaseOrderDetail,
+    on_saved: Callback<String>,
+) -> Element {
+    PurchaseOrderReviseJourney(port.0, detail, on_saved)
+}
+
+#[component]
+fn PurchaseOrderTransitionJourneyView(
+    port: Port,
+    detail: PurchaseOrderDetail,
+    on_saved: Callback<String>,
+) -> Element {
+    PurchaseOrderTransitionJourney(port.0, detail, on_saved)
+}
+
+#[component]
+fn GoodsReceiptJourneyView(
+    port: Port,
+    order_id: String,
+    on_received: Callback<String>,
+) -> Element {
+    GoodsReceiptJourney(port.0, order_id, on_received)
+}
+
 fn po_record_sections(
     port: Arc<dyn SupplyPort>,
     detail: PurchaseOrderDetail,
@@ -12197,10 +12303,10 @@ fn po_record_sections(
                 }
             }
         }
-        {PurchaseOrderReviseJourney(port.clone(), detail.clone(), on_transitioned.clone())}
-        {PurchaseOrderTransitionJourney(port.clone(), detail.clone(), on_transitioned.clone())}
+        PurchaseOrderReviseJourneyView { port: Port(port.clone()), detail: detail.clone(), on_saved: on_transitioned.clone() }
+        PurchaseOrderTransitionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_saved: on_transitioned.clone() }
         if matches!(detail.state.as_str(), "confirmed" | "partially_fulfilled") {
-            {GoodsReceiptJourney(port.clone(), detail.id.clone(), on_transitioned)}
+            GoodsReceiptJourneyView { port: Port(port.clone()), order_id: detail.id.clone(), on_received: on_transitioned }
         }
     }
 }
@@ -15005,19 +15111,19 @@ pub fn QualityJourney(port: Arc<dyn SupplyPort>) -> Element {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_detail),
                     View::Ready(Some(detail)) => rsx! {
-                        {quality_record_sections(port.clone(), detail.clone(), on_acted)}
+                        QualityRecordSectionsView { port: Port(port.clone()), detail: detail.clone(), on_acted }
                     },
                     View::Ready(None) => not_found("Quality hold not found"),
                 }
             }
         }
         if let Some(workspace) = &workspace_now {
-            {QualityHoldCreateJourney(port.clone(), workspace.clone(), on_created)}
+            QualityHoldCreateJourneyView { port: Port(port.clone()), workspace: workspace.clone(), on_created }
         }
-        {QualityAlertsJourney(port.clone())}
+        QualityAlertsJourneyView { port: Port(port.clone()) }
         if let Some(workspace) = &workspace_now {
             if workspace.can_manage_specs {
-                {QualitySpecJourney(port.clone(), workspace.clone(), on_spec_saved)}
+                QualitySpecJourneyView { port: Port(port.clone()), workspace: workspace.clone(), on_saved: on_spec_saved }
             }
         }
     }
@@ -15748,6 +15854,38 @@ pub fn QualityCancelJourney(
     }
 }
 
+#[component]
+fn QualityRecordSectionsView(
+    port: Port,
+    detail: QualityDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    quality_record_sections(port.0, detail, on_acted)
+}
+
+#[component]
+fn QualityHoldCreateJourneyView(
+    port: Port,
+    workspace: QualityWorkspace,
+    on_created: Callback<String>,
+) -> Element {
+    QualityHoldCreateJourney(port.0, workspace, on_created)
+}
+
+#[component]
+fn QualityAlertsJourneyView(port: Port) -> Element {
+    QualityAlertsJourney(port.0)
+}
+
+#[component]
+fn QualitySpecJourneyView(
+    port: Port,
+    workspace: QualityWorkspace,
+    on_saved: Callback<String>,
+) -> Element {
+    QualitySpecJourney(port.0, workspace, on_saved)
+}
+
 fn quality_record_sections(
     port: Arc<dyn SupplyPort>,
     detail: QualityDetail,
@@ -16344,6 +16482,25 @@ pub fn QualitySpecTransitionJourney(
     }
 }
 
+#[component]
+fn QualitySpecReviseJourneyView(
+    port: Port,
+    spec: QualitySpec,
+    workspace: QualityWorkspace,
+    on_saved: Callback<String>,
+) -> Element {
+    QualitySpecReviseJourney(port.0, spec, workspace, on_saved)
+}
+
+#[component]
+fn QualitySpecTransitionJourneyView(
+    port: Port,
+    spec: QualitySpec,
+    on_saved: Callback<String>,
+) -> Element {
+    QualitySpecTransitionJourney(port.0, spec, on_saved)
+}
+
 #[allow(non_snake_case)]
 pub fn QualitySpecJourney(
     port: Arc<dyn SupplyPort>,
@@ -16395,9 +16552,9 @@ pub fn QualitySpecJourney(
                                 }
                             }
                             if want_revise.as_ref() == Some(&spec.id) {
-                                {QualitySpecReviseJourney(port.clone(), spec.clone(), workspace.clone(), on_saved.clone())}
+                                QualitySpecReviseJourneyView { port: Port(port.clone()), spec: spec.clone(), workspace: workspace.clone(), on_saved: on_saved.clone() }
                             }
-                            {QualitySpecTransitionJourney(port.clone(), spec.clone(), on_saved.clone())}
+                            QualitySpecTransitionJourneyView { port: Port(port.clone()), spec: spec.clone(), on_saved: on_saved.clone() }
                         }
                     }
                 }
@@ -16904,7 +17061,7 @@ pub fn QualityHoldRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: St
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
-                        {quality_record_sections(port.clone(), detail.clone(), on_acted)}
+                        QualityRecordSectionsView { port: Port(port.clone()), detail: detail.clone(), on_acted }
                     },
                     View::Ready(None) => not_found("Quality hold not found"),
                 }
@@ -17373,6 +17530,15 @@ pub fn LandedTransitionJourney(
     }
 }
 
+#[component]
+fn LandedRecordSectionsView(
+    port: Port,
+    detail: LandedCostDetail,
+    on_transitioned: Callback<String>,
+) -> Element {
+    landed_record_sections(port.0, detail, on_transitioned)
+}
+
 fn landed_record_sections(
     port: Arc<dyn SupplyPort>,
     detail: LandedCostDetail,
@@ -17553,7 +17719,7 @@ pub fn LandedJourney(port: Arc<dyn SupplyPort>) -> Element {
                 View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                 View::Fail(error) => fail_block(error, retry_detail),
                 View::Ready(Some(Some(detail))) => rsx! {
-                    {landed_record_sections(port.clone(), detail.clone(), on_transitioned)}
+                    LandedRecordSectionsView { port: Port(port.clone()), detail: detail.clone(), on_transitioned }
                 },
                 View::Ready(Some(None)) => not_found("Landed cost not found"),
                 View::Ready(None) => rsx! { p { class: "sup-muted", "Load a landed cost to review it." } },
