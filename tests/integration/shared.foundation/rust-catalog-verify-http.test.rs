@@ -20,6 +20,13 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+#[path = "../../support/rust-effective-authority.rs"]
+mod bound_auth;
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+#[path = "../../support/rust-postgres.rs"]
+mod bound_pg;
+
 const PACKAGE: &[u8] = b"example-kitchen-package-v1";
 const PUBLISHER: &str = "Example Kitchen Ltd";
 const OWNER: &str = "kitchen-team";
@@ -354,4 +361,158 @@ async fn trust_verdicts_install_and_open_shell_after_reload() {
             .open(&product, Surface::Shell, &granted, Some("other"))
             .is_err()
     );
+}
+
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+const BOUND_HOST: &str = "acme.example.test";
+
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+fn bound_wire() -> String {
+    "ab".repeat(32)
+}
+
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+fn bound_digest() -> String {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    hash.update(b"erpx-account-v1\0session\0");
+    hash.update(bound_wire().as_bytes());
+    hex::encode(hash.finalize())
+}
+
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+fn bound_manifest(pkcs8: &[u8], manifest: &Manifest) -> Manifest {
+    let mut manifest = manifest.clone();
+    manifest.companies = vec!["company".to_string()];
+    manifest.signature = None;
+    manifest.signature = Some(sign(pkcs8, &manifest).unwrap());
+    manifest
+}
+
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+fn write_trust(path: &std::path::Path, entries: Value) {
+    std::fs::write(
+        path,
+        json!({
+            "issued_at_unix": now().saturating_sub(60),
+            "max_age_secs": 3600,
+            "entries": entries,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+async fn send_bound(app: Router, cookie: Option<String>, body: Value) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(PATH)
+        .header("host", BOUND_HOST)
+        .header("content-type", "application/json")
+        .header("x-erpx-requested-company", "company");
+    if let Some(cookie) = cookie {
+        builder = builder.header("cookie", cookie);
+    }
+    let response = app
+        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+fn bound_verdict(status: StatusCode, value: &Value, verdict: &str) {
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["verdict"], verdict);
+    assert_eq!(value["product_id"], PRODUCT);
+    assert_eq!(value["publisher"], PUBLISHER);
+    assert_eq!(value["version"], "1.4.0");
+    assert!(value.get("error").is_none());
+}
+
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+#[tokio::test]
+async fn bound_router_returns_verdict_envelope() {
+    use erpx_identity_access_server::public::work_context::HoldingWorkContextInspector;
+    use erpx_platform_composition::catalog_verify::{CatalogVerifyTarget, router_for_holdings};
+    use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
+    use erpx_platform_shared_server::public::HoldingId;
+    use std::sync::Arc;
+    bound_pg::with_database(2, |control| async move {
+        bound_pg::with_database(3, move |holding| async move {
+            let (authorizer, clock) = bound_auth::setup_with_permissions(
+                &control,
+                &holding,
+                &["kitchen.read", "kitchen.write"],
+            )
+            .await;
+            sqlx::query("UPDATE session SET token=$1 WHERE id='session'")
+                .bind(bound_digest())
+                .execute(control.raw())
+                .await
+                .unwrap();
+            let inspector = Arc::new(
+                HoldingWorkContextInspector::new(
+                    control.clone(),
+                    holding.clone(),
+                    HoldingId::new("h001").unwrap(),
+                    bound_auth::policy(),
+                    clock,
+                    bound_auth::holding_registry(),
+                )
+                .unwrap(),
+            );
+            let app = router_for_holdings(
+                vec![CatalogVerifyTarget {
+                    host: BOUND_HOST.to_string(),
+                    holding_id: HoldingId::new("h001").unwrap(),
+                    authorizer,
+                    inspector,
+                }],
+                Arc::new(bound_auth::policy()),
+                Arc::new(FinanceJournalReadScopeHeaders),
+            )
+            .unwrap();
+            let trust_path = PathBuf::from(
+                std::env::var("ERPX_CATALOG_TRUST_CONFIG")
+                    .expect("ERPX_CATALOG_TRUST_CONFIG required for bound catalog tests"),
+            );
+            let (pair, pkcs8, raw) = fixture();
+            let manifest = bound_manifest(&pkcs8, &raw);
+            let cookie = format!("__Host-erpx-product={}", bound_wire());
+            let (status, value) = send_bound(app.clone(), None, body(&manifest, PACKAGE)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(value["error"]["code"], "UNAUTHENTICATED");
+            assert!(value.get("verdict").is_none());
+            write_trust(&trust_path, json!([entry(&pair, false, None)]));
+            let (status, value) =
+                send_bound(app.clone(), Some(cookie.clone()), body(&manifest, PACKAGE)).await;
+            bound_verdict(status, &value, "valid");
+            let (status, value) = send_bound(
+                app.clone(),
+                Some(cookie.clone()),
+                body(&manifest, b"example-kitchen-package-v2"),
+            )
+            .await;
+            bound_verdict(status, &value, "digest_mismatch");
+            write_trust(&trust_path, json!([entry(&pair, true, None)]));
+            let (status, value) =
+                send_bound(app.clone(), Some(cookie.clone()), body(&manifest, PACKAGE)).await;
+            bound_verdict(status, &value, "revoked");
+            write_trust(
+                &trust_path,
+                json!([entry(&pair, false, Some(now().saturating_sub(1)))]),
+            );
+            let (status, value) = send_bound(app, Some(cookie), body(&manifest, PACKAGE)).await;
+            bound_verdict(status, &value, "expired");
+        })
+        .await;
+    })
+    .await;
 }
