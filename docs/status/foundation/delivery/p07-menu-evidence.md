@@ -396,3 +396,133 @@ deterministic local double:
   `docs/status/foundation/delivery/p07-menu.md` invariants I1-I4, I8, I10, I11
   and gaps G1-G12.
 
+## Addendum — 2026-12-19: M7 verdict superseded at HEAD `d696f593ac`
+
+The dated body above stays unchanged as the historical record. Its M7
+verdict is **FAIL** ("Mounted end-to-end generation works — FAIL
+(fail-closed)"), predicated on the mounted composition backend wiring an
+empty field-access map (`field_access: BTreeMap::new()`, `money_read:
+false`). That predicate no longer holds at HEAD, so the M7 verdict is
+superseded by this addendum. No other dated verdict in the body above is
+changed by this addendum, and this addendum makes no closure claim:
+`P07-MENU` remains `review` in [queue.json](../queue.json) until the lead
+marks it.
+
+### Why M7 is superseded
+
+1. **Derivation landed (lane 190, commit `f01d41ef2b`).** The mounted
+   composition backend in
+   [`agent_menu_generation.rs`](../../../../platform/composition/src/agent_menu_generation.rs)
+   now derives access server-side instead of constants:
+   `generation_field_access(source, approved, company_id, roles)` parses
+   the source against the approved set, fails closed to an empty map for
+   a foreign company or an invalid/unapproved source, and grants only
+   fields whose `read_permitted(roles)` holds;
+   `generation_money_read(permissions)` requires the
+   `agent.menu.money.read` permission. Both are wired into
+   `MenuGenerationHttpBackendImpl::generate` (lines 263-285 at HEAD) and
+   unit-tested in the same file (`field_access_grants_only_read_permitted_fields`,
+   `field_access_fails_closed_for_foreign_or_invalid_source`,
+   `money_read_requires_the_money_permission`,
+   `projected_schema_honours_derived_access_and_money_gate`). Those
+   composition unit tests were read here, not re-run in this lane.
+2. **G11 v1 field set decided and recorded (lane 192, commit
+   `bc2658a7cc`).** The approved extension fields are `shift.note`,
+   `shift.hours`, `shift.amount`, `shift.reviewed`, and
+   `shift.starts_on`, config-scoped per `(holding_slug, company_id)` in
+   the `supplementaryMenuExtensionFields` config document, with operator
+   example [`g11-approved-fields.example.json`](g11-approved-fields.example.json)
+   and decision recorded in [p07-menu.md](p07-menu.md). The dated body's
+   qualification that the approved set defaults to empty pending a real
+   registry is superseded for v1 by this decision; money permissions for
+   `shift.amount` remain header-only and inert fail-closed, and the
+   catalogue decision for money fields is deferred (see below).
+3. **Mounted proof landed (lane 194, commit `d696f593ac`, catalogue
+   2788).**
+   [`rust-agent-menu-mounted-generation.test.rs`](../../../../tests/integration/agent/rust-agent-menu-mounted-generation.test.rs)
+   mounts `supplementary_menu_generation_router` over a real socket and
+   proves, per its landing record (2 passed; not re-run in this lane):
+   `mounted_generation_three_funding_legs_and_role_derivation` — one
+   200 draft per funding (BYOK, Local, ERPX AI) with the
+   managers+money context projecting all five G11 fields including
+   `shift.amount` into the provider payload, provenance and gateway
+   scope per funding, published version untouched and no
+   published/pending saves; the no-money variant excludes
+   `shift.amount` and the no-role variant excludes `shift.amount` and
+   `shift.reviewed` from the payload — and
+   `mounted_generation_negative_sources_rejected_before_generation` —
+   unapproved (`422 MENU_DEFINITION_UNAPPROVED_FIELD`), Core-bound
+   (`422 MENU_DEFINITION_CORE_BINDING`), and executable
+   (`422 MENU_DEFINITION_INVALID`) sources rejected with zero resolves,
+   provider calls, and reservations, and no draft saved.
+
+### Stopped suites rerun at HEAD (workspace A harness)
+
+The four filters the dated lane could not observe were re-run at HEAD
+`d696f593ac6b1a1a2344d6ebd1885155f531a6f3` in the Foundation workspace A
+container (`erpx-foundation-checkout-arch-rust1991-workspace-1`,
+`/workspace/erpx`, `CARGO_BUILD_JOBS=1`, cargo/rustc 1.99.1). No sccache
+EPERM occurred, so no `RUSTC_WRAPPER=` override was needed.
+
+```sh
+cargo test -p erpx-agent-server --lib schema_projection
+cargo test -p erpx-agent-server --lib synthetic_rows
+cargo test -p erpx-agent-server --lib supplementary_menu
+cargo test -p erpx-agent-server --lib local
+```
+
+Verbatim results (each filter is a substring match over
+`erpx-agent-server` unit-test paths):
+
+| Filter | Result |
+| --- | --- |
+| `schema_projection` | `test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 288 filtered out; finished in 0.00s` |
+| `synthetic_rows` | `test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 289 filtered out; finished in 0.00s` |
+| `supplementary_menu` | `test result: ok. 111 passed; 0 failed; 0 ignored; 0 measured; 188 filtered out; finished in 0.01s` |
+| `local` | `test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 285 filtered out; finished in 0.00s` |
+
+The `supplementary_menu` filter includes the application generation
+tests (BYOK, Local, and ERPX AI reserve-once, snapshot fencing,
+Core-bound and identity-mismatch rejections) and `local` includes
+`generate_local_saves_draft_and_reserves_once` and
+`generate_local_with_public_endpoint_denied_without_provider_call`. The
+dated lane's M2, M3, and M6 test citations are therefore now executed
+results at HEAD, not source reading only.
+
+### What remains open for P07-MENU tier-1
+
+1. **Mounted browser proof of the editor.** Lane 194 proves the mounted
+   HTTP generation router; it does not drive the G9 MenuEditor in a
+   browser through the standalone or Shell mounts. The G9 review below
+   was read-only static inspection (its 21 tests verified by reading,
+   not execution), so a mounted browser proof of the editor remains
+   owed before tier-1 can call the UI leg proven end to end.
+2. **Money catalogue decision deferred.** Per the G11 record,
+   `agent.menu.money.read`/`export`/`write` remain header-only gates and
+   inert fail-closed; no catalogue entry grants money access from this
+   record, and no publish path gains money access from G11. The v1
+   decision deliberately leaves that catalogue decision open.
+3. **Native-Origin topology note (G9 review).** The independent review
+   in [p07-g9-review.md](p07-g9-review.md) (lane 193, commit
+   `3b03558ab9`, verdict: sound, no blockers) records a medium
+   operational finding: a native client on the default loopback base
+   derives `Origin: http://127.0.0.1:3100`, which the routers reject
+   (`403 ORIGIN_FORBIDDEN`) against registered `https://{holding.host}`
+   origins; browser/https-base paths are unaffected. The intended
+   native topology (https base + Host header) still needs lead
+   confirmation in the smoke record.
+
+### Tier-1 legs, for the lead's decision
+
+| Leg | State at HEAD | Evidence |
+| --- | --- | --- |
+| Committed | Met | Derivation `f01d41ef2b`, G9 review `3b03558ab9`, G11 `bc2658a7cc`, mounted proof `d696f593ac` are all ancestors of HEAD. |
+| Review | Met for the G9 portion | [p07-g9-review.md](p07-g9-review.md) is accepted as the tier-1 independent-review leg for the G9 MenuEditor UI portion; sound, no blockers, follow-ups non-blocking. |
+| Focused-green | Met for agent-server filters; mounted leg on landing record | Rerun table above (11 + 10 + 111 + 14 passed, 0 failed); mounted proof 2 passed per lane 194 landing record at `d696f593ac`, not re-run in this lane; composition derivation unit tests read, not re-run. |
+| Security | Met with recorded residuals | Fail-closed derivation and money gate in composition; mounted negatives reject before any provider resolve/call; G9 review found no client-side authority and no secrets. Residuals: deferred money catalogue decision, browser editor proof owed, native-Origin topology unconfirmed. |
+
+This addendum assesses eligibility only. Whether P07-MENU meets
+committed + review + focused-green + security for a tier-1 mark, given
+the three open items above, is the lead's decision; the queue entry is
+not changed here.
+
