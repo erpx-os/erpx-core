@@ -6,11 +6,11 @@ Slice R2 (loader and split outputs). Renderer selection inside the app is still 
 
 The loader script in `index.html` runs in `<head>` before anything paints. It applies these rules in order:
 
-1. Already under `/blitz/` or `/dom/`: do nothing. The Dioxus-injected module script boots the app. This guard is what makes the same `index.html` safe inside both bundles.
+1. Already under `/dom/`: do nothing. The Dioxus-injected module script boots the app. Already under `/blitz/` is probe-gated (rule 4): stay when WebGPU is usable, otherwise redirect to the `/dom/` equivalent below. This guard is what makes the same `index.html` safe inside both bundles.
 2. `?renderer=self`: do nothing. Escape hatch for `dx serve`, which serves one bundle at `/`.
-3. `?renderer=blitz` or `?renderer=dom`: redirect to that bundle. Diagnostic override; forcing Blitz without WebGPU is expected to fail inside the app.
-4. Otherwise probe WebGPU: secure context, `navigator.gpu` present, `navigator.gpu.requestAdapter()` resolves to a non-null adapter within 1500 ms. Success goes to Blitz. Missing API, null adapter, rejection, or timeout goes to DOM.
-5. Redirect uses `location.replace` to `/<renderer>` + the original path, query, and hash, so back does not revisit the loader and deep links survive.
+3. `?renderer=blitz` or `?renderer=dom`: redirect to that bundle. Diagnostic override; under `/blitz/`, `?renderer=blitz` stays put and forcing Blitz without WebGPU is expected to fail inside the app, while `?renderer=dom` redirects to the `/dom/` equivalent.
+4. Otherwise probe WebGPU: secure context, `navigator.gpu` present, `navigator.gpu.requestAdapter()` resolves to a non-null adapter within 1500 ms. At the root, success goes to Blitz and missing API, null adapter, rejection, or timeout goes to DOM. Under `/blitz/`, success stays (the module script boots) and every failure redirects to the `/dom/` equivalent, so direct Blitz links and GPU-less headless drives land on the interactive DOM shell instead of a blank canvas panic.
+5. Redirect uses `location.replace` to `/<renderer>` + the original path (or the suffix after `/blitz/` when leaving the Blitz prefix), query, and hash, so back does not revisit the loader and deep links survive.
 
 While the probe runs at the root, a `role="status"` line says "Loading ERPX inbox…". It is styled visible only when the loader marked the page `fx-loading`, so it never appears inside a bundle. There is no animation, so reduced-motion users see the same static stub. With JavaScript disabled, a `<noscript>` note explains that JavaScript is required and links to both bundles. The script uses only ES5-era syntax so it parses in browsers without WebGPU.
 
@@ -56,14 +56,14 @@ Drop `-r` and read `debug` for the paths in the unoptimized builds from the P03 
 1. Run the build commands above. In each built `index.html`, confirm the injected module script survived and points under its prefix (`/blitz/wasm/erpx-launcher.js`, `/dom/wasm/erpx-launcher.js`).
 2. Serve `dist/` on a free loopback port with the SPA rewrite per bundle (for example `python3 -m http.server` behind a tiny rewrite, or any static host with the fallback rule). Never ports 3000, 3001, or 8080.
 3. WebGPU on (default Chrome): open `/`. Expect one replace-redirect to `/blitz/`, then an interactive inbox (complete a task; open count 5 to 4). Console: `!!navigator.gpu` is `true`.
-4. WebGPU off (flags vary by Chrome version; `--disable-gpu` or the WebGPU/Vulkan flags are the usual levers): confirm `!!navigator.gpu` is `false`, open `/`. Expect landing on `/dom/` with an interactive inbox and working DOM keyboard focus.
+4. WebGPU off (flags vary by Chrome version; `--disable-gpu` or the WebGPU/Vulkan flags are the usual levers): confirm `!!navigator.gpu` is `false`, open `/`. Expect landing on `/dom/` with an interactive inbox and working DOM keyboard focus. Also open `/blitz/` directly under the same flags: expect a probe redirect to the `/dom/` equivalent with an interactive shell and no page error, instead of the blank canvas and WASM `RuntimeError: unreachable` panic the unguarded bundle produced.
 5. Overrides: `/?renderer=dom` with WebGPU on lands on `/dom/`; `/some/deep?x=1#frag` keeps path, query, and hash under the chosen prefix; `/?renderer=self` does not redirect.
 6. JavaScript disabled (DevTools override): the noscript note and both links are visible; no loader text shows.
 
 ## Known limits
 
 - Same-origin, host-root mount assumed. The guard and redirects use absolute `/blitz/` and `/dom/` paths, so mounting the app under a subpath or a second origin breaks selection until the prefixes become relative.
-- Adapter present is the gate. A device that exposes an adapter but fails later inside Blitz surfaces as an app error, not a loader fallback; catching that needs app-side handling in a later slice.
+- Adapter present is the gate, at the root and under `/blitz/`. A device that exposes an adapter but fails later inside Blitz surfaces as an app error, not a loader fallback; catching that needs app-side handling in a later slice.
 - Insecure contexts always take DOM, including plain-http LAN deploys without WebGPU.
 - `dx serve` development needs `?renderer=self`, or the loader redirects away from the dev bundle to a prefix the dev server does not serve.
 - Both bundles still copy the legacy shared public assets (existing dx behaviour noted in P03); pruning that belongs to the asset-cleanup work, not this slice.

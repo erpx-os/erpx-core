@@ -15,12 +15,15 @@
     <script>
         (function () {
             var path = window.location.pathname;
-            if (path === "/blitz" || path.indexOf("/blitz/") === 0 || path === "/dom" || path.indexOf("/dom/") === 0) return;
+            var onBlitz = path === "/blitz" || path.indexOf("/blitz/") === 0;
+            var onDom = path === "/dom" || path.indexOf("/dom/") === 0;
+            if (onDom) return;
             if (path === "/forgot-password" || path === "/reset-password") return;
             var forced = null;
             try { forced = new URLSearchParams(window.location.search).get("renderer"); } catch (e) { forced = null; }
             if (forced === "self") return;
-            document.documentElement.className += " fx-loading";
+            if (onBlitz && forced === "blitz") return;
+            if (!onBlitz) document.documentElement.className += " fx-loading";
             var done = false;
             function cleanParams(raw) {
                 var text = raw && raw.charAt(0) === "?" ? raw.slice(1) : raw || "";
@@ -49,17 +52,20 @@
                 }
                 return hash.slice(0, q) + cleanParams(hash.slice(q));
             }
+            var suffix = onBlitz ? path.slice("/blitz".length) : path;
             function go(renderer) {
                 if (done) return;
                 done = true;
-                window.location.replace("/" + renderer + path + cleanParams(window.location.search) + cleanHash(window.location.hash));
+                window.location.replace("/" + renderer + suffix + cleanParams(window.location.search) + cleanHash(window.location.hash));
             }
-            if (forced === "blitz" || forced === "dom") { go(forced); return; }
+            if (forced === "dom") { go("dom"); return; }
+            if (forced === "blitz") { go("blitz"); return; }
             if (!window.isSecureContext || !navigator.gpu || typeof navigator.gpu.requestAdapter !== "function") { go("dom"); return; }
             var timer = window.setTimeout(function () { go("dom"); }, 1500);
             navigator.gpu.requestAdapter().then(function (adapter) {
                 window.clearTimeout(timer);
-                go(adapter ? "blitz" : "dom");
+                if (adapter) { if (!onBlitz) go("blitz"); }
+                else go("dom");
             }, function () {
                 window.clearTimeout(timer);
                 go("dom");
