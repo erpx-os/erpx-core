@@ -6557,13 +6557,13 @@ fn pair_worker_success_delay(
 
 #[cfg(feature = "existing-business")]
 #[derive(Clone)]
-struct PosPairSubmitState {
-    authorizer: Arc<HoldingWorkAuthorizer>,
-    policy: Arc<AccountPolicy>,
-    backend: Arc<crate::pair_command_transport::PairCommandBackend>,
-    pool: DatabasePool,
-    holding_id: HoldingId,
-    local_installation_id: erpx_identity_access_server::public::field_sharing::InstallationId,
+pub struct PosPairSubmitState {
+    pub authorizer: Arc<HoldingWorkAuthorizer>,
+    pub policy: Arc<AccountPolicy>,
+    pub backend: Arc<crate::pair_command_transport::PairCommandBackend>,
+    pub pool: DatabasePool,
+    pub holding_id: HoldingId,
+    pub local_installation_id: erpx_identity_access_server::public::field_sharing::InstallationId,
 }
 
 #[cfg(feature = "existing-business")]
@@ -6765,7 +6765,7 @@ async fn pos_room_charge_submit(
 }
 
 #[cfg(feature = "existing-business")]
-fn pos_pair_submit_router(state: PosPairSubmitState) -> Router {
+pub fn pos_pair_submit_router(state: PosPairSubmitState) -> Router {
     Router::new()
         .route("/pos/room-charges", post(pos_room_charge_submit))
         .with_state(state)

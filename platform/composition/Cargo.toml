@@ -892,6 +892,11 @@ path = "../../tests/integration/pos/rust-pos-pair-cross-server-postgres.test.rs"
 required-features = ["existing-business"]
 
 [[test]]
+name = "pos_pair_http_postgres"
+path = "../../tests/integration/pos/rust-pos-pair-http-postgres.test.rs"
+required-features = ["private-field-api"]
+
+[[test]]
 name = "pms_pair_room_charge_postgres"
 path = "../../tests/integration/pms/rust-pms-pair-room-charge-postgres.test.rs"
 required-features = ["existing-business"]
