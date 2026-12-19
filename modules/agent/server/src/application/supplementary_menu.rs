@@ -1,7 +1,7 @@
 use crate::application::transport::GeneratedJson;
 use crate::domain::menu_impact::{
     MenuHumanDecision, MenuImpact, MenuImpactAssessment, MenuImpactDecision, MenuImpactLevel,
-    MenuImpactReason, classify_menu_impact,
+    MenuImpactReason, PermissionImpact, classify_menu_impact, permission_impact,
 };
 use crate::domain::quota::FundingSource;
 use crate::domain::schema_projection::{FieldAccess, ProjectedSchema, project_schema};
@@ -976,6 +976,39 @@ pub async fn publish_initial_menu_definition<P: SupplementaryMenuPorts>(
     definition.materialize_audiences();
     ports.save_published(&definition, &gate).await?;
     Ok(gate)
+}
+
+pub async fn preview_permission_impact<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    draft: &MenuDefinition,
+) -> Result<PermissionImpact, P::Error> {
+    let published = ports
+        .published(&draft.id, &draft.company_id)
+        .await?
+        .ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::NotFound,
+                "MENU_PERMISSION_IMPACT_NO_PUBLISHED_VERSION",
+                "Preview permission impact only after a published version exists to compare against.",
+            )
+        })?;
+    let mut impact = permission_impact(&published, draft)?;
+    if !impact.affected_fields.is_empty() {
+        let rows = ports
+            .stored_submissions(&draft.id, &draft.company_id, published.version, 100)
+            .await?;
+        let names: BTreeSet<&str> = impact
+            .affected_fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        impact.records_examined = rows.len();
+        impact.affected_records = rows
+            .iter()
+            .filter(|row| row.values.keys().any(|name| names.contains(name.as_str())))
+            .count();
+    }
+    Ok(impact)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2034,6 +2067,81 @@ mod tests {
         fake.pending_review("menu-shift-record", "company")
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn preview_permission_impact_counts_records_with_affected_fields() {
+        let mut fake = store();
+        fake.stored = vec![
+            StoredMenuSubmission {
+                id: 1,
+                version: 1,
+                actor_id: "editor-1".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values: BTreeMap::from([("note".to_owned(), json!("Morning shift"))]),
+            },
+            StoredMenuSubmission {
+                id: 2,
+                version: 1,
+                actor_id: "editor-2".to_owned(),
+                branch_id: None,
+                department_id: None,
+                values: BTreeMap::from([("other".to_owned(), json!("Other"))]),
+            },
+        ];
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.fields[0].audience = vec!["managers".to_owned()];
+        let impact = preview_permission_impact(&mut fake, &draft).await.unwrap();
+        assert_eq!(impact.menu_id, "menu-shift-record");
+        assert_eq!(impact.affected_fields.len(), 1);
+        assert_eq!(impact.affected_fields[0].name, "note");
+        assert_eq!(impact.affected_fields[0].write_lost, vec!["*".to_owned()]);
+        assert!(impact.denied_by_change.iter().any(|change| {
+            change.field == "note"
+                && change.action
+                    == crate::domain::menu_impact::FieldAccessAction::Write
+                && change.tags == vec!["*".to_owned()]
+        }));
+        assert_eq!(impact.records_examined, 2);
+        assert_eq!(impact.affected_records, 1);
+        assert_eq!(fake.published.as_ref().unwrap().version, 1);
+        assert!(fake.pending.is_none());
+        assert!(fake.submissions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn preview_permission_impact_no_impact_edit_examines_no_records() {
+        let mut fake = store();
+        fake.stored = vec![StoredMenuSubmission {
+            id: 1,
+            version: 1,
+            actor_id: "editor-1".to_owned(),
+            branch_id: None,
+            department_id: None,
+            values: BTreeMap::from([("note".to_owned(), json!("Morning shift"))]),
+        }];
+        let mut draft = definition(MenuDefinitionState::Draft, 2);
+        draft.title = "Shift notes".to_owned();
+        let impact = preview_permission_impact(&mut fake, &draft).await.unwrap();
+        assert!(impact.affected_fields.is_empty());
+        assert!(impact.denied_by_change.is_empty());
+        assert_eq!(impact.records_examined, 0);
+        assert_eq!(impact.affected_records, 0);
+    }
+
+    #[tokio::test]
+    async fn preview_permission_impact_without_published_baseline_fails_closed() {
+        let mut fake = store();
+        fake.published = None;
+        let draft = definition(MenuDefinitionState::Draft, 1);
+        let error = preview_permission_impact(&mut fake, &draft).await.unwrap_err();
+        assert_eq!(
+            error.code,
+            "MENU_PERMISSION_IMPACT_NO_PUBLISHED_VERSION"
+        );
+        assert!(fake.pending.is_none());
+        assert!(fake.submissions.is_empty());
     }
 
     #[tokio::test]

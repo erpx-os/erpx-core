@@ -1,4 +1,5 @@
-use super::supplementary_menu::{core_reference, MenuDefinition, MenuFieldKind};
+use super::supplementary_menu::{core_reference, MenuDefinition, MenuField, MenuFieldKind};
+use erpx_platform_shared_server::public::BusinessError;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -192,6 +193,207 @@ pub struct MenuImpactDecision {
     pub decision: MenuHumanDecision,
     pub actor_id: Option<String>,
     pub version_in_use: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldAccessAction {
+    Read,
+    Write,
+    Export,
+}
+
+impl FieldAccessAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Export => "export",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionAccessChange {
+    pub field: String,
+    pub action: FieldAccessAction,
+    pub sensitive: bool,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldPermissionImpact {
+    pub name: String,
+    pub sensitive: bool,
+    pub added: bool,
+    pub removed: bool,
+    pub read_lost: Vec<String>,
+    pub read_gained: Vec<String>,
+    pub write_lost: Vec<String>,
+    pub write_gained: Vec<String>,
+    pub export_lost: Vec<String>,
+    pub export_gained: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionImpact {
+    pub menu_id: String,
+    pub company_id: String,
+    pub assessment: MenuImpactAssessment,
+    pub affected_fields: Vec<FieldPermissionImpact>,
+    pub denied_by_change: Vec<PermissionAccessChange>,
+    pub gained_by_change: Vec<PermissionAccessChange>,
+    #[serde(default)]
+    pub affected_records: usize,
+    #[serde(default)]
+    pub records_examined: usize,
+}
+
+fn permission_impact_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "MENU_PERMISSION_IMPACT_INVALID_TARGET",
+        "Compare permission impact only between a published menu and a draft for the same menu and Company.",
+    )
+}
+
+fn audience_set(tags: &[String]) -> BTreeSet<String> {
+    if tags.is_empty() {
+        return BTreeSet::from(["*".to_owned()]);
+    }
+    tags.iter().cloned().collect()
+}
+
+fn access_change(
+    field: &str,
+    action: FieldAccessAction,
+    sensitive: bool,
+    tags: &BTreeSet<String>,
+) -> PermissionAccessChange {
+    PermissionAccessChange {
+        field: field.to_owned(),
+        action,
+        sensitive,
+        tags: tags.iter().cloned().collect(),
+    }
+}
+
+pub fn permission_impact(
+    published: &MenuDefinition,
+    draft: &MenuDefinition,
+) -> Result<PermissionImpact, BusinessError> {
+    let mut before = published.clone();
+    before.materialize_audiences();
+    let mut after = draft.clone();
+    after.materialize_audiences();
+    if blank(&before.id)
+        || blank(&after.id)
+        || blank(&before.company_id)
+        || blank(&after.company_id)
+        || before.id != after.id
+        || before.company_id != after.company_id
+        || malformed(&before)
+        || malformed(&after)
+        || core_reference(&before.storage.collection)
+        || before
+            .fields
+            .iter()
+            .any(|field| core_reference(&field.extension_field))
+    {
+        return Err(permission_impact_invalid());
+    }
+    let assessment = classify_menu_impact(published, draft);
+    let before_by_name: BTreeMap<&str, &MenuField> = before
+        .fields
+        .iter()
+        .map(|field| (field.name.as_str(), field))
+        .collect();
+    let after_by_name: BTreeMap<&str, &MenuField> = after
+        .fields
+        .iter()
+        .map(|field| (field.name.as_str(), field))
+        .collect();
+    let mut names: BTreeSet<&str> = BTreeSet::new();
+    names.extend(before_by_name.keys());
+    names.extend(after_by_name.keys());
+    let mut affected_fields: Vec<FieldPermissionImpact> = Vec::new();
+    let mut denied_by_change: Vec<PermissionAccessChange> = Vec::new();
+    let mut gained_by_change: Vec<PermissionAccessChange> = Vec::new();
+    for name in names {
+        let before_field = before_by_name.get(name).copied();
+        let after_field = after_by_name.get(name).copied();
+        let sensitive = [before_field, after_field]
+            .into_iter()
+            .flatten()
+            .any(|field| field.kind == MenuFieldKind::Money);
+        let mut impact = FieldPermissionImpact {
+            name: name.to_owned(),
+            sensitive,
+            added: before_field.is_none(),
+            removed: after_field.is_none(),
+            ..FieldPermissionImpact::default()
+        };
+        for (action, before_tags, after_tags, lost_slot, gained_slot) in [
+            (
+                FieldAccessAction::Read,
+                before_field.map(|field| audience_set(&field.read_audience)),
+                after_field.map(|field| audience_set(&field.read_audience)),
+                &mut impact.read_lost,
+                &mut impact.read_gained,
+            ),
+            (
+                FieldAccessAction::Write,
+                before_field.map(|field| audience_set(&field.audience)),
+                after_field.map(|field| audience_set(&field.audience)),
+                &mut impact.write_lost,
+                &mut impact.write_gained,
+            ),
+            (
+                FieldAccessAction::Export,
+                before_field.map(|field| audience_set(&field.export_audience)),
+                after_field.map(|field| audience_set(&field.export_audience)),
+                &mut impact.export_lost,
+                &mut impact.export_gained,
+            ),
+        ] {
+            let empty: BTreeSet<String> = BTreeSet::new();
+            let before_set = before_tags.as_ref().unwrap_or(&empty);
+            let after_set = after_tags.as_ref().unwrap_or(&empty);
+            let lost: BTreeSet<String> = before_set.difference(after_set).cloned().collect();
+            let gained: BTreeSet<String> = after_set.difference(before_set).cloned().collect();
+            *lost_slot = lost.iter().cloned().collect();
+            *gained_slot = gained.iter().cloned().collect();
+            if !lost.is_empty() {
+                denied_by_change.push(access_change(name, action, sensitive, &lost));
+            }
+            if !gained.is_empty() {
+                gained_by_change.push(access_change(name, action, sensitive, &gained));
+            }
+        }
+        let changed = impact.added
+            || impact.removed
+            || !impact.read_lost.is_empty()
+            || !impact.read_gained.is_empty()
+            || !impact.write_lost.is_empty()
+            || !impact.write_gained.is_empty()
+            || !impact.export_lost.is_empty()
+            || !impact.export_gained.is_empty();
+        if changed {
+            affected_fields.push(impact);
+        }
+    }
+    Ok(PermissionImpact {
+        menu_id: assessment.menu_id.clone(),
+        company_id: assessment.company_id.clone(),
+        assessment,
+        affected_fields,
+        denied_by_change,
+        gained_by_change,
+        affected_records: 0,
+        records_examined: 0,
+    })
 }
 
 fn push(reasons: &mut Vec<MenuImpactReason>, reason: MenuImpactReason) {
@@ -1111,5 +1313,133 @@ mod tests {
         );
         assert_eq!(denied.decision, MenuHumanDecision::PublishDenied);
         assert_eq!(denied.assessment, denied_expected);
+    }
+
+    #[test]
+    fn permission_impact_narrowed_money_field_denies_sensitive_access() {
+        let mut base = published();
+        base.fields[2].audience = vec!["managers".to_owned()];
+        base.fields[2].materialize_audiences();
+        let mut changed = draft();
+        changed.fields[2].audience = vec!["auditors".to_owned()];
+        changed.fields[2].materialize_audiences();
+        let impact = permission_impact(&base, &changed).unwrap();
+        assert_eq!(impact.menu_id, "menu-shift-record");
+        assert_eq!(impact.company_id, "company");
+        assert_eq!(impact.affected_fields.len(), 1);
+        let amount = &impact.affected_fields[0];
+        assert_eq!(amount.name, "amount");
+        assert!(amount.sensitive);
+        assert!(!amount.added);
+        assert!(!amount.removed);
+        assert_eq!(amount.write_lost, vec!["managers".to_owned()]);
+        assert_eq!(amount.write_gained, vec!["auditors".to_owned()]);
+        assert_eq!(amount.read_lost, vec!["managers".to_owned()]);
+        assert!(impact.denied_by_change.iter().any(|change| {
+            change.field == "amount"
+                && change.action == FieldAccessAction::Write
+                && change.sensitive
+                && change.tags == vec!["managers".to_owned()]
+        }));
+        assert!(impact.gained_by_change.iter().any(|change| {
+            change.field == "amount"
+                && change.action == FieldAccessAction::Write
+                && change.tags == vec!["auditors".to_owned()]
+        }));
+        assert!(impact
+            .assessment
+            .impact
+            .contains(MenuImpactReason::AudienceNarrowed));
+        assert_eq!(impact.affected_records, 0);
+        assert_eq!(impact.records_examined, 0);
+    }
+
+    #[test]
+    fn permission_impact_title_only_edit_has_no_permission_change() {
+        let mut changed = draft();
+        changed.title = "Shift notes".to_owned();
+        changed.fields[0].label = "Shift note".to_owned();
+        let impact = permission_impact(&published(), &changed).unwrap();
+        assert!(impact.affected_fields.is_empty());
+        assert!(impact.denied_by_change.is_empty());
+        assert!(impact.gained_by_change.is_empty());
+        assert_eq!(impact.affected_records, 0);
+        assert_eq!(impact.records_examined, 0);
+        assert_eq!(impact.assessment.impact.level, MenuImpactLevel::Low);
+        assert!(impact
+            .assessment
+            .impact
+            .contains(MenuImpactReason::TitleChanged));
+    }
+
+    #[test]
+    fn permission_impact_removed_universal_field_denies_everyone() {
+        let mut changed = draft();
+        changed.fields.retain(|field| field.name != "hours");
+        let impact = permission_impact(&published(), &changed).unwrap();
+        assert_eq!(impact.affected_fields.len(), 1);
+        let hours = &impact.affected_fields[0];
+        assert_eq!(hours.name, "hours");
+        assert!(hours.removed);
+        assert!(!hours.sensitive);
+        assert_eq!(hours.write_lost, vec!["*".to_owned()]);
+        assert!(impact.denied_by_change.iter().any(|change| {
+            change.field == "hours"
+                && change.action == FieldAccessAction::Write
+                && change.tags == vec!["*".to_owned()]
+        }));
+        assert!(impact
+            .assessment
+            .impact
+            .contains(MenuImpactReason::FieldRemoved));
+    }
+
+    #[test]
+    fn permission_impact_added_field_gains_universal_access() {
+        let mut changed = draft();
+        changed.fields.push(MenuField {
+            name: "extra".to_owned(),
+            label: "Extra".to_owned(),
+            kind: MenuFieldKind::Text,
+            required: false,
+            validation: None,
+            default: None,
+            audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
+            extension_field: "shift.extra".to_owned(),
+        });
+        let impact = permission_impact(&published(), &changed).unwrap();
+        assert_eq!(impact.affected_fields.len(), 1);
+        let extra = &impact.affected_fields[0];
+        assert_eq!(extra.name, "extra");
+        assert!(extra.added);
+        assert_eq!(extra.write_gained, vec!["*".to_owned()]);
+        assert!(impact.denied_by_change.is_empty());
+        assert!(impact
+            .assessment
+            .impact
+            .contains(MenuImpactReason::FieldAdded));
+    }
+
+    #[test]
+    fn permission_impact_invalid_targets_fail_closed() {
+        let mut other_menu = draft();
+        other_menu.id = "menu-other".to_owned();
+        assert_eq!(
+            permission_impact(&published(), &other_menu)
+                .unwrap_err()
+                .code,
+            "MENU_PERMISSION_IMPACT_INVALID_TARGET"
+        );
+        let mut other_company = draft();
+        other_company.company_id = "other-company".to_owned();
+        assert!(permission_impact(&published(), &other_company).is_err());
+        let mut empty = draft();
+        empty.fields = Vec::new();
+        assert!(permission_impact(&published(), &empty).is_err());
+        let mut blank = draft();
+        blank.id = "  ".to_owned();
+        assert!(permission_impact(&published(), &blank).is_err());
     }
 }

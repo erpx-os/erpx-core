@@ -1,12 +1,15 @@
 use crate::application::supplementary_menu::{
     MenuPublishGate, MenuPublishGateReason, MenuPublishInput, MenuPublishOutcome,
     MenuPublishedSummary, MenuSubmissionEditInput, MenuSubmissionInput, MenuSubmissionReadInput,
-    StoredMenuSubmission, SupplementaryMenuPorts, VisibleMenuSubmission, decode_menu_cursor,
+    SupplementaryMenuPorts, VisibleMenuSubmission, decode_menu_cursor,
     edit_menu_submission, export_menu_submissions, gate_menu_publish, parse_menu_definition,
-    publish_initial_menu_definition, publish_menu_definition, read_menu_submissions,
-    submit_menu_submission, validate_menu_definition, validate_menu_submission,
+    preview_permission_impact, publish_initial_menu_definition, publish_menu_definition,
+    read_menu_submissions, submit_menu_submission, validate_menu_definition,
+    validate_menu_submission,
 };
-use crate::domain::menu_impact::{MenuHumanDecision, MenuImpactReason, classify_menu_impact};
+use crate::domain::menu_impact::{
+    MenuHumanDecision, MenuImpactReason, PermissionImpact, classify_menu_impact,
+};
 use crate::domain::supplementary_menu::{
     MenuDefinition, MenuDefinitionState, MenuFieldKind, ValidatedMenuSubmission,
 };
@@ -51,6 +54,11 @@ pub struct MenuPublishHttpInput {
 pub struct MenuReviewDecisionHttpInput {
     pub decision: MenuHumanDecision,
     pub version_in_use: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuPermissionImpactHttpInput {
+    pub definition: Value,
 }
 
 #[derive(Clone, Debug)]
@@ -140,6 +148,15 @@ pub struct SupplementaryMenuReviewDecisionHttpRequest<'a> {
     pub input: MenuReviewDecisionHttpInput,
 }
 
+pub struct SupplementaryMenuPermissionImpactHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub menu_id: &'a str,
+    pub key: &'a str,
+    pub input: MenuPermissionImpactHttpInput,
+}
+
 pub struct SupplementaryMenuSubmissionHttpRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
@@ -195,6 +212,14 @@ pub trait SupplementaryMenuHttpBackend: Send + Sync {
         &'a self,
         request: SupplementaryMenuReviewDecisionHttpRequest<'a>,
     ) -> SupplementaryMenuHttpFuture<'a, MenuPublishGate> {
+        let _ = request;
+        Box::pin(async move { Err(unavailable()) })
+    }
+
+    fn permission_impact<'a>(
+        &'a self,
+        request: SupplementaryMenuPermissionImpactHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, PermissionImpact> {
         let _ = request;
         Box::pin(async move { Err(unavailable()) })
     }
@@ -275,6 +300,13 @@ fn company_mismatch() -> BusinessError {
         FailureKind::Forbidden,
         "MENU_PUBLISH_COMPANY_MISMATCH",
         "The supplementary menu belongs to another Company scope.",
+    )
+}
+
+fn permission_impact_invalid_target() -> BusinessError {
+    BusinessError::invalid(
+        "MENU_PERMISSION_IMPACT_INVALID_TARGET",
+        "Preview permission impact for the menu named in the request path only.",
     )
 }
 
@@ -609,6 +641,35 @@ pub async fn pending_review_http<P: SupplementaryMenuPorts>(
 ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, P::Error> {
     require_actor::<P>(context)?;
     ports.pending_review(menu_id, &context.company_id).await
+}
+
+pub async fn permission_impact_http<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuPublishContext,
+    menu_id: &str,
+    draft: &MenuDefinition,
+) -> Result<PermissionImpact, P::Error> {
+    require_actor::<P>(context)?;
+    if draft.id != menu_id {
+        return Err(permission_impact_invalid_target().into());
+    }
+    if draft.company_id != context.company_id {
+        return Err(company_mismatch().into());
+    }
+    if !menu_visible(&context.visible_menu_ids, menu_id) {
+        return Err(menu_not_visible().into());
+    }
+    let published = ports
+        .published(menu_id, &context.company_id)
+        .await?
+        .ok_or_else(|| no_published_version().into())?;
+    if published.company_id != context.company_id {
+        return Err(menu_not_visible().into());
+    }
+    if !context.money_write && publish_is_money_affecting(Some(&published), draft) {
+        return Err(money_write_denied().into());
+    }
+    preview_permission_impact(ports, draft).await
 }
 
 fn parse_review_decision_input(body: &Value) -> Result<MenuReviewDecisionHttpInput, BusinessError> {
@@ -1028,6 +1089,10 @@ pub fn supplementary_menu_http_router(
             get(pending_review),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/permission-impact",
+            post(permission_impact_preview),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/published",
             get(published_list),
         )
@@ -1157,6 +1222,64 @@ async fn pending_review(
             "definition": serde_json::to_value(found.0).map_err(|_| invalid())?,
             "gate": serde_json::to_value(found.1).map_err(|_| invalid())?
         }}))
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(data),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn decode_permission_impact(
+    request: Request,
+) -> Result<MenuPermissionImpactHttpInput, BusinessError> {
+    if request.uri().query().is_some() {
+        return Err(invalid());
+    }
+    let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+        .await
+        .map_err(|_| invalid())?;
+    let body: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let object = body.as_object().ok_or_else(invalid)?;
+    let keys: BTreeSet<&str> = object.keys().map(String::as_str).collect();
+    if !keys.is_subset(&BTreeSet::from(["definition"])) {
+        return Err(invalid());
+    }
+    let definition = object
+        .get("definition")
+        .filter(|value| value.is_object())
+        .ok_or_else(invalid)?
+        .clone();
+    Ok(MenuPermissionImpactHttpInput { definition })
+}
+
+async fn permission_impact_preview(
+    State(state): State<Arc<SupplementaryMenuHttpState>>,
+    Path((slug, menu_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let result = async {
+        let target = target(&state, &headers, &slug)?;
+        let key = unique_header(&headers, KEY_HEADER)?
+            .and_then(|value| CommandKey::new(&value).ok())
+            .ok_or_else(invalid)?;
+        if !valid_menu_id(&menu_id) {
+            return Err(invalid());
+        }
+        let input = decode_permission_impact(request).await?;
+        let impact = target
+            .backend
+            .permission_impact(SupplementaryMenuPermissionImpactHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                menu_id: &menu_id,
+                key: key.as_str(),
+                input,
+            })
+            .await?;
+        Ok(serde_json::json!({"data": serde_json::to_value(impact).map_err(|_| invalid())?}))
     }
     .await;
     match result {
@@ -1525,7 +1648,7 @@ async fn submission_export(
 mod tests {
     use super::*;
     use crate::application::supplementary_menu::{
-        MenuDraftRecord, MenuSubmissionEditRecord, MenuSubmissionRecord,
+        MenuDraftRecord, MenuSubmissionEditRecord, MenuSubmissionRecord, StoredMenuSubmission,
     };
     use crate::domain::supplementary_menu::MenuDefinitionState;
     use std::sync::Mutex;
@@ -3277,6 +3400,106 @@ mod tests {
         .unwrap();
         assert!(validated.values.contains_key("amount"));
         assert_eq!(fake.submissions.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn permission_impact_http_computes_allowed_impact_without_persisting() {
+        let mut fake = seeded_store();
+        fake.stored = vec![StoredMenuSubmission {
+            id: 1,
+            version: 1,
+            actor_id: "editor-1".to_owned(),
+            branch_id: None,
+            department_id: None,
+            values: BTreeMap::from([("note".to_owned(), serde_json::json!("Morning shift"))]),
+        }];
+        let ctx = context();
+        let draft = parse_menu_definition(
+            &serde_json::json!({
+                "id": "menu-shift-record",
+                "companyId": "company",
+                "title": "Shift record",
+                "version": 2,
+                "storage": {"collection": "ext_shift_records"},
+                "fields": [
+                    {"name": "note", "label": "Note", "kind": "text", "required": true,
+                     "audience": ["managers"], "extensionField": "shift.note"}
+                ]
+            }),
+            &ctx.approved_extension_fields,
+        )
+        .unwrap();
+        let impact = permission_impact_http(&mut fake, &ctx, "menu-shift-record", &draft)
+            .await
+            .unwrap();
+        assert_eq!(impact.affected_fields.len(), 1);
+        assert_eq!(impact.affected_fields[0].write_lost, vec!["*".to_owned()]);
+        assert!(impact.denied_by_change.iter().any(|change| {
+            change.field == "note"
+                && change.action == crate::domain::menu_impact::FieldAccessAction::Write
+                && !change.sensitive
+        }));
+        assert_eq!(impact.records_examined, 1);
+        assert_eq!(impact.affected_records, 1);
+        assert_eq!(fake.published.as_ref().unwrap().version, 1);
+        assert!(fake.pending.is_none());
+    }
+
+    #[tokio::test]
+    async fn permission_impact_http_denies_money_preview_without_money_write() {
+        let mut fake = seeded_store();
+        let ctx = publish_context(false);
+        let draft = parse_menu_definition(
+            &serde_json::json!({
+                "id": "menu-shift-record",
+                "companyId": "company",
+                "title": "Shift record",
+                "version": 2,
+                "storage": {"collection": "ext_shift_records"},
+                "fields": [
+                    {"name": "note", "label": "Note", "kind": "text", "required": true,
+                     "extensionField": "shift.note"},
+                    {"name": "amount", "label": "Amount", "kind": "money", "required": false,
+                     "audience": ["managers"], "extensionField": "shift.amount"}
+                ]
+            }),
+            &ctx.approved_extension_fields,
+        )
+        .unwrap();
+        let error = permission_impact_http(&mut fake, &ctx, "menu-shift-record", &draft)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_PUBLISH_MONEY_WRITE_DENIED");
+        let allowed = publish_context(true);
+        let impact = permission_impact_http(&mut fake, &allowed, "menu-shift-record", &draft)
+            .await
+            .unwrap();
+        assert!(impact.affected_fields.iter().any(|field| {
+            field.name == "amount" && field.sensitive && field.added
+        }));
+        assert!(impact.gained_by_change.iter().any(|change| {
+            change.field == "amount"
+                && change.sensitive
+                && change.action == crate::domain::menu_impact::FieldAccessAction::Write
+                && change.tags == vec!["managers".to_owned()]
+        }));
+    }
+
+    #[tokio::test]
+    async fn permission_impact_http_invalid_target_fails_closed() {
+        let mut fake = seeded_store();
+        let ctx = context();
+        let draft = parse_menu_definition(
+            &draft(2, "Shift record", true, "ext_shift_records"),
+            &ctx.approved_extension_fields,
+        )
+        .unwrap();
+        let error = permission_impact_http(&mut fake, &ctx, "menu-other", &draft)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_PERMISSION_IMPACT_INVALID_TARGET");
+        assert_eq!(fake.published.as_ref().unwrap().version, 1);
+        assert!(fake.pending.is_none());
     }
 
     #[tokio::test]
