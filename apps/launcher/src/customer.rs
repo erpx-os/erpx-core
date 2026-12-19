@@ -211,11 +211,25 @@ enum Entry {
     Unavailable,
 }
 
+fn strip_base(raw: &str) -> &str {
+    for base in ["/dom", "/blitz"] {
+        if let Some(rest) = raw.strip_prefix(base) {
+            if rest.is_empty() {
+                return "/";
+            }
+            if rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#') {
+                return rest;
+            }
+        }
+    }
+    raw
+}
+
 fn entry_for(stand: &crate::select::Stand, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
     };
-    match PublicRoute::parse(&raw) {
+    match PublicRoute::parse(strip_base(&raw)) {
         Ok(route) if route.scoped_to(&stand.slug) => Entry::Public(route),
         Ok(_) => Entry::Unavailable,
         Err(PublicRouteError::UnknownRoute) => Entry::Nav,
@@ -1108,6 +1122,36 @@ mod screen_tests {
         assert_eq!(
             entry_for(&stand, Some("/book//acme".to_owned())),
             Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn entry_treats_dom_base_product_link_as_nav() {
+        let stand = stand("acme");
+        assert_eq!(
+            crate::select::product_from_search("?product=customer"),
+            Some(crate::select::Product::Customer)
+        );
+        assert_eq!(crate::select::product_from_search("?product=nope"), None);
+        assert_eq!(
+            entry_for(&stand, Some("/dom/?product=customer".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/blitz/?product=customer".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/dom/book/acme".to_owned())),
+            Entry::Public(PublicRoute::booking_catalog("acme").expect("catalog route"))
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/dom/book/other".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/domestic/book/acme".to_owned())),
+            Entry::Nav
         );
     }
 
