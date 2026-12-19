@@ -92,10 +92,29 @@ let accountSso = false;
       : Array.isArray(fields.financeJournalReads)
         ? fields.financeJournalReads
         : [];
+    const financeJournalReads: unknown[] = Array.isArray(fields.financeJournalReads)
+      ? [...fields.financeJournalReads]
+      : [];
+    const beaconRead = { holdingId: "h001", companyId: "beacon-co" };
+    if (
+      !financeJournalReads.some(
+        (target) =>
+          typeof target === "object" &&
+          target !== null &&
+          (target as Record<string, unknown>).holdingId === beaconRead.holdingId &&
+          (target as Record<string, unknown>).companyId === beaconRead.companyId,
+      )
+    )
+      financeJournalReads.push(beaconRead);
     const derived = resolve(directory, "pda-config.sso.json");
     writeFileSync(
       derived,
-      JSON.stringify({ ...fields, accountBootstrap: true, operationsCompanies: opsCompanies }),
+      JSON.stringify({
+        ...fields,
+        accountBootstrap: true,
+        operationsCompanies: opsCompanies,
+        financeJournalReads,
+      }),
       { mode: 0o600 },
     );
     config = derived;
