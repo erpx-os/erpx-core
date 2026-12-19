@@ -1854,6 +1854,44 @@ fn http_save_quick_access_posts_exact_body_with_origin() {
 }
 
 #[test]
+fn http_save_quick_access_empty_base_posts_relative_url() {
+    let rec = Rec::new(200, r#"{"data":{"pinnedIds":["order:b1"],"version":3}}"#);
+    let port = HttpCustomerPort::new("", "acme", vec![], rec.clone());
+    let pins = vec!["order:b1".to_owned()];
+    let got = run(port.save_quick_access(&pins, 2, PIN_KEY)).expect("saved pins");
+    assert_eq!(got.pinned_ids, pins);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, "/api/customer-portal/acme/quick-access");
+    assert_eq!(header(&calls[0].2, "origin"), None);
+}
+
+#[test]
+fn http_save_quick_access_https_base_injects_derived_origin() {
+    let rec = Rec::new(200, r#"{"data":{"pinnedIds":["order:b1"],"version":3}}"#);
+    let port = HttpCustomerPort::new(
+        "https://api.example.test",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    let pins = vec!["order:b1".to_owned()];
+    let got = run(port.save_quick_access(&pins, 2, PIN_KEY)).expect("saved pins");
+    assert_eq!(got.pinned_ids, pins);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://api.example.test/api/customer-portal/acme/quick-access"
+    );
+    assert_eq!(
+        header(&calls[0].2, "origin"),
+        Some("https://api.example.test")
+    );
+    assert_eq!(header_count(&calls[0].2, "origin"), 1);
+}
+
+#[test]
 fn http_save_quick_access_clears_empty_and_rejects_mismatch() {
     let rec = Rec::new(200, r#"{"data":{"pinnedIds":[],"version":4}}"#);
     let port = http_origin(rec.clone());

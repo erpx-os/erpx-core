@@ -858,7 +858,15 @@ impl<T: Transport> HttpCustomerPort<T> {
         if self.slug.is_empty() {
             return Err(CustomerError::Invalid("holding slug is required".into()));
         }
-        let headers = command_headers(self.send_headers(), key);
+        let mut headers = command_headers(self.send_headers(), key);
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("origin"))
+        {
+            if let Some(origin) = self.booking_origin() {
+                headers.push(("origin".to_owned(), origin));
+            }
+        }
         let reply = self
             .transport
             .post(&self.portal_url(suffix), &headers, body)
@@ -2116,7 +2124,7 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             let body = save_body(pins, expected_version)?;
-            if self.booking_origin().is_none() {
+            if self.booking_origin().is_none() && !self.base.is_empty() {
                 return Err(CustomerError::Invalid(
                     "Quick access needs the application origin. Reload the page, then try again."
                         .into(),
