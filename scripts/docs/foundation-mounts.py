@@ -5,7 +5,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-BASE = "d1f9fee6ee1be2b888a6421271c0c0aa555f23da"
+BASE = "8a71c9fdb7338d0e65c97a2569d8c01348894b21"
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "docs/status/foundation/mounts/inventory.json"
 JOBS = "platform/composition/src/jobs.rs"

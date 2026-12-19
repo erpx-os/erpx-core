@@ -64,6 +64,7 @@ CASE_H = [
     "candidate_disposition",
     "verification_status",
     "signoff_status",
+    "test_id",
 ]
 ALIAS_H = [
     "alias_group_id",
@@ -431,6 +432,7 @@ def build():
                 "candidate_disposition": "route_pending_owner_review",
                 "verification_status": "not_verified",
                 "signoff_status": "pending_owner_review",
+                "test_id": r["test_id"],
             }
         )
     for r in bg:
@@ -494,6 +496,7 @@ def build():
                 "candidate_disposition": disp,
                 "verification_status": "not_verified",
                 "signoff_status": "pending_owner_review",
+                "test_id": r["test_id"],
             }
         )
     cases.sort(key=lambda c: (c["source_path"], c["source_id"]))
