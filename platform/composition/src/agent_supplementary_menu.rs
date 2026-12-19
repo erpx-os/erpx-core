@@ -34,6 +34,10 @@ pub(crate) const CONTEXT_PERMISSIONS: HeaderName =
     HeaderName::from_static("x-erpx-context-permissions");
 pub(crate) const CONTEXT_ROLES: HeaderName =
     HeaderName::from_static("x-erpx-context-roles");
+pub(crate) const CONTEXT_WORKSPACE_BRANCH: HeaderName =
+    HeaderName::from_static("x-erpx-workspace-branch");
+pub(crate) const CONTEXT_WORKSPACE_DEPARTMENT: HeaderName =
+    HeaderName::from_static("x-erpx-workspace-department");
 pub(crate) const MENU_PUBLISH_PERMISSION: &str = "agent.menu.publish";
 pub(crate) const MENU_VISIBLE_PREFIX: &str = "agent.menu.visible:";
 pub(crate) const MENU_RECORDS_READ_ALL_PERMISSION: &str = "agent.menu.records.read_all";
@@ -170,6 +174,28 @@ pub(crate) fn permission_set(headers: &HeaderMap) -> Result<BTreeSet<String>, Bu
     Ok(parse_permissions(single_header(headers, CONTEXT_PERMISSIONS)?))
 }
 
+fn placement(headers: &HeaderMap, name: HeaderName) -> Option<String> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let value = first.to_str().ok()?;
+    (!value.is_empty()
+        && value.len() <= 128
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        }))
+    .then(|| value.to_owned())
+}
+
+fn placements(headers: &HeaderMap) -> (Option<String>, Option<String>) {
+    (
+        placement(headers, CONTEXT_WORKSPACE_BRANCH),
+        placement(headers, CONTEXT_WORKSPACE_DEPARTMENT),
+    )
+}
+
 fn bounded_menu_id(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= 180
@@ -218,6 +244,8 @@ fn read_context(
     definition: Option<&MenuDefinition>,
     menu_id: &str,
     export: bool,
+    branch_id: Option<&str>,
+    department_id: Option<&str>,
 ) -> MenuReadContext {
     let mut visible_menu_ids = base.visible_menu_ids.clone();
     let mut read_authorized_fields = BTreeSet::new();
@@ -246,6 +274,8 @@ fn read_context(
         export_authorized_fields,
         money_read: permissions.contains(MENU_MONEY_READ_PERMISSION),
         money_export: permissions.contains(MENU_MONEY_EXPORT_PERMISSION),
+        branch_id: branch_id.map(str::to_owned),
+        department_id: department_id.map(str::to_owned),
     }
 }
 
@@ -257,9 +287,20 @@ async fn run_submission_read<P: SupplementaryMenuPorts>(
     menu_id: &str,
     expected_version: i64,
     export: bool,
+    branch_id: Option<String>,
+    department_id: Option<String>,
 ) -> Result<Vec<VisibleMenuSubmission>, P::Error> {
     let definition = ports.published(menu_id, &base.company_id).await?;
-    let context = read_context(base, permissions, roles, definition.as_ref(), menu_id, export);
+    let context = read_context(
+        base,
+        permissions,
+        roles,
+        definition.as_ref(),
+        menu_id,
+        export,
+        branch_id.as_deref(),
+        department_id.as_deref(),
+    );
     if export {
         export_menu_submissions_http(ports, &context, menu_id, expected_version).await
     } else {
@@ -495,6 +536,8 @@ impl SupplementaryMenuBackend {
             authorized_fields: BTreeSet::new(),
             money_write: permissions.contains(MENU_MONEY_WRITE_PERMISSION),
             write_all_records: permissions.contains(MENU_RECORDS_WRITE_ALL_PERMISSION),
+            branch_id: placement(headers, CONTEXT_WORKSPACE_BRANCH),
+            department_id: placement(headers, CONTEXT_WORKSPACE_DEPARTMENT),
         })
     }
 }
@@ -825,6 +868,7 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
             let base = self.context(request.headers, request.holding_slug)?;
             let permissions = permission_set(request.headers)?;
             let roles = parse_roles(single_header(request.headers, CONTEXT_ROLES)?)?;
+            let (branch_id, department_id) = placements(request.headers);
             let menu_id = request.menu_id.to_owned();
             let expected_version = request.expected_version;
             PgUnitOfWork::new(pool)
@@ -832,6 +876,8 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                     let base = base.clone();
                     let permissions = permissions.clone();
                     let roles = roles.clone();
+                    let branch_id = branch_id.clone();
+                    let department_id = department_id.clone();
                     let menu_id = menu_id.clone();
                     Box::pin(async move {
                         let mut ports = PgSupplementaryMenu::new(&mut *connection);
@@ -843,6 +889,8 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                             &menu_id,
                             expected_version,
                             false,
+                            branch_id,
+                            department_id,
                         )
                         .await
                     })
@@ -865,6 +913,7 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
             let base = self.context(request.headers, request.holding_slug)?;
             let permissions = permission_set(request.headers)?;
             let roles = parse_roles(single_header(request.headers, CONTEXT_ROLES)?)?;
+            let (branch_id, department_id) = placements(request.headers);
             let menu_id = request.menu_id.to_owned();
             let expected_version = request.expected_version;
             PgUnitOfWork::new(pool)
@@ -872,6 +921,8 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                     let base = base.clone();
                     let permissions = permissions.clone();
                     let roles = roles.clone();
+                    let branch_id = branch_id.clone();
+                    let department_id = department_id.clone();
                     let menu_id = menu_id.clone();
                     Box::pin(async move {
                         let mut ports = PgSupplementaryMenu::new(&mut *connection);
@@ -883,6 +934,8 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                             &menu_id,
                             expected_version,
                             true,
+                            branch_id,
+                            department_id,
                         )
                         .await
                     })
@@ -915,7 +968,7 @@ pub fn supplementary_menu_router(
 mod submission_context_tests {
     use super::{
         MenuPublishContext, SupplementaryMenuBackend, authorized_fields, collect_published_page,
-        parse_permissions, parse_roles, pending_hidden, permitted_fields, read_context,
+        parse_permissions, parse_roles, pending_hidden, permitted_fields, placements, read_context,
         redact_published, require_approved, visible_grants,
     };
     use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
@@ -1551,6 +1604,8 @@ mod submission_context_tests {
             Some(&definition),
             "menu-1",
             false,
+            None,
+            None,
         );
         assert_eq!(read.visible_menu_ids, set(&["menu-1"]));
         assert_eq!(read.read_authorized_fields, set(&["audit", "hours", "note"]));
@@ -1565,6 +1620,8 @@ mod submission_context_tests {
             Some(&definition),
             "menu-1",
             true,
+            None,
+            None,
         );
         assert_eq!(export.export_authorized_fields, set(&["hours", "note"]));
         assert_eq!(export.read_authorized_fields, BTreeSet::new());
@@ -1574,7 +1631,16 @@ mod submission_context_tests {
     fn read_context_fails_closed_without_definition_or_audience() {
         let base = list_context();
         let permissions = BTreeSet::new();
-        let missing = read_context(&base, &permissions, &set(&["managers"]), None, "menu-1", false);
+        let missing = read_context(
+            &base,
+            &permissions,
+            &set(&["managers"]),
+            None,
+            "menu-1",
+            false,
+            None,
+            None,
+        );
         assert_eq!(missing.visible_menu_ids, BTreeSet::new());
         assert_eq!(missing.read_authorized_fields, BTreeSet::new());
         assert!(!missing.read_all_records);
@@ -1593,6 +1659,8 @@ mod submission_context_tests {
             Some(&restricted),
             "menu-1",
             false,
+            None,
+            None,
         );
         assert_eq!(denied.visible_menu_ids, BTreeSet::new());
         assert_eq!(denied.read_authorized_fields, BTreeSet::new());
@@ -1607,6 +1675,8 @@ mod submission_context_tests {
             Some(&restricted),
             "menu-1",
             false,
+            None,
+            None,
         );
         assert_eq!(granted.visible_menu_ids, set(&["menu-1"]));
         assert_eq!(granted.read_authorized_fields, BTreeSet::new());
@@ -1623,6 +1693,8 @@ mod submission_context_tests {
             Some(&definition()),
             "menu-1",
             false,
+            None,
+            None,
         );
         assert_eq!(outsider.read_authorized_fields, set(&["note"]));
         let outsider_export = read_context(
@@ -1632,6 +1704,8 @@ mod submission_context_tests {
             Some(&definition()),
             "menu-1",
             true,
+            None,
+            None,
         );
         assert_eq!(outsider_export.export_authorized_fields, set(&["note"]));
         let manager = read_context(
@@ -1641,6 +1715,8 @@ mod submission_context_tests {
             Some(&definition()),
             "menu-1",
             false,
+            None,
+            None,
         );
         assert_eq!(manager.read_authorized_fields, set(&["hours", "note"]));
         let manager_export = read_context(
@@ -1650,6 +1726,8 @@ mod submission_context_tests {
             Some(&definition()),
             "menu-1",
             true,
+            None,
+            None,
         );
         assert_eq!(
             manager_export.export_authorized_fields,
@@ -1667,5 +1745,99 @@ mod submission_context_tests {
             &BTreeSet::new()
         )
         .is_none());
+    }
+
+    #[test]
+    fn submission_and_read_contexts_thread_workspace_placement_from_headers() {
+        let backend = SupplementaryMenuBackend::new([], std::collections::BTreeMap::new());
+        let mut headers = context_headers(None);
+        headers.insert(
+            HeaderName::from_static("x-erpx-workspace-branch"),
+            HeaderValue::from_static("branch-1"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-erpx-workspace-department"),
+            HeaderValue::from_static("department-1"),
+        );
+        let submitted = backend.submission_context(&headers, "acme").unwrap();
+        assert_eq!(submitted.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(submitted.department_id.as_deref(), Some("department-1"));
+        assert_eq!(
+            placements(&headers),
+            (Some("branch-1".to_owned()), Some("department-1".to_owned()))
+        );
+        let read = read_context(
+            &list_context(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            None,
+            "menu-1",
+            false,
+            submitted.branch_id.as_deref(),
+            submitted.department_id.as_deref(),
+        );
+        assert_eq!(read.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(read.department_id.as_deref(), Some("department-1"));
+        let export = read_context(
+            &list_context(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            None,
+            "menu-1",
+            true,
+            submitted.branch_id.as_deref(),
+            submitted.department_id.as_deref(),
+        );
+        assert_eq!(export.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(export.department_id.as_deref(), Some("department-1"));
+    }
+
+    #[test]
+    fn placement_absent_malformed_or_duplicate_is_none() {
+        let backend = SupplementaryMenuBackend::new([], std::collections::BTreeMap::new());
+        let absent = backend.submission_context(&context_headers(None), "acme").unwrap();
+        assert_eq!(absent.branch_id, None);
+        assert_eq!(absent.department_id, None);
+        let mut malformed = context_headers(None);
+        malformed.insert(
+            HeaderName::from_static("x-erpx-workspace-branch"),
+            HeaderValue::from_str("Bad Branch!").unwrap(),
+        );
+        malformed.insert(
+            HeaderName::from_static("x-erpx-workspace-department"),
+            HeaderValue::from_static("DEPT-1"),
+        );
+        let denied = backend.submission_context(&malformed, "acme").unwrap();
+        assert_eq!(denied.branch_id, None);
+        assert_eq!(denied.department_id, None);
+        let mut oversize = context_headers(None);
+        oversize.insert(
+            HeaderName::from_static("x-erpx-workspace-branch"),
+            HeaderValue::from_str(&"b".repeat(129)).unwrap(),
+        );
+        oversize.insert(
+            HeaderName::from_static("x-erpx-workspace-department"),
+            HeaderValue::from_static(""),
+        );
+        assert_eq!(placements(&oversize), (None, None));
+        let mut duplicate = context_headers(None);
+        duplicate.append(
+            HeaderName::from_static("x-erpx-workspace-branch"),
+            HeaderValue::from_static("branch-1"),
+        );
+        duplicate.append(
+            HeaderName::from_static("x-erpx-workspace-branch"),
+            HeaderValue::from_static("branch-1"),
+        );
+        assert_eq!(placements(&duplicate), (None, None));
+        let mut branch_only = context_headers(None);
+        branch_only.insert(
+            HeaderName::from_static("x-erpx-workspace-branch"),
+            HeaderValue::from_static("branch-1"),
+        );
+        assert_eq!(
+            placements(&branch_only),
+            (Some("branch-1".to_owned()), None)
+        );
     }
 }
