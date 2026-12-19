@@ -3297,6 +3297,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn published_http_hides_foreign_company_menu_with_concrete_grant() {
+        let mut fake = seeded_store();
+        fake.published.as_mut().unwrap().company_id = "other-company".to_owned();
+        let context = context();
+        assert!(context.visible_menu_ids.contains("menu-shift-record"));
+        let found = published_http(&mut fake, &context, "menu-shift-record")
+            .await
+            .unwrap();
+        assert!(found.is_none());
+    }
+
+    #[tokio::test]
+    async fn read_submissions_concrete_grant_filters_unreadable_fields() {
+        let mut fake = read_store();
+        let manager = read_context(&["managers"], true, true);
+        let rows = read_menu_submissions_http(&mut fake, &manager, "menu-shift-record", 1)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].values.contains_key("note"));
+        assert!(!rows[0].values.contains_key("amount"));
+    }
+
+    #[tokio::test]
     async fn list_published_http_excludes_invisible_menus() {
         let mut fake = Fake {
             published_list: vec![
