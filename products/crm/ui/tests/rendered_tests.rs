@@ -4,13 +4,14 @@ use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_crm_product_ui::port::{
     Activity, ActivityChangeContext, ActivityContext, ActivityPage, ActivityRecipient,
-    CaptureBranch, CaptureCampaign, CaptureContext, CrmError, CrmPort, Fut, Lead, LeadPage,
-    Opportunity, QualifyCustomer, ReportAccess, ReportBreak, ReportDefinition, ReportFilters,
-    ReportMetric, ReportOption, ReportOutcome, ReportValue, ReportView,
+    CaptureBranch, CaptureCampaign, CaptureContext, CrmError, CrmPort, Fut, Identities,
+    IdentityAccount, IdentityContact, IdentityGuestLink, Lead, LeadPage, MarketingReportView,
+    MarketingTouch, Opportunity, QualifyCustomer, ReportAccess, ReportBreak, ReportDefinition,
+    ReportFilters, ReportMetric, ReportOption, ReportOutcome, ReportValue, ReportView, WorkEntry,
 };
 use erpx_crm_product_ui::screens::{
-    ActivityChangePanel, ActivityList, ActivityRecord, CrmHome, LeadCapture, LeadList, LeadRecord,
-    OpportunityPanel, ReportsPanel,
+    ActivityChangePanel, ActivityList, ActivityRecord, CrmHome, IdentitiesPanel, LeadCapture,
+    LeadList, LeadRecord, MarketingReportsPanel, OpportunityPanel, ReportsPanel, WorkPanel,
 };
 
 #[derive(Clone)]
@@ -65,9 +66,22 @@ fn reports_root(props: RootProps) -> Element {
     ReportsPanel(props.port.0, props.holding_slug)
 }
 
+fn identities_root(props: RootProps) -> Element {
+    IdentitiesPanel(props.port.0, props.holding_slug)
+}
+
+fn work_root(props: RootProps) -> Element {
+    WorkPanel(props.port.0, props.holding_slug)
+}
+
+fn marketing_root(props: RootProps) -> Element {
+    MarketingReportsPanel(props.port.0, props.holding_slug)
+}
+
 #[derive(Default)]
 struct Rendered {
     texts: Vec<String>,
+    visible: Vec<String>,
     tags: Vec<String>,
 }
 
@@ -83,6 +97,18 @@ impl Rendered {
             .filter(|text| text.len() <= 160)
             .collect()
     }
+
+    fn has_visible(&self, needle: &str) -> bool {
+        self.visible.iter().any(|text| text.contains(needle))
+    }
+
+    fn short_visible(&self) -> Vec<&str> {
+        self.visible
+            .iter()
+            .map(String::as_str)
+            .filter(|text| text.len() <= 160)
+            .collect()
+    }
 }
 
 fn collect(out: &mut Rendered, mutations: &Mutations) {
@@ -90,6 +116,7 @@ fn collect(out: &mut Rendered, mutations: &Mutations) {
         match edit {
             Mutation::CreateText { value } | Mutation::SetText { value } => {
                 out.texts.push(value.clone());
+                out.visible.push(value.clone());
             }
             Mutation::CreateElement { tag, .. } => out.tags.push(tag.clone()),
             Mutation::SetAttribute {
@@ -135,6 +162,15 @@ fn assert_lacks(rendered: &Rendered, needle: &str) {
     );
 }
 
+fn assert_lacks_visible(rendered: &Rendered, needle: &str) {
+    assert!(
+        !rendered.has_visible(needle),
+        "unexpected visible {needle:?} in visible {:?} tags {:?}",
+        rendered.short_visible(),
+        rendered.tags
+    );
+}
+
 fn props(fake: Fake, id: &str) -> RootProps {
     RootProps {
         port: Port(Arc::new(fake)),
@@ -153,6 +189,9 @@ struct Fake {
     act_context: Option<ActivityContext>,
     act_change: Option<ActivityChangeContext>,
     report: Option<ReportView>,
+    identities: Option<Identities>,
+    work: Vec<WorkEntry>,
+    marketing: Option<MarketingReportView>,
 }
 
 impl Fake {
@@ -228,6 +267,25 @@ impl Fake {
                 can_manage: Some(false),
             }),
             report: Some(sample_report()),
+            identities: Some(sample_identities()),
+            work: vec![WorkEntry {
+                id: "lead1".to_owned(),
+                kind: "lead".to_owned(),
+                title: "Acme expansion".to_owned(),
+                detail: "Discovery".to_owned(),
+                href: "/crm/lead1".to_owned(),
+                status: "open".to_owned(),
+                updated_at: 100,
+                queue: "todo".to_owned(),
+                can_act: Some(true),
+                action_kind: Some("review".to_owned()),
+                responsible_queue: "sales".to_owned(),
+                next_action: "Review lead".to_owned(),
+                due_at: 200,
+                blocker: None,
+                relationships: Vec::new(),
+            }],
+            marketing: Some(sample_marketing()),
         }
     }
 
@@ -235,6 +293,72 @@ impl Fake {
         let mut fake = Self::sample();
         fake.fail = Some(error);
         fake
+    }
+}
+
+fn sample_identities() -> Identities {
+    Identities {
+        accounts: vec![IdentityAccount {
+            id: "account-1".to_owned(),
+            kind: "business".to_owned(),
+            name: "Acme Pty Ltd".to_owned(),
+            finance_party_id: None,
+            review_evidence: None,
+            version: Some(2),
+            finance_customer_name: None,
+        }],
+        contacts: vec![IdentityContact {
+            id: "contact-1".to_owned(),
+            account_id: "account-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            detail: Some("ada@example.com".to_owned()),
+            version: Some(1),
+        }],
+        customers: vec![QualifyCustomer {
+            id: "customer-1".to_owned(),
+            name: "Acme Customer".to_owned(),
+        }],
+        guest_links: vec![IdentityGuestLink {
+            id: "guest-link-1".to_owned(),
+            contact_id: "contact-1".to_owned(),
+            guest_id: "guest-1".to_owned(),
+            property_id: "property-1".to_owned(),
+            sharing_state: "granted".to_owned(),
+            sharing_evidence: Some("Guest consented".to_owned()),
+            version: Some(3),
+            property_name: Some("Hotel One".to_owned()),
+        }],
+        can_review: Some(true),
+        can_create: Some(true),
+        can_guest_review: Some(true),
+    }
+}
+
+fn sample_marketing() -> MarketingReportView {
+    MarketingReportView {
+        from: "2026-01-01".to_owned(),
+        to: "2026-01-31".to_owned(),
+        branch_id: None,
+        property_id: None,
+        campaign_id: None,
+        owner_id: None,
+        metrics: Vec::new(),
+        definitions: Vec::new(),
+        first_touch: vec![MarketingTouch {
+            campaign_id: Some("camp1".to_owned()),
+            source: "expo".to_owned(),
+            leads: 4,
+            wins: 1,
+            cost_minor: None,
+            recognized_minor: 50_000,
+            roi: None,
+            roi_reason: None,
+            candidate_ids: Vec::new(),
+            lead_ids: vec!["lead1".to_owned()],
+        }],
+        last_touch: Vec::new(),
+        unattributed: Some(2),
+        unattributed_candidate_ids: Vec::new(),
     }
 }
 
@@ -472,6 +596,52 @@ impl CrmPort for Fake {
             }
         })
     }
+
+    fn get_identities<'a>(&'a self) -> Fut<'a, Identities> {
+        let found = self.identities.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(found) => Ok(found),
+                None => Err(CrmError::Unavailable(
+                    "CRM identities are unavailable in this port".to_owned(),
+                )),
+            }
+        })
+    }
+
+    fn list_work<'a>(&'a self) -> Fut<'a, Vec<WorkEntry>> {
+        let found = self.work.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn get_marketing_report<'a>(
+        &'a self,
+        _filters: &'a ReportFilters,
+    ) -> Fut<'a, MarketingReportView> {
+        let found = self.marketing.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(view) => Ok(view),
+                None => Err(CrmError::Unavailable(
+                    "CRM marketing reports are unavailable in this port".to_owned(),
+                )),
+            }
+        })
+    }
 }
 
 #[test]
@@ -668,4 +838,84 @@ fn lead_record_missing_shows_not_found() {
     let rendered = render(lead_record_root, props(Fake::sample(), "gone"));
     assert_has(&rendered, "Lead not found");
     assert_lacks(&rendered, "Acme Co");
+}
+
+#[test]
+fn identities_panel_renders_prospects_and_contacts() {
+    let rendered = render(identities_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Prospects and identities");
+    assert_has(&rendered, "Acme Pty Ltd");
+    assert_has(&rendered, "Ada Lovelace");
+    assert_lacks_visible(&rendered, "account-1");
+    assert_lacks_visible(&rendered, "contact-1");
+}
+
+#[test]
+fn identities_panel_denied_shows_denied_without_records() {
+    let rendered = render(
+        identities_root,
+        props(
+            Fake::failing(CrmError::Denied(
+                "CRM access is denied for your role".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "CRM access is denied for your role");
+    assert_lacks(&rendered, "Acme Pty Ltd");
+}
+
+#[test]
+fn identities_panel_unauthorized_shows_sign_in_message() {
+    let rendered = render(
+        identities_root,
+        props(Fake::failing(CrmError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Acme Pty Ltd");
+}
+
+#[test]
+fn work_panel_renders_queue_row() {
+    let rendered = render(work_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "CRM work");
+    assert_has(&rendered, "Acme expansion");
+}
+
+#[test]
+fn work_panel_denied_shows_denied_without_rows() {
+    let rendered = render(
+        work_root,
+        props(
+            Fake::failing(CrmError::Denied(
+                "CRM access is denied for your role".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "CRM access is denied for your role");
+    assert_lacks(&rendered, "Acme expansion");
+}
+
+#[test]
+fn marketing_panel_renders_attribution() {
+    let rendered = render(marketing_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Marketing attribution report");
+    assert_has(&rendered, "expo");
+}
+
+#[test]
+fn marketing_panel_denied_shows_denied_without_touch() {
+    let rendered = render(
+        marketing_root,
+        props(
+            Fake::failing(CrmError::Denied(
+                "CRM access is denied for your role".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "CRM access is denied for your role");
+    assert_lacks(&rendered, "expo");
 }

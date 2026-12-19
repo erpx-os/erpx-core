@@ -4102,3 +4102,164 @@ impl<C: Clock + Send + Sync + 'static>
         })
     }
 }
+
+fn identities_access(purchases: &CrmWorkspacePurchases) -> (bool, bool, bool) {
+    let crm = purchases
+        .crm
+        .as_ref()
+        .is_some_and(|controls| controls.history);
+    let hotel = purchases
+        .hotel
+        .as_ref()
+        .is_some_and(|controls| controls.history);
+    (
+        !purchases.enforced || crm,
+        !purchases.enforced || hotel,
+        purchases.enforced,
+    )
+}
+
+impl<C: Clock + Send + Sync + 'static> CrmService<C> {
+    pub async fn identities(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+    ) -> Result<
+        erpx_crm_server::public::identities::CrmIdentitiesHttpResponse,
+        Error,
+    > {
+        use erpx_crm_server::public::identities::{
+            CrmIdentitiesActor, PgCrmIdentities, crm_identities,
+        };
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(move || Ok(selection)),
+                Self::access(),
+                CrmSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("commerce.read")?;
+                        let now = clock.now();
+                        let purchases =
+                            workspace_purchases(&mut *connection, &holding, &company, now)
+                                .await?;
+                        let (crm_purchased, hotel_history, filtered) =
+                            identities_access(&purchases);
+                        let workspace = current.selection().workspace();
+                        let actor = CrmIdentitiesActor {
+                            user_id: current.user_id().as_str().to_owned(),
+                            company_id: workspace.company_id.clone(),
+                            branch_id: workspace
+                                .branch_id
+                                .as_ref()
+                                .map(|id| id.as_str().to_owned()),
+                            department_id: workspace
+                                .department_id
+                                .as_ref()
+                                .map(|id| id.as_str().to_owned()),
+                            permissions: current.command_iam_metadata().permissions.clone(),
+                            modules: current.modules().to_vec(),
+                            crm_purchased,
+                            hotel_history,
+                            filtered,
+                            expires_at: current.expires_at(),
+                        };
+                        let mut repository = PgCrmIdentities::new(connection);
+                        let view = crm_identities(&actor, &mut repository, now).await?;
+                        let data = serde_json::to_value(&view).map_err(|_| unavailable())?;
+                        Ok(
+                            erpx_crm_server::public::identities::CrmIdentitiesHttpResponse {
+                                data,
+                                context: serde_json::json!({
+                                    "companyId": actor.company_id.as_str()
+                                }),
+                            },
+                        )
+                    })
+                },
+            )
+            .await
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static>
+    erpx_crm_server::public::identities::CrmIdentitiesHttpBackend for CrmBackend<C>
+{
+    fn read<'a>(
+        &'a self,
+        request: erpx_crm_server::public::identities::CrmIdentitiesReadRequest<'a>,
+    ) -> erpx_crm_server::public::identities::CrmIdentitiesHttpFuture<
+        'a,
+        erpx_crm_server::public::identities::CrmIdentitiesHttpResponse,
+    > {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .identities(request.host, proof, selection)
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+#[cfg(test)]
+mod identities_tests {
+    use super::*;
+    use erpx_crm_server::public::pipeline::CrmPurchaseControls;
+
+    fn controls(history: bool) -> Option<CrmPurchaseControls> {
+        Some(CrmPurchaseControls {
+            new_work: history,
+            settle_existing: history,
+            history,
+            revision: "revision-1".to_owned(),
+        })
+    }
+
+    fn purchases(
+        enforced: bool,
+        crm: Option<CrmPurchaseControls>,
+        hotel: Option<CrmPurchaseControls>,
+    ) -> CrmWorkspacePurchases {
+        CrmWorkspacePurchases {
+            enforced,
+            crm,
+            marketing: None,
+            hotel,
+        }
+    }
+
+    #[test]
+    fn billing_disabled_keeps_unfiltered_identified_access() {
+        let access = identities_access(&CrmWorkspacePurchases::billing_disabled());
+        assert_eq!(access, (true, true, false));
+    }
+
+    #[test]
+    fn enforced_history_decides_purchase_and_hotel_flags() {
+        let access = identities_access(&purchases(true, controls(true), controls(false)));
+        assert_eq!(access, (true, false, true));
+        let access = identities_access(&purchases(true, controls(false), controls(true)));
+        assert_eq!(access, (false, true, true));
+    }
+
+    #[test]
+    fn enforced_missing_control_fails_closed() {
+        let access = identities_access(&purchases(true, None, None));
+        assert_eq!(access, (false, false, true));
+    }
+}

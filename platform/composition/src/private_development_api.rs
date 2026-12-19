@@ -9665,6 +9665,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut crm_workspace_detail_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut crm_identities_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut crm_route_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut crm_route_command_targets = Vec::new();
@@ -10445,6 +10447,14 @@ async fn assemble_checked(
                 );
                 crm_workspace_detail_targets.push(
                     erpx_crm_server::public::workspace_detail::CrmWorkspaceDetailHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: crm_backend.clone(),
+                    },
+                );
+                crm_identities_targets.push(
+                    erpx_crm_server::public::identities::CrmIdentitiesHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
@@ -18673,6 +18683,15 @@ if !finance_payment_export_stub_targets.is_empty() {
                     crm_workspace_detail_targets,
                 )
                 .map_err(|_| "PRIVATE_API_CRM_WORKSPACE_DETAIL_ROUTER_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !crm_identities_targets.is_empty() {
+            router = router.merge(
+                erpx_crm_server::public::identities::crm_identities_http_router(
+                    crm_identities_targets,
+                )
+                .map_err(|_| "PRIVATE_API_CRM_IDENTITIES_ROUTER_INVALID")?,
             );
         }
         // No separate guest-history merge: crm_route_http_router below owns
@@ -31297,6 +31316,56 @@ mod local_configuration_tests {
             Some(1)
         );
         assert_eq!(converted.policy.account_host, "account.erpx.local");
+    }
+
+    #[test]
+    fn local_configuration_authorizes_crm_identities_mount_basis() {
+        let parsed =
+            LocalApiConfiguration::parse(&document().to_string()).expect("valid local document");
+        let converted = parsed
+            .into_development_configuration()
+            .expect("local conversion");
+        let holding = &converted.holdings[0].registration.holding_id;
+        assert_eq!(
+            converted
+                .crm_companies
+                .get(holding)
+                .map(|companies| companies.len()),
+            Some(1)
+        );
+        assert!(converted
+            .crm_companies
+            .get(holding)
+            .is_some_and(|companies| companies
+                .iter()
+                .any(|company| company.as_str() == "local-co")));
+    }
+
+    #[test]
+    fn local_configuration_keeps_service_setup_gates_closed() {
+        let parsed =
+            LocalApiConfiguration::parse(&document().to_string()).expect("valid local document");
+        let converted = parsed
+            .into_development_configuration()
+            .expect("local conversion");
+        let holding = &converted.holdings[0].registration.holding_id;
+        assert!(!converted.field_service_parts_prerequisites.contains(holding));
+        assert!(!converted.field_service_stock_setups.contains(holding));
+        assert!(!converted.field_service_parts_posting_setups.contains(holding));
+    }
+
+    #[test]
+    fn local_configuration_keeps_support_write_gates_closed() {
+        let parsed =
+            LocalApiConfiguration::parse(&document().to_string()).expect("valid local document");
+        let converted = parsed
+            .into_development_configuration()
+            .expect("local conversion");
+        assert!(converted.support_ticket_writes.is_empty());
+        assert!(converted.support_incident_writes.is_empty());
+        assert!(converted.support_session_writes.is_empty());
+        assert!(converted.support_sla_writes.is_empty());
+        assert!(converted.support_evidence_writes.is_empty());
     }
 
     #[test]
