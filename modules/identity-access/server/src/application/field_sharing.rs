@@ -538,7 +538,6 @@ async fn load_restore_state<R: RestoreBarrierRepository>(
         .max()
         .unwrap_or(0);
     if high_water <= 0
-        || high_water > now
         || high_water < request.backup_at
         || high_water < greatest_revoked
         || source.version < pair.version
@@ -4514,6 +4513,13 @@ mod tests {
                 .unwrap_err();
         assert_eq!(error.code, "RESTORE_BARRIER_INCOMPLETE");
         assert_eq!(repo.writes, 0);
+        let mut repo = restore_repo();
+        repo.snapshot.as_mut().unwrap().complete_high_water_at = 700;
+        let receipt = reapply_pending_revocations_after_restore(&mut repo, &restore_request(200), 600)
+            .await
+            .unwrap();
+        assert_eq!(receipt.source_high_water_at, 700);
+        assert_eq!(receipt.applied_count, 1);
         let mut repo = restore_repo();
         repo.snapshot.as_mut().unwrap().complete_high_water_at = 250;
         let error =
