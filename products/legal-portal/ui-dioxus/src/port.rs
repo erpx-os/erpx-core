@@ -2060,7 +2060,7 @@ impl UploadTransport for erpx_client::Browser {
         }
         let array = js_sys::Uint8Array::new_with_length(body.len() as u32);
         array.copy_from(body);
-        xhr.send_with_opt_array_buffer(Some(&array.buffer()))
+        xhr.send_with_opt_js_u8_array(Some(&array))
             .map_err(xhr_text)?;
         Ok(TransportResponse {
             status: xhr.status().map_err(xhr_text)?,
