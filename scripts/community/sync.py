@@ -692,6 +692,8 @@ def main():
     q.add_argument("--json", action="store_true")
     q.add_argument("--offline", action="store_true")
     a = p.parse_args()
+    if a.cmd == "sync" and not a.dry_run:
+        p.error("Local publication retired. Read and update GitHub Project 1 with scripts/community/board.py.")
     fn = {"validate": cmd_validate, "status": cmd_status, "plan": cmd_plan, "sync": cmd_sync, "report": cmd_report, "reconcile": cmd_reconcile}[a.cmd]
     return fn(a)
 

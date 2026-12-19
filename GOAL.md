@@ -4,7 +4,7 @@
 
 > Act as the sole Muse Ember 1.1 lead on codex/erpx-dioxus-foundation. Take over the stopped Wonder run in this exact checkout. Read the Ember native resume checkpoint and any later handoff. Recover existing work first and run independent grants in parallel using direct native Ember 1.1 subagents. Adapt concurrency to measured delivery, up to 64. Deliver all remaining P01–P08 requirements including migration exceptions, CI repairs, verified Next.js retirement and P08 release readiness. Reuse the existing Foundation Dev Container and protect all data. Continue through milestones and phase boundaries while safe work remains. Push reviewed milestones with [skip ci], sync the Community roadmap, then run the final candidate gate. Never merge, publish or deploy.
 
-This file defines one objective across sessions. It takes effect when invoked by the owner. Continue in the existing lead if active. A worker receiving a bounded assignment must execute only its grant. The [Foundation plan](docs/production-plan.md#foundation) and [register](docs/status/foundation/queue.json) determine scope and state. The [progress table](docs/status/foundation/progress.md) is generated. Never create a parallel backlog.
+This file defines one objective across sessions. It takes effect when invoked by the owner. Continue in the existing lead if active. A worker receiving a bounded assignment must execute only its grant. The [Foundation plan](docs/production-plan.md#foundation) and [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) determine scope and state. Read progress directly from the board. Never create a parallel backlog.
 
 ## Adaptive native parallelism
 
@@ -62,7 +62,7 @@ Reconcile and finish the [ERPX development infrastructure migration](docs/status
 git status --short --branch
 git log -5 --oneline
 git rev-parse HEAD
-python3 scripts/docs/foundation-progress.py
+python3 scripts/community/board.py
 ```
 
 ## Parallel work and final CI policy
@@ -77,15 +77,15 @@ This owner directive supersedes earlier remote claim, milestone push and recurri
 
 ## GitHub Community synchronization (permanent, every round)
 
-The lead also owns the public [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) for `erpx-os/erpx-core` (milestones 1 to 10 for M00 and P00 to P08). At every reviewed milestone, after the remote SHA is verified: reconcile with `python3 scripts/community/sync.py plan`, review the dry run, run the sync in one batch, and verify the remote project, milestone and issue state independently. The queue in this repository remains the engineering source of truth; `docs/community/mapping.json` holds only stable-ID mappings, and GitHub status alone never certifies completion. Workers never publish GitHub updates and temporary assignments never become issues. Full rules for AI leads and community maintainers live in [AGENTS.md](AGENTS.md#github-community-project-management-p00-community-permanent) and `docs/community/`.
+Use [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) as the sole live source for task status, ownership, priorities and progress. This supersedes older queue and handoff instructions. The 141 Foundation task cards use Stable Task ID. The 29 linked issues are roadmap summaries. Do not count summaries as tasks. The repository stores implementation, contracts and evidence. Treat queue.json, community.csv, mapping snapshots and generated progress as historical only. Never sync their state back to GitHub.
 
 ## Execution loop
 
-1. Read the register every round. Review returned work, retry previously blocked items when their prerequisites change and select the highest-impact eligible tasks. Prefer fixes that unblock other tasks. Continue directly into the next phase when its entry criteria pass. Never ask for routine confirmation between tasks.
-2. The lead alone owns Git, shared contracts, composition, gateway, root Cargo files, CI, the queue and integration. Record each claim with its stable ID, worker and disjoint canonical resources, including databases and build outputs. Validate and commit each claim locally before dispatch. Use one checkout. Follow the [adaptive native policy](#adaptive-native-parallelism) and serialize incompatible Cargo, database and UI operations.
+1. Read GitHub Project #1 every round. Review returned work, retry previously blocked items when their prerequisites change and select the highest-impact eligible tasks. Prefer fixes that unblock other tasks. Continue directly into the next phase when its entry criteria pass. Never ask for routine confirmation between tasks.
+2. The lead alone owns Git, shared contracts, composition, gateway, root Cargo files, CI, the queue and integration. Record each claim with its stable ID, worker and disjoint canonical resources, including databases and build outputs. Verify the claim on the board before dispatch. Use one checkout. Follow the [adaptive native policy](#adaptive-native-parallelism) and serialize incompatible Cargo, database and UI operations.
 3. Dispatch eligible grants to direct native Ember children using the template below. Replace every placeholder. Track each child and collect outcomes before closing its grant. Workers may inspect dependencies but cannot expand their grant, edit coordination files, spawn children, commit or push.
 4. Inspect the diff and reproduce the result. Test affected consumers, failure paths, permissions and compatibility. Have an independent reviewer check lead-authored implementation. Return failures to the responsible lane with the smallest reproduction. Never weaken tests, remove coverage, replace runtime proof with mocks or hide warnings to clear a gate.
-5. Stop the writer before moving a task to review or blocked. Record evidence and clear inactive assignments. Only close reviewed scope with passing criteria. Never self-approve a waiver. Regenerate both outputs, validate and inspect the diff. Commit only reviewed paths in coherent milestones. Push each reviewed milestone and verify its remote SHA under the policy above.
+5. Stop the writer before moving a task to review or blocked. Record evidence and clear inactive assignments. Only close reviewed scope with passing criteria. Never self-approve a waiver. Update the board, validate and inspect the diff. Commit only reviewed paths in coherent milestones. Push each reviewed milestone and verify its remote SHA under the policy above.
 6. Repeat until the exit conditions are satisfied. Budgets, context limits, a completed worker, a passing local suite or a progress report do not establish completion. Before interruption, persist the checkpoint below so the next invocation can resume without guessing.
 
 Native child assignment template
@@ -129,12 +129,11 @@ Report reviewed completion across the whole objective. Weight M00 at 5%, P00 at 
 Include execution environment, workspace key, native exceptions and sanitized infrastructure evidence. After each batch update the relevant evidence and append a short resume entry to the [handoff](docs/status/foundation/delivery/muse-handoff.md). Include date, tested SHA, task IDs, exact changes, checks and outcomes, retained legacy paths, remaining risks, active grants, blocked prerequisites and the next executable command with expected result. Record CI as deferred until the final gate, then link results to the tested SHA. Keep credentials and raw logs out of Git.
 
 ```sh
-python3 scripts/docs/foundation-progress.py --write
-python3 scripts/docs/foundation-progress.py
+python3 scripts/community/board.py
 git diff --check
 ```
 
-The commands above maintain the register and check the diff. Reserve comprehensive verification for final CI. Use the current repository equivalents after a verified tooling migration. Only publish the approved Community summary from [community.csv](docs/status/foundation/community.csv) to the new public ERPX Community project under erpx-os when write access exists. Look for its existing identity before creation. Never touch personal project #3. Record missing permission without blocking unrelated work.
+Read and update GitHub Project #1 directly. Never touch personal project #3.
 
 ## Exit conditions
 

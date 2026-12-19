@@ -1,5 +1,7 @@
 # ERPX Community progress
 
+> Historical snapshot. Read and update tasks only on the [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1). Use the Stable Task ID field to find individual tasks. Local publication is disabled.
+
 Progress is reported in five separate dimensions: implementation,
 verification, release readiness, migration, and Next.js retirement. The
 dimensions are never combined into one number, and no agent percentage,

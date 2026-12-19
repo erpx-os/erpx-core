@@ -1,5 +1,7 @@
 # ERPX Community milestone and issue conversion plan
 
+> Historical snapshot. Read and update tasks only on the [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1). Use the Stable Task ID field to find individual tasks. Local publication is disabled.
+
 This plan converts the Foundation task register into a small set of GitHub milestones and grouped parent issues for the public ERPX Community project. It is a plan and a mapping only: it creates no GitHub resource, publishes nothing, and changes no Foundation task state.
 
 The machine-readable companion is [`mapping.json`](mapping.json). Both files were prepared at source revision `bd1531d32e1f3cff72aa9a017608d9d76d6a97ed` on branch `codex/erpx-dioxus-foundation`. Task titles, statuses and evidence paths in the mapping are a snapshot of [`../status/foundation/queue.json`](../status/foundation/queue.json) at that revision. The queue file itself did not change between that revision and the integration of this plan, and it remains the only source of truth. Re-read it before relying on any status quoted here.
