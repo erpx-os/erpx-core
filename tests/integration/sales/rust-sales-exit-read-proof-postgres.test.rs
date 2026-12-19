@@ -738,7 +738,8 @@ fn followup_detail_read_allowed_denied_missing_and_reread() {
                 quote_history: true,
                 sales_history: true,
             };
-            let denied_error = read_detail(&PgFollowupDetailStore::new(), denied_input)
+            let denied_error =
+                read_detail(&PgFollowupDetailStore::new(pool.clone()), denied_input)
                 .await
                 .unwrap_err();
             assert_eq!(denied_error.kind, FailureKind::Forbidden);
