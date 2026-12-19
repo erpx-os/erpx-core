@@ -7465,6 +7465,162 @@ fn CustomerSupportThreadsView(port: CustomerPort, id: String) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct CusLegal(Arc<dyn erpx_customer_product_ui::LegalPortalPort>);
+
+impl PartialEq for CusLegal {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct CusTicket(Arc<dyn erpx_customer_product_ui::TicketPort>);
+
+impl PartialEq for CusTicket {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct CusBooking(Arc<dyn erpx_customer_product_ui::BookingPort>);
+
+impl PartialEq for CusBooking {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct CusForm(Arc<dyn erpx_customer_product_ui::PublicFormPort>);
+
+impl PartialEq for CusForm {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct CusEnroll(Arc<dyn erpx_customer_product_ui::PortalEnrollPort>);
+
+impl PartialEq for CusEnroll {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn CusHomeView(port: CustomerPort, slug: String) -> Element {
+    erpx_customer_product_ui::CustomerHome(port.0, slug)
+}
+
+#[component]
+fn CusPortalHomeView(port: CustomerPort, slug: String) -> Element {
+    let ports = customer_home_ports(&port.0);
+    erpx_customer_product_ui::CustomerHomeWithPorts(port.0, ports, slug)
+}
+
+#[component]
+fn CusListView(port: CustomerPort, slug: String) -> Element {
+    erpx_customer_product_ui::CustomerList(port.0, slug)
+}
+
+#[component]
+fn CusRecordView(port: CustomerPort, slug: String, id: String) -> Element {
+    erpx_customer_product_ui::CustomerRecord(port.0, slug, id)
+}
+
+#[component]
+fn CusDocListView(port: CustomerPort, slug: String) -> Element {
+    erpx_customer_product_ui::DocList(port.0, slug)
+}
+
+#[component]
+fn CusDocView(port: CustomerPort, slug: String, id: String) -> Element {
+    erpx_customer_product_ui::DocRecord(port.0, slug, id)
+}
+
+#[component]
+fn CusDupView(port: CustomerPort, slug: String) -> Element {
+    erpx_customer_product_ui::CustomerDuplicates(port.0, slug)
+}
+
+#[component]
+fn CusDupReviewView(port: CustomerPort, id: String, on_refresh: Callback<()>) -> Element {
+    erpx_customer_product_ui::DupReview(port.0, id, on_refresh)
+}
+
+#[component]
+fn CusIdentityView(port: CustomerPort, slug: String) -> Element {
+    erpx_customer_product_ui::CustomerIdentity(port.0, slug)
+}
+
+#[component]
+fn CusIdentityReviewView(port: CustomerPort, id: String, on_refresh: Callback<()>) -> Element {
+    erpx_customer_product_ui::IdentityReview(port.0, id, on_refresh)
+}
+
+#[component]
+fn CusIdentityForView(port: CustomerPort, id: String) -> Element {
+    erpx_customer_product_ui::CustomerIdentityFor(port.0, id)
+}
+
+#[component]
+fn CusNotesView(port: CustomerPort, id: String) -> Element {
+    erpx_customer_product_ui::CustomerNotes(port.0, id)
+}
+
+#[component]
+fn CusLegalView(legal: CusLegal, slug: String) -> Element {
+    erpx_customer_product_ui::LegalPortalHome(legal.0, slug)
+}
+
+#[component]
+fn CusLegalPreView(legal: CusLegal, slug: String, share: Option<String>) -> Element {
+    erpx_customer_product_ui::LegalPortalHomePreselected(legal.0, slug, share)
+}
+
+#[component]
+fn CusLegalEnrollView(legal: CusLegal, token: String) -> Element {
+    erpx_customer_product_ui::LegalEnrollForm(legal.0, token)
+}
+
+#[component]
+fn CusTicketListView(tickets: CusTicket, slug: String) -> Element {
+    erpx_customer_product_ui::TicketList(tickets.0, slug)
+}
+
+#[component]
+fn CusTicketView(tickets: CusTicket, slug: String, id: String) -> Element {
+    erpx_customer_product_ui::TicketRecord(tickets.0, slug, id)
+}
+
+#[component]
+fn CusBookingView(booking: CusBooking, slug: String) -> Element {
+    erpx_customer_product_ui::BookingPanel(booking.0, slug, None)
+}
+
+#[component]
+fn CusEnrollView(enroll: CusEnroll, token: String) -> Element {
+    erpx_customer_product_ui::PortalEnrollForm(enroll.0, token)
+}
+
+#[component]
+fn CusFormView(forms: CusForm, config: erpx_customer_product_ui::PublicFormConfig) -> Element {
+    erpx_customer_product_ui::PublicCustomerForm(forms.0, config)
+}
+
+#[component]
+fn CusPublicRouteView(
+    port: CustomerPort,
+    slug: String,
+    route: erpx_customer_product_ui::PublicRoute,
+) -> Element {
+    let ports = customer_home_ports(&port.0);
+    erpx_customer_product_ui::CustomerPublicRoute(port.0, ports, slug, route)
+}
+
 #[component]
 fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
     let port = port.0.clone();
@@ -7700,13 +7856,13 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
             }
             match now {
                 CustomerScreen::Home => rsx! {
-                    { erpx_customer_product_ui::CustomerHome(port.clone(), slug.clone()) }
+                    CusHomeView { port: CustomerPort(port.clone()), slug: slug.clone() }
                 },
                 CustomerScreen::PortalHome => rsx! {
-                    { erpx_customer_product_ui::CustomerHomeWithPorts(port.clone(), customer_home_ports(&port), slug.clone()) }
+                    CusPortalHomeView { port: CustomerPort(port.clone()), slug: slug.clone() }
                 },
                 CustomerScreen::Customers => rsx! {
-                    { erpx_customer_product_ui::CustomerList(port.clone(), slug.clone()) }
+                    CusListView { port: CustomerPort(port.clone()), slug: slug.clone() }
                 },
                 CustomerScreen::Customer => rsx! {
                     div {
@@ -7728,14 +7884,14 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                     if let Some(id) = &customer {
                         div { key: "customer-record-{id}",
-                            { erpx_customer_product_ui::CustomerRecord(port.clone(), slug.clone(), id.clone()) }
+                            CusRecordView { port: CustomerPort(port.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a customer ID to open the customer record." }
                     }
                 },
                 CustomerScreen::Documents => rsx! {
-                    { erpx_customer_product_ui::DocList(port.clone(), slug.clone()) }
+                    CusDocListView { port: CustomerPort(port.clone()), slug: slug.clone() }
                 },
                 CustomerScreen::Document => rsx! {
                     div {
@@ -7757,7 +7913,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                     if let Some(id) = &doc {
                         div { key: "customer-document-{id}",
-                            { erpx_customer_product_ui::DocRecord(port.clone(), slug.clone(), id.clone()) }
+                            CusDocView { port: CustomerPort(port.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a document ID to open the document record." }
@@ -7816,7 +7972,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                 },
                 CustomerScreen::Duplicates => rsx! {
-                    { erpx_customer_product_ui::CustomerDuplicates(port.clone(), slug.clone()) }
+                    CusDupView { port: CustomerPort(port.clone()), slug: slug.clone() }
                 },
                 CustomerScreen::DuplicateReview => rsx! {
                     div {
@@ -7838,14 +7994,14 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                     if let Some(id) = &review {
                         div { key: "customer-duplicate-review-{id}-{refresh_now}",
-                            { erpx_customer_product_ui::DupReview(port.clone(), id.clone(), on_refresh) }
+                            CusDupReviewView { port: CustomerPort(port.clone()), id: id.clone(), on_refresh }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a duplicate review ID to open the review." }
                     }
                 },
                 CustomerScreen::Identity => rsx! {
-                    { erpx_customer_product_ui::CustomerIdentity(port.clone(), slug.clone()) }
+                    CusIdentityView { port: CustomerPort(port.clone()), slug: slug.clone() }
                 },
                 CustomerScreen::IdentityReview => rsx! {
                     div {
@@ -7867,7 +8023,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                     if let Some(id) = &change {
                         div { key: "customer-identity-review-{id}-{refresh_now}",
-                            { erpx_customer_product_ui::IdentityReview(port.clone(), id.clone(), on_refresh) }
+                            CusIdentityReviewView { port: CustomerPort(port.clone()), id: id.clone(), on_refresh }
                         }
                     } else {
                         p { class: "fx-muted", "Enter an identity change ID to open the review." }
@@ -7893,7 +8049,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                     if let Some(id) = &customer {
                         div { key: "customer-identity-for-{id}",
-                            { erpx_customer_product_ui::CustomerIdentityFor(port.clone(), id.clone()) }
+                            CusIdentityForView { port: CustomerPort(port.clone()), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a customer ID to open the customer identity." }
@@ -7919,7 +8075,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                     if let Some(id) = &customer {
                         div { key: "customer-notes-{id}-{refresh_now}",
-                            { erpx_customer_product_ui::CustomerNotes(port.clone(), id.clone()) }
+                            CusNotesView { port: CustomerPort(port.clone()), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a customer ID to open the notes." }
@@ -7927,7 +8083,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                 },
                 CustomerScreen::Legal => rsx! {
                     if let Some(legal) = port.legal_port() {
-                        { erpx_customer_product_ui::LegalPortalHome(legal, slug.clone()) }
+                        CusLegalView { legal: CusLegal(legal), slug: slug.clone() }
                     } else {
                         p { class: "fx-muted", "Legal documents are unavailable for this workspace." }
                     }
@@ -7945,7 +8101,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                     if let Some(legal) = port.legal_port() {
                         div { key: "customer-legal-preselected-{share_value}",
-                            { erpx_customer_product_ui::LegalPortalHomePreselected(legal, slug.clone(), share.clone()) }
+                            CusLegalPreView { legal: CusLegal(legal), slug: slug.clone(), share: share.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Legal documents are unavailable for this workspace." }
@@ -7964,7 +8120,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                     if let (Some(legal), Some(enroll_token)) = (port.legal_port(), token.clone()) {
                         div {
-                            { erpx_customer_product_ui::LegalEnrollForm(legal, enroll_token) }
+                            CusLegalEnrollView { legal: CusLegal(legal), token: enroll_token }
                         }
                     } else if !token_ready {
                         p { class: "fx-muted", "Enter an invitation token to enroll." }
@@ -7974,7 +8130,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                 },
                 CustomerScreen::Tickets => rsx! {
                     if let Some(tickets) = port.ticket_port() {
-                        { erpx_customer_product_ui::TicketList(tickets, slug.clone()) }
+                        CusTicketListView { tickets: CusTicket(tickets), slug: slug.clone() }
                     } else {
                         p { class: "fx-muted", "Support tickets are unavailable for this workspace." }
                     }
@@ -7999,7 +8155,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                     if let (Some(tickets), Some(id)) = (port.ticket_port(), ticket.clone()) {
                         div { key: "customer-ticket-{id}",
-                            { erpx_customer_product_ui::TicketRecord(tickets, slug.clone(), id) }
+                            CusTicketView { tickets: CusTicket(tickets), slug: slug.clone(), id }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a ticket ID to open the ticket record." }
@@ -8007,7 +8163,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                 },
                 CustomerScreen::Booking => rsx! {
                     if let Some(booking) = port.booking_port() {
-                        { erpx_customer_product_ui::BookingPanel(booking, slug.clone(), None) }
+                        CusBookingView { booking: CusBooking(booking), slug: slug.clone() }
                     } else {
                         p { class: "fx-muted", "Online booking is unavailable for this workspace." }
                     }
@@ -8025,7 +8181,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                     if let (Some(enroll), Some(enroll_token)) = (port.portal_enroll_port(), token.clone()) {
                         div {
-                            { erpx_customer_product_ui::PortalEnrollForm(enroll, enroll_token) }
+                            CusEnrollView { enroll: CusEnroll(enroll), token: enroll_token }
                         }
                     } else if !token_ready {
                         p { class: "fx-muted", "Enter an invitation token to enroll." }
@@ -8053,7 +8209,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                     if let (Some(forms), Some(id)) = (port.form_port(), form.clone()) {
                         div { key: "customer-public-form-{id}",
-                            { erpx_customer_product_ui::PublicCustomerForm(forms, erpx_customer_product_ui::PublicFormConfig::new(String::new(), slug.clone(), id)) }
+                            CusFormView { forms: CusForm(forms), config: erpx_customer_product_ui::PublicFormConfig::new(String::new(), slug.clone(), id) }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a form ID to open the public form." }
@@ -8073,7 +8229,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     match erpx_customer_product_ui::PublicRoute::parse(route_value.trim()) {
                         Ok(route) if route.scoped_to(&slug) => rsx! {
                             div { key: "customer-public-route-{route_value}",
-                                { erpx_customer_product_ui::CustomerPublicRoute(port.clone(), customer_home_ports(&port), slug.clone(), route) }
+                                CusPublicRouteView { port: CustomerPort(port.clone()), slug: slug.clone(), route }
                             }
                         },
                         _ => rsx! {
@@ -12402,6 +12558,46 @@ fn learn_id_trims_and_rejects_empty() {
 }
 
 #[component]
+fn LrnHomeView(port: LearnPort, slug: String) -> Element {
+    erpx_learn_product_ui::LearnHome(port.0, slug)
+}
+
+#[component]
+fn LrnListView(port: LearnPort, slug: String) -> Element {
+    erpx_learn_product_ui::CourseList(port.0, slug)
+}
+
+#[component]
+fn LrnCourseView(port: LearnPort, slug: String, id: String) -> Element {
+    erpx_learn_product_ui::CourseRecord(port.0, slug, id)
+}
+
+#[component]
+fn LrnAssignmentsView(port: LearnPort, slug: String) -> Element {
+    erpx_learn_product_ui::AssignmentList(port.0, slug)
+}
+
+#[component]
+fn LrnAssignmentView(port: LearnPort, slug: String, id: String) -> Element {
+    erpx_learn_product_ui::AssignmentRecord(port.0, slug, id)
+}
+
+#[component]
+fn LrnMineView(port: LearnPort, slug: String) -> Element {
+    erpx_learn_product_ui::MineList(port.0, slug)
+}
+
+#[component]
+fn LrnSettingsView(port: LearnPort, slug: String) -> Element {
+    erpx_learn_product_ui::LearnerSettings(port.0, slug, None)
+}
+
+#[component]
+fn LrnLearnerView(port: LearnPort, slug: String, id: String) -> Element {
+    erpx_learn_product_ui::LearnerRecordPaneSection(port.0, slug, id, None)
+}
+
+#[component]
 fn LearnPanel(port: LearnPort, slug: String) -> Element {
     let port = port.0.clone();
     let mut screen = use_signal(|| LearnScreen::Home);
@@ -12488,10 +12684,10 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
             }
             match now {
                 LearnScreen::Home => rsx! {
-                    { erpx_learn_product_ui::LearnHome(port.clone(), slug.clone()) }
+                    LrnHomeView { port: LearnPort(port.clone()), slug: slug.clone() }
                 },
                 LearnScreen::Courses => rsx! {
-                    { erpx_learn_product_ui::CourseList(port.clone(), slug.clone()) }
+                    LrnListView { port: LearnPort(port.clone()), slug: slug.clone() }
                 },
                 LearnScreen::Course => rsx! {
                     div {
@@ -12513,14 +12709,14 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     }
                     if let Some(id) = &course {
                         div { key: "lrn-course-{id}",
-                            { erpx_learn_product_ui::CourseRecord(port.clone(), slug.clone(), id.clone()) }
+                            LrnCourseView { port: LearnPort(port.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a course number or ID to open the course." }
                     }
                 },
                 LearnScreen::Assignments => rsx! {
-                    { erpx_learn_product_ui::AssignmentList(port.clone(), slug.clone()) }
+                    LrnAssignmentsView { port: LearnPort(port.clone()), slug: slug.clone() }
                 },
                 LearnScreen::Assignment => rsx! {
                     div {
@@ -12542,17 +12738,17 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     }
                     if let Some(id) = &assignment {
                         div { key: "lrn-assignment-{id}",
-                            { erpx_learn_product_ui::AssignmentRecord(port.clone(), slug.clone(), id.clone()) }
+                            LrnAssignmentView { port: LearnPort(port.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter an assignment number or ID to open the assignment." }
                     }
                 },
                 LearnScreen::Mine => rsx! {
-                    { erpx_learn_product_ui::MineList(port.clone(), slug.clone()) }
+                    LrnMineView { port: LearnPort(port.clone()), slug: slug.clone() }
                 },
                 LearnScreen::LearnerSettings => rsx! {
-                    { erpx_learn_product_ui::LearnerSettings(port.clone(), slug.clone(), None) }
+                    LrnSettingsView { port: LearnPort(port.clone()), slug: slug.clone() }
                 },
                 LearnScreen::LearnerRecord => rsx! {
                     div {
@@ -12574,7 +12770,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     }
                     if let Some(id) = &learner {
                         div { key: "lrn-learner-{id}",
-                            { erpx_learn_product_ui::LearnerRecordPaneSection(port.clone(), slug.clone(), id.clone(), None) }
+                            LrnLearnerView { port: LearnPort(port.clone()), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a learner number or ID to open the learner record." }
@@ -21534,6 +21730,511 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert!(read_client_file(std::path::Path::new("relative.json")).is_err());
+    }
+
+    struct StubLearn;
+
+    impl erpx_learn_product_ui::LearnPort for StubLearn {
+        fn list_courses<'a>(
+            &'a self,
+        ) -> erpx_learn_product_ui::port::Fut<'a, erpx_learn_product_ui::CoursePage> {
+            Box::pin(async move {
+                Err(erpx_learn_product_ui::LearnError::Unavailable(
+                    "malformed course row".into(),
+                ))
+            })
+        }
+
+        fn get_course<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> erpx_learn_product_ui::port::Fut<'a, Option<erpx_learn_product_ui::Course>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_assignments<'a>(
+            &'a self,
+        ) -> erpx_learn_product_ui::port::Fut<'a, erpx_learn_product_ui::AssignmentPage> {
+            Box::pin(async move {
+                Err(erpx_learn_product_ui::LearnError::Unavailable(
+                    "malformed course row".into(),
+                ))
+            })
+        }
+
+        fn get_assignment<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> erpx_learn_product_ui::port::Fut<'a, Option<erpx_learn_product_ui::Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    struct FailTransport;
+
+    impl erpx_client::Transport for FailTransport {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("transport down".into())
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("transport down".into())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("transport down".into())
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct LearnRootProps {
+        port: LearnPort,
+        slug: String,
+    }
+
+    fn learn_root(props: LearnRootProps) -> Element {
+        rsx! {
+            LearnPanel { port: props.port, slug: props.slug }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct CustomerRootProps {
+        port: CustomerPort,
+        slug: String,
+    }
+
+    fn customer_root(props: CustomerRootProps) -> Element {
+        rsx! {
+            CustomerPanel { port: props.port, slug: props.slug }
+        }
+    }
+
+    struct El {
+        tag: String,
+        text: String,
+        attrs: Vec<(String, String)>,
+        kids: Vec<usize>,
+        parent: Option<usize>,
+    }
+
+    impl El {
+        fn blank(tag: &str) -> Self {
+            Self {
+                tag: tag.to_owned(),
+                text: String::new(),
+                attrs: Vec::new(),
+                kids: Vec::new(),
+                parent: None,
+            }
+        }
+    }
+
+    struct Tree {
+        els: Vec<El>,
+        by_id: std::collections::HashMap<usize, usize>,
+        stack: Vec<usize>,
+    }
+
+    impl Tree {
+        fn new() -> Self {
+            Self {
+                els: vec![El::blank("#root")],
+                by_id: std::collections::HashMap::from([(0, 0)]),
+                stack: Vec::new(),
+            }
+        }
+
+        fn top(&self) -> usize {
+            *self.stack.last().expect("mutation stack")
+        }
+
+        fn detach(&mut self, idx: usize) {
+            if let Some(parent) = self.els[idx].parent.take() {
+                let par = &mut self.els[parent];
+                par.kids.retain(|kid| *kid != idx);
+            }
+        }
+
+        fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+            for (offset, item) in items.iter().enumerate() {
+                self.detach(*item);
+                self.els[*item].parent = Some(parent);
+                self.els[parent].kids.insert(at + offset, *item);
+            }
+        }
+
+        fn clone_sub(&mut self, idx: usize) -> usize {
+            let src = &self.els[idx];
+            let copy = El {
+                tag: src.tag.clone(),
+                text: src.text.clone(),
+                attrs: src.attrs.clone(),
+                kids: Vec::new(),
+                parent: None,
+            };
+            let at = self.els.len();
+            self.els.push(copy);
+            let kids = self.els[idx].kids.clone();
+            for kid in kids {
+                let copy_at = self.clone_sub(kid);
+                self.els[copy_at].parent = Some(at);
+                self.els[at].kids.push(copy_at);
+            }
+            at
+        }
+
+        fn apply(&mut self, mutations: dioxus::dioxus_vdom::Mutations) {
+            use dioxus::dioxus_vdom::{AttributeValue, Mutation};
+            for edit in mutations.edits {
+                match edit {
+                    Mutation::PushId { id } => {
+                        let node = self.by_id[&id.raw()];
+                        self.stack.push(node);
+                    }
+                    Mutation::SetId { id } => {
+                        let node = self.top();
+                        self.by_id.insert(id.raw(), node);
+                    }
+                    Mutation::Child { index } => {
+                        let parent = self.top();
+                        let kid = self.els[parent].kids[index];
+                        *self.stack.last_mut().expect("mutation stack") = kid;
+                    }
+                    Mutation::Pop => {
+                        self.stack.pop();
+                    }
+                    Mutation::CreateElement { tag, .. } => {
+                        let at = self.els.len();
+                        self.els.push(El::blank(&tag));
+                        self.stack.push(at);
+                    }
+                    Mutation::CreateText { value } => {
+                        let at = self.els.len();
+                        let mut el = El::blank("");
+                        el.text = value;
+                        self.els.push(el);
+                        self.stack.push(at);
+                    }
+                    Mutation::Clone => {
+                        let node = self.top();
+                        let copy = self.clone_sub(node);
+                        *self.stack.last_mut().expect("mutation stack") = copy;
+                    }
+                    Mutation::AppendChildren { m } => {
+                        let parent_at = self.stack.len() - m - 1;
+                        let parent = self.stack[parent_at];
+                        let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                        let at = self.els[parent].kids.len();
+                        self.insert(parent, at, &items);
+                    }
+                    Mutation::ReplaceWith { m } => {
+                        let target_at = self.stack.len() - m - 1;
+                        let target = self.stack[target_at];
+                        let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                        self.stack.pop();
+                        if let Some(parent) = self.els[target].parent {
+                            let at = self.els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == target)
+                                .expect("replace target");
+                            self.detach(target);
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::InsertAfter { m } => {
+                        let anchor_at = self.stack.len() - m - 1;
+                        let anchor = self.stack[anchor_at];
+                        let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                        if let Some(parent) = self.els[anchor].parent {
+                            let at = self.els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == anchor)
+                                .expect("insert anchor")
+                                + 1;
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::InsertBefore { m } => {
+                        let anchor_at = self.stack.len() - m - 1;
+                        let anchor = self.stack[anchor_at];
+                        let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                        if let Some(parent) = self.els[anchor].parent {
+                            let at = self.els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == anchor)
+                                .expect("insert anchor");
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::SetAttribute { name, value, .. } => {
+                        let node = self.top();
+                        let text = match value {
+                            AttributeValue::Text(found) => Some(found),
+                            AttributeValue::Int(found) => Some(found.to_string()),
+                            AttributeValue::Float(found) => Some(found.to_string()),
+                            AttributeValue::Bool(found) => Some(found.to_string()),
+                            AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                        };
+                        let el = &mut self.els[node];
+                        el.attrs.retain(|(key, _)| *key != name);
+                        if let Some(text) = text {
+                            el.attrs.push((name, text));
+                        }
+                    }
+                    Mutation::SetText { value } => {
+                        let node = self.top();
+                        self.els[node].text = value;
+                        let kids = std::mem::take(&mut self.els[node].kids);
+                        for kid in kids {
+                            self.els[kid].parent = None;
+                        }
+                    }
+                    Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                    Mutation::Remove => {
+                        if let Some(node) = self.stack.pop() {
+                            self.detach(node);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn text_of(&self, idx: usize) -> String {
+            let mut out = self.els[idx].text.clone();
+            for kid in self.els[idx].kids.clone() {
+                out.push_str(&self.text_of(kid));
+            }
+            out
+        }
+
+        fn attr(&self, idx: usize, name: &str) -> Option<&str> {
+            self.els[idx]
+                .attrs
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        }
+
+        fn id_of(&self, idx: usize) -> Option<dioxus::dioxus_vdom::ElementId> {
+            self.by_id
+                .iter()
+                .find(|(_, node)| **node == idx)
+                .map(|(raw, _)| dioxus::dioxus_vdom::ElementId::from_raw(*raw))
+        }
+
+        fn all_text(&self) -> String {
+            self.text_of(0)
+        }
+
+        fn button_id(&self, label: &str) -> dioxus::dioxus_vdom::ElementId {
+            fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+                out.push(idx);
+                for kid in tree.els[idx].kids.clone() {
+                    walk(tree, kid, out);
+                }
+            }
+            let mut idxs = Vec::new();
+            walk(self, 0, &mut idxs);
+            let at = idxs
+                .iter()
+                .copied()
+                .find(|idx| {
+                    self.els[*idx].tag == "button" && self.attr(*idx, "aria-label") == Some(label)
+                })
+                .expect("button not found");
+            self.id_of(at).expect("button element id")
+        }
+    }
+
+    struct ClickData;
+
+    impl dioxus::html::InteractionLocation for ClickData {
+        fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+            dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+        }
+
+        fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+            dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+        }
+
+        fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+            dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+        }
+    }
+
+    impl dioxus::html::InteractionElementOffset for ClickData {
+        fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+            dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+        }
+    }
+
+    impl dioxus::html::ModifiersInteraction for ClickData {
+        fn modifiers(&self) -> dioxus::html::Modifiers {
+            dioxus::html::Modifiers::empty()
+        }
+    }
+
+    impl dioxus::html::PointerInteraction for ClickData {
+        fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+            Some(dioxus::html::input_data::MouseButton::Primary)
+        }
+
+        fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+            dioxus::html::input_data::MouseButtonSet::new()
+        }
+    }
+
+    impl dioxus::html::HasMouseData for ClickData {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    struct TestConverter;
+
+    impl dioxus::html::HtmlEventConverter for TestConverter {
+        fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+        fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+        fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+        fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+        fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+        fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+        fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+        fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
+        fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+        fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+        fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+        fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+        fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+            let _ = e.downcast::<dioxus::html::MouseData>().expect("mouse data");
+            dioxus::html::MouseData::new(ClickData)
+        }
+        fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+        fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+        fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+        fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+        fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+        fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+        fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+        fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+        fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+    }
+
+    fn install_converter() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(TestConverter)));
+    }
+
+    struct PanelLive {
+        dom: dioxus::dioxus_vdom::VirtualDom,
+        tree: Tree,
+    }
+
+    impl PanelLive {
+        fn start<P: Clone + PartialEq + 'static>(root: fn(P) -> Element, props: P) -> Self {
+            install_converter();
+            let mut live = Self {
+                dom: dioxus::dioxus_vdom::VirtualDom::new_with_props(root, props),
+                tree: Tree::new(),
+            };
+            let mutations = live.dom.rebuild_to_vec();
+            live.tree.apply(mutations);
+            live.settle();
+            live
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..64 {
+                self.dom.process_events();
+                let mutations = self.dom.render_immediate_to_vec();
+                let done = mutations.edits.is_empty();
+                self.tree.apply(mutations);
+                if done {
+                    break;
+                }
+            }
+        }
+
+        fn click(&mut self, label: &str) {
+            use std::rc::Rc;
+            let id = self.tree.button_id(label);
+            let event = dioxus::dioxus_vdom::Event::new(
+                Rc::new(dioxus::html::PlatformEventData::new(Box::new(
+                    dioxus::html::MouseData::new(ClickData),
+                ))) as Rc<dyn std::any::Any>,
+                true,
+            );
+            self.dom
+                .runtime()
+                .handle_event_for_target(dioxus::dioxus_vdom::RenderTargetId::ROOT, "click", event, id);
+            self.settle();
+        }
+
+        fn text(&self) -> String {
+            self.tree.all_text()
+        }
+    }
+
+    #[test]
+    fn learn_panel_tile_switches_render_each_screen() {
+        let mut live = PanelLive::start(
+            learn_root,
+            LearnRootProps {
+                port: LearnPort(Arc::new(StubLearn)),
+                slug: "local".to_owned(),
+            },
+        );
+        assert!(live.text().contains("Learn home"));
+        live.click("Open courses");
+        assert!(live.text().contains("Create a course"));
+        assert!(!live.text().contains("Learn home"));
+        live.click("Open assignments");
+        assert!(live.text().contains("malformed course row"));
+        assert!(!live.text().contains("Create a course"));
+        live.click("Open learn home");
+        assert!(live.text().contains("Learn home"));
+    }
+
+    #[test]
+    fn customer_panel_tile_switches_render_each_screen() {
+        let http = erpx_customer_product_ui::HttpCustomerPort::new(
+            "https://localhost:57325",
+            "local",
+            Vec::new(),
+            FailTransport,
+        );
+        let mut live = PanelLive::start(
+            customer_root,
+            CustomerRootProps {
+                port: CustomerPort(Arc::new(http)),
+                slug: "local".to_owned(),
+            },
+        );
+        assert!(live.text().contains("Customer home"));
+        live.click("Open customers");
+        assert!(!live.text().contains("Customer home"));
+        live.click("Open customer documents");
+        assert!(!live.text().contains("Customer home"));
+        live.click("Open customer home");
+        assert!(live.text().contains("Customer home"));
     }
 
     #[cfg(all(unix, not(target_arch = "wasm32")))]
