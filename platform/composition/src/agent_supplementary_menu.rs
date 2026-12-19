@@ -290,23 +290,32 @@ fn permitted_fields(definition: &MenuDefinition, roles: &BTreeSet<String>) -> BT
         .collect()
 }
 
+fn visible_for_read(
+    definition: &MenuDefinition,
+    roles: &BTreeSet<String>,
+    visible_menu_ids: &BTreeSet<String>,
+) -> bool {
+    visible_menu_ids.contains(&definition.id) || !read_fields(definition, roles, false).is_empty()
+}
+
 fn redact_published(
     definition: MenuDefinition,
     menu_id: &str,
     company_id: &str,
     roles: &BTreeSet<String>,
+    visible_menu_ids: &BTreeSet<String>,
 ) -> Option<MenuDefinition> {
     if definition.id != menu_id || definition.company_id != company_id {
         return None;
     }
-    let permitted = permitted_fields(&definition, roles);
-    if permitted.is_empty() {
+    if !visible_for_read(&definition, roles, visible_menu_ids) {
         return None;
     }
+    let readable = read_fields(&definition, roles, false);
     let mut definition = definition;
     definition
         .fields
-        .retain(|field| permitted.contains(&field.name));
+        .retain(|field| readable.contains(&field.name));
     Some(definition)
 }
 
@@ -336,7 +345,7 @@ async fn collect_published_page<P: SupplementaryMenuPorts>(
         for definition in &batch {
             if definition.company_id == context.company_id
                 && definition.state == MenuDefinitionState::Published
-                && !permitted_fields(definition, roles).is_empty()
+                && visible_for_read(definition, roles, &context.visible_menu_ids)
             {
                 derived.visible_menu_ids.insert(definition.id.clone());
             }
@@ -370,7 +379,13 @@ async fn collect_published_page<P: SupplementaryMenuPorts>(
         let last_raw = batch.last().map(|definition| definition.id.clone()).unwrap_or_default();
         for definition in batch {
             let id = definition.id.clone();
-            if let Some(redacted) = redact_published(definition, &id, &context.company_id, roles) {
+            if let Some(redacted) = redact_published(
+                definition,
+                &id,
+                &context.company_id,
+                roles,
+                &derived.visible_menu_ids,
+            ) {
                 items.push(MenuPublishedSummary {
                     id: redacted.id,
                     title: redacted.title,
@@ -603,7 +618,11 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                             Ok(Some(definition))
                                 if definition.id == menu_id
                                     && definition.company_id == context.company_id
-                                    && !permitted_fields(&definition, &roles).is_empty() =>
+                                    && visible_for_read(
+                                        &definition,
+                                        &roles,
+                                        &context.visible_menu_ids,
+                                    ) =>
                             {
                                 derived.visible_menu_ids.insert(menu_id.clone());
                             }
@@ -611,7 +630,13 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                         }
                         let definition = published_http(&mut ports, &derived, &menu_id).await?;
                         Ok(definition.and_then(|definition| {
-                            redact_published(definition, &menu_id, &context.company_id, &roles)
+                            redact_published(
+                                definition,
+                                &menu_id,
+                                &context.company_id,
+                                &roles,
+                                &derived.visible_menu_ids,
+                            )
                         }))
                     })
                 })
@@ -1062,29 +1087,107 @@ mod submission_context_tests {
     }
 
     #[test]
-    fn redact_published_hides_definition_without_permitted_fields() {
+    fn redact_published_hides_definition_without_readable_fields_or_grant() {
         let mut restricted = definition();
         for field in &mut restricted.fields {
             field.audience = vec!["managers".to_owned()];
         }
-        assert!(
-            redact_published(restricted.clone(), "menu-1", "co-1", &set(&["auditors"])).is_none()
-        );
-        assert!(redact_published(restricted, "menu-1", "co-1", &set(&["managers"])).is_some());
+        assert!(redact_published(
+            restricted.clone(),
+            "menu-1",
+            "co-1",
+            &set(&["auditors"]),
+            &BTreeSet::new()
+        )
+        .is_none());
+        assert!(redact_published(
+            restricted,
+            "menu-1",
+            "co-1",
+            &set(&["managers"]),
+            &BTreeSet::new()
+        )
+        .is_some());
     }
 
     #[test]
     fn redact_published_filters_fields_and_requires_identity() {
-        let redacted =
-            redact_published(definition(), "menu-1", "co-1", &set(&["managers"])).unwrap();
+        let redacted = redact_published(
+            definition(),
+            "menu-1",
+            "co-1",
+            &set(&["managers"]),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         let names: Vec<&str> = redacted
             .fields
             .iter()
             .map(|field| field.name.as_str())
             .collect();
         assert_eq!(names, vec!["note", "hours"]);
-        assert!(redact_published(definition(), "menu-2", "co-1", &set(&["managers"])).is_none());
-        assert!(redact_published(definition(), "menu-1", "co-2", &set(&["managers"])).is_none());
+        assert!(redact_published(
+            definition(),
+            "menu-2",
+            "co-1",
+            &set(&["managers"]),
+            &BTreeSet::new()
+        )
+        .is_none());
+        assert!(redact_published(
+            definition(),
+            "menu-1",
+            "co-2",
+            &set(&["managers"]),
+            &BTreeSet::new()
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn redact_published_shows_read_only_fields_to_read_audience() {
+        let mut value = definition();
+        value.fields[1].read_audience = vec!["auditors".to_owned()];
+        value.fields[2].read_audience = vec!["managers".to_owned()];
+        let redacted = redact_published(
+            value,
+            "menu-1",
+            "co-1",
+            &set(&["auditors"]),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let names: Vec<&str> = redacted
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["note", "hours"]);
+    }
+
+    #[test]
+    fn redact_published_shows_granted_menu_without_readable_fields() {
+        let mut restricted = definition();
+        for field in &mut restricted.fields {
+            field.read_audience = vec!["managers".to_owned()];
+        }
+        let granted = redact_published(
+            restricted.clone(),
+            "menu-1",
+            "co-1",
+            &set(&["auditors"]),
+            &set(&["menu-1"]),
+        )
+        .unwrap();
+        assert!(granted.fields.is_empty());
+        assert!(redact_published(
+            restricted,
+            "menu-1",
+            "co-1",
+            &set(&["auditors"]),
+            &BTreeSet::new()
+        )
+        .is_none());
     }
 
     #[test]
@@ -1268,6 +1371,39 @@ mod submission_context_tests {
                 .await
                 .unwrap_err();
         assert_eq!(error.code, "MENU_PUBLISH_UNAUTHENTICATED");
+    }
+
+    #[tokio::test]
+    async fn collect_published_page_shows_read_only_and_granted_menus() {
+        fn read_only(id: &str) -> MenuDefinition {
+            let mut value = named_definition(id, id, true);
+            for field in &mut value.fields {
+                field.read_audience = vec!["auditors".to_owned()];
+            }
+            value
+        }
+        fn unreadable(id: &str) -> MenuDefinition {
+            let mut value = named_definition(id, id, true);
+            for field in &mut value.fields {
+                field.read_audience = vec!["managers".to_owned()];
+            }
+            value
+        }
+        let mut fake = ListFake {
+            published: vec![
+                read_only("menu-a-readonly"),
+                unreadable("menu-b-granted"),
+                unreadable("menu-c-denied"),
+            ],
+        };
+        let mut context = list_context();
+        context.visible_menu_ids = set(&["menu-b-granted"]);
+        let page = collect_published_page(&mut fake, &context, &set(&["auditors"]), None)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["menu-a-readonly", "menu-b-granted"]);
+        assert!(page.next_cursor.is_none());
     }
 
     fn context_headers(permissions: Option<&str>) -> HeaderMap {
