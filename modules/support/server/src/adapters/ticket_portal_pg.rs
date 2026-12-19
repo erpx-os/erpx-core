@@ -114,6 +114,7 @@ const MODULE_REGISTRY_IDS: &[&str] = &[
     "collaboration",
     "pms",
     "manage_erpx",
+    "catalogue",
 ];
 
 /// `isReleaseModule(moduleId)`: pilot modules plus `legal`.
