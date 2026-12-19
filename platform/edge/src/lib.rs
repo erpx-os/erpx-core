@@ -883,10 +883,12 @@ async fn pump(
 fn streamed_body(
     reader: BufReader<tokio::net::tcp::OwnedReadHalf>,
     framing: Framing,
+    mut writer: tokio::net::tcp::OwnedWriteHalf,
 ) -> axum::body::Body {
     let (tx, rx) = tokio::sync::mpsc::channel(4);
     tokio::spawn(async move {
         pump(reader, framing, tx).await;
+        let _ = writer.shutdown().await;
     });
     axum::body::Body::from_stream(RecvStream { rx })
 }
@@ -943,7 +945,7 @@ impl Exchange for TcpUpstream {
     ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send + 'a>> {
         Box::pin(async move {
             let method = request.method.clone();
-            let (mut reader, mut writer) = self.connect_write(request, false).await?;
+            let (mut reader, writer) = self.connect_write(request, false).await?;
             let (status, headers) = read_head(&mut reader).await?;
             if status == StatusCode::SWITCHING_PROTOCOLS {
                 return Err(io::Error::new(
@@ -951,8 +953,7 @@ impl Exchange for TcpUpstream {
                     "upstream upgrade unsupported",
                 ));
             }
-            let body = streamed_body(reader, framing_of(&method, status, &headers)?);
-            let _ = writer.shutdown().await;
+            let body = streamed_body(reader, framing_of(&method, status, &headers)?, writer);
             Ok(UpstreamResponse {
                 status,
                 headers,
@@ -967,11 +968,10 @@ impl Exchange for TcpUpstream {
     ) -> Pin<Box<dyn Future<Output = io::Result<UpgradeResponse>> + Send + 'a>> {
         Box::pin(async move {
             let method = request.method.clone();
-            let (mut reader, mut writer) = self.connect_write(request, true).await?;
+            let (mut reader, writer) = self.connect_write(request, true).await?;
             let (status, headers) = read_head(&mut reader).await?;
             if status != StatusCode::SWITCHING_PROTOCOLS {
-                let body = streamed_body(reader, framing_of(&method, status, &headers)?);
-                let _ = writer.shutdown().await;
+                let body = streamed_body(reader, framing_of(&method, status, &headers)?, writer);
                 return Ok(UpgradeResponse {
                     status,
                     headers,
@@ -2572,6 +2572,53 @@ mod tests {
             assert_eq!(bytes.as_ref(), b"payload");
         }
         handle.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn tcp_upstream_relays_multi_mb_hyper_body_intact() {
+        let app = Router::new().fallback(|| async {
+            let stream = futures_util::stream::unfold(0usize, |index| async move {
+                if index >= 32 {
+                    return None;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                let chunk = axum::body::Bytes::from(vec![index as u8; 128 * 1024]);
+                Some((Ok::<_, io::Error>(chunk), index + 1))
+            });
+            let mut response = axum::response::Response::new(axum::body::Body::from_stream(stream));
+            response.headers_mut().insert(
+                header::CONTENT_LENGTH,
+                HeaderValue::from_str(&(32 * 128 * 1024).to_string()).unwrap(),
+            );
+            response
+        });
+        let (upstream, handle) = spawn_upstream(app).await;
+        let mut expected: Vec<u8> = Vec::with_capacity(32 * 128 * 1024);
+        for index in 0..32u8 {
+            expected.extend(std::iter::repeat_n(index, 128 * 1024));
+        }
+        let collected = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            let response = call_tcp(upstream).await?;
+            assert_eq!(response.status, StatusCode::OK);
+            assert_eq!(
+                response
+                    .headers
+                    .get(header::CONTENT_LENGTH)
+                    .map(|value| value.to_str().unwrap()),
+                Some("4194304")
+            );
+            axum::body::to_bytes(response.body, usize::MAX)
+                .await
+                .map(|bytes| bytes.to_vec())
+                .map_err(io::Error::other)
+        })
+        .await;
+        handle.abort();
+        let bytes = collected
+            .expect("large-body relay timed out")
+            .expect("large-body relay failed");
+        assert_eq!(bytes.len(), expected.len());
+        assert_eq!(bytes.as_slice(), expected.as_slice());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
