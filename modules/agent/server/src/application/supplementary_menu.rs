@@ -280,6 +280,35 @@ pub trait SupplementaryMenuPorts {
     ) -> impl Future<Output = Result<Vec<StoredMenuSubmission>, Self::Error>> + Send {
         std::future::ready(Err(submission_read_unavailable().into()))
     }
+
+    fn stored_submissions_scoped(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+        version: i64,
+        limit: usize,
+        actor_id: Option<&str>,
+        read_all_records: bool,
+    ) -> impl Future<Output = Result<Vec<StoredMenuSubmission>, Self::Error>> {
+        async move {
+            let rows = self
+                .stored_submissions(menu_id, company_id, version, limit)
+                .await?;
+            if read_all_records {
+                return Ok(rows);
+            }
+            let Some(actor) = actor_id
+                .map(str::trim)
+                .filter(|actor| !actor.is_empty())
+            else {
+                return Ok(Vec::new());
+            };
+            Ok(rows
+                .into_iter()
+                .filter(|row| row.actor_id == actor)
+                .collect())
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -309,6 +338,8 @@ pub struct MenuSubmissionReadInput {
     pub actor_roles: BTreeSet<String>,
     pub authorized_fields: BTreeSet<String>,
     pub money_allowed: bool,
+    pub actor_id: Option<String>,
+    pub read_all_records: bool,
 }
 
 pub const MENU_GENERATION_FEATURE: &str = "menu-generation";
@@ -1021,12 +1052,22 @@ async fn visible_menu_submissions<P: SupplementaryMenuPorts>(
         )
         .into());
     }
+    let actor = input
+        .actor_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|actor| !actor.is_empty());
+    if !input.read_all_records && actor.is_none() {
+        return Ok(Vec::new());
+    }
     let stored = ports
-        .stored_submissions(
+        .stored_submissions_scoped(
             &input.menu_id,
             &input.company_id,
             input.expected_version,
             MENU_SUBMISSION_READ_LIMIT,
+            actor,
+            input.read_all_records,
         )
         .await?;
     let mut visible = Vec::with_capacity(stored.len());
@@ -3763,6 +3804,8 @@ mod tests {
             actor_roles: roles.iter().map(|role| role.to_string()).collect(),
             authorized_fields: authorized.iter().map(|field| field.to_string()).collect(),
             money_allowed,
+            actor_id: Some("editor-1".to_owned()),
+            read_all_records: false,
         }
     }
 
@@ -3843,6 +3886,42 @@ mod tests {
         let rows = export_menu_submissions(&mut fake, &auditor).await.unwrap();
         assert_eq!(rows[0].values.len(), 1);
         assert!(!rows[0].values.contains_key("amount"));
+    }
+
+    #[tokio::test]
+    async fn read_submissions_scope_records_to_actor_unless_read_all() {
+        let mut fake = read_store();
+        fake.stored.push(StoredMenuSubmission {
+            id: 9,
+            version: 1,
+            actor_id: "other-1".to_owned(),
+            values: [("note".to_owned(), json!("Other shift"))]
+                .into_iter()
+                .collect(),
+        });
+        let mut input = read_input(&["auditors"], &["note"], true);
+        input.approved_extension_fields.insert("shift.amount".to_owned());
+        let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![7]);
+        input.actor_id = Some("other-1".to_owned());
+        let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![9]);
+        input.actor_id = None;
+        let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
+        assert!(rows.is_empty());
+        input.actor_id = Some("   ".to_owned());
+        let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
+        assert!(rows.is_empty());
+        input.read_all_records = true;
+        let rows = read_menu_submissions(&mut fake, &input).await.unwrap();
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), vec![7, 9]);
+        input.actor_id = Some("other-1".to_owned());
+        input.read_all_records = false;
+        let exported = export_menu_submissions(&mut fake, &input).await.unwrap();
+        assert_eq!(
+            exported.iter().map(|row| row.id).collect::<Vec<_>>(),
+            vec![9]
+        );
     }
 
     #[tokio::test]

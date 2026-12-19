@@ -336,15 +336,6 @@ fn publish_is_money_affecting(published: Option<&MenuDefinition>, draft: &MenuDe
     })
 }
 
-fn record_visible(context: &MenuReadContext, row: &VisibleMenuSubmission) -> bool {
-    context.read_all_records
-        || context
-            .actor_id
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|actor| !actor.is_empty() && actor == row.actor_id.as_str())
-}
-
 fn no_published_version() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
@@ -865,6 +856,8 @@ fn submission_read_input(
         } else {
             context.money_read
         },
+        actor_id: context.actor_id.clone(),
+        read_all_records: context.read_all_records,
     }
 }
 
@@ -883,10 +876,7 @@ pub async fn read_menu_submissions_http<P: SupplementaryMenuPorts>(
         &submission_read_input(context, menu_id, expected_version, false),
     )
     .await?;
-    Ok(rows
-        .into_iter()
-        .filter(|row| record_visible(context, row))
-        .collect())
+    Ok(rows)
 }
 
 pub async fn export_menu_submissions_http<P: SupplementaryMenuPorts>(
@@ -904,10 +894,7 @@ pub async fn export_menu_submissions_http<P: SupplementaryMenuPorts>(
         &submission_read_input(context, menu_id, expected_version, true),
     )
     .await?;
-    Ok(rows
-        .into_iter()
-        .filter(|row| record_visible(context, row))
-        .collect())
+    Ok(rows)
 }
 
 fn parse_submission_input(body: &Value) -> Result<MenuSubmissionHttpInput, BusinessError> {

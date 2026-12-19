@@ -43,6 +43,60 @@ impl<'c> PgSupplementaryMenu<'c> {
         Ok(())
     }
 
+    async fn fetch_submissions(
+        connection: &mut PgConnection,
+        menu_id: &str,
+        company_id: &str,
+        version: i64,
+        limit: usize,
+        read_all_records: bool,
+        actor_id: Option<&str>,
+    ) -> Result<Vec<StoredMenuSubmission>, SupplementaryMenuError> {
+        Self::require_transaction(connection).await?;
+        let bounded = |value: &str, max: usize| {
+            !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+        };
+        if !bounded(menu_id, 180) || !bounded(company_id, 180) || version < 1 || !(1..=100).contains(&limit) {
+            return Err(BusinessError::invalid(
+                "SUPPLEMENTARY_MENU_INPUT_INVALID",
+                "Provide a bounded supplementary menu submission read.",
+            )
+            .into());
+        }
+        let rows = sqlx::query(
+            "SELECT id,menu_version,actor_id,values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 AND ($5 OR actor_id=$6) ORDER BY id LIMIT $4",
+        )
+        .bind(company_id)
+        .bind(menu_id)
+        .bind(version)
+        .bind(limit as i64)
+        .bind(read_all_records)
+        .bind(actor_id.unwrap_or(""))
+        .fetch_all(&mut *connection)
+        .await?;
+        let mut submissions = Vec::with_capacity(rows.len());
+        for row in rows {
+            let value: Value = row.try_get("values_json")?;
+            let object = value.as_object().ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::Unavailable,
+                    "SUPPLEMENTARY_MENU_STORED_INVALID",
+                    "The stored supplementary menu record is unavailable.",
+                )
+            })?;
+            submissions.push(StoredMenuSubmission {
+                id: row.try_get("id")?,
+                version: row.try_get("menu_version")?,
+                actor_id: row.try_get("actor_id")?,
+                values: object
+                    .iter()
+                    .map(|(name, item)| (name.clone(), item.clone()))
+                    .collect(),
+            });
+        }
+        Ok(submissions)
+    }
+
     async fn append_assessment(
         connection: &mut PgConnection,
         gate: &MenuPublishGate,
@@ -516,46 +570,36 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         version: i64,
         limit: usize,
     ) -> Result<Vec<StoredMenuSubmission>, Self::Error> {
-        Self::require_transaction(&mut *self.connection).await?;
-        let bounded = |value: &str, max: usize| {
-            !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
-        };
-        if !bounded(menu_id, 180) || !bounded(company_id, 180) || version < 1 || !(1..=100).contains(&limit) {
-            return Err(BusinessError::invalid(
-                "SUPPLEMENTARY_MENU_INPUT_INVALID",
-                "Provide a bounded supplementary menu submission read.",
-            )
-            .into());
-        }
-        let rows = sqlx::query(
-            "SELECT id,menu_version,actor_id,values_json FROM erpx_menu_form_submissions WHERE company_id=$1 AND menu_id=$2 AND menu_version=$3 ORDER BY id LIMIT $4",
+        Self::fetch_submissions(
+            &mut *self.connection,
+            menu_id,
+            company_id,
+            version,
+            limit,
+            true,
+            None,
         )
-        .bind(company_id)
-        .bind(menu_id)
-        .bind(version)
-        .bind(limit as i64)
-        .fetch_all(&mut *self.connection)
-        .await?;
-        let mut submissions = Vec::with_capacity(rows.len());
-        for row in rows {
-            let value: Value = row.try_get("values_json")?;
-            let object = value.as_object().ok_or_else(|| {
-                BusinessError::new(
-                    FailureKind::Unavailable,
-                    "SUPPLEMENTARY_MENU_STORED_INVALID",
-                    "The stored supplementary menu record is unavailable.",
-                )
-            })?;
-            submissions.push(StoredMenuSubmission {
-                id: row.try_get("id")?,
-                version: row.try_get("menu_version")?,
-                actor_id: row.try_get("actor_id")?,
-                values: object
-                    .iter()
-                    .map(|(name, item)| (name.clone(), item.clone()))
-                    .collect(),
-            });
-        }
-        Ok(submissions)
+        .await
+    }
+
+    async fn stored_submissions_scoped(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+        version: i64,
+        limit: usize,
+        actor_id: Option<&str>,
+        read_all_records: bool,
+    ) -> Result<Vec<StoredMenuSubmission>, Self::Error> {
+        Self::fetch_submissions(
+            &mut *self.connection,
+            menu_id,
+            company_id,
+            version,
+            limit,
+            read_all_records,
+            actor_id,
+        )
+        .await
     }
 }
