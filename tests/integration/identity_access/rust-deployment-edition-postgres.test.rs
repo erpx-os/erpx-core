@@ -5,7 +5,7 @@ mod fixture;
 use auth::*;
 use erpx_identity_access_server::public::effective_authority::{
     HoldingWorkAuthorizer, PgQueuedWorkAuthorizer, PgQueuedWorkSourcePort, QueuedWorkBinding,
-    require_effective_authority_sources_held,
+    WorkAuthorizationRequest, require_effective_authority_sources_held,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgWorkFuture,
@@ -138,6 +138,65 @@ async fn queued_admit(
         })
         .await
 }
+const ENTERPRISE_PERMISSION: &str = "automation.cross_company.manage";
+fn enterprise_access() -> WorkAuthorizationRequest {
+    WorkAuthorizationRequest {
+        permission: ENTERPRISE_PERMISSION.into(),
+        module: None,
+        destination: "identity-access/automation".into(),
+        api: true,
+    }
+}
+async fn assert_enterprise_grant(holding: &DatabasePool) {
+    let granted: String = sqlx::query_scalar("SELECT permissions_json::text FROM iam_role_revisions WHERE company_id='*' AND role_id='custom_native_authority' AND revision=1").fetch_one(holding.raw()).await.unwrap();
+    assert!(granted.contains(ENTERPRISE_PERMISSION));
+    assert!(granted.contains("finance.read"));
+    assert!(granted.contains("finance.write"));
+    assert!(granted.contains("module.finance.read"));
+}
+async fn enterprise_admit(
+    authorizer: &HoldingWorkAuthorizer,
+) -> Result<(), PgTransactionError<BusinessError>> {
+    authorizer
+        .execute(
+            "acme.example.test",
+            proof(),
+            input(),
+            enterprise_access(),
+            |connection, current| {
+                Box::pin(async move {
+                    assert!(current.has_permission(ENTERPRISE_PERMISSION));
+                    assert!(current.has_permission("finance.write"));
+                    assert!(!current.has_permission("finance.pay"));
+                    require_effective_authority_sources_held(connection)
+                        .await
+                        .map_err(|error| match error {
+                            PgTransactionError::Business(error) => error,
+                            _ => BusinessError::new(
+                                FailureKind::Unavailable,
+                                "IAM_AUTHORITY_UNAVAILABLE",
+                                "Unable to read current authority.",
+                            ),
+                        })?;
+                    Ok(())
+                })
+            },
+        )
+        .await
+}
+async fn queued_enterprise_admit(
+    queued: &PgQueuedWorkAuthorizer,
+) -> Result<(), PgTransactionError<BusinessError>> {
+    queued
+        .execute(FixtureQueuedSource, enterprise_access(), |_, current, _| {
+            Box::pin(async move {
+                current.require_permission(ENTERPRISE_PERMISSION)?;
+                current.require_permission("finance.write")?;
+                Ok(())
+            })
+        })
+        .await
+}
 async fn stored(holding: &DatabasePool) -> Option<String> {
     sqlx::query_scalar::<_, String>(
         "SELECT edition FROM deployment_editions WHERE company_id='company'",
@@ -258,6 +317,55 @@ async fn deployment_edition_row_controls_queued_authority_and_fails_closed() {
             corrupt(&holding, "community", 3).await;
             restore_edition_check(&holding, &constraint).await;
             assert_eq!(stored(&holding).await.as_deref(), Some("community"));
+            queued_admit(&queued).await.unwrap();
+        })
+        .await;
+    })
+    .await;
+}
+#[tokio::test]
+async fn granted_enterprise_permission_follows_deployment_edition_on_both_paths() {
+    fixture::with_database(2, |control| async move {
+        fixture::with_database(3, move |holding| async move {
+            let (authorizer, clock) = setup_with_permissions(
+                &control,
+                &holding,
+                &["finance.read", "finance.write", "module.finance.read", ENTERPRISE_PERMISSION],
+            ).await;
+            assert_enterprise_grant(&holding).await;
+            queue_from_current(authorizer.as_ref()).await;
+            let queued = PgQueuedWorkAuthorizer::new(
+                control.clone(),
+                holding.clone(),
+                HoldingId::new("h001").unwrap(),
+                clock,
+                holding_registry(),
+            );
+            assert_eq!(stored(&holding).await, None);
+            code(enterprise_admit(&authorizer).await, "PERMISSION_REQUIRED");
+            code(queued_enterprise_admit(&queued).await, "PERMISSION_REQUIRED");
+            admit(&authorizer).await.unwrap();
+            queued_admit(&queued).await.unwrap();
+            plant(&holding, "enterprise", 1).await;
+            assert_eq!(stored(&holding).await.as_deref(), Some("enterprise"));
+            enterprise_admit(&authorizer).await.unwrap();
+            queued_enterprise_admit(&queued).await.unwrap();
+            admit(&authorizer).await.unwrap();
+            queued_admit(&queued).await.unwrap();
+            plant(&holding, "community", 2).await;
+            assert_eq!(stored(&holding).await.as_deref(), Some("community"));
+            code(enterprise_admit(&authorizer).await, "PERMISSION_REQUIRED");
+            code(queued_enterprise_admit(&queued).await, "PERMISSION_REQUIRED");
+            admit(&authorizer).await.unwrap();
+            queued_admit(&queued).await.unwrap();
+            sqlx::query("DELETE FROM deployment_editions WHERE company_id='company'")
+                .execute(holding.raw())
+                .await
+                .unwrap();
+            assert_eq!(stored(&holding).await, None);
+            code(enterprise_admit(&authorizer).await, "PERMISSION_REQUIRED");
+            code(queued_enterprise_admit(&queued).await, "PERMISSION_REQUIRED");
+            admit(&authorizer).await.unwrap();
             queued_admit(&queued).await.unwrap();
         })
         .await;
