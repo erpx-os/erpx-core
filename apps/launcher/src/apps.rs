@@ -5,9 +5,11 @@ use erpx_apps_product_ui::screens::error_line;
 use erpx_apps_product_ui::{
     AnnouncementCompose, Announcements, AppointmentCompose, Appointments, AppsHome, AppsPort,
     Calendar, CalendarView, CalendarViewAt, Conversation, ConversationList, DailyPlan,
-    HierarchyList, HttpAppsPort, MenuForm, NoticeCompose, NoticeList, NoticeRecord,
-    NotificationList, PeopleList, PostActions, PostComments, PostCompose, PostList, PostRecord,
-    RoomCompose, StoryCompose, StoryList, TeamScreen, TopicFollowForm, valid_plan_date,
+    ExecutiveList, ExecutiveRecord, HandbookCompose, HandbookEditorList, HandbookList,
+    HandbookRecord, HierarchyList, HttpAppsPort, MenuForm, NoticeCompose, NoticeList,
+    NoticeRecord, NotificationList, PeopleList, PostActions, PostComments, PostCompose,
+    PostList, PostRecord, RoomCompose, StoryCompose, StoryList, TeamCompose, TeamScreen,
+    TopicFollowForm, valid_plan_date,
 };
 
 #[derive(Clone)]
@@ -49,10 +51,17 @@ enum Screen {
     People,
     Team,
     RoomCompose,
+    TeamCompose,
+    Handbook,
+    HandbookRecord,
+    HandbookCompose,
+    HandbookEditors,
+    Executive,
+    ExecutiveRecord,
 }
 
 impl Screen {
-    fn all() -> [Screen; 28] {
+    fn all() -> [Screen; 35] {
         [
             Screen::Home,
             Screen::Posts,
@@ -82,6 +91,13 @@ impl Screen {
             Screen::People,
             Screen::Team,
             Screen::RoomCompose,
+            Screen::TeamCompose,
+            Screen::Handbook,
+            Screen::HandbookRecord,
+            Screen::HandbookCompose,
+            Screen::HandbookEditors,
+            Screen::Executive,
+            Screen::ExecutiveRecord,
         ]
     }
 
@@ -115,6 +131,13 @@ impl Screen {
             Screen::People => "apps-people",
             Screen::Team => "apps-team",
             Screen::RoomCompose => "apps-room-compose",
+            Screen::TeamCompose => "apps-team-compose",
+            Screen::Handbook => "apps-handbook",
+            Screen::HandbookRecord => "apps-handbook-record",
+            Screen::HandbookCompose => "apps-handbook-compose",
+            Screen::HandbookEditors => "apps-handbook-editors",
+            Screen::Executive => "apps-executive",
+            Screen::ExecutiveRecord => "apps-executive-record",
         }
     }
 
@@ -148,6 +171,13 @@ impl Screen {
             Screen::People => "People",
             Screen::Team => "Team",
             Screen::RoomCompose => "New room",
+            Screen::TeamCompose => "New team",
+            Screen::Handbook => "Handbook",
+            Screen::HandbookRecord => "Handbook article",
+            Screen::HandbookCompose => "New article",
+            Screen::HandbookEditors => "Handbook editors",
+            Screen::Executive => "Executive",
+            Screen::ExecutiveRecord => "Executive report",
         }
     }
 }
@@ -394,6 +424,41 @@ fn RoomComposeView(port: Port, slug: String) -> Element {
     RoomCompose(port.0, slug, "standalone")
 }
 
+#[component]
+fn TeamComposeView(port: Port, slug: String) -> Element {
+    TeamCompose(port.0, slug, "standalone")
+}
+
+#[component]
+fn HandbookView(port: Port, slug: String) -> Element {
+    HandbookList(port.0, slug)
+}
+
+#[component]
+fn HandbookRecordView(port: Port, slug: String, id: String) -> Element {
+    HandbookRecord(port.0, slug, id)
+}
+
+#[component]
+fn HandbookComposeView(port: Port, slug: String) -> Element {
+    HandbookCompose(port.0, slug, "standalone")
+}
+
+#[component]
+fn HandbookEditorsView(port: Port, slug: String) -> Element {
+    HandbookEditorList(port.0, slug)
+}
+
+#[component]
+fn ExecutiveView(port: Port, slug: String) -> Element {
+    ExecutiveList(port.0, slug)
+}
+
+#[component]
+fn ExecutiveRecordView(port: Port, slug: String, id: String) -> Element {
+    ExecutiveRecord(port.0, slug, id)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Gate {
     Open(erpx_client::Context),
@@ -505,6 +570,10 @@ pub fn AppsStandalone() -> Element {
     let team_id = use_signal(|| None::<String>);
     let mut plan_text = use_signal(String::new);
     let mut plan_date = use_signal(|| None::<String>);
+    let handbook_text = use_signal(String::new);
+    let handbook_id = use_signal(|| None::<String>);
+    let executive_text = use_signal(String::new);
+    let executive_id = use_signal(|| None::<String>);
     let active = *screen.read();
     let open_post = post_id.read().clone();
     let open_actions = actions_id.read().clone();
@@ -513,6 +582,8 @@ pub fn AppsStandalone() -> Element {
     let open_room = room_id.read().clone();
     let open_team = team_id.read().clone();
     let open_plan = plan_date.read().clone();
+    let open_handbook = handbook_id.read().clone();
+    let open_executive = executive_id.read().clone();
     let plan_value = plan_text.read().clone();
     let view = Port(port.clone());
     let body = match active {
@@ -700,6 +771,47 @@ pub fn AppsStandalone() -> Element {
                 RoomComposeView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::TeamCompose => rsx! {
+            div { key: "{Screen::TeamCompose.key()}",
+                TeamComposeView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Handbook => rsx! {
+            div { key: "{Screen::Handbook.key()}",
+                HandbookView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::HandbookRecord => rsx! {
+            { lookup("Handbook article", "Article ID", handbook_text, handbook_id) }
+            if let Some(id) = &open_handbook {
+                div { key: "apps-handbook-record-{id}",
+                    HandbookRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::HandbookCompose => rsx! {
+            div { key: "{Screen::HandbookCompose.key()}",
+                HandbookComposeView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::HandbookEditors => rsx! {
+            div { key: "{Screen::HandbookEditors.key()}",
+                HandbookEditorsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Executive => rsx! {
+            div { key: "{Screen::Executive.key()}",
+                ExecutiveView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::ExecutiveRecord => rsx! {
+            { lookup("Executive report", "Report ID", executive_text, executive_id) }
+            if let Some(id) = &open_executive {
+                div { key: "apps-executive-record-{id}",
+                    ExecutiveRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
     };
     rsx! {
         nav { class: "app-scope-row", aria_label: "Apps screens",
@@ -725,7 +837,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 28);
+        assert_eq!(all.len(), 35);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -861,5 +973,41 @@ mod screen_tests {
         assert_eq!(Screen::Team.label(), "Team");
         assert_eq!(Screen::RoomCompose.key(), "apps-room-compose");
         assert_eq!(Screen::RoomCompose.label(), "New room");
+    }
+
+    #[test]
+    fn standalone_mounts_final_seven_journey_screens_behind_the_gate() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        for view in [
+            "TeamComposeView",
+            "HandbookView",
+            "HandbookRecordView",
+            "HandbookComposeView",
+            "HandbookEditorsView",
+            "ExecutiveView",
+            "ExecutiveRecordView",
+        ] {
+            let at = mount.find(view).expect("mounted view");
+            assert!(gate_at < at, "{view} must mount behind the gate");
+        }
+        assert_eq!(Screen::TeamCompose.key(), "apps-team-compose");
+        assert_eq!(Screen::TeamCompose.label(), "New team");
+        assert_eq!(Screen::Handbook.key(), "apps-handbook");
+        assert_eq!(Screen::Handbook.label(), "Handbook");
+        assert_eq!(Screen::HandbookRecord.key(), "apps-handbook-record");
+        assert_eq!(Screen::HandbookRecord.label(), "Handbook article");
+        assert_eq!(Screen::HandbookCompose.key(), "apps-handbook-compose");
+        assert_eq!(Screen::HandbookCompose.label(), "New article");
+        assert_eq!(Screen::HandbookEditors.key(), "apps-handbook-editors");
+        assert_eq!(Screen::HandbookEditors.label(), "Handbook editors");
+        assert_eq!(Screen::Executive.key(), "apps-executive");
+        assert_eq!(Screen::Executive.label(), "Executive");
+        assert_eq!(Screen::ExecutiveRecord.key(), "apps-executive-record");
+        assert_eq!(Screen::ExecutiveRecord.label(), "Executive report");
     }
 }
