@@ -3139,6 +3139,35 @@ fn http_review_spec_write_paths() {
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-review-1004"));
+    let (port, rec) =
+        ok_port(r#"{"data":{"id":"spec2","status":"rejected","version":2},"context":{}}"#);
+    let done = run(port.review_spec("spec2", "reject", 1, "needs rework", "key-review-1006"))
+        .expect("reject spec");
+    assert_eq!(done.id, "spec2");
+    assert_eq!(done.status, "rejected");
+    assert_eq!(done.version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"reject""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    assert!(calls[0].0.contains(r#""reason":"needs rework""#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/specifications/spec2"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-review-1006"));
+    let (port, rec) = err_port(409, "CONFLICT", "specification version changed");
+    let err = run(port.review_spec("spec2", "approve", 1, "looks correct", "key-review-1007"))
+        .expect_err("409 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Conflict("specification version changed".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some("key-review-1007")
+    );
     let (port, rec) = ok_port("{}");
     let err = run(port.review_spec("", "approve", 1, "looks correct", "key-review-1005"))
         .expect_err("empty id must fail locally");
@@ -3318,6 +3347,18 @@ fn http_review_recommendation_write_paths() {
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-rec-1005"));
+    let (port, rec) = err_port(409, "CONFLICT", "recommendation version changed");
+    let err = run(port.review_recommendation("rec1", "approve", 1, "checked plan", "key-rec-1007"))
+        .expect_err("409 must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Conflict("recommendation version changed".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(
+        header(&rec.calls()[0].2, "idempotency-key"),
+        Some("key-rec-1007")
+    );
     let (port, rec) = ok_port("{}");
     let err = run(port.review_recommendation("rec1", "retire", 1, "checked plan", "key-rec-1006"))
         .expect_err("bad action must fail locally");
