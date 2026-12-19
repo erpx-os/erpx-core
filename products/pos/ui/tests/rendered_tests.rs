@@ -16,12 +16,12 @@ use dioxus::html::{
 };
 use dioxus::prelude::Element;
 use erpx_pos_product_ui::port::{
-    Fut, KitchenItem, KitchenPage, Line, Pay, PosError, PosPort, Register, Sale, SalePage, Shift,
-    ShiftPage, Ticket,
+    Fut, KitchenItem, KitchenPage, Line, OpsPage, Pay, PosError, PosPort, Register, Sale, SalePage,
+    Shift, ShiftPage, Ticket,
 };
 use erpx_pos_product_ui::screens::{
-    CashTicket, DayCloseList, HistoryList, KitchenList, PosHome, SaleList, SaleRecord, ShiftList,
-    ShiftRecord,
+    CashTicket, DayCloseList, HistoryList, KitchenList, PosHome, PosReadiness, SaleList, SaleRecord,
+    ShiftList, ShiftRecord,
 };
 
 const PERMISSION_TEXT: &str =
@@ -77,6 +77,10 @@ fn history(port: Arc<dyn PosPort>) -> Element {
 
 fn day_close(port: Arc<dyn PosPort>) -> Element {
     DayCloseList(port, "acme".to_owned())
+}
+
+fn readiness(port: Arc<dyn PosPort>) -> Element {
+    PosReadiness(port, "acme".to_owned())
 }
 
 fn collect(texts: &mut Vec<String>, mutations: Mutations) {
@@ -1458,4 +1462,69 @@ fn day_close_renders_form_and_unavailable_closes() {
     assert!(has(&texts, "Day report"));
     assert!(has(&texts, "Load day report"));
     assert!(has(&texts, "Day closes are unavailable in this port."));
+}
+
+struct ReadyStub;
+
+impl PosPort for ReadyStub {
+    fn list_sales<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, SalePage> {
+        Box::pin(async move { Err(PosError::Unavailable("sales unavailable".to_owned())) })
+    }
+
+    fn get_sale<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Sale>> {
+        Box::pin(async move { Err(PosError::Unavailable("sale unavailable".to_owned())) })
+    }
+
+    fn get_shift<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Shift>> {
+        Box::pin(async move { Err(PosError::Unavailable("shift unavailable".to_owned())) })
+    }
+
+    fn get_ops<'a>(&'a self) -> Fut<'a, OpsPage> {
+        Box::pin(async move {
+            Ok(OpsPage {
+                company_id: "co1".to_owned(),
+                enabled: true,
+                cashier_discount_bps: 0,
+                schedules_json: "{}".to_owned(),
+                policy_json: "{}".to_owned(),
+                version: 1,
+                can_configure: true,
+                can_accounting: true,
+            })
+        })
+    }
+
+    fn list_shifts<'a>(&'a self) -> Fut<'a, ShiftPage> {
+        Box::pin(async move {
+            Ok(ShiftPage {
+                items: vec![Shift {
+                    id: "sh1".to_owned(),
+                    register_id: "r1".to_owned(),
+                    register_name: "Counter 1".to_owned(),
+                    business_date: "2026-12-16".to_owned(),
+                    state: "open".to_owned(),
+                    opening_minor: 10_000,
+                    counted_minor: None,
+                    expected_minor: None,
+                    variance_minor: None,
+                    version: 1,
+                }],
+                next_cursor: None,
+                registers: Vec::new(),
+                movements: Vec::new(),
+                can_sell: true,
+                can_approve: true,
+            })
+        })
+    }
+}
+
+#[test]
+fn readiness_settings_failure_blocks_ready_and_surfaces_error() {
+    let texts = render(Arc::new(ReadyStub), readiness);
+    assert!(has(
+        &texts,
+        "POS settings are unavailable in this port."
+    ));
+    assert!(!has(&texts, "Ready"));
 }

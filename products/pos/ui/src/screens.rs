@@ -10614,15 +10614,32 @@ pub fn PosReadiness(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         View::Ready(page) => Some(page.items.iter().filter(|row| row.enabled).count()),
         _ => None,
     };
+    let settings_error = match view((*got_settings).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
     let got_shifts = shifts.read();
     let open_shift = match view((*got_shifts).as_ref()) {
         View::Ready(page) => Some(page.items.iter().any(|row| row.state == "open")),
         _ => None,
     };
+    let shifts_error = match view((*got_shifts).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
     let items = readiness_items(setup, active_register, open_shift, products);
     let missing = items.iter().filter(|item| !item.ready).count();
+    let blocked = ops_error.is_some() || settings_error.is_some() || shifts_error.is_some();
     let retry_ops = Callback::new(move |_: ()| {
         let mut r = ops;
+        r.restart();
+    });
+    let retry_settings = Callback::new(move |_: ()| {
+        let mut r = settings;
+        r.restart();
+    });
+    let retry_shifts = Callback::new(move |_: ()| {
+        let mut r = shifts;
         r.restart();
     });
     rsx! {
@@ -10635,8 +10652,14 @@ pub fn PosReadiness(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             if let Some(error) = &ops_error {
                 {fail_block(error, retry_ops)}
             }
+            if let Some(error) = &settings_error {
+                {fail_block(error, retry_settings)}
+            }
+            if let Some(error) = &shifts_error {
+                {fail_block(error, retry_shifts)}
+            }
             section { class: "pos-card", aria_label: "Ready to sell",
-                if missing == 0 && !items.is_empty() {
+                if missing == 0 && !items.is_empty() && !blocked {
                     h3 { class: "pos-h3", "Ready" }
                 }
                 if missing > 0 {
