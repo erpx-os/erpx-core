@@ -429,3 +429,10 @@ Customer and Platform administration for ERPX. Owner module: `manage_erpx`; 4 ca
 | Customer billing | Review metered monthly costs and reconcile Sandbox invoice recovery | Verified sums, provider state and immutable invoice history agree. | `tests/integration/commercial/billing.test.ts`; `tests/journeys/shared.workplace-journeys/demo-workplace-platform-lifecycle.spec.ts`; `tests/integration/commercial/billing-api.test.ts`; `tests/unit/commercial/billing-stripe-errors.test.ts` |
 | Platform IAM | Review current IAM matrix and durable scope-specific evidence | Only current role revisions/assignments drive displayed permission decisions. | `tests/integration/identity_access/iam.test.ts`; `tests/journeys/shared.workplace-journeys/demo-workplace-platform-lifecycle.spec.ts` |
 | Platform Executive | Read executive operational aggregates from control-plane projections | Executive values agree with control sources and dedicated authority. | `tests/integration/shared.executive/executive-canvas.test.ts`; `tests/journeys/shared.workplace-journeys/demo-workplace-platform-lifecycle.spec.ts` |
+
+## Catalogue
+
+Modules, sections and permissions available in this workspace. Owner module: `catalogue`; 0 catalogue capabilities.
+
+| Capability | Workflow | Required result/control | Executable sources |
+| --- | --- | --- | --- |
