@@ -1632,7 +1632,7 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             self.headers.clone(),
             Shared(self.transport.0.clone()),
         )
-        .with_live(self.generation.clone());
+        .with_live(self.context.clone(), self.generation.clone());
         Some(Arc::new(port))
     }
 
@@ -2243,6 +2243,69 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Default)]
+    struct Rec {
+        calls: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().unwrap().push(headers.to_vec());
+            Ok(TransportResponse {
+                status: 200,
+                body: "{\"data\":[]}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    fn futures_block<F: std::future::Future>(future: F) -> F::Output {
+        use std::task::{Context, Poll};
+        let waker = std::task::Waker::noop().clone();
+        let mut context = Context::from_waker(&waker);
+        let mut future = Box::pin(future);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
     fn ctx(branch: Option<&str>, department: Option<&str>) -> Context {
         Context::new(
             "co1",
@@ -2268,6 +2331,36 @@ mod tests {
         assert!(Arc::ptr_eq(&context, &port.context));
         assert!(Arc::ptr_eq(&generation, &port.generation));
         assert_eq!(port.active_organization().as_deref(), Some("co1"));
+    }
+
+    #[test]
+    fn legal_port_shares_live_context_stamps() {
+        let rec = Rec::default();
+        let port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_context(ctx(None, None));
+        let legal = port.legal_port().expect("legal port");
+        futures_block(legal.list_shares()).unwrap();
+        {
+            let calls = rec.calls.lock().unwrap();
+            assert_eq!(header(&calls[0], "x-erpx-context-company"), Some("co1"));
+            assert_eq!(header(&calls[0], "x-erpx-context-assignment"), Some("asg1"));
+            assert_eq!(header(&calls[0], "x-erpx-context-revision"), Some("7"));
+            assert_eq!(
+                header(&calls[0], "x-erpx-context-assignment-version"),
+                Some("3")
+            );
+        }
+        port.install_context(Context::new("co2", "asg2", 8, 4, None, None).expect("context"));
+        futures_block(legal.list_shares()).unwrap();
+        let calls = rec.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(header(&calls[1], "x-erpx-context-company"), Some("co2"));
+        assert_eq!(header(&calls[1], "x-erpx-context-assignment"), Some("asg2"));
+        assert_eq!(header(&calls[1], "x-erpx-context-revision"), Some("8"));
+        assert_eq!(
+            header(&calls[1], "x-erpx-context-assignment-version"),
+            Some("4")
+        );
     }
 
     #[test]

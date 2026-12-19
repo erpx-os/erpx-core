@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use dioxus::prelude::*;
-use erpx_client::Transport;
+use erpx_client::{Context, Transport};
 use erpx_client::wire::{escape, valid_command_key};
 use serde_json::Value;
 
@@ -80,6 +80,7 @@ pub struct HttpLegalPortalPort<T: Transport> {
     base: String,
     slug: String,
     headers: Vec<(String, String)>,
+    context: Arc<Mutex<Option<Context>>>,
     generation: Arc<Mutex<u64>>,
     transport: T,
 }
@@ -107,14 +108,27 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             base: base_url.into().trim_end_matches('/').to_owned(),
             slug: holding_slug.into(),
             headers,
+            context: Arc::new(Mutex::new(None)),
             generation: Arc::new(Mutex::new(0)),
             transport,
         }
     }
 
-    pub(crate) fn with_live(mut self, generation: Arc<Mutex<u64>>) -> Self {
+    pub(crate) fn with_live(
+        mut self,
+        context: Arc<Mutex<Option<Context>>>,
+        generation: Arc<Mutex<u64>>,
+    ) -> Self {
+        self.context = context;
         self.generation = generation;
         self
+    }
+
+    fn held_context(&self) -> Option<Context> {
+        match self.context.lock() {
+            Ok(held) => held.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 
     fn generation(&self) -> u64 {
@@ -157,6 +171,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             base: origin,
             slug: holding_slug.into(),
             headers: kept,
+            context: Arc::new(Mutex::new(None)),
             generation: Arc::new(Mutex::new(0)),
             transport,
         })
@@ -186,7 +201,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
     }
 
     fn base_headers(&self) -> Vec<(String, String)> {
-        scoped_headers(&self.headers, None)
+        scoped_headers(&self.headers, self.held_context().as_ref())
     }
 
     fn portal_url(&self, suffix: &str) -> String {
@@ -1549,7 +1564,7 @@ mod tests {
                 generation: generation.clone(),
             },
         )
-        .with_live(generation);
+        .with_live(Arc::new(Mutex::new(None)), generation);
         let outcome = port.list_sync();
         assert!(matches!(
             outcome,
