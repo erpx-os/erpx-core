@@ -4509,6 +4509,34 @@ fn http_financial_errors_map_deterministically() {
     assert!(rec.calls().is_empty());
 }
 
+#[test]
+fn http_financial_503_renders_unavailable_not_sign_in() {
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"ASSETS_FINANCIAL_READ_UNAVAILABLE","message":"The native Assets financial read is unavailable."}}"#,
+    ));
+    let err = run(port.list_financial()).expect_err("503 must fail");
+    assert_eq!(
+        err,
+        AssetsError::Unavailable("The native Assets financial read is unavailable.".to_owned())
+    );
+    let line = error_line(&err);
+    assert_eq!(line, "The native Assets financial read is unavailable.");
+    assert!(!line.contains("Sign-in required"), "{line}");
+    assert!(retryable(&err));
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in to continue."}}"#,
+    ));
+    let err = run(port.list_financial()).expect_err("401 must fail");
+    assert_eq!(err, AssetsError::Unauthorized);
+    assert!(error_line(&err).contains("Sign-in required"));
+    let port = http(Rec::new(200, FIN_PAGE));
+    let page = run(port.list_financial()).expect("200 unaffected");
+    assert!(page.available);
+    assert_eq!(page.items.len(), 1);
+}
+
 fn fin_page(available: bool, can_create: bool, reason: Option<&str>) -> FinancialPage {
     FinancialPage {
         available,
