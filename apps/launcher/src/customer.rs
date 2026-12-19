@@ -237,6 +237,46 @@ fn entry_for(stand: &crate::select::Stand, raw: Option<String>) -> Entry {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Gate {
+    Open(erpx_client::Context),
+    SignInRequired,
+}
+
+fn gate(context: Option<erpx_client::Context>) -> Gate {
+    match context {
+        Some(context) => Gate::Open(context),
+        None => Gate::SignInRequired,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn company_selector() -> Option<String> {
+    crate::select::stored_company_selector()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn company_selector() -> Option<String> {
+    None
+}
+
+fn live_context(
+    base: &str,
+    slug: &str,
+    headers: &[(String, String)],
+    fallback: Option<erpx_client::Context>,
+) -> Option<erpx_client::Context> {
+    let mut inbox = erpx_client::HttpInbox::new(
+        base.to_owned(),
+        slug.to_owned(),
+        headers.to_vec(),
+        erpx_ui::live_transport(),
+    )
+    .with_requested_company(company_selector());
+    let _ = inbox.bootstrap();
+    inbox.context().cloned().or(fallback)
+}
+
 #[component]
 fn HomeView(port: Port, slug: String, booking: Option<Booking>) -> Element {
     let mut ports = HomePorts::none();
@@ -371,17 +411,33 @@ fn LookupPanel(
 #[component]
 pub fn CustomerStandalone() -> Element {
     let stand = crate::select::stand("CUSTOMER");
+    let fallback = crate::select::context("CUSTOMER");
+    let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
+    let entry = entry_for(&stand, raw_route(&stand));
+    let opened = match gate(held.read().clone()) {
+        Gate::Open(context) => Some(context),
+        Gate::SignInRequired => None,
+    };
+    if matches!(&entry, Entry::Nav) && opened.is_none() {
+        return rsx! {
+            div { class: "cus-root",
+                section { class: "cus-card", aria_label: "Customer sign in required",
+                    h2 { class: "cus-h2", "Sign in required" }
+                    p { class: "cus-muted", "Sign in and choose a company workspace to open Customer." }
+                }
+            }
+        };
+    }
     let mut http = HttpCustomerPort::new(
         stand.base.clone(),
         stand.slug.clone(),
         stand.headers.clone(),
         erpx_ui::live_transport(),
     );
-    if let Some(context) = crate::select::context("CUSTOMER") {
+    if let Some(context) = opened {
         http = http.with_context(context);
     }
     let port: Arc<dyn CustomerPort> = Arc::new(http);
-    let entry = entry_for(&stand, raw_route(&stand));
     let slug = stand.slug.clone();
     let mut screen = use_signal(|| Screen::Home);
     let customer_text = use_signal(String::new);
@@ -1056,7 +1112,7 @@ mod screen_tests {
     use std::sync::Arc;
 
     use super::{
-        Entry, Screen, entry_for, lookup_ready, public_headers, route_ports,
+        Entry, Gate, Screen, entry_for, gate, lookup_ready, public_headers, route_ports,
         synthesized_form_route, token_ready,
     };
     use erpx_customer_product_ui::{
@@ -1252,6 +1308,37 @@ mod screen_tests {
         );
         assert_eq!(synthesized_form_route("", "form-1"), None);
         assert_eq!(synthesized_form_route("acme", ""), None);
+    }
+
+    #[test]
+    fn gate_requires_a_live_context_and_open_carries_the_four_stamps() {
+        assert_eq!(gate(None), Gate::SignInRequired);
+        let context =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let Gate::Open(open) = gate(Some(context)) else {
+            panic!("held context must open the gate");
+        };
+        assert_eq!(open.company(), "co-acme");
+        assert_eq!(open.assignment(), "as-7");
+        assert_eq!(open.revision(), 4);
+        assert_eq!(open.assignment_version(), 2);
+    }
+
+    #[test]
+    fn standalone_mount_bootstraps_and_gates_before_any_customer_fetch() {
+        let source = include_str!("customer.rs");
+        let start = source.find("pub fn CustomerStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let boot = mount.find("live_context").expect("bootstrap");
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpCustomerPort::new").expect("port");
+        let view = mount.find("HomeView").expect("view");
+        assert!(boot < gate_at && gate_at < port && port < view);
+        assert!(mount.contains(".with_context(context)"));
+        assert!(mount.contains("Sign in required"));
+        assert!(mount.contains("matches!(&entry, Entry::Nav)"));
     }
 }
 
