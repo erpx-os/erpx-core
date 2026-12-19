@@ -12,9 +12,9 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use erpx_catalog::{
     Dependency, Ed25519Trust, FileStore, Manifest, Migration, ProductId, Registry, RegistryStore,
-    Surface, TrustedEntry, Version, package_digest, sign,
+    Surface, TrustError, TrustPort, TrustSnapshot, TrustedEntry, Version, package_digest, sign,
 };
-use erpx_platform_composition::catalog_verify::{MAX_BODY, PATH, router_with_path};
+use erpx_platform_composition::catalog_verify::{MAX_BODY, PATH, router, router_with_path};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{Value, json};
@@ -75,6 +75,23 @@ fn entry(pair: &Ed25519KeyPair, revoked: bool, expires_at_unix: Option<u64>) -> 
     })
 }
 
+fn trusted(pair: &Ed25519KeyPair, revoked: bool, expires_at_unix: Option<u64>) -> TrustedEntry {
+    let mut entry = TrustedEntry::new(
+        PUBLISHER,
+        OWNER,
+        ProductId::new(PRODUCT).unwrap(),
+        &hex::encode(pair.public_key().as_ref()),
+    )
+    .unwrap();
+    if revoked {
+        entry = entry.revoked();
+    }
+    if let Some(expires_at) = expires_at_unix {
+        entry = entry.expires_at(expires_at);
+    }
+    entry
+}
+
 fn config(
     entries: Value,
     issued_at_unix: u64,
@@ -125,38 +142,40 @@ async fn send(app: Router, body: Value) -> (StatusCode, Value) {
     )
 }
 
+fn denied(status: StatusCode, value: &Value) {
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(value["error"]["code"], "CATALOG_VERIFY_LEGACY_UNAVAILABLE");
+    assert!(value.get("verdict").is_none());
+}
+
 #[tokio::test]
-async fn valid_signed_package_verifies() {
+async fn legacy_router_denies_valid_signed_package() {
     let (pair, _pkcs8, manifest) = fixture();
     let (path, _file) = fresh(json!([entry(&pair, false, None)]));
     let (status, value) = send(router_with_path(path), body(&manifest, PACKAGE)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(value["verdict"], "valid");
-    assert_eq!(value["product_id"], PRODUCT);
-    assert_eq!(value["publisher"], PUBLISHER);
-    assert_eq!(value["version"], "1.4.0");
+    denied(status, &value);
+    let (status, value) = send(router(), body(&manifest, PACKAGE)).await;
+    denied(status, &value);
 }
 
 #[tokio::test]
-async fn revoked_entry_denies() {
+async fn legacy_router_denies_revoked_entry() {
     let (pair, _pkcs8, manifest) = fixture();
     let (path, _file) = fresh(json!([entry(&pair, true, None)]));
     let (status, value) = send(router_with_path(path), body(&manifest, PACKAGE)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(value["verdict"], "revoked");
+    denied(status, &value);
 }
 
 #[tokio::test]
-async fn expired_entry_denies() {
+async fn legacy_router_denies_expired_entry() {
     let (pair, _pkcs8, manifest) = fixture();
     let (path, _file) = fresh(json!([entry(&pair, false, Some(now().saturating_sub(1)))]));
     let (status, value) = send(router_with_path(path), body(&manifest, PACKAGE)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(value["verdict"], "expired");
+    denied(status, &value);
 }
 
 #[tokio::test]
-async fn changed_package_is_digest_mismatch() {
+async fn legacy_router_denies_changed_package() {
     let (pair, _pkcs8, manifest) = fixture();
     let (path, _file) = fresh(json!([entry(&pair, false, None)]));
     let (status, value) = send(
@@ -164,42 +183,38 @@ async fn changed_package_is_digest_mismatch() {
         body(&manifest, b"example-kitchen-package-v2"),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(value["verdict"], "digest_mismatch");
+    denied(status, &value);
 }
 
 #[tokio::test]
-async fn tampered_manifest_is_bad_signature() {
+async fn legacy_router_denies_tampered_manifest() {
     let (pair, _pkcs8, mut manifest) = fixture();
     manifest.entrypoint = "/kitchen/orders".to_string();
     let (path, _file) = fresh(json!([entry(&pair, false, None)]));
     let (status, value) = send(router_with_path(path), body(&manifest, PACKAGE)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(value["verdict"], "bad_signature");
+    denied(status, &value);
 }
 
 #[tokio::test]
-async fn no_pinned_entry_is_unknown_signer() {
+async fn legacy_router_denies_without_pinned_entry() {
     let (_pair, _pkcs8, manifest) = fixture();
     let (path, _file) = fresh(json!([]));
     let (status, value) = send(router_with_path(path), body(&manifest, PACKAGE)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(value["verdict"], "unknown_signer");
+    denied(status, &value);
 }
 
 #[tokio::test]
-async fn unsupported_schema_is_invalid_manifest() {
+async fn legacy_router_denies_unsupported_schema() {
     let (pair, _pkcs8, manifest) = fixture();
     let (path, _file) = fresh(json!([entry(&pair, false, None)]));
     let mut value = body(&manifest, PACKAGE);
     value["manifest"]["schema"] = json!(2);
     let (status, response) = send(router_with_path(path), value).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(response["verdict"], "invalid_manifest");
+    denied(status, &response);
 }
 
 #[tokio::test]
-async fn stale_snapshot_is_unavailable() {
+async fn legacy_router_denies_stale_snapshot() {
     let (pair, _pkcs8, manifest) = fixture();
     let (path, _file) = config(
         json!([entry(&pair, false, None)]),
@@ -207,22 +222,20 @@ async fn stale_snapshot_is_unavailable() {
         3600,
     );
     let (status, value) = send(router_with_path(path), body(&manifest, PACKAGE)).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(value["error"]["code"], "TRUST_SNAPSHOT_STALE");
+    denied(status, &value);
 }
 
 #[tokio::test]
-async fn missing_trust_config_is_unavailable() {
+async fn legacy_router_denies_missing_trust_config() {
     let (_pair, _pkcs8, manifest) = fixture();
     let path = std::env::temp_dir().join("erpx-catalog-trust-config-missing.json");
     let _ = std::fs::remove_file(&path);
     let (status, value) = send(router_with_path(path), body(&manifest, PACKAGE)).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(value["error"]["code"], "TRUST_CONFIG_UNAVAILABLE");
+    denied(status, &value);
 }
 
 #[tokio::test]
-async fn malformed_trust_config_is_invalid() {
+async fn legacy_router_denies_malformed_trust_config() {
     let (_pair, _pkcs8, manifest) = fixture();
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), "not json").unwrap();
@@ -231,61 +244,92 @@ async fn malformed_trust_config_is_invalid() {
         body(&manifest, PACKAGE),
     )
     .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(value["error"]["code"], "TRUST_CONFIG_INVALID");
+    denied(status, &value);
 }
 
 #[tokio::test]
-async fn oversize_body_is_too_large() {
+async fn legacy_router_denies_oversize_body() {
     let (pair, _pkcs8, manifest) = fixture();
     let (path, _file) = fresh(json!([entry(&pair, false, None)]));
     let package = vec![b'x'; MAX_BODY];
     let (status, value) = send(router_with_path(path), body(&manifest, &package)).await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(value["error"]["code"], "BODY_TOO_LARGE");
+    denied(status, &value);
 }
 
 #[tokio::test]
-async fn verified_package_installs_and_opens_shell_after_reload() {
+async fn trust_verdicts_install_and_open_shell_after_reload() {
     let (pair, _pkcs8, manifest) = fixture();
     let (path, _file) = config(json!([entry(&pair, false, None)]), now(), 3600);
     let (status, value) = send(router_with_path(path), body(&manifest, PACKAGE)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(value["verdict"], "valid");
-    assert_eq!(value["product_id"], PRODUCT);
-    assert_eq!(value["version"], "1.4.0");
+    denied(status, &value);
 
-    let (stale, _stale_file) = config(
-        json!([entry(&pair, false, None)]),
-        now().saturating_sub(7200),
-        3600,
+    let at = now();
+    let auth = Ed25519Trust::new(vec![trusted(&pair, false, None)], at);
+    assert_eq!(
+        auth.package(PACKAGE).verify(&manifest),
+        Ok(PUBLISHER.to_string())
     );
-    let (status, value) = send(router_with_path(stale), body(&manifest, PACKAGE)).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(value["error"]["code"], "TRUST_SNAPSHOT_STALE");
+    assert_eq!(
+        auth.package(b"example-kitchen-package-v2")
+            .verify(&manifest),
+        Err(TrustError::DigestMismatch)
+    );
+    let mut tampered = manifest.clone();
+    tampered.entrypoint = "/kitchen/orders".to_string();
+    assert!(matches!(
+        auth.package(PACKAGE).verify(&tampered),
+        Err(TrustError::UnknownSigner(_))
+    ));
+    let mut unsupported = manifest.clone();
+    unsupported.schema = 2;
+    assert!(matches!(
+        auth.package(PACKAGE).verify(&unsupported),
+        Err(TrustError::UnknownSigner(_))
+    ));
+    let revoked = Ed25519Trust::new(vec![trusted(&pair, true, None)], at);
+    assert_eq!(
+        revoked.package(PACKAGE).verify(&manifest),
+        Err(TrustError::Revoked)
+    );
+    let expired = Ed25519Trust::new(vec![trusted(&pair, false, Some(at.saturating_sub(1)))], at);
+    assert_eq!(
+        expired.package(PACKAGE).verify(&manifest),
+        Err(TrustError::Expired)
+    );
+    let unpinned = Ed25519Trust::new(vec![], at);
+    assert!(matches!(
+        unpinned.package(PACKAGE).verify(&manifest),
+        Err(TrustError::UnknownSigner(_))
+    ));
+    assert!(matches!(
+        Ed25519Trust::from_snapshot(
+            TrustSnapshot::new(
+                vec![trusted(&pair, false, None)],
+                at.saturating_sub(7200),
+                3600,
+            ),
+            at,
+        ),
+        Err(TrustError::Expired)
+    ));
 
-    let trusted = TrustedEntry::new(
-        PUBLISHER,
-        OWNER,
-        ProductId::new(PRODUCT).unwrap(),
-        &hex::encode(pair.public_key().as_ref()),
-    )
-    .unwrap();
-    let auth = Ed25519Trust::new(vec![trusted], now());
-    let trust = auth.package(PACKAGE);
     let product = ProductId::new(PRODUCT).unwrap();
     let mut registry = Registry::new(3);
     registry.add_module("pos", Version::new(2, 0, 0)).unwrap();
     registry.allow_permission("kitchen.read").unwrap();
     registry.allow_permission("kitchen.write").unwrap();
     let receipt = registry
-        .install(&trust, "install-kitchen-e2e", manifest.clone())
+        .install(
+            &auth.package(PACKAGE),
+            "install-kitchen-e2e",
+            manifest.clone(),
+        )
         .unwrap();
     assert_eq!(receipt.command_id, "install-kitchen-e2e");
     assert_eq!(receipt.product_id, product);
     assert_eq!(receipt.version, Version::new(1, 4, 0));
     assert_eq!(receipt.digest, package_digest(PACKAGE));
-    registry.enable(&trust, &product).unwrap();
+    registry.enable(&auth.package(PACKAGE), &product).unwrap();
 
     let dir = tempfile::tempdir().unwrap();
     let store = FileStore::new(dir.path().join("registry.json"));
