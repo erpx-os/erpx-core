@@ -213,14 +213,16 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert_eq!(
-            edge_identity_from(true, None).err(),
-            Some(
-                "ERPX_EDGE_IDENTITY_KEY_HEX is required when ERPX_EDGE_TRUST_CF_FROM_LOOPBACK=1"
-                    .to_owned()
-            )
-        );
-        for value in ["", "zz", &"00".repeat(32)] {
+        for value in [None, Some("")] {
+            assert_eq!(
+                edge_identity_from(true, value).err(),
+                Some(
+                    "ERPX_EDGE_IDENTITY_KEY_HEX is required when ERPX_EDGE_TRUST_CF_FROM_LOOPBACK=1"
+                        .to_owned()
+                )
+            );
+        }
+        for value in ["zz", &"00".repeat(32)] {
             assert_eq!(
                 edge_identity_from(true, Some(value)).err(),
                 Some("ERPX_EDGE_IDENTITY_KEY_HEX must be 64 hex characters and nonzero".to_owned()),
