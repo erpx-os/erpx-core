@@ -7595,6 +7595,9 @@ impl FetchError {
                 message,
             } => match status {
                 401 => ServiceError::Unauthorized,
+                403 if code.as_deref() == Some("FIELD_SERVICE_CONFIGURATION_SCOPE_CHANGED") => {
+                    ServiceError::Unavailable(message)
+                }
                 403 => ServiceError::Forbidden,
                 404 => ServiceError::NotFound,
                 409 => ServiceError::Conflict(message, code),
@@ -14564,6 +14567,27 @@ mod tests {
         let err = run(port(Stub::new(200, &bad_period)).get_parts_prerequisites())
             .expect_err("period version");
         assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_configuration_scope_denied_is_unavailable_not_forbidden() {
+        let body = r#"{"error":{"code":"FIELD_SERVICE_CONFIGURATION_SCOPE_CHANGED","message":"The configured Field Service scope changed."}}"#;
+        let stub = Stub::new(403, body);
+        let err = run(port(stub.clone()).get_parts_prerequisites()).expect_err("scope");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("The configured Field Service scope changed.".to_owned())
+        );
+        assert_eq!(stub.calls().len(), 1);
+        let err = run(port(Stub::new(403, body)).get_customer_preparation()).expect_err("scope");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        let denied = run(port(Stub::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"Denied."}}"#,
+        ))
+        .get_parts_prerequisites())
+        .expect_err("forbidden");
+        assert_eq!(denied, ServiceError::Forbidden);
     }
 
     #[test]
