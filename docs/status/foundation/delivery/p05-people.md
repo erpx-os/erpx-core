@@ -1013,3 +1013,7 @@ remains **NO-GO for release**; P05-PEOPLE-05 stays submitted-not-certified.
 ## 2026-12-17 lead acceptance update
 
 REV-PEOPLE-04 aligned the stylesheet with the shared tokens and REV-PEOPLE-05 independently passed every acceptance criterion: 44 passed, 0 failed (erpx-people-product-ui, container, CARGO_BUILD_JOBS=2), committed 10ed00738b. P05-PEOPLE-04 (Verify correctness) is therefore done for the implemented slice. P05-PEOPLE-05 stays in review until the live round trip and the launcher/Shell mounts for LeaveList, PersonRecord, and RunRecord are proven.
+
+### -04 Verify correctness evidence (lane 243, 2026-12-19): BLOCKED on infrastructure
+
+No product verdict recorded. Harness-B assembly passed (lane PG 4 DBs + roles, scanner defs, synthetic first-admin bootstrap; first attempt's `--local-config` rejection traced to missing `private-field-api` in the shared binary). Every journey leg NOT RUN: server builds OOM-killed (`sccache: Compiler killed by signal 9`), then host data volume hit 100% (295Mi avail) wedging the VM fleet-wide — cargo lock EIO, all docker exec failing, container meta.db EIO. The only available server binary predates the stamp-fix commits and was not used as write-leg evidence. Drivers/probe written and rerun-ready (recipe in lane report); fixture SQL generated but never applied. Resume lane 274 dispatched after disk remediation. Evidence: `.scratch/dev/ember-native/lane243/REPORT.md`.
