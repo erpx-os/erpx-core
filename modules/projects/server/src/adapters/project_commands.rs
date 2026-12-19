@@ -113,7 +113,7 @@ type MilestoneRow = (
     i64,
     Option<i64>,
 );
-const MILESTONE: &str = "SELECT id,company_id,project_id,parent_milestone_id,ordinal_position,\
+const MILESTONE: &str = "SELECT id,company_id,project_id,parent_milestone_id,ordinal_position::bigint,\
     title,description,due_at,owner_user_id,state,version,completed_at \
     FROM staff_project_milestones WHERE id=$1 AND company_id=$2 AND project_id=$3 FOR UPDATE";
 

@@ -1398,7 +1398,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            resolved,
+            serde_json::Value::Array(resolved),
             serde_json::json!(["user-1", "assignment-1", "role-1", "company-1", false])
         );
         let without_assignment = ActorContext {
