@@ -431,7 +431,7 @@ fn classify_binds(sql: &str, positions: &[usize]) -> Result<Vec<Option<BindClass
                 Some(BindClass::Company)
             } else if identifier.ends_with("company_id") {
                 Some(BindClass::Company)
-            } else if identifier == "actor_id" || identifier.ends_with("_user_id") {
+            } else if identifier == "user_id" || identifier == "actor_id" || identifier.ends_with("_user_id") {
                 Some(BindClass::User)
             } else if identifier == "assignment_id" {
                 Some(BindClass::Assignment)

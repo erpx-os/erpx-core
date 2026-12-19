@@ -19,8 +19,8 @@
 use erpx_commercial_server::public::purchases::CommercialCatalogue;
 use erpx_people_payroll_server::public::native_r3_learning_worker_startup::PgWsPoolBackend;
 use erpx_people_payroll_server::public::native_r3_project_worker_startup::{
-    PgWorkerStartupStore, ProjectWorkerStartupEngine, WorkerStartupEnginePort, WorkerStartupPorts,
-    WorkerStartupTarget,
+    PgWorkerStartupStore, ProjectWorkerStartupEngine, UnconfiguredWorkerStartupAuthority,
+    WorkerStartupEnginePort, WorkerStartupPorts, WorkerStartupTarget,
 };
 use erpx_people_payroll_server::public::native_r3_worker_people_options::{
     PgWorkerPeopleOptionsRead, WorkerPeopleOptionsRead, WorkerPeopleOptionsTarget,
@@ -31,7 +31,8 @@ use erpx_platform_shared_server::public::BusinessError;
 use std::sync::Arc;
 
 pub use erpx_people_payroll_server::public::native_r3_project_worker_startup::{
-    WorkerStartupFuture, WorkerStartupStorePort,
+    WorkerStartupActor, WorkerStartupAuthority, WorkerStartupAuthorityRequest, WorkerStartupFuture,
+    WorkerStartupStorePort,
 };
 pub use erpx_people_payroll_server::public::native_r3_worker_people_options::{
     PeopleFuture, WorkerPersonOption,
@@ -78,17 +79,36 @@ fn people_target(target: &ProjectWorkerStartupTarget) -> WorkerPeopleOptionsTarg
 pub fn project_worker_startup_router(
     targets: Vec<ProjectWorkerStartupTarget>,
 ) -> Result<Router, BusinessError> {
-    let startup = erpx_people_payroll_server::public::native_r3_project_worker_startup::router(
+    project_worker_startup_router_with_authority(
+        targets
+            .into_iter()
+            .map(|target| {
+                (
+                    target,
+                    Arc::new(UnconfiguredWorkerStartupAuthority)
+                        as Arc<dyn WorkerStartupAuthority>,
+                )
+            })
+            .collect(),
+    )
+}
+
+pub fn project_worker_startup_router_with_authority(
+    targets: Vec<(ProjectWorkerStartupTarget, Arc<dyn WorkerStartupAuthority>)>,
+) -> Result<Router, BusinessError> {
+    let startup = erpx_people_payroll_server::public::native_r3_project_worker_startup::router_with_authority(
         targets
             .iter()
-            .map(|target| (startup_target(target), target.ports.clone()))
+            .map(|(target, authority)| {
+                (startup_target(target), target.ports.clone(), authority.clone())
+            })
             .collect(),
     )?;
     let people =
         erpx_people_payroll_server::public::native_r3_worker_people_options::router_with_reader(
             targets
                 .iter()
-                .map(|target| (people_target(target), target.people.clone()))
+                .map(|(target, _authority)| (people_target(target), target.people.clone()))
                 .collect(),
         )?;
     Ok(startup.merge(people))
@@ -99,10 +119,29 @@ pub fn project_worker_startup_router(
 pub fn project_worker_startup_router_without_people(
     targets: Vec<ProjectWorkerStartupTarget>,
 ) -> Result<Router, BusinessError> {
-    erpx_people_payroll_server::public::native_r3_project_worker_startup::router(
+    project_worker_startup_router_without_people_with_authority(
+        targets
+            .into_iter()
+            .map(|target| {
+                (
+                    target,
+                    Arc::new(UnconfiguredWorkerStartupAuthority)
+                        as Arc<dyn WorkerStartupAuthority>,
+                )
+            })
+            .collect(),
+    )
+}
+
+pub fn project_worker_startup_router_without_people_with_authority(
+    targets: Vec<(ProjectWorkerStartupTarget, Arc<dyn WorkerStartupAuthority>)>,
+) -> Result<Router, BusinessError> {
+    erpx_people_payroll_server::public::native_r3_project_worker_startup::router_with_authority(
         targets
             .iter()
-            .map(|target| (startup_target(target), target.ports.clone()))
+            .map(|(target, authority)| {
+                (startup_target(target), target.ports.clone(), authority.clone())
+            })
             .collect(),
     )
 }
@@ -150,7 +189,7 @@ pub fn project_worker_startup_router_for_holdings_without_people(
 mod tests {
     use super::*;
     use erpx_people_payroll_server::public::native_r3_project_worker_startup::{
-        WorkerStartupActor, WorkerStartupSelection,
+        WorkerStartupActor, WorkerStartupAuthorityRequest, WorkerStartupSelection, valid_id,
     };
     use erpx_platform_runtime_server::public::http_support::Router;
     use serde_json::{Value, json};
@@ -259,6 +298,64 @@ mod tests {
         }
     }
 
+    struct HeaderAuthority;
+
+    impl WorkerStartupAuthority for HeaderAuthority {
+        fn authorize<'a>(
+            &'a self,
+            request: &'a WorkerStartupAuthorityRequest,
+        ) -> WorkerStartupFuture<'a, WorkerStartupActor> {
+            let headers = request.headers.clone();
+            Box::pin(async move {
+                use erpx_platform_runtime_server::public::http_support::HeaderName;
+                let one = |name: &'static str| {
+                    let mut values = headers.get_all(HeaderName::from_static(name)).iter();
+                    let first = values.next();
+                    if values.next().is_some() {
+                        return Err(BusinessError::invalid("VALIDATION_FAILED", "Duplicate header."));
+                    }
+                    match first {
+                        Some(value) => value
+                            .to_str()
+                            .map_err(|_| BusinessError::invalid("VALIDATION_FAILED", "Invalid header.")),
+                        None => Err(BusinessError::invalid("VALIDATION_FAILED", "Missing context header.")),
+                    }
+                };
+                let required = |name: &'static str| {
+                    one(name).and_then(|value| {
+                        if valid_id(value) {
+                            Ok(value.to_owned())
+                        } else {
+                            Err(BusinessError::invalid("VALIDATION_FAILED", "Missing context header."))
+                        }
+                    })
+                };
+                let permissions = one("x-erpx-context-permissions")
+                    .map(|raw| {
+                        raw.split(',')
+                            .map(|p| p.trim().to_owned())
+                            .filter(|p| !p.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(WorkerStartupActor {
+                    company_id: required("x-erpx-context-company")?,
+                    user_id: required("x-erpx-context-user")?,
+                    assignment_id: required("x-erpx-context-assignment")?,
+                    permissions,
+                })
+            })
+        }
+    }
+
+    fn full_router() -> Router {
+        super::project_worker_startup_router_with_authority(vec![(
+            target(),
+            Arc::new(HeaderAuthority) as Arc<dyn WorkerStartupAuthority>,
+        )])
+        .unwrap()
+    }
+
     fn target() -> ProjectWorkerStartupTarget {
         ProjectWorkerStartupTarget {
             host: "acme.test".into(),
@@ -322,7 +419,7 @@ mod tests {
     async fn full_router_serves_all_seven_branches() {
         let base = "/api/v1/holdings/acme/people/project-worker-startup";
         let (code, body) = serve(
-            super::project_worker_startup_router(vec![target()]).unwrap(),
+            full_router(),
             get(base, ""),
         )
         .await;
@@ -330,7 +427,7 @@ mod tests {
         assert_eq!(body["data"]["readiness"], "selection-required");
 
         let (code, body) = serve(
-            super::project_worker_startup_router(vec![target()]).unwrap(),
+            full_router(),
             get(&format!("{base}/accounts?query=Ada"), ""),
         )
         .await;
@@ -338,7 +435,7 @@ mod tests {
         assert_eq!(body["data"]["query"], "Ada");
 
         let (code, body) = serve(
-            super::project_worker_startup_router(vec![target()]).unwrap(),
+            full_router(),
             get(&format!("{base}/people?query=Ada"), ""),
         )
         .await;
@@ -350,7 +447,7 @@ mod tests {
             context()
         );
         let (code, body) = serve(
-            super::project_worker_startup_router(vec![target()]).unwrap(),
+            full_router(),
             post(
                 &format!("{base}/prepare"),
                 &prepare,
@@ -366,7 +463,7 @@ mod tests {
             context()
         );
         let (code, body) = serve(
-            super::project_worker_startup_router(vec![target()]).unwrap(),
+            full_router(),
             post(
                 &format!("{base}/p-1/placement/preview"),
                 &placement,
@@ -383,7 +480,7 @@ mod tests {
             context()
         );
         let (code, body) = serve(
-            super::project_worker_startup_router(vec![target()]).unwrap(),
+            full_router(),
             post(
                 &format!("{base}/p-1/placement/submit"),
                 &submit,
@@ -395,7 +492,7 @@ mod tests {
         assert_eq!(body["data"]["status"], "scheduled");
 
         let (code, body) = serve(
-            super::project_worker_startup_router(vec![target()]).unwrap(),
+            full_router(),
             post(
                 &format!("{base}/p-1/placements/case-1/cancel"),
                 r#"{"expectedVersion":3}"#,

@@ -4068,6 +4068,7 @@ mod tests {
                     )
                 ),
                 SQL_FINAL_ROOT_MEMBERS,
+                2,
             ),
             (
                 RD_FINAL_ROOT_PROJECTS,
@@ -4079,11 +4080,12 @@ mod tests {
                     )
                 ),
                 SQL_FINAL_ROOT_PROJECTS,
+                1,
             ),
         ];
-        for (kind, rendered, expected) in cases {
+        for (kind, rendered, expected, selects) in cases {
             assert_eq!(rendered, expected, "{kind}");
-            assert_eq!(rendered.matches("SELECT ").count(), 1, "{kind}");
+            assert_eq!(rendered.matches("SELECT ").count(), selects, "{kind}");
             let upper = rendered.to_ascii_uppercase();
             assert!(!upper.contains("INSERT"), "{kind}");
             assert!(!upper.contains("UPDATE "), "{kind}");
