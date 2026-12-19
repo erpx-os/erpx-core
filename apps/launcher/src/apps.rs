@@ -4,9 +4,10 @@ use dioxus::prelude::*;
 use erpx_apps_product_ui::screens::error_line;
 use erpx_apps_product_ui::{
     AnnouncementCompose, Announcements, AppointmentCompose, Appointments, AppsHome, AppsPort,
-    Calendar, CalendarView, CalendarViewAt, HttpAppsPort, MenuForm, NoticeCompose, NoticeList,
-    NoticeRecord, NotificationList, PostActions, PostComments, PostCompose, PostList, PostRecord,
-    StoryCompose, StoryList, TopicFollowForm,
+    Calendar, CalendarView, CalendarViewAt, Conversation, ConversationList, DailyPlan,
+    HierarchyList, HttpAppsPort, MenuForm, NoticeCompose, NoticeList, NoticeRecord,
+    NotificationList, PeopleList, PostActions, PostComments, PostCompose, PostList, PostRecord,
+    RoomCompose, StoryCompose, StoryList, TeamScreen, TopicFollowForm, valid_plan_date,
 };
 
 #[derive(Clone)]
@@ -41,10 +42,17 @@ enum Screen {
     AppointmentCompose,
     Announcements,
     AnnouncementCompose,
+    Hierarchy,
+    DailyPlan,
+    Conversations,
+    Conversation,
+    People,
+    Team,
+    RoomCompose,
 }
 
 impl Screen {
-    fn all() -> [Screen; 21] {
+    fn all() -> [Screen; 28] {
         [
             Screen::Home,
             Screen::Posts,
@@ -67,6 +75,13 @@ impl Screen {
             Screen::AppointmentCompose,
             Screen::Announcements,
             Screen::AnnouncementCompose,
+            Screen::Hierarchy,
+            Screen::DailyPlan,
+            Screen::Conversations,
+            Screen::Conversation,
+            Screen::People,
+            Screen::Team,
+            Screen::RoomCompose,
         ]
     }
 
@@ -93,6 +108,13 @@ impl Screen {
             Screen::AppointmentCompose => "apps-appointment-compose",
             Screen::Announcements => "apps-announcements",
             Screen::AnnouncementCompose => "apps-announcement-compose",
+            Screen::Hierarchy => "apps-hierarchy",
+            Screen::DailyPlan => "apps-daily-plan",
+            Screen::Conversations => "apps-conversations",
+            Screen::Conversation => "apps-conversation",
+            Screen::People => "apps-people",
+            Screen::Team => "apps-team",
+            Screen::RoomCompose => "apps-room-compose",
         }
     }
 
@@ -119,6 +141,13 @@ impl Screen {
             Screen::AppointmentCompose => "New appointment",
             Screen::Announcements => "Announcements",
             Screen::AnnouncementCompose => "New announcement",
+            Screen::Hierarchy => "Hierarchy",
+            Screen::DailyPlan => "Daily plan",
+            Screen::Conversations => "Conversations",
+            Screen::Conversation => "Conversation",
+            Screen::People => "People",
+            Screen::Team => "Team",
+            Screen::RoomCompose => "New room",
         }
     }
 }
@@ -330,6 +359,41 @@ fn AnnouncementComposeView(port: Port, slug: String) -> Element {
     AnnouncementCompose(port.0, slug, None, "standalone")
 }
 
+#[component]
+fn HierarchyView(port: Port, slug: String) -> Element {
+    HierarchyList(port.0, slug)
+}
+
+#[component]
+fn DailyPlanView(port: Port, slug: String, date: String) -> Element {
+    DailyPlan(port.0, slug, date)
+}
+
+#[component]
+fn ConversationsView(port: Port, slug: String) -> Element {
+    ConversationList(port.0, slug)
+}
+
+#[component]
+fn ConversationView(port: Port, slug: String, id: String) -> Element {
+    Conversation(port.0, slug, id)
+}
+
+#[component]
+fn PeopleView(port: Port, slug: String) -> Element {
+    PeopleList(port.0, slug)
+}
+
+#[component]
+fn TeamView(port: Port, slug: String, id: String) -> Element {
+    TeamScreen(port.0, slug, id)
+}
+
+#[component]
+fn RoomComposeView(port: Port, slug: String) -> Element {
+    RoomCompose(port.0, slug, "standalone")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Gate {
     Open(erpx_client::Context),
@@ -435,11 +499,21 @@ pub fn AppsStandalone() -> Element {
     let comments_id = use_signal(|| None::<String>);
     let notice_text = use_signal(String::new);
     let notice_id = use_signal(|| None::<String>);
+    let room_text = use_signal(String::new);
+    let room_id = use_signal(|| None::<String>);
+    let team_text = use_signal(String::new);
+    let team_id = use_signal(|| None::<String>);
+    let mut plan_text = use_signal(String::new);
+    let mut plan_date = use_signal(|| None::<String>);
     let active = *screen.read();
     let open_post = post_id.read().clone();
     let open_actions = actions_id.read().clone();
     let open_comments = comments_id.read().clone();
     let open_notice = notice_id.read().clone();
+    let open_room = room_id.read().clone();
+    let open_team = team_id.read().clone();
+    let open_plan = plan_date.read().clone();
+    let plan_value = plan_text.read().clone();
     let view = Port(port.clone());
     let body = match active {
         Screen::Home => rsx! {
@@ -559,6 +633,73 @@ pub fn AppsStandalone() -> Element {
                 AnnouncementComposeView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::Hierarchy => rsx! {
+            div { key: "{Screen::Hierarchy.key()}",
+                HierarchyView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::DailyPlan => rsx! {
+            div { class: "app-root",
+                section { class: "app-card", aria_label: "Daily plan",
+                    h2 { class: "app-h2", "Daily plan" }
+                    div { class: "app-scope-row",
+                        input {
+                            class: "app-input",
+                            type: "text",
+                            value: "{plan_value}",
+                            placeholder: "Plan date",
+                            aria_label: "Plan date",
+                            oninput: move |evt| plan_text.set(evt.value()),
+                        }
+                        button {
+                            class: "app-btn app-btn-ghost",
+                            type: "button",
+                            disabled: !valid_plan_date(plan_value.trim()),
+                            onclick: move |_| {
+                                plan_date.set(valid_plan_date(plan_text.read().trim()).then(|| plan_text.read().trim().to_owned()))
+                            },
+                            "Open"
+                        }
+                    }
+                }
+            }
+            if let Some(date) = &open_plan {
+                div { key: "apps-daily-plan-{date}",
+                    DailyPlanView { port: view.clone(), slug: slug.clone(), date: date.clone() }
+                }
+            }
+        },
+        Screen::Conversations => rsx! {
+            div { key: "{Screen::Conversations.key()}",
+                ConversationsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Conversation => rsx! {
+            { lookup("Conversation", "Room ID", room_text, room_id) }
+            if let Some(id) = &open_room {
+                div { key: "apps-conversation-{id}",
+                    ConversationView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::People => rsx! {
+            div { key: "{Screen::People.key()}",
+                PeopleView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Team => rsx! {
+            { lookup("Team", "Team ID", team_text, team_id) }
+            if let Some(id) = &open_team {
+                div { key: "apps-team-{id}",
+                    TeamView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::RoomCompose => rsx! {
+            div { key: "{Screen::RoomCompose.key()}",
+                RoomComposeView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { class: "app-scope-row", aria_label: "Apps screens",
@@ -584,7 +725,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 21);
+        assert_eq!(all.len(), 28);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -684,5 +825,41 @@ mod screen_tests {
         assert_eq!(Screen::Announcements.label(), "Announcements");
         assert_eq!(Screen::AnnouncementCompose.key(), "apps-announcement-compose");
         assert_eq!(Screen::AnnouncementCompose.label(), "New announcement");
+    }
+
+    #[test]
+    fn standalone_mounts_next_seven_journey_screens_behind_the_gate() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        for view in [
+            "HierarchyView",
+            "DailyPlanView",
+            "ConversationsView",
+            "ConversationView",
+            "PeopleView",
+            "TeamView",
+            "RoomComposeView",
+        ] {
+            let at = mount.find(view).expect("mounted view");
+            assert!(gate_at < at, "{view} must mount behind the gate");
+        }
+        assert_eq!(Screen::Hierarchy.key(), "apps-hierarchy");
+        assert_eq!(Screen::Hierarchy.label(), "Hierarchy");
+        assert_eq!(Screen::DailyPlan.key(), "apps-daily-plan");
+        assert_eq!(Screen::DailyPlan.label(), "Daily plan");
+        assert_eq!(Screen::Conversations.key(), "apps-conversations");
+        assert_eq!(Screen::Conversations.label(), "Conversations");
+        assert_eq!(Screen::Conversation.key(), "apps-conversation");
+        assert_eq!(Screen::Conversation.label(), "Conversation");
+        assert_eq!(Screen::People.key(), "apps-people");
+        assert_eq!(Screen::People.label(), "People");
+        assert_eq!(Screen::Team.key(), "apps-team");
+        assert_eq!(Screen::Team.label(), "Team");
+        assert_eq!(Screen::RoomCompose.key(), "apps-room-compose");
+        assert_eq!(Screen::RoomCompose.label(), "New room");
     }
 }
