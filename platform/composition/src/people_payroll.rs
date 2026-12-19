@@ -18,7 +18,7 @@ use erpx_finance_server::public::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest, WorkPermissionRequirement,
@@ -28,7 +28,7 @@ use erpx_identity_access_server::public::{
 #[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::{
     account_companies::read_account_companies,
-    account_inbound_http::{CapturedHoldingMutation, unique_request_header},
+    account_inbound_http::unique_request_header,
     account_work_presentation::{
         lock_account_work_presentation_sources, read_account_work_presentation,
     },
@@ -1149,22 +1149,14 @@ impl<C: Clock + Send + Sync + 'static> PeoplePayrollBackend<C> {
     fn context(
         &self,
         headers: &HeaderMap,
-    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
         }
         let (branch, department) = self.scopes.slugs(headers)?;
-        Ok((
-            inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
-        ))
+        let captured = CapturedHoldingMutation::capture(headers, branch, department);
+        Ok((inbound.into_proof(), captured))
     }
 }
 
@@ -1174,12 +1166,20 @@ impl<C: Clock + Send + Sync + 'static> PayrollCommandHttpBackend for PeoplePayro
         request: PayrollCommandHttpRequest<'a>,
     ) -> PayrollCommandHttpFuture<'a, PayrollCommandHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let mutation = request.kind.is_mutation();
+            let company = self.service.company().clone();
             self.service
                 .command(
                     request.host,
                     proof,
-                    move || Ok(selection),
+                    move || {
+                        if mutation {
+                            captured.resolve()
+                        } else {
+                            captured.resolve_read(company)
+                        }
+                    },
                     request.kind.clone(),
                     request.body.clone(),
                     request.key.cloned(),
@@ -1196,26 +1196,37 @@ impl<C: Clock + Send + Sync + 'static> PayrollReadHttpBackend for PeoplePayrollB
         request: PayrollReadHttpRequest<'a>,
     ) -> PayrollReadHttpFuture<'a, PayrollReadHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             match request.kind {
                 PayrollReadHttpKind::Summary { pay_month } => self
                     .service
-                    .summary(request.host, proof, move || Ok(selection), pay_month)
+                    .summary(
+                        request.host,
+                        proof,
+                        move || captured.resolve_read(company),
+                        pay_month,
+                    )
                     .await
                     .map_err(business),
                 PayrollReadHttpKind::Runs => self
                     .service
-                    .runs(request.host, proof, move || Ok(selection))
+                    .runs(request.host, proof, move || captured.resolve_read(company))
                     .await
                     .map_err(business),
                 PayrollReadHttpKind::History { cursor } => self
                     .service
-                    .history(request.host, proof, move || Ok(selection), cursor)
+                    .history(
+                        request.host,
+                        proof,
+                        move || captured.resolve_read(company),
+                        cursor,
+                    )
                     .await
                     .map_err(business),
                 PayrollReadHttpKind::WorkRows => self
                     .service
-                    .work_rows(request.host, proof, move || Ok(selection))
+                    .work_rows(request.host, proof, move || captured.resolve_read(company))
                     .await
                     .map_err(business),
             }
