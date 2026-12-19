@@ -23,6 +23,8 @@ pub(crate) mod planning_read;
 pub mod production_order_command_executor;
 pub mod production_order_command_http;
 pub mod production_order_command_postgres;
+pub mod production_order_read;
+pub mod production_order_read_http;
 pub mod production_profiles_http;
 pub mod production_profiles_postgres;
 pub mod production_root_http;

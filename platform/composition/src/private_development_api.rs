@@ -1249,6 +1249,9 @@ pub struct DevelopmentApiConfiguration {
     field_service_parts_posting_setups: BTreeSet<HoldingId>,
     field_service_parts_prerequisites: BTreeSet<HoldingId>,
     field_service_stock_setups: BTreeSet<HoldingId>,
+    field_service_parts_posting_reads: BTreeSet<HoldingId>,
+    field_service_parts_prerequisite_reads: BTreeSet<HoldingId>,
+    field_service_stock_reads: BTreeSet<HoldingId>,
     field_service_initial_counts:
         BTreeMap<HoldingId, crate::service_initial_physical_stock::CountBindingFeatures>,
     field_service_source_record_reads:
@@ -3026,6 +3029,9 @@ impl DevelopmentApiConfiguration {
             field_service_parts_posting_setups,
             field_service_parts_prerequisites,
             field_service_stock_setups,
+            field_service_parts_posting_reads: BTreeSet::new(),
+            field_service_parts_prerequisite_reads: BTreeSet::new(),
+            field_service_stock_reads: BTreeSet::new(),
             field_service_initial_counts,
             field_service_source_record_reads,
             field_attachment_links,
@@ -3931,6 +3937,9 @@ impl LocalApiConfiguration {
             field_service_parts_posting_setups: BTreeSet::new(),
             field_service_parts_prerequisites: BTreeSet::new(),
             field_service_stock_setups: BTreeSet::new(),
+            field_service_parts_posting_reads: BTreeSet::from([holding_id.clone()]),
+            field_service_parts_prerequisite_reads: BTreeSet::from([holding_id.clone()]),
+            field_service_stock_reads: BTreeSet::from([holding_id.clone()]),
             field_service_initial_counts: BTreeMap::new(),
             field_service_source_record_reads: BTreeMap::from([(
                 holding_id.clone(),
@@ -7593,17 +7602,17 @@ impl erpx_assets_server::public::financial_assets_authority::FinancialAssetsPurc
             let catalogue = current_package_catalogue().map_err(|_| fa_read_unavailable())?;
             let company_id =
                 CompanyId::new(company.to_owned()).map_err(|_| fa_read_unavailable())?;
-            let mut connection = self
+            let mut transaction = self
                 .pool
                 .raw()
-                .acquire()
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
                 .await
                 .map_err(|_| fa_read_unavailable())?;
             let mut reader =
                 erpx_commercial_server::public::purchases::PgCompanyPurchaseReader::new(
                     self.holding.clone(),
                     company_id,
-                    &mut connection,
+                    &mut *transaction,
                     &catalogue,
                 );
             let now = TimestampMillis::new(
@@ -7659,11 +7668,16 @@ impl erpx_assets_server::public::financial_assets_authority::FinancialAssetsPurc
                     history: get("history")?,
                 })
             };
-            Ok(FinancialPurchasedAccess {
+            let purchased = FinancialPurchasedAccess {
                 register: capability("assets.register")?,
                 recognition: capability("finance.asset-recognition")?,
                 disposal: capability("finance.asset-disposal")?,
-            })
+            };
+            transaction
+                .commit()
+                .await
+                .map_err(|_| fa_read_unavailable())?;
+            Ok(purchased)
         })
     }
 }
@@ -8138,6 +8152,9 @@ async fn assemble_checked(
     let mut service_parts_posting_targets = BTreeSet::new();
     let mut service_parts_prerequisite_targets = BTreeSet::new();
     let mut service_stock_setup_targets = BTreeSet::new();
+    let mut service_parts_posting_read_targets = BTreeSet::new();
+    let mut service_parts_prerequisite_read_targets = BTreeSet::new();
+    let mut service_stock_read_targets = BTreeSet::new();
     let mut service_initial_count_targets = BTreeSet::new();
     let mut field_attachment_targets = BTreeSet::new();
     let mut withdrawal_field_configs: BTreeMap<
@@ -9893,6 +9910,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut bom_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut production_order_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut planning_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut planning_evidence_targets = Vec::new();
@@ -11389,6 +11408,15 @@ async fn assemble_checked(
                     origin: format!("https://{}", holding.host),
                     backend: manufacturing_backend.clone(),
                 });
+                #[cfg(feature = "existing-business")]
+                production_order_targets.push(
+                    erpx_manufacturing_server::public::production_order_read_http::ProductionOrderReadHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: manufacturing_backend.clone(),
+                    },
+                );
                 specification_targets.push(
                     erpx_manufacturing_server::public::specification::SpecificationHttpTarget {
                         host: holding.host.clone(),
@@ -20973,6 +21001,15 @@ if !finance_payment_export_stub_targets.is_empty() {
             );
         }
         #[cfg(feature = "existing-business")]
+        if !production_order_targets.is_empty() {
+            router = router.merge(
+                erpx_manufacturing_server::public::production_order_read_http::production_order_read_router(
+                    production_order_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MANUFACTURING_ORDER_READ_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
         if !specification_targets.is_empty() {
             router = router.merge(
                 erpx_manufacturing_server::public::specification::specification_router(
@@ -21819,6 +21856,12 @@ if !finance_payment_export_stub_targets.is_empty() {
                 {
                     service_stock_setup_targets.insert(target.clone());
                     read_configuration.with_stock_setup()
+                } else if config
+                    .field_service_stock_reads
+                    .contains(&holding.registration.holding_id)
+                {
+                    service_stock_read_targets.insert(target.clone());
+                    read_configuration.with_stock_setup()
                 } else {
                     read_configuration
                 };
@@ -21828,6 +21871,12 @@ if !finance_payment_export_stub_targets.is_empty() {
                 {
                     service_parts_prerequisite_targets.insert(target.clone());
                     read_configuration.with_parts_prerequisites()
+                } else if config
+                    .field_service_parts_prerequisite_reads
+                    .contains(&holding.registration.holding_id)
+                {
+                    service_parts_prerequisite_read_targets.insert(target.clone());
+                    read_configuration.with_parts_prerequisites()
                 } else {
                     read_configuration
                 };
@@ -21836,6 +21885,12 @@ if !finance_payment_export_stub_targets.is_empty() {
                     .contains(&holding.registration.holding_id)
                 {
                     service_parts_posting_targets.insert(target.clone());
+                    read_configuration.with_parts_posting_setup()
+                } else if config
+                    .field_service_parts_posting_reads
+                    .contains(&holding.registration.holding_id)
+                {
+                    service_parts_posting_read_targets.insert(target.clone());
                     read_configuration.with_parts_posting_setup()
                 } else {
                     read_configuration
@@ -24150,6 +24205,9 @@ if !finance_payment_export_stub_targets.is_empty() {
         service_parts_posting_targets,
         service_parts_prerequisite_targets,
         service_stock_setup_targets,
+        service_parts_posting_read_targets,
+        service_parts_prerequisite_read_targets,
+        service_stock_read_targets,
         service_initial_count_targets,
         field_attachment_targets,
         field_attachment_bind_targets,
@@ -24458,6 +24516,9 @@ struct Boundary {
     service_parts_posting_targets: BTreeSet<(String, String)>,
     service_parts_prerequisite_targets: BTreeSet<(String, String)>,
     service_stock_setup_targets: BTreeSet<(String, String)>,
+    service_parts_posting_read_targets: BTreeSet<(String, String)>,
+    service_parts_prerequisite_read_targets: BTreeSet<(String, String)>,
+    service_stock_read_targets: BTreeSet<(String, String)>,
     service_initial_count_targets: BTreeSet<(String, String)>,
     field_files_targets: BTreeSet<(String, String)>,
     generic_attachment_targets: BTreeSet<(String, String)>,
@@ -25475,7 +25536,26 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             .as_slice(),
     ) {
         (
-            &axum::http::Method::GET | &axum::http::Method::POST,
+            &axum::http::Method::GET,
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "field-service",
+                "parts-setup",
+            ],
+        ) => {
+            state
+                .service_parts_posting_targets
+                .contains(&(host.to_owned(), (*slug).to_owned()))
+                || state
+                    .service_parts_posting_read_targets
+                    .contains(&(host.to_owned(), (*slug).to_owned()))
+        },
+        (
+            &axum::http::Method::POST,
             [
                 "",
                 "api",
@@ -25524,8 +25604,15 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "parts-setup",
                 "prerequisites",
             ],
-        )
-        | (
+        ) => {
+            state
+                .service_parts_prerequisite_targets
+                .contains(&(host.to_owned(), (*slug).to_owned()))
+                || state
+                    .service_parts_prerequisite_read_targets
+                    .contains(&(host.to_owned(), (*slug).to_owned()))
+        }
+        (
             &axum::http::Method::POST,
             [
                 "",
@@ -25649,7 +25736,39 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             .as_slice(),
     ) {
         (
-            &axum::http::Method::GET | &axum::http::Method::POST,
+            &axum::http::Method::GET,
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "field-service",
+                "customer-preparation",
+            ],
+        )
+        | (
+            &axum::http::Method::GET,
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "field-service",
+                "parts-setup",
+                "stock",
+            ],
+        ) => {
+            state
+                .service_stock_setup_targets
+                .contains(&(host.to_owned(), (*slug).to_owned()))
+                || state
+                    .service_stock_read_targets
+                    .contains(&(host.to_owned(), (*slug).to_owned()))
+        }
+        (
+            &axum::http::Method::POST,
             [
                 "",
                 "api",
@@ -25671,19 +25790,6 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "field-service",
                 "customer-preparation",
                 "confirmations",
-            ],
-        )
-        | (
-            &axum::http::Method::GET,
-            [
-                "",
-                "api",
-                "v1",
-                "holdings",
-                slug,
-                "field-service",
-                "parts-setup",
-                "stock",
             ],
         )
         | (
@@ -31367,6 +31473,30 @@ mod local_configuration_tests {
         assert!(!converted.field_service_parts_prerequisites.contains(holding));
         assert!(!converted.field_service_stock_setups.contains(holding));
         assert!(!converted.field_service_parts_posting_setups.contains(holding));
+    }
+
+    #[test]
+    fn local_configuration_scopes_service_setup_reads() {
+        let parsed =
+            LocalApiConfiguration::parse(&document().to_string()).expect("valid local document");
+        let converted = parsed
+            .into_development_configuration()
+            .expect("local conversion");
+        let holding = &converted.holdings[0].registration.holding_id;
+        for reads in [
+            &converted.field_service_parts_posting_reads,
+            &converted.field_service_parts_prerequisite_reads,
+            &converted.field_service_stock_reads,
+        ] {
+            assert_eq!(reads.len(), 1);
+            assert!(reads.contains(holding));
+        }
+        assert!(converted
+            .field_service_reads
+            .get(holding)
+            .is_some_and(|companies| companies
+                .iter()
+                .any(|company| company.as_str() == "local-co")));
     }
 
     #[test]

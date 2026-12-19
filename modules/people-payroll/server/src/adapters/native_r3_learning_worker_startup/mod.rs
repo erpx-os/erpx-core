@@ -51,7 +51,11 @@ pub use engine::{
     OP_DIRECTORY_CREATE, OP_DIRECTORY_UPDATE, OP_LIFECYCLE_CANCEL, OP_LIFECYCLE_SUBMIT,
     WorkerStartupEngine,
 };
-pub use http::{LearningWorkerStartupPorts, router, router_with_ports};
+pub use http::{
+    LearningWorkerStartupAuthority, LearningWorkerStartupAuthorityRequest,
+    LearningWorkerStartupPorts, UnconfiguredLearningWorkerStartupAuthority, router,
+    router_with_authority, router_with_ports,
+};
 pub use pg_backend::{
     PgWsBackend, PgWsPoolBackend, SQL_ACTIVE_STAFF_PERSON, SQL_WORKER_STARTUP_CONTROL_ACCOUNT,
     SQL_WORKER_STARTUP_CONTROL_OPTIONS, SQL_WORKER_STARTUP_EVIDENCE, SQL_WORKER_STARTUP_ORG_IMAGE,

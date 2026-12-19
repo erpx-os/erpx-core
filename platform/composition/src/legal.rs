@@ -2,7 +2,7 @@ use crate::business_http::BusinessScopeSlugs;
 use erpx_identity_access_server::public::release_reviewers::PgSamePersonReader;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
@@ -134,6 +134,29 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
         PgTransactionError::Business(error) => error,
         PgTransactionError::Persistence(_) => unavailable(),
     }
+}
+
+fn selection(
+    headers: &HeaderMap,
+    branch: Option<String>,
+    department: Option<String>,
+    mutation: bool,
+) -> Result<HoldingWorkspaceRequest, BusinessError> {
+    let captured = CapturedHoldingMutation::capture(headers, branch, department);
+    if mutation {
+        captured.resolve()
+    } else {
+        captured.resolve_rendered_read()
+    }
+}
+
+fn download_selection(
+    headers: &HeaderMap,
+    branch: Option<String>,
+    department: Option<String>,
+    company: CompanyId,
+) -> Result<HoldingWorkspaceRequest, BusinessError> {
+    CapturedHoldingMutation::capture(headers, branch, department).resolve_read(company)
 }
 
 #[derive(Clone, Copy)]
@@ -506,7 +529,7 @@ impl<C: Clock + Send + Sync + 'static> LegalService<C> {
             .execute_with_sources_deferred(
                 host,
                 proof,
-                self.input(input),
+                self.mutation_input(input),
                 Self::access(),
                 LegalSources { records: finance },
                 move |connection, current| {
@@ -1335,58 +1358,15 @@ impl<C: Clock + Send + Sync + 'static> LegalRetentionHttpBackend for LegalRetent
         request: LegalRetentionHttpSessionRequest<'a>,
     ) -> LegalRetentionActorFuture<'a> {
         Box::pin(async move {
-            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
-            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
-                return Err(not_found());
-            }
-            let (branch, department) = self.scopes.slugs(request.headers)?;
-            let selection = HoldingWorkspaceRequest {
-                company_id: self.configuration.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            };
-            let holding = self.configuration.holding.clone();
-            let company = self.configuration.company.clone();
-            self.authorizer
-                .execute_with_sources_deferred(
-                    request.host,
-                    inbound.into_proof(),
-                    move || Ok(selection),
-                    WorkAuthorizationRequest {
-                        permission: "legal.read".into(),
-                        module: Some("legal".into()),
-                        destination: "legal".into(),
-                        api: true,
-                    },
-                    LegalSources { records: false },
-                    move |_, current| {
-                        let holding = holding.clone();
-                        let company = company.clone();
-                        Box::pin(async move {
-                            if current.holding_id() != &holding
-                                || current.selection().workspace().company_id != company
-                            {
-                                return Err(scope().into());
-                            }
-                            let selected = current.selection();
-                            let workspace = selected.workspace();
-                            Ok(LegalAuxiliaryActor {
-                                user_id: current.user_id().clone(),
-                                assignment_id: selected.assignment().id.clone(),
-                                holding_id: current.holding_id().clone(),
-                                company_id: workspace.company_id.clone(),
-                                branch_id: workspace.branch_id.clone(),
-                                department_id: workspace.department_id.clone(),
-                                role: selected.assignment().role.clone(),
-                                permissions: current.command_iam_metadata().permissions.clone(),
-                            })
-                        })
-                    },
-                )
-                .await
-                .map_err(business)
+            resolve_legal_auxiliary_actor(
+                &self.policy,
+                &self.scopes,
+                &self.authorizer,
+                &self.configuration,
+                request.host,
+                request.headers,
+            )
+            .await
         })
     }
 
@@ -1409,8 +1389,6 @@ impl<C: Clock + Send + Sync + 'static> LegalRetentionHttpBackend for LegalRetent
     }
 }
 
-/// Shared session resolution for the bind-ready Legal families (body of
-/// `LegalRetentionBackend::resolve_actor`, legal.rs retention impl).
 async fn resolve_legal_auxiliary_actor(
     policy: &AccountPolicy,
     scopes: &Arc<dyn BusinessScopeSlugs>,
@@ -1424,13 +1402,7 @@ async fn resolve_legal_auxiliary_actor(
         return Err(not_found());
     }
     let (branch, department) = scopes.slugs(headers)?;
-    let selection = HoldingWorkspaceRequest {
-        company_id: configuration.company().clone(),
-        branch_slug: branch,
-        department_slug: department,
-        expected: None,
-        mutation: false,
-    };
+    let selection = selection(headers, branch, department, true)?;
     let holding = configuration.holding.clone();
     let company = configuration.company.clone();
     authorizer
@@ -2018,16 +1990,13 @@ impl<C: Clock + Send + Sync + 'static> LegalDownloadsBackend<C> {
             return Err(not_found());
         }
         let (branch, department) = self.scopes.slugs(headers)?;
-        Ok((
-            inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.configuration.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
-        ))
+        let selection = download_selection(
+            headers,
+            branch,
+            department,
+            self.configuration.company().clone(),
+        )?;
+        Ok((inbound.into_proof(), selection))
     }
 
     async fn run(
@@ -2151,22 +2120,15 @@ impl<C: Clock + Send + Sync + 'static> LegalBackend<C> {
     fn context(
         &self,
         headers: &HeaderMap,
+        mutation: bool,
     ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
         }
         let (branch, department) = self.scopes.slugs(headers)?;
-        Ok((
-            inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
-        ))
+        let selection = selection(headers, branch, department, mutation)?;
+        Ok((inbound.into_proof(), selection))
     }
 }
 
@@ -2176,7 +2138,7 @@ impl<C: Clock + Send + Sync + 'static> LegalTrustHttpBackend for LegalBackend<C>
         request: LegalTrustHttpCommandRequest<'a>,
     ) -> LegalTrustHttpFuture<'a> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.context(request.headers, true)?;
             self.service
                 .trust_command(
                     request.host,
@@ -2194,7 +2156,7 @@ impl<C: Clock + Send + Sync + 'static> LegalTrustHttpBackend for LegalBackend<C>
 impl<C: Clock + Send + Sync + 'static> LegalAuxiliaryHttpBackend for LegalBackend<C> {
     fn read<'a>(&'a self, request: LegalAuxiliaryHttpRequest<'a>) -> LegalAuxiliaryHttpFuture<'a> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.context(request.headers, false)?;
             self.service
                 .auxiliary(request.host, proof, move || Ok(selection), request.read)
                 .await
@@ -2209,7 +2171,7 @@ impl<C: Clock + Send + Sync + 'static> LegalHttpBackend for LegalBackend<C> {
         request: LegalHttpReadRequest<'a>,
     ) -> LegalHttpFuture<'a, LegalHttpReadReply> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.context(request.headers, false)?;
             match request.read {
                 LegalHttpRead::Register(query) => self
                     .service
@@ -2230,7 +2192,7 @@ impl<C: Clock + Send + Sync + 'static> LegalHttpBackend for LegalBackend<C> {
         request: LegalHttpCommandRequest<'a>,
     ) -> LegalHttpFuture<'a, LegalCommandReply> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.context(request.headers, true)?;
             let body = request.body.clone();
             let key = request.key.to_owned();
             let request_hash = request.request_hash.to_owned();
@@ -2246,5 +2208,118 @@ impl<C: Clock + Send + Sync + 'static> LegalHttpBackend for LegalBackend<C> {
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn stamped(company: &str, revision: &str, version: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", company),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-revision", revision),
+            ("x-erpx-context-assignment-version", version),
+        ] {
+            headers.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn slugs() -> (Option<String>, Option<String>) {
+        (Some("branch-a".to_owned()), Some("dept-a".to_owned()))
+    }
+
+    fn changed(error: &BusinessError) {
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn mutation_selection_requires_complete_canonical_stamps() {
+        let (branch, department) = slugs();
+        let done = selection(&stamped("company-1", "7", "3"), branch, department, true).unwrap();
+        assert!(done.mutation);
+        assert_eq!(done.company_id.as_str(), "company-1");
+        assert_eq!(done.branch_slug.as_deref(), Some("branch-a"));
+        assert_eq!(done.department_slug.as_deref(), Some("dept-a"));
+        let expected = done.expected.unwrap();
+        assert_eq!(expected.revision, 7);
+        assert_eq!(expected.assignment_id.as_str(), "assignment-1");
+        assert_eq!(expected.assignment_version, 3);
+        let (branch, department) = slugs();
+        changed(&selection(&HeaderMap::new(), branch, department, true).unwrap_err());
+        let mut partial = HeaderMap::new();
+        partial.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_str("company-1").unwrap(),
+        );
+        let (branch, department) = slugs();
+        changed(&selection(&partial, branch, department, true).unwrap_err());
+        let (branch, department) = slugs();
+        changed(
+            &selection(&stamped("company-1", "007", "3"), branch, department, true).unwrap_err(),
+        );
+        let mut duplicate = stamped("company-1", "7", "3");
+        duplicate.append(
+            HeaderName::from_static("x-erpx-context-assignment"),
+            HeaderValue::from_str("assignment-2").unwrap(),
+        );
+        let (branch, department) = slugs();
+        changed(&selection(&duplicate, branch, department, true).unwrap_err());
+    }
+
+    #[test]
+    fn rendered_selection_requires_complete_stamps_without_mutation() {
+        let (branch, department) = slugs();
+        let done = selection(&stamped("company-1", "7", "3"), branch, department, false).unwrap();
+        assert!(!done.mutation);
+        assert_eq!(done.expected.unwrap().revision, 7);
+        let (branch, department) = slugs();
+        changed(&selection(&HeaderMap::new(), branch, department, false).unwrap_err());
+    }
+
+    #[test]
+    fn download_selection_keeps_anchor_reads_and_rejects_forged_stamps() {
+        let company = CompanyId::new("company-1").unwrap();
+        let (branch, department) = slugs();
+        let bare =
+            download_selection(&HeaderMap::new(), branch, department, company.clone()).unwrap();
+        assert!(!bare.mutation);
+        assert!(bare.expected.is_none());
+        assert_eq!(bare.company_id.as_str(), "company-1");
+        let (branch, department) = slugs();
+        let done = download_selection(
+            &stamped("company-1", "7", "3"),
+            branch,
+            department,
+            company.clone(),
+        )
+        .unwrap();
+        assert!(!done.mutation);
+        assert_eq!(done.expected.unwrap().assignment_version, 3);
+        let (branch, department) = slugs();
+        changed(
+            &download_selection(
+                &stamped("other-company", "7", "3"),
+                branch,
+                department,
+                company.clone(),
+            )
+            .unwrap_err(),
+        );
+        let mut partial = HeaderMap::new();
+        partial.insert(
+            HeaderName::from_static("x-erpx-context-revision"),
+            HeaderValue::from_str("7").unwrap(),
+        );
+        let (branch, department) = slugs();
+        changed(&download_selection(&partial, branch, department, company).unwrap_err());
     }
 }

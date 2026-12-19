@@ -286,6 +286,64 @@ impl learn::LearningWorkerStartupStorePort for FakeLearnWrites {
     }
 }
 
+struct HeaderLearnAuthority;
+
+impl learn::LearningWorkerStartupAuthority for HeaderLearnAuthority {
+    fn authorize<'a>(
+        &'a self,
+        request: &'a learn::LearningWorkerStartupAuthorityRequest,
+    ) -> learn::LearningWorkerStartupFuture<'a, learn::LearningWorkerStartupActor> {
+        let headers = request.headers.clone();
+        Box::pin(async move {
+            use erpx_platform_runtime_server::public::http_support::HeaderName;
+            let one = |name: &'static str| {
+                let mut values = headers
+                    .get_all(HeaderName::from_static(name))
+                    .iter();
+                let first = values.next();
+                if values.next().is_some() {
+                    return Err(BusinessError::invalid("VALIDATION_FAILED", "Duplicate header."));
+                }
+                match first {
+                    Some(value) => value
+                        .to_str()
+                        .map_err(|_| BusinessError::invalid("VALIDATION_FAILED", "Invalid header.")),
+                    None => Err(BusinessError::invalid(
+                        "VALIDATION_FAILED",
+                        "Missing context header.",
+                    )),
+                }
+            };
+            let required = |name: &'static str| {
+                one(name).and_then(|value| {
+                    if learn::valid_id(value) {
+                        Ok(value.to_owned())
+                    } else {
+                        Err(BusinessError::invalid(
+                            "VALIDATION_FAILED",
+                            "Missing context header.",
+                        ))
+                    }
+                })
+            };
+            let permissions = one("x-erpx-context-permissions")
+                .map(|raw| {
+                    raw.split(',')
+                        .map(|p| p.trim().to_owned())
+                        .filter(|p| !p.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(learn::LearningWorkerStartupActor {
+                company_id: required("x-erpx-context-company")?,
+                user_id: required("x-erpx-context-user")?,
+                assignment_id: required("x-erpx-context-assignment")?,
+                permissions,
+            })
+        })
+    }
+}
+
 fn project_ports(seen: Arc<Mutex<Vec<String>>>) -> Arc<proj::WorkerStartupPorts> {
     Arc::new(proj::WorkerStartupPorts {
         engine: Arc::new(FakeProject { seen }),
@@ -906,7 +964,12 @@ async fn project_router_dispatch_guards_origin_key_body_and_literals() {
 #[tokio::test]
 async fn learning_router_dispatch_keeps_preview_keyless_and_guards_writes() {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let router = learn::router(vec![(learn_target(), learn_ports(seen.clone()))]).unwrap();
+    let router = learn::router_with_authority(vec![(
+        learn_target(),
+        learn_ports(seen.clone()),
+        Arc::new(HeaderLearnAuthority) as Arc<dyn learn::LearningWorkerStartupAuthority>,
+    )])
+    .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {

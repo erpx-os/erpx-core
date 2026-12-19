@@ -1368,7 +1368,7 @@ fn http_get_spec_reads_record_by_id() {
 fn http_get_scenario_reads_record_by_id() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[{"id":"s1"}]}],"recommendations":[],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
+        r#"{"data":{"scenarios":[{"id":"scn2","specification_id":"spec2","specification_version":1,"demand_quantity_milli":1000,"due_date":"2026-09-02","capacity_minutes":60,"status":"calculated","version":1,"shortages":[]},{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[{"id":"s1"}]}],"recommendations":[],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let found = run(port.get_scenario("scn1")).expect("scenario record");
@@ -1385,7 +1385,7 @@ fn http_get_scenario_reads_record_by_id() {
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace?scenario=scn1"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace"
     );
 }
 
@@ -1393,7 +1393,7 @@ fn http_get_scenario_reads_record_by_id() {
 fn http_get_recommendation_reads_record_by_id() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"scenarios":[],"recommendations":[{"id":"rec1","scenario_id":"scn1","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1}],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
+        r#"{"data":{"scenarios":[],"recommendations":[{"id":"rec2","scenario_id":"scn2","scenario_version":1,"recommended_quantity_milli":1000,"required_minutes":10,"feasible_date":"2026-08-21","status":"proposed","version":1},{"id":"rec1","scenario_id":"scn1","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1}],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let found = run(port.get_recommendation("rec1")).expect("recommendation record");
@@ -1410,7 +1410,7 @@ fn http_get_recommendation_reads_record_by_id() {
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace?recommendation=rec1"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace"
     );
 }
 
@@ -1418,7 +1418,7 @@ fn http_get_recommendation_reads_record_by_id() {
 fn http_list_scenario_recommendations_reads_by_scenario() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[]}],"recommendations":[{"id":"rec1","scenario_id":"scn1","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1}],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
+        r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[]}],"recommendations":[{"id":"rec2","scenario_id":"scn2","scenario_version":1,"recommended_quantity_milli":1000,"required_minutes":10,"feasible_date":"2026-08-21","status":"proposed","version":1},{"id":"rec1","scenario_id":"scn1","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1}],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let page = run(port.list_scenario_recommendations("scn1")).expect("recommendation page");
@@ -1429,7 +1429,7 @@ fn http_list_scenario_recommendations_reads_by_scenario() {
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace?scenario=scn1"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace"
     );
 }
 
@@ -1459,7 +1459,7 @@ fn http_record_reads_escape_selector_ids() {
     );
     assert_eq!(
         rec.calls()[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace?recommendation=rec%2F1"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace"
     );
 }
 
@@ -1486,6 +1486,33 @@ fn http_get_records_missing_id_is_none() {
     let err = run(not_found().list_scenario_recommendations("gone"))
         .expect_err("missing scenario recommendations must fail");
     assert_eq!(err, ManufacturingError::NotFound);
+}
+
+#[test]
+fn http_exact_id_reads_missing_in_workspace_are_none() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"scenarios":[],"recommendations":[],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_scenario("gone")).expect("missing scenario in workspace"),
+        None
+    );
+    assert_eq!(
+        run(port.get_recommendation("gone")).expect("missing recommendation in workspace"),
+        None
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace"
+    );
 }
 
 #[test]
@@ -1751,30 +1778,44 @@ fn http_record_reads_reject_mismatched_or_wrong_count_records() {
         200,
         r#"{"data":{"scenarios":[{"id":"scn9","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[]}]},"context":{}}"#,
     ));
-    let err = run(port.get_scenario("scn1")).expect_err("mismatched scenario must fail");
+    assert_eq!(
+        run(port.get_scenario("scn1")).expect("foreign-only scenario is missing"),
+        None
+    );
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[]},{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[]}]},"context":{}}"#,
+    ));
+    let err = run(port.get_scenario("scn1")).expect_err("duplicate scenario must fail");
     assert_eq!(
         err,
-        ManufacturingError::Unavailable("planning scenario id mismatch".to_owned())
+        ManufacturingError::Unavailable("duplicate planning scenario record".to_owned())
     );
     let port = http(Rec::new(
         200,
         r#"{"data":{"recommendations":[{"id":"rec9","scenario_id":"scn1","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1},{"id":"rec1","scenario_id":"scn1","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1}]},"context":{}}"#,
     ));
-    let err = run(port.get_recommendation("rec1")).expect_err("two recommendations must fail");
+    let found = run(port.get_recommendation("rec1")).expect("exact recommendation among others");
+    assert_eq!(found.expect("picked recommendation").id, "rec1");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"recommendations":[{"id":"rec1","scenario_id":"scn1","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1},{"id":"rec1","scenario_id":"scn1","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1}]},"context":{}}"#,
+    ));
+    let err = run(port.get_recommendation("rec1")).expect_err("duplicate recommendation must fail");
     assert_eq!(
         err,
-        ManufacturingError::Unavailable("malformed recommendation record".to_owned())
+        ManufacturingError::Unavailable("duplicate recommendation record".to_owned())
     );
     let port = http(Rec::new(
         200,
-        r#"{"data":{"recommendations":[{"id":"rec1","scenario_id":"scn-other","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1}]},"context":{}}"#,
+        r#"{"data":{"scenarios":[{"id":"scn1","specification_id":"spec1","specification_version":3,"demand_quantity_milli":25000,"due_date":"2026-09-01","capacity_minutes":480,"status":"calculated","version":2,"shortages":[]}],"recommendations":[{"id":"rec1","scenario_id":"scn-other","scenario_version":2,"recommended_quantity_milli":25000,"required_minutes":300,"feasible_date":"2026-08-20","status":"proposed","version":1}]},"context":{}}"#,
     ));
-    let err = run(port.list_scenario_recommendations("scn1"))
-        .expect_err("foreign scenario recommendation must fail");
-    assert_eq!(
-        err,
-        ManufacturingError::Unavailable("recommendation scenario mismatch".to_owned())
-    );
+    let page = run(port.list_scenario_recommendations("scn1"))
+        .expect("foreign recommendations are filtered out");
+    assert!(page.items.is_empty());
+    let err = run(port.list_scenario_recommendations("gone"))
+        .expect_err("missing scenario recommendations must fail");
+    assert_eq!(err, ManufacturingError::NotFound);
 }
 
 #[test]
@@ -4206,11 +4247,11 @@ fn mock_order_list_forbidden_role_gate() {
 fn http_list_orders_request_shape_and_parse_page() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1700000000000}]},"context":{"permissions":["records.read","records.write"],"role":"planner"}}"#,
+        r#"{"data":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1700000000000},{"id":"ord2","specification_id":"spec2","specification_version":1,"specification_name":"Widget B","planned_quantity_milli":5000,"status":"completed","version":6,"warehouse_id":"wh1","updated_at":1700000100000}],"context":{"permissions":["records.read","records.write"],"role":"planner"}}"#,
     );
     let port = http(rec.clone());
     let page = run(port.list_orders()).expect("page");
-    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items.len(), 2);
     let order = &page.items[0];
     assert_eq!(order.id, "ord1");
     assert_eq!(order.specification_id, "spec1");
@@ -4221,6 +4262,9 @@ fn http_list_orders_request_shape_and_parse_page() {
     assert_eq!(order.version, 1);
     assert_eq!(order.warehouse_id, "wh1");
     assert_eq!(order.updated_at, 1_700_000_000_000);
+    assert_eq!(page.items[1].id, "ord2");
+    assert_eq!(page.items[1].status, "completed");
+    assert_eq!(page.items[1].version, 6);
     assert!(page.access.read && page.access.write && !page.access.review);
     assert_eq!(page.access.role.as_deref(), Some("planner"));
     let calls = rec.calls();
@@ -4228,40 +4272,66 @@ fn http_list_orders_request_shape_and_parse_page() {
     assert_eq!(calls[0].0, "GET");
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/workspace"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/orders"
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
     assert_eq!(header(&calls[0].2, "idempotency-key"), None);
 }
 
 #[test]
-fn http_list_orders_missing_orders_key_is_unavailable() {
+fn http_list_orders_empty_is_empty_page() {
     let port = http(Rec::new(
         200,
-        r#"{"data":{"scenarios":[],"recommendations":[],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
+        r#"{"data":[],"context":{"permissions":["records.read"],"role":"planner"}}"#,
     ));
-    let err = run(port.list_orders()).expect_err("missing orders must fail closed");
+    let page = run(port.list_orders()).expect("empty page");
+    assert!(page.items.is_empty());
+    assert!(page.access.read);
+}
+
+#[test]
+fn http_list_orders_missing_list_is_unavailable() {
+    for body in [
+        r#"{"data":{"scenarios":[],"recommendations":[],"resources":[],"calendar":[],"allocations":[]},"context":{}}"#,
+        r#"{"data":{"orders":[]},"context":{}}"#,
+        r#"{"data":{},"context":{}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.list_orders()).expect_err("missing orders list must fail closed");
+        assert_eq!(
+            err,
+            ManufacturingError::Unavailable("missing orders list".to_owned())
+        );
+    }
+    let port = http(Rec::new(200, r#"{"context":{}}"#));
+    let err = run(port.list_orders()).expect_err("missing data must fail closed");
     assert_eq!(
         err,
-        ManufacturingError::Unavailable("missing orders list".to_owned())
-    );
-    let port = http(Rec::new(200, r#"{"data":{},"context":{}}"#));
-    let err = run(port.list_orders()).expect_err("empty data must fail closed");
-    assert_eq!(
-        err,
-        ManufacturingError::Unavailable("missing orders list".to_owned())
+        ManufacturingError::Unavailable("missing data envelope".to_owned())
     );
 }
 
 #[test]
 fn http_list_orders_malformed_rows_are_unavailable() {
-    for body in [
-        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}]},"context":{}}"#,
-        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"mystery","version":1,"warehouse_id":"wh1","updated_at":1}]},"context":{}}"#,
-        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":0,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}]},"context":{}}"#,
-        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":0,"warehouse_id":"wh1","updated_at":1}]},"context":{}}"#,
-    ] {
-        let port = http(Rec::new(200, body));
+    let mut bodies = vec![
+        r#"{"data":[{"id":"ord1","specification_id":"spec1","specification_version":3,"planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}],"context":{}}"#.to_owned(),
+        r#"{"data":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"mystery","version":1,"warehouse_id":"wh1","updated_at":1}],"context":{}}"#.to_owned(),
+        r#"{"data":[{"id":"ord1","specification_id":"spec1","specification_version":0,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}],"context":{}}"#.to_owned(),
+        r#"{"data":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":0,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}],"context":{}}"#.to_owned(),
+        r#"{"data":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":0,"warehouse_id":"wh1","updated_at":1}],"context":{}}"#.to_owned(),
+        r#"{"data":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":-1}],"context":{}}"#.to_owned(),
+        r#"{"data":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":" Widget A ","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}],"context":{}}"#.to_owned(),
+        r#"{"data":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":9007199254740992,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}],"context":{}}"#.to_owned(),
+        r#"{"data":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":"25000","status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}],"context":{}}"#.to_owned(),
+        r#"{"data":[null],"context":{}}"#.to_owned(),
+        r#"{"data":[{"id":"bad\u0001id","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}],"context":{}}"#.to_owned(),
+    ];
+    bodies.push(format!(
+        r#"{{"data":[{{"id":"{}","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}}],"context":{{}}}}"#,
+        "x".repeat(201)
+    ));
+    for body in bodies {
+        let port = http(Rec::new(200, &body));
         let err = run(port.list_orders()).expect_err("malformed row must fail closed");
         assert_eq!(
             err,
@@ -4271,65 +4341,68 @@ fn http_list_orders_malformed_rows_are_unavailable() {
 }
 
 #[test]
-fn http_get_order_reads_from_list_and_missing_is_none() {
+fn http_get_order_reads_detail() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1700000000000},{"id":"ord2","specification_id":"spec2","specification_version":1,"specification_name":"Widget B","planned_quantity_milli":5000,"status":"completed","version":6,"warehouse_id":"wh1","updated_at":1700000100000}]},"context":{}}"#,
+        r#"{"data":{"id":"ord2","specification_id":"spec2","specification_version":1,"specification_name":"Widget B","planned_quantity_milli":5000,"status":"completed","version":6,"warehouse_id":"wh1","updated_at":1700000100000},"context":{"permissions":["records.read"],"role":"planner"}}"#,
     );
     let port = http(rec.clone());
     let found = run(port.get_order("ord2")).expect("order record");
-    let order = found.expect("picked order must be present");
+    let order = found.expect("detail must be present");
     assert_eq!(order.id, "ord2");
+    assert_eq!(order.specification_id, "spec2");
+    assert_eq!(order.specification_version, 1);
+    assert_eq!(order.specification_name, "Widget B");
+    assert_eq!(order.planned_quantity_milli, 5000);
     assert_eq!(order.status, "completed");
     assert_eq!(order.version, 6);
-    assert_eq!(rec.calls().len(), 1);
-    let rec = Rec::new(
-        200,
-        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}]},"context":{}}"#,
-    );
-    let port = http(rec);
+    assert_eq!(order.warehouse_id, "wh1");
+    assert_eq!(order.updated_at, 1_700_000_100_000);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
     assert_eq!(
-        run(port.get_order("gone")).expect("missing order"),
-        None
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/orders/ord2"
     );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
 }
 
 #[test]
-fn http_get_order_duplicate_rows_are_unavailable() {
+fn http_get_order_missing_is_none() {
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"MANUFACTURING_ORDER_NOT_FOUND","message":"Order not found."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(run(port.get_order("gone")).expect("missing order"), None);
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_get_order_mismatched_or_malformed_is_unavailable() {
     let port = http(Rec::new(
         200,
-        r#"{"data":{"orders":[{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1},{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1}]},"context":{}}"#,
+        r#"{"data":{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"planned","version":1,"warehouse_id":"wh1","updated_at":1},"context":{}}"#,
     ));
-    let err = run(port.get_order("ord1")).expect_err("duplicate order must fail closed");
+    let err = run(port.get_order("ord2")).expect_err("mismatched id must fail closed");
     assert_eq!(
         err,
-        ManufacturingError::Unavailable("duplicate work order record".to_owned())
+        ManufacturingError::Unavailable("work order id mismatch".to_owned())
     );
+    for body in [
+        r#"{"data":[],"context":{}}"#,
+        r#"{"data":{"id":"ord1","specification_id":"spec1","specification_version":3,"specification_name":"Widget A","planned_quantity_milli":25000,"status":"mystery","version":1,"warehouse_id":"wh1","updated_at":1},"context":{}}"#,
+        r#"{"context":{}}"#,
+    ] {
+        let port = http(Rec::new(200, body));
+        let err = run(port.get_order("ord1")).expect_err("malformed detail must fail closed");
+        assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    }
 }
 
 #[test]
-fn http_order_reads_validation_and_denial_stay_closed() {
-    let rec = Rec::new(200, r#"{"data":{"orders":[]},"context":{}}"#);
-    let port = http(rec.clone());
-    let err = run(port.get_order("")).expect_err("empty order id must fail locally");
-    assert_eq!(
-        err,
-        ManufacturingError::Invalid("work order id is required".to_owned())
-    );
-    assert!(rec.calls().is_empty());
-    let rec = Rec::new(200, r#"{"data":{"orders":[]},"context":{}}"#);
-    let port = HttpManufacturingPort::new(
-        "http://127.0.0.1:4100",
-        "",
-        Vec::new(),
-        rec.clone(),
-    );
-    let err = run(port.list_orders()).expect_err("empty holding slug must fail locally");
-    assert_eq!(
-        err,
-        ManufacturingError::Invalid("holding slug is required".to_owned())
-    );
-    assert!(rec.calls().is_empty());
+fn http_order_reads_denial_stays_closed() {
     let port = http(Rec::new(
         403,
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
@@ -4354,16 +4427,69 @@ fn http_order_reads_validation_and_denial_stay_closed() {
         run(port.list_orders()).expect_err("401 list must fail"),
         ManufacturingError::Unauthorized
     );
+    let port = http(Rec::new(
+        409,
+        r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"Work context changed."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_order("ord1")).expect_err("409 order read must fail"),
+        ManufacturingError::Conflict("Work context changed.".to_owned())
+    );
+    let port = http(Rec::new(
+        422,
+        r#"{"error":{"code":"MANUFACTURING_ORDER_READ_REQUEST_INVALID","message":"Use one bounded Manufacturing production order read."}}"#,
+    ));
+    assert_eq!(
+        run(port.list_orders()).expect_err("422 list must fail"),
+        ManufacturingError::Invalid(
+            "Use one bounded Manufacturing production order read.".to_owned()
+        )
+    );
+    let port = http(Rec::new(
+        503,
+        r#"{"error":{"code":"MANUFACTURING_ORDER_READ_SOURCE_INVALID","message":"The current manufacturing order source is invalid."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_order("ord1")).expect_err("503 order read must fail"),
+        ManufacturingError::Unavailable(
+            "The current manufacturing order source is invalid.".to_owned()
+        )
+    );
     let port = http(Rec::down("connection refused"));
     assert_eq!(
         run(port.list_orders()).expect_err("down list must fail"),
         ManufacturingError::Unavailable("connection refused".to_owned())
     );
-    let port = http(Rec::down("connection refused"));
+}
+
+#[test]
+fn http_order_reads_validation_stays_local() {
+    let rec = Rec::new(200, r#"{"data":{},"context":{}}"#);
+    let port = http(rec.clone());
+    let err = run(port.get_order("")).expect_err("empty order id must fail locally");
     assert_eq!(
-        run(port.get_order("ord1")).expect_err("down order read must fail"),
-        ManufacturingError::Unavailable("connection refused".to_owned())
+        err,
+        ManufacturingError::Invalid("work order id is required".to_owned())
     );
+    assert!(rec.calls().is_empty());
+    let rec = Rec::new(200, r#"{"data":{},"context":{}}"#);
+    let port = HttpManufacturingPort::new(
+        "http://127.0.0.1:4100",
+        "",
+        Vec::new(),
+        rec.clone(),
+    );
+    let err = run(port.list_orders()).expect_err("empty holding slug must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("holding slug is required".to_owned())
+    );
+    let err = run(port.get_order("ord1")).expect_err("empty holding slug must fail locally");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(rec.calls().is_empty());
 }
 
 fn posting_data(key: &str) -> String {

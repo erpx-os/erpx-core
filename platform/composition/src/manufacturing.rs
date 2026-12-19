@@ -22,6 +22,13 @@ use erpx_manufacturing_server::public::bom::{
 use erpx_manufacturing_server::public::bom_http::{
     BomHttpBackend, BomHttpFuture, BomHttpRequest, BomHttpResponse,
 };
+use erpx_manufacturing_server::public::production_order_read::{
+    PgProductionOrderRead, production_order, production_orders,
+};
+use erpx_manufacturing_server::public::production_order_read_http::{
+    ProductionOrderReadHttpBackend, ProductionOrderReadHttpFuture,
+    ProductionOrderReadHttpRequest, ProductionOrderReadHttpResponse,
+};
 use erpx_manufacturing_server::public::specification::{
     CreateRequest as SpecificationCreateRequest, PgSpecificationCommands, ReviewAction,
     ReviewRequest as SpecificationReviewRequest, SpecificationHttpBackend,
@@ -313,6 +320,97 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingService<C> {
                         let data = planning_workspace(&actor, &mut repository, clock.now()).await?;
                         let data = serde_json::to_value(data).map_err(|_| unavailable())?;
                         Ok(PlanningHttpResponse {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn production_orders<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+    ) -> Result<ProductionOrderReadHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::bom_access(),
+                ManufacturingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let actor = bom_actor(current)?;
+                        let mut repository = PgProductionOrderRead::new(connection);
+                        let rows = production_orders(&actor, &mut repository, clock.now()).await?;
+                        let data = serde_json::to_value(rows).map_err(|_| unavailable())?;
+                        Ok(ProductionOrderReadHttpResponse {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn production_order<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        order_id: String,
+    ) -> Result<ProductionOrderReadHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::bom_access(),
+                ManufacturingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let order_id = order_id.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let actor = bom_actor(current)?;
+                        let mut repository = PgProductionOrderRead::new(connection);
+                        let row = production_order(&actor, &mut repository, &order_id, clock.now())
+                            .await?;
+                        let data = serde_json::to_value(row).map_err(|_| unavailable())?;
+                        Ok(ProductionOrderReadHttpResponse {
                             data,
                             context: context(current),
                         })
@@ -867,6 +965,46 @@ impl<C: Clock + Send + Sync + 'static> BomHttpBackend for ManufacturingBackend<C
             let company = self.service.company().clone();
             self.service
                 .bom(request.host, proof, move || captured.resolve_read(company.clone()))
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> ProductionOrderReadHttpBackend for ManufacturingBackend<C> {
+    fn list<'a>(
+        &'a self,
+        request: ProductionOrderReadHttpRequest<'a>,
+    ) -> ProductionOrderReadHttpFuture<'a, ProductionOrderReadHttpResponse> {
+        Box::pin(async move {
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
+            self.service
+                .production_orders(
+                    request.host,
+                    proof,
+                    move || captured.resolve_read(company.clone()),
+                )
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn read<'a>(
+        &'a self,
+        request: ProductionOrderReadHttpRequest<'a>,
+        order_id: &'a str,
+    ) -> ProductionOrderReadHttpFuture<'a, ProductionOrderReadHttpResponse> {
+        Box::pin(async move {
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
+            self.service
+                .production_order(
+                    request.host,
+                    proof,
+                    move || captured.resolve_read(company.clone()),
+                    order_id.to_owned(),
+                )
                 .await
                 .map_err(business)
         })

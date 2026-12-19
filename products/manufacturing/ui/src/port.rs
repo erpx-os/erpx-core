@@ -1999,36 +1999,28 @@ fn one_spec(items: Vec<Spec>, id: &str) -> Result<Option<Spec>, ManufacturingErr
 }
 
 fn one_scenario(items: Vec<Scenario>, id: &str) -> Result<Option<Scenario>, ManufacturingError> {
-    if items.len() != 1 {
+    let mut found = items.into_iter().filter(|item| item.id == id);
+    let first = found.next();
+    if found.next().is_some() {
         return Err(ManufacturingError::Unavailable(
-            "malformed planning scenario record".to_owned(),
+            "duplicate planning scenario record".to_owned(),
         ));
     }
-    let scenario = items.into_iter().next().expect("one item");
-    if scenario.id != id {
-        return Err(ManufacturingError::Unavailable(
-            "planning scenario id mismatch".to_owned(),
-        ));
-    }
-    Ok(Some(scenario))
+    Ok(first)
 }
 
 fn one_recommendation(
     items: Vec<Recommendation>,
     id: &str,
 ) -> Result<Option<Recommendation>, ManufacturingError> {
-    if items.len() != 1 {
+    let mut found = items.into_iter().filter(|item| item.id == id);
+    let first = found.next();
+    if found.next().is_some() {
         return Err(ManufacturingError::Unavailable(
-            "malformed recommendation record".to_owned(),
+            "duplicate recommendation record".to_owned(),
         ));
     }
-    let recommendation = items.into_iter().next().expect("one item");
-    if recommendation.id != id {
-        return Err(ManufacturingError::Unavailable(
-            "recommendation id mismatch".to_owned(),
-        ));
-    }
-    Ok(Some(recommendation))
+    Ok(first)
 }
 
 fn rec_command_of(body: &str) -> Result<RecommendationCommand, ManufacturingError> {
@@ -2335,6 +2327,35 @@ fn order_events_of(rows: &[Value]) -> Result<Vec<OrderEvent>, ManufacturingError
         .collect()
 }
 
+fn order_id_ok(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.encode_utf16().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+fn order_name_ok(value: &str) -> bool {
+    let edge = |ch: char| {
+        matches!(
+            ch,
+            '\u{0009}'..='\u{000d}'
+                | '\u{0020}'
+                | '\u{00a0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+        )
+    };
+    (1..=160).contains(&value.chars().count())
+        && !value.chars().any(char::is_control)
+        && value.chars().next().is_some_and(|ch| !edge(ch))
+        && value.chars().next_back().is_some_and(|ch| !edge(ch))
+}
+
 fn order_of(row: &Value) -> Option<Order> {
     let order = Order {
         id: row.get("id")?.as_str()?.to_owned(),
@@ -2352,15 +2373,16 @@ fn order_of(row: &Value) -> Option<Order> {
         "planned" | "reserved" | "in_progress" | "awaiting_qc" | "qc_failed" | "completed"
             | "cancelled"
     );
+    let numbers_ok = (1..=9_007_199_254_740_991).contains(&order.specification_version)
+        && (1..=9_007_199_254_740_991).contains(&order.planned_quantity_milli)
+        && (1..=9_007_199_254_740_991).contains(&order.version)
+        && (0..=9_007_199_254_740_991).contains(&order.updated_at);
     if !status_ok
-        || order.id.trim().is_empty()
-        || order.specification_id.trim().is_empty()
-        || order.specification_name.trim().is_empty()
-        || order.specification_version < 1
-        || order.planned_quantity_milli < 1
-        || order.version < 1
-        || order.warehouse_id.trim().is_empty()
-        || order.updated_at < 0
+        || !numbers_ok
+        || !order_id_ok(&order.id)
+        || !order_id_ok(&order.specification_id)
+        || !order_id_ok(&order.warehouse_id)
+        || !order_name_ok(&order.specification_name)
     {
         return None;
     }
@@ -4133,8 +4155,7 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     fn get_scenario<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Scenario>> {
         Box::pin(async move {
             self.check_record(id, "planning scenario id is required")?;
-            let suffix = format!("/planning/workspace?scenario={}", escape(id));
-            let reply = match self.get(&suffix) {
+            let reply = match self.get("/planning/workspace") {
                 Ok(reply) => reply,
                 Err(ManufacturingError::NotFound) => return Ok(None),
                 Err(error) => return Err(error),
@@ -4148,16 +4169,18 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     fn scenario_detail<'a>(&'a self, id: &'a str) -> Fut<'a, ScenarioDetail> {
         Box::pin(async move {
             self.check_record(id, "planning scenario id is required")?;
-            let suffix = format!("/planning/workspace?scenario={}", escape(id));
-            let reply = self.get(&suffix)?;
+            let reply = self.get("/planning/workspace")?;
             let data = data_of(&reply.body)?;
             let rows = rows_of(data.get("scenarios"), "scenarios")?;
-            if rows.len() != 1 {
+            let mut found = rows
+                .iter()
+                .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
+            let row = found.next().ok_or(ManufacturingError::NotFound)?;
+            if found.next().is_some() {
                 return Err(ManufacturingError::Unavailable(
                     "malformed planning scenario record".to_owned(),
                 ));
             }
-            let row = &rows[0];
             let scenario = scenario_of(row).ok_or_else(|| {
                 ManufacturingError::Unavailable("malformed planning scenario row".to_owned())
             })?;
@@ -4348,17 +4371,25 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     ) -> Fut<'a, RecommendationPage> {
         Box::pin(async move {
             self.check_record(scenario_id, "planning scenario id is required")?;
-            let suffix = format!("/planning/workspace?scenario={}", escape(scenario_id));
-            let reply = self.get(&suffix)?;
+            let reply = self.get("/planning/workspace")?;
             let access = access_of_body(&reply.body).unwrap_or_default();
             let data = data_of(&reply.body)?;
-            let items =
-                recommendations_of(rows_of(data.get("recommendations"), "recommendations")?)?;
-            if items.iter().any(|rec| rec.scenario_id != scenario_id) {
+            let scenarios = scenarios_of(rows_of(data.get("scenarios"), "scenarios")?)?;
+            let mut found = scenarios.iter().filter(|item| item.id == scenario_id);
+            if found.next().is_none() {
+                return Err(ManufacturingError::NotFound);
+            }
+            if found.next().is_some() {
                 return Err(ManufacturingError::Unavailable(
-                    "recommendation scenario mismatch".to_owned(),
+                    "malformed planning scenario record".to_owned(),
                 ));
             }
+            let items =
+                recommendations_of(rows_of(data.get("recommendations"), "recommendations")?)?;
+            let items = items
+                .into_iter()
+                .filter(|rec| rec.scenario_id == scenario_id)
+                .collect();
             Ok(RecommendationPage { items, access })
         })
     }
@@ -4366,8 +4397,7 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     fn get_recommendation<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Recommendation>> {
         Box::pin(async move {
             self.check_record(id, "recommendation id is required")?;
-            let suffix = format!("/planning/workspace?recommendation={}", escape(id));
-            let reply = match self.get(&suffix) {
+            let reply = match self.get("/planning/workspace") {
                 Ok(reply) => reply,
                 Err(ManufacturingError::NotFound) => return Ok(None),
                 Err(error) => return Err(error),
@@ -4438,10 +4468,13 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
 
     fn list_orders<'a>(&'a self) -> Fut<'a, OrderPage> {
         Box::pin(async move {
-            let reply = self.get("/planning/workspace")?;
+            let reply = self.get("/production/orders")?;
             let access = access_of_body(&reply.body).unwrap_or_default();
             let data = data_of(&reply.body)?;
-            let items = orders_of(rows_of(data.get("orders"), "orders")?)?;
+            let rows = data.as_array().ok_or_else(|| {
+                ManufacturingError::Unavailable("missing orders list".to_owned())
+            })?;
+            let items = orders_of(rows)?;
             Ok(OrderPage { items, access })
         })
     }
@@ -4449,15 +4482,22 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     fn get_order<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Order>> {
         Box::pin(async move {
             self.check_record(id, "work order id is required")?;
-            let page = self.list_orders().await?;
-            let mut found = page.items.into_iter().filter(|order| order.id == id);
-            let first = found.next();
-            if found.next().is_some() {
+            let suffix = format!("/production/orders/{}", escape(id));
+            let reply = match self.get(&suffix) {
+                Ok(reply) => reply,
+                Err(ManufacturingError::NotFound) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let data = data_of(&reply.body)?;
+            let order = order_of(&data).ok_or_else(|| {
+                ManufacturingError::Unavailable("malformed work order row".to_owned())
+            })?;
+            if order.id != id {
                 return Err(ManufacturingError::Unavailable(
-                    "duplicate work order record".to_owned(),
+                    "work order id mismatch".to_owned(),
                 ));
             }
-            Ok(first)
+            Ok(Some(order))
         })
     }
 
@@ -5856,11 +5896,31 @@ mod tests {
         let foreign = scenario_detail_body("[]").replace("\"scn1\"", "\"other\"");
         assert!(matches!(
             run(port(&foreign).scenario_detail("scn1")),
-            Err(ManufacturingError::Unavailable(_))
+            Err(ManufacturingError::NotFound)
         ));
         assert!(matches!(
             run(port(&scenario_detail_body("[]")).scenario_detail("")),
             Err(ManufacturingError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn scenario_detail_picks_exact_id_from_unqueried_workspace() {
+        let other = "{\"id\":\"scn2\",\"specification_id\":\"spec1\",\"specification_version\":3,\"demand_quantity_milli\":1000,\"due_date\":\"2026-09-02\",\"capacity_minutes\":60,\"status\":\"calculated\",\"version\":1,\"shortages\":[{\"product_id\":\"mat9\",\"required_milli\":10,\"available_milli\":10,\"incoming_milli\":0,\"shortage_milli\":0}]}";
+        let target = "{\"id\":\"scn1\",\"specification_id\":\"spec1\",\"specification_version\":3,\"demand_quantity_milli\":25000,\"due_date\":\"2026-09-01\",\"capacity_minutes\":480,\"status\":\"calculated\",\"version\":2,\"shortages\":[{\"product_id\":\"mat1\",\"required_milli\":5000,\"available_milli\":2000,\"incoming_milli\":1000,\"shortage_milli\":2000}]}";
+        let body = ["{\"data\":{\"scenarios\":[", other, ",", target, "]}}"].concat();
+        let got = run(port(&body).scenario_detail("scn1")).expect("detail");
+        assert_eq!(got.scenario_id, "scn1");
+        assert_eq!(got.shortages.len(), 1);
+        assert_eq!(got.shortages[0].product_id, "mat1");
+        assert!(matches!(
+            run(port(&body).scenario_detail("gone")),
+            Err(ManufacturingError::NotFound)
+        ));
+        let duplicate = ["{\"data\":{\"scenarios\":[", target, ",", target, "]}}"].concat();
+        assert!(matches!(
+            run(port(&duplicate).scenario_detail("scn1")),
+            Err(ManufacturingError::Unavailable(_))
         ));
     }
 
