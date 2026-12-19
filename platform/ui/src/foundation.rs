@@ -6088,6 +6088,7 @@ enum SupportScreen {
     Ticket,
     DeskTickets,
     DeskTicket,
+    DeskNew,
     CaseTickets,
     CaseTicket,
     Incidents,
@@ -6143,6 +6144,11 @@ fn TicketRecordView(port: SupportPort, slug: String, id: String) -> Element {
 #[component]
 fn DeskRecordView(port: SupportPort, slug: String, id: String) -> Element {
     erpx_support_product_ui::DeskRecord(port.0, slug, id)
+}
+
+#[component]
+fn DeskNewView(port: SupportPort, slug: String, kind: String, from: String) -> Element {
+    erpx_support_product_ui::DeskNew(port.0, slug, kind, from)
 }
 
 #[component]
@@ -6207,6 +6213,10 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
     let mut ticket_id = use_signal(|| None::<String>);
     let mut desk_text = use_signal(String::new);
     let mut desk_id = use_signal(|| None::<String>);
+    let mut desk_new_kind_text = use_signal(String::new);
+    let mut desk_new_from_text = use_signal(String::new);
+    let mut desk_new_kind = use_signal(|| None::<String>);
+    let mut desk_new_from = use_signal(String::new);
     let mut case_text = use_signal(String::new);
     let mut case_id = use_signal(|| None::<String>);
     let mut incident_text = use_signal(String::new);
@@ -6222,6 +6232,8 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
     let now = *screen.read();
     let ticket_value = ticket_text.read().clone();
     let desk_value = desk_text.read().clone();
+    let desk_new_kind_value = desk_new_kind_text.read().clone();
+    let desk_new_from_value = desk_new_from_text.read().clone();
     let case_value = case_text.read().clone();
     let incident_value = incident_text.read().clone();
     let session_value = session_text.read().clone();
@@ -6230,6 +6242,8 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
     let team_value = team_text.read().clone();
     let ticket = ticket_id.read().clone();
     let desk = desk_id.read().clone();
+    let desk_new_kind_open = desk_new_kind.read().clone();
+    let desk_new_from_open = desk_new_from.read().clone();
     let case_id_value = case_id.read().clone();
     let incident = incident_id.read().clone();
     let session = session_id.read().clone();
@@ -6277,6 +6291,14 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     aria_label: "Open desk ticket",
                     onclick: move |_| screen.set(SupportScreen::DeskTicket),
                     span { class: "fx-tile-label", "Desk ticket" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == SupportScreen::DeskNew { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupportScreen::DeskNew { "true" } else { "false" },
+                    aria_label: "Open new desk request",
+                    onclick: move |_| screen.set(SupportScreen::DeskNew),
+                    span { class: "fx-tile-label", "New desk request" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
@@ -6411,6 +6433,45 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                 },
                 SupportScreen::DeskTickets => rsx! {
                     DeskListView { port: port.clone(), slug: slug.clone() }
+                },
+                SupportScreen::DeskNew => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{desk_new_kind_value}",
+                            placeholder: "Request kind",
+                            aria_label: "Request kind",
+                            oninput: move |evt| desk_new_kind_text.set(evt.value()),
+                        }
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{desk_new_from_value}",
+                            placeholder: "Parent request ID",
+                            aria_label: "Parent request ID",
+                            oninput: move |evt| desk_new_from_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: !(erpx_support_product_ui::desk_request_kind(&desk_new_kind_value).is_some() && (desk_new_from_value.trim().is_empty() || support_id(&desk_new_from_value).is_some())),
+                            onclick: move |_| {
+                                if let Some(kind) = erpx_support_product_ui::desk_request_kind(&desk_new_kind_text.read()) {
+                                    desk_new_kind.set(Some(kind.to_owned()));
+                                    desk_new_from.set(support_id(&desk_new_from_text.read()).unwrap_or_default());
+                                }
+                            },
+                            "New desk request"
+                        }
+                    }
+                    if let Some(kind) = &desk_new_kind_open {
+                        div { key: "desk-new-{kind}-{desk_new_from_open}",
+                            DeskNewView { port: port.clone(), slug: slug.clone(), kind: kind.clone(), from: desk_new_from_open.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a request kind to open a new desk request." }
+                    }
                 },
                 SupportScreen::DeskTicket => rsx! {
                     div {
@@ -19793,6 +19854,29 @@ mod tests {
         ] {
             assert!(panel.contains(screen), "{screen} must open in PmsPanel");
         }
+    }
+
+    #[test]
+    fn support_panel_mounts_desk_new() {
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn SupportPanel").expect("panel");
+        let rest = &source[start..];
+        let end = rest.find("struct ManufacturingPort").expect("next panel");
+        let panel = &rest[..end];
+
+        for needle in [
+            "DeskNewView",
+            "SupportScreen::DeskNew",
+            "\"New desk request\"",
+            "desk_new_kind_text",
+            "desk_new_from_text",
+            "desk_request_kind",
+            "support_id(&desk_new_from_value)",
+        ] {
+            assert!(panel.contains(needle), "{needle} must mount in SupportPanel");
+        }
+        assert!(source.contains("fn DeskNewView(port: SupportPort, slug: String, kind: String, from: String)"));
+        assert!(source.contains("erpx_support_product_ui::DeskNew(port.0, slug, kind, from)"));
     }
 
     #[test]
