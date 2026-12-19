@@ -203,6 +203,11 @@ impl SalesTodaySources for SalesTodayPgSources<'_> {
             if !self.crm_actor.has_read {
                 return Ok(Vec::new());
             }
+            sqlx::query("SAVEPOINT sales_today_crm")
+                .execute(&mut *self.connection)
+                .await
+                .map_err(|_| unavailable())?;
+            let staged: Result<Vec<SalesTodayWorkItem>, BusinessError> = async {
             let purchase = {
                 let mut port = CrmWorkPurchase::new(
                     &mut *self.connection,
@@ -256,6 +261,26 @@ impl SalesTodaySources for SalesTodayPgSources<'_> {
                     })
                 })
                 .collect())
+            }
+            .await;
+            match staged {
+                Ok(entries) => {
+                    sqlx::query("RELEASE SAVEPOINT sales_today_crm")
+                        .execute(&mut *self.connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    Ok(entries)
+                }
+                Err(error) => {
+                    let _ = sqlx::query("ROLLBACK TO SAVEPOINT sales_today_crm")
+                        .execute(&mut *self.connection)
+                        .await;
+                    let _ = sqlx::query("RELEASE SAVEPOINT sales_today_crm")
+                        .execute(&mut *self.connection)
+                        .await;
+                    Err(error)
+                }
+            }
         })
     }
 
