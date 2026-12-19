@@ -434,6 +434,10 @@ fn client_ip_header(name: &str) -> bool {
             | "x-erpx-edge-proof"
             | "x-erpx-public-ip"
             | "x-forwarded-for"
+            | "x-forwarded-host"
+            | "x-forwarded-port"
+            | "x-forwarded-proto"
+            | "x-original-host"
             | "x-real-ip"
     )
 }
@@ -4677,6 +4681,93 @@ mod tests {
             assert!(!result.contains_key(name), "{name}");
         }
         assert_eq!(result[header::COOKIE].to_str().unwrap(), "session=abc");
+    }
+
+    #[test]
+    fn forwarded_authority_headers_are_stripped_in_all_directions() {
+        let stripped = [
+            "forwarded",
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "x-forwarded-port",
+            "x-forwarded-proto",
+            "x-original-host",
+            "x-real-ip",
+            "cf-connecting-ip",
+            "true-client-ip",
+            "x-client-ip",
+            "x-erpx-edge-proof",
+            "x-erpx-public-ip",
+        ];
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_static("acme.jesadakorn.com"),
+        );
+        headers.insert(header::COOKIE, HeaderValue::from_static("session=abc"));
+        headers.insert("x-custom", HeaderValue::from_static("keep"));
+        headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        for name in stripped {
+            headers.insert(name, HeaderValue::from_static("evil"));
+        }
+        for result in [
+            filtered(&headers),
+            filtered_upgrade_request(&headers),
+            filtered_upgrade_response(&headers, None),
+        ] {
+            for name in stripped {
+                assert!(!result.contains_key(name), "{name}");
+            }
+            assert_eq!(
+                result[header::HOST].to_str().unwrap(),
+                "acme.jesadakorn.com"
+            );
+            assert_eq!(result[header::COOKIE].to_str().unwrap(), "session=abc");
+            assert_eq!(result["x-custom"].to_str().unwrap(), "keep");
+        }
+        assert_eq!(
+            filtered_upgrade_request(&headers)[header::UPGRADE]
+                .to_str()
+                .unwrap(),
+            "websocket"
+        );
+    }
+
+    #[tokio::test]
+    async fn forwarded_authority_headers_never_reach_upstream() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let headers = recorded_headers(
+            recording_router(seen.clone()),
+            seen,
+            Method::GET,
+            "/",
+            Some("127.0.0.1:4444".parse().unwrap()),
+            &[
+                ("x-forwarded-host", "evil.example.test"),
+                ("x-forwarded-proto", "http"),
+                ("x-forwarded-port", "8443"),
+                ("x-original-host", "evil.example.test"),
+                ("x-forwarded-for", "198.51.100.8"),
+                ("forwarded", "for=198.51.100.9"),
+                ("cookie", "session=abc"),
+                ("x-custom", "keep"),
+            ],
+        )
+        .await;
+        for name in [
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "x-forwarded-port",
+            "x-original-host",
+            "x-forwarded-for",
+            "forwarded",
+        ] {
+            assert!(!headers.contains_key(name), "{name}");
+        }
+        assert_eq!(headers[header::HOST].to_str().unwrap(), HOLDINGS[0].host);
+        assert_eq!(headers[header::COOKIE].to_str().unwrap(), "session=abc");
+        assert_eq!(headers["x-custom"].to_str().unwrap(), "keep");
     }
 
     #[tokio::test]
