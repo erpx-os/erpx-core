@@ -5,13 +5,14 @@ use dioxus::prelude::*;
 use erpx_legal_product_ui::port::{
     Fut, KnowledgeResult, LawApplicability, LawCheck, LawCorpus, LawImpact, LawRevision,
     LawSource, LegalCitation, LegalDetail, LegalError, LegalKnowledgeSource, LegalPort,
-    LegalRecord, LegalReports, RecordPage, ReportAccess, ReportCost, ReportInvitation,
-    ReportJob, ReportRegister, ReportUpcoming, ReportWorkflow, ReportWorkflowRow,
+    LegalRecord, LegalReports, RecordPage, ReleaseGate, ReleaseInputs, ReleaseStatus,
+    ReleaseSubmission, ReportAccess, ReportCost, ReportInvitation, ReportJob, ReportRegister,
+    ReportUpcoming, ReportWorkflow, ReportWorkflowRow, RuntimeHealth, RuntimeTask,
 };
 use erpx_legal_product_ui::screens::{
-    CitationList, CitationRecord, ContractList, ContractRecord, DeadlineList, KindList,
-    KindRecord, KnowledgeList, LawsList, LegalHome, MatterList, MatterRecord, MineList,
-    ReportsList, RequestList, RequestRecord,
+    CitationList, CitationRecord, ContractList, ContractRecord, DeadlineList, KindCreate,
+    KindList, KindRecord, KnowledgeList, LawsList, LegalHome, MatterList, MatterRecord, MineList,
+    ReleasesList, ReportsList, RequestList, RequestRecord, ThailandList,
 };
 
 #[derive(Clone)]
@@ -93,6 +94,18 @@ fn kind_list_root(props: RootProps) -> Element {
 
 fn kind_record_root(props: RootProps) -> Element {
     KindRecord(props.port.0, props.holding_slug, props.kind, props.id)
+}
+
+fn thailand_list_root(props: RootProps) -> Element {
+    ThailandList(props.port.0, props.holding_slug)
+}
+
+fn releases_list_root(props: RootProps) -> Element {
+    ReleasesList(props.port.0, props.holding_slug)
+}
+
+fn kind_create_root(props: RootProps) -> Element {
+    KindCreate(props.port.0, props.holding_slug, props.kind)
 }
 
 #[derive(Default)]
@@ -191,6 +204,13 @@ fn props(fake: Fake, id: &str) -> RootProps {
         holding_slug: "acme".to_owned(),
         id: id.to_owned(),
         kind: "obligation",
+    }
+}
+
+fn props_kind(fake: Fake, kind: &'static str) -> RootProps {
+    RootProps {
+        kind,
+        ..props(fake, "")
     }
 }
 
@@ -393,12 +413,93 @@ fn empty_reports() -> LegalReports {
     }
 }
 
+fn sample_release() -> ReleaseStatus {
+    ReleaseStatus {
+        state: "pending".to_owned(),
+        inputs: ReleaseInputs {
+            scope_version: "scope-2026-01".to_owned(),
+            software_version: "1.2.3".to_owned(),
+            configuration_revision: 7,
+            setup_version: 3,
+            setup_accepted: true,
+            establishment_count: 2,
+            currency_compatible: true,
+        },
+        release: Some(ReleaseSubmission {
+            id: "rel1".to_owned(),
+            version: 1,
+            requested_by: "u-admin".to_owned(),
+            reason: "Initial Company acceptance".to_owned(),
+            scope_version: "scope-2026-01".to_owned(),
+            software_version: "1.2.3".to_owned(),
+            configuration_revision: 7,
+            setup_version: 3,
+            evidence_sha256: "abc123".to_owned(),
+            evidence: Default::default(),
+            revoked_at: None,
+            created_at: 1_770_000_000_000,
+        }),
+        gates: vec![ReleaseGate {
+            id: "legal-review".to_owned(),
+            label: "Legal review".to_owned(),
+            owner: "Legal lead".to_owned(),
+            permission: "legal.release.review".to_owned(),
+            state: "pending".to_owned(),
+            reviewer_id: None,
+            reason: None,
+            reviewed_at: None,
+        }],
+        blockers: vec!["Legal evidence review is pending.".to_owned()],
+    }
+}
+
+fn empty_release() -> ReleaseStatus {
+    ReleaseStatus {
+        state: "pending".to_owned(),
+        inputs: ReleaseInputs {
+            scope_version: "scope-none".to_owned(),
+            software_version: "unbuilt".to_owned(),
+            configuration_revision: 0,
+            setup_version: 0,
+            setup_accepted: false,
+            establishment_count: 0,
+            currency_compatible: false,
+        },
+        release: None,
+        gates: Vec::new(),
+        blockers: Vec::new(),
+    }
+}
+
+fn sample_health() -> RuntimeHealth {
+    RuntimeHealth {
+        company_ready: true,
+        notice: "Attributed workers reporting.".to_owned(),
+        tasks: vec![RuntimeTask {
+            task: "evidence_extract".to_owned(),
+            stale: false,
+            failure_count: 0,
+            last_error: None,
+        }],
+    }
+}
+
+fn empty_health() -> RuntimeHealth {
+    RuntimeHealth {
+        company_ready: false,
+        notice: "No worker heartbeat recorded.".to_owned(),
+        tasks: Vec::new(),
+    }
+}
+
 #[derive(Clone)]
 struct Fake {
     records: Vec<LegalRecord>,
     sources: Vec<LegalKnowledgeSource>,
     laws: LawCorpus,
     reports: LegalReports,
+    release: ReleaseStatus,
+    health: RuntimeHealth,
     fail: Option<LegalError>,
 }
 
@@ -461,6 +562,8 @@ impl Fake {
             ],
             laws: sample_laws(),
             reports: sample_reports(),
+            release: sample_release(),
+            health: sample_health(),
             fail: None,
         }
     }
@@ -471,6 +574,8 @@ impl Fake {
             sources: Vec::new(),
             laws: empty_laws(),
             reports: empty_reports(),
+            release: empty_release(),
+            health: empty_health(),
             fail: None,
         }
     }
@@ -643,6 +748,28 @@ impl LegalPort for Fake {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(corpus),
+            }
+        })
+    }
+
+    fn release_status<'a>(&'a self) -> Fut<'a, ReleaseStatus> {
+        let release = self.release.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(release),
+            }
+        })
+    }
+
+    fn runtime_health<'a>(&'a self) -> Fut<'a, RuntimeHealth> {
+        let health = self.health.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(health),
             }
         })
     }
@@ -1091,4 +1218,107 @@ fn reports_list_forbidden_shows_access_denied_message() {
     );
     assert_has(&rendered, "does not include Legal");
     assert_lacks(&rendered, "MSA Acme renewal");
+}
+
+#[test]
+fn thailand_list_renders_pack_and_preview_form() {
+    let rendered = render(thailand_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Thailand legal resources");
+    assert_has(
+        &rendered,
+        "6 review topics · 4 contract templates · TH-2026-09-19.1",
+    );
+    assert_has(&rendered, "Review topics");
+    assert_has(&rendered, "ตรวจอากรแสตมป์");
+    assert_has(&rendered, "ความเป็นส่วนตัว");
+    assert_has(&rendered, "Contract templates");
+    assert_has(&rendered, "ร่างสัญญาบริการธุรกิจ");
+    assert_has(
+        &rendered,
+        "company, counterparty, services, fee, term, notice",
+    );
+    assert_has(&rendered, "Reviewer responsible for these Thailand drafts");
+    assert_has(&rendered, "Preview Thailand drafts");
+    assert_lacks(&rendered, "Import reviewed Thailand drafts");
+    assert_lacks(&rendered, "drafts ready");
+}
+
+#[test]
+fn releases_list_renders_status_gates_and_worker() {
+    let rendered = render(releases_list_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Company release acceptance");
+    assert_has(&rendered, "Refresh release status");
+    assert_has(&rendered, "Company release pending");
+    assert_has(&rendered, "Build");
+    assert_has(&rendered, "1.2.3");
+    assert_has(&rendered, "Configuration revision");
+    assert_has(&rendered, "Independently accepted");
+    assert_has(&rendered, "Legal evidence review is pending.");
+    assert_has(&rendered, "Submitted by");
+    assert_has(&rendered, "u-admin");
+    assert_has(&rendered, "Acceptance gates");
+    assert_has(&rendered, "Legal review");
+    assert_has(&rendered, "Legal lead · pending");
+    assert_has(&rendered, "legal.release.review");
+    assert_has(&rendered, "Acceptance decision — Legal review");
+    assert_has(&rendered, "Record acceptance decision");
+    assert_has(&rendered, "Submit evidence for a new Company release");
+    assert_has(&rendered, "Submit Company release for independent review");
+    assert_has(&rendered, "Close the release gate");
+    assert_has(&rendered, "Revoke Company release acceptance");
+    assert_has(&rendered, "Legal worker");
+    assert_has(&rendered, "Company operations eligible");
+    assert_has(&rendered, "Attributed workers reporting.");
+    assert_has(&rendered, "evidence extract");
+    assert_has(&rendered, "Recent heartbeat");
+    assert_lacks(&rendered, "Company release accepted ·");
+    assert_lacks(&rendered, "No worker heartbeat recorded yet.");
+}
+
+#[test]
+fn releases_list_empty_shows_pending_and_gated_worker() {
+    let rendered = render(releases_list_root, props(Fake::empty(), ""));
+    assert_has(&rendered, "Company release acceptance");
+    assert_has(&rendered, "Company release pending");
+    assert_has(&rendered, "Acceptance pending");
+    assert_has(&rendered, "unbuilt");
+    assert_has(
+        &rendered,
+        "Release submission opens once the build is an isolated production release and Company setup is accepted.",
+    );
+    assert_has(&rendered, "Legal worker");
+    assert_has(&rendered, "Company operations are gated");
+    assert_has(&rendered, "No worker heartbeat recorded yet.");
+    assert_lacks(&rendered, "Submit evidence for a new Company release");
+    assert_lacks(&rendered, "Legal review");
+    assert_lacks(&rendered, "evidence extract");
+}
+
+#[test]
+fn releases_list_forbidden_shows_access_denied_message() {
+    let rendered = render(
+        releases_list_root,
+        props(Fake::failing(LegalError::Forbidden), ""),
+    );
+    assert_has(&rendered, "does not include Legal");
+    assert_lacks(&rendered, "Legal review");
+    assert_lacks(&rendered, "evidence extract");
+}
+
+#[test]
+fn kind_create_renders_request_form() {
+    let rendered = render(kind_create_root, props_kind(Fake::sample(), "request"));
+    assert_has(&rendered, "Requests");
+    assert_has(&rendered, "New Request");
+    assert_has(&rendered, "Title");
+    assert_has(&rendered, "Owner user ID");
+    assert_has(&rendered, "Description");
+    assert_has(&rendered, "Classification");
+    assert_has(&rendered, "Priority");
+    assert_has(&rendered, "Due date");
+    assert_has(&rendered, "Request type");
+    assert_has(&rendered, "Question / advice requested");
+    assert_has(&rendered, "Create Request");
+    assert_lacks(&rendered, "created. Open it");
+    assert_lacks(&rendered, "Creating…");
 }
