@@ -65,6 +65,9 @@ Under the data home (mode `0700`, enforced again by the server at startup):
 - `private.json` (mode `0600`) — the Local document the server reads. It
   carries the same passwords in its database URLs; treat both files as
   secrets and never commit them.
+- `client.json` (mode `0600`) — the native client's configuration
+  (`version` 1, `baseUrl` `http://<listen>`, `holdingSlug` `local`). It
+  carries no secrets and is never overwritten on re-run.
 - `.erpx-local-cluster` — ownership marker; it is the only ownership
   proof. If `127.0.0.1:5432` already accepts connections and this marker
   is absent, the installer aborts instead of sharing a foreign cluster.
@@ -74,7 +77,8 @@ Under the data home (mode `0700`, enforced again by the server at startup):
   mutated. Do not delete the marker from a live installation.
 - `logs/` — `postgres.log`, `local-api.log`, `local-api.error.log`.
 - `lan.crt` / `lan.key` (key mode `0600`) — only with `--lan-listen`; a
-  self-signed certificate with SAN `IP:<lan ip>,DNS:local.erpx.local`.
+  self-signed certificate with SAN
+  `IP:<lan ip>,DNS:local.erpx.local,DNS:account.erpx.local`.
 
 - `~/Library/LaunchAgents/com.erpx.local-api.plist` — rendered from
   `com.erpx.local-api.plist` in this directory with the binary path,
@@ -111,6 +115,23 @@ start it again with `pg_ctl -D <data-home>/pgdata -l <data-home>/logs/postgres.l
 before bootstrapping the agent. A future lane should add a supervised
 PostgreSQL plist.
 
+## Native client
+
+Launch the native app against this installation with the client config
+the installer wrote:
+
+```sh
+ERPX_CLIENT_CONFIG="$HOME/Library/Application Support/ERPX Local/client.json" erpx-launcher
+```
+
+When `ERPX_CLIENT_CONFIG` is unset, the launcher discovers
+`client.json` at that default data-home path itself (only a regular,
+non-symlink, mode-`0600` file qualifies; the client's own strict
+reader re-validates it). An explicit `ERPX_CLIENT_CONFIG` always wins,
+and explicit `ERPX_INBOX_BASE_URL` / `ERPX_HOLDING_SLUG` environment
+values still override the file per field. Installations made with a
+non-default `--data-home` need the explicit environment pointer.
+
 ## Verification
 
 Dry-run is the reproducible preview on any host (including a Linux
@@ -145,7 +166,9 @@ unrelated top-level entries; cluster marker and `PG_VERSION`;
 `secrets.env` presence, mode `0600`, and both passwords being 64 hex
 chars; `private.json` presence, mode `0600`, `listen` and `dataHome`
 matching the requested values, and both database URLs targeting the
-owned loopback databases; LAN sharing consistency (config fields
+owned loopback databases; `client.json` presence, mode `0600`,
+version `1`, `baseUrl` matching the config listen, and `holdingSlug`
+`local`; LAN sharing consistency (config fields
 versus `--lan-listen`, cert/key paths, cert/key public-key match, and
 the recomputed SHA-256 fingerprint); the LaunchAgent plist existing,
 linting, containing no unsubstituted template placeholders, and
@@ -177,7 +200,12 @@ the two before trusting the endpoint. After `lanExpiresAt` the server
 refuses the LAN bind and denies LAN requests with a plain 404 while
 loopback use is unaffected. PostgreSQL always stays on loopback; LAN
 clients reach only the TLS listener. Omit `--lan-days` for no expiry
-(the certificate still has its own validity window).
+(the certificate still has its own validity window). New certificates
+carry the account host name as a SAN alongside the LAN address and the
+holding host name, so account-hostname verification can succeed for a
+joining device; an existing certificate pair is never regenerated, so
+an installation created before that SAN needs a new data home to gain
+it.
 
 ## Safety rules
 

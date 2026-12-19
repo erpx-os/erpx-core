@@ -523,6 +523,7 @@ HLD_JOBS_ROLE="${HLD_DB}_jobs"
 CTL_READ_JOBS_ROLE="${CTL_READ_DB}_jobs"
 HLD_READ_JOBS_ROLE="${HLD_READ_DB}_jobs"
 JMAN="$DH/databases-jobs.json"
+CLI="$DH/client.json"
 SDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 TPL="$SDIR/com.erpx.local-api.plist"
 [ -f "$TPL" ] || die "plist template not found: $TPL"
@@ -551,12 +552,16 @@ have_jman=0
 if [ -f "$JMAN" ]; then
   have_jman=1
 fi
+have_cli=0
+if [ -f "$CLI" ]; then
+  have_cli=1
+fi
 
 dh_busy=0
 if [ -d "$DH" ]; then
   for e in $(ls -A "$DH" 2>/dev/null || true); do
     case "$e" in
-      logs|pg-socket|pgdata|secrets.env|private.json|.erpx-local-cluster|lan.crt|lan.key|web-bundle|databases-jobs.json) ;;
+      logs|pg-socket|pgdata|secrets.env|private.json|.erpx-local-cluster|lan.crt|lan.key|web-bundle|databases-jobs.json|client.json) ;;
       *) dh_busy=1 ;;
     esac
   done
@@ -938,6 +943,33 @@ if [ "$VER" = 1 ]; then
   else
     vbad "config missing: $CFG"
   fi
+  if [ -f "$CLI" ]; then
+    vok "client config exists: $CLI"
+    cm="$(modep "$CLI")"
+    if [ "$cm" = "600" ]; then
+      vok "client config mode 0600"
+    else
+      vbad "client config mode is ${cm:-unknown}, expected 0600"
+    fi
+    if grep -q '"version": 1' "$CLI"; then
+      vok "client config version 1"
+    else
+      vbad "client config has no version 1: $CLI"
+    fi
+    cli_base="$(sed -n 's/.*"baseUrl": *"\([^"]*\)".*/\1/p' "$CLI" 2>/dev/null | head -n 1)"
+    if [ "$cli_base" = "http://$cfg_listen" ]; then
+      vok "client config baseUrl matches config listen: $cli_base"
+    else
+      vbad "client config baseUrl is ${cli_base:-missing}, expected http://$cfg_listen"
+    fi
+    if grep -q '"holdingSlug": *"local"' "$CLI"; then
+      vok "client config holdingSlug is local"
+    else
+      vbad "client config holdingSlug is not local: $CLI"
+    fi
+  else
+    vbad "client config missing: $CLI (run the installer to write it)"
+  fi
   chkplist "api" "$PST" "<string>$(xe "$CFG")</string>"
   if [ -f "$PST" ]; then
     if grep -qF "<key>Label</key><string>$LABEL</string>" "$PST"; then
@@ -1227,7 +1259,7 @@ if [ "$DRY" = 1 ]; then
       if [ -n "$LAN_DAYS" ]; then
         cdays="$LAN_DAYS"
       fi
-      printf 'DRY-RUN: would generate self-signed LAN cert/key: openssl req -x509 -newkey rsa:2048 -nodes -keyout "%s" -out "%s" -days %s (SAN IP:%s,DNS:local.erpx.local); key chmod 0600; would print SHA-256 DER fingerprint\n' "$KEY" "$CRT" "$cdays" "$LAN_IP"
+      printf 'DRY-RUN: would generate self-signed LAN cert/key: openssl req -x509 -newkey rsa:2048 -nodes -keyout "%s" -out "%s" -days %s (SAN IP:%s,DNS:local.erpx.local,DNS:account.erpx.local); key chmod 0600; would print SHA-256 DER fingerprint\n' "$KEY" "$CRT" "$cdays" "$LAN_IP"
     fi
   fi
   if [ "$have_cfg" = 1 ]; then
@@ -1246,6 +1278,16 @@ if [ "$DRY" = 1 ]; then
     fi
     if [ "$web_mismatch" = 1 ]; then
       printf 'DRY-RUN: WARN existing config webBundleDir (%s) differs from requested (%s); preserved unchanged\n' "${cfg_web:-missing}" "$WEB"
+    fi
+    if [ "$have_cli" = 1 ]; then
+      printf 'DRY-RUN: SKIPPED client config write; %s exists and is never overwritten\n' "$CLI"
+      if [ -n "$cfg_listen" ] && ! grep -qF "\"baseUrl\": \"http://$(je "$cfg_listen")\"" "$CLI" 2>/dev/null; then
+        printf 'DRY-RUN: WARN existing client config baseUrl differs from config listen (http://%s); preserved unchanged\n' "$cfg_listen"
+      fi
+    elif [ -n "$cfg_listen" ]; then
+      printf 'DRY-RUN: would write client config %s (mode 0600): baseUrl http://%s, holdingSlug local\n' "$CLI" "$cfg_listen"
+    else
+      printf 'DRY-RUN: WARN existing config listen could not be read; client config would not be written\n'
     fi
   else
     printf 'DRY-RUN: would write %s (mode 0600): listen %s, database postgres://%s:<password>@127.0.0.1:%s/%s, holdingDatabase postgres://%s:<password>@127.0.0.1:%s/%s\n' "$CFG" "$LISTEN" "$CTL_ROLE" "$DBPORT" "$CTL_DB" "$HLD_ROLE" "$DBPORT" "$HLD_DB"
@@ -1267,6 +1309,11 @@ if [ "$DRY" = 1 ]; then
     fi
     if [ -n "$WEB" ]; then
       printf 'DRY-RUN: config webBundleDir=%s\n' "$WEB"
+    fi
+    if [ "$have_cli" = 1 ]; then
+      printf 'DRY-RUN: SKIPPED client config write; %s exists and is never overwritten\n' "$CLI"
+    else
+      printf 'DRY-RUN: would write client config %s (mode 0600): baseUrl http://%s, holdingSlug local\n' "$CLI" "$LISTEN"
     fi
   fi
   if [ -n "$EXTRA_ENV" ]; then
@@ -1614,7 +1661,7 @@ if [ -n "$LAN" ]; then
       printf '[dn]\n'
       printf 'CN = local.erpx.local\n'
       printf '[v3]\n'
-      printf 'subjectAltName = IP:%s,DNS:local.erpx.local\n' "$LAN_IP"
+      printf 'subjectAltName = IP:%s,DNS:local.erpx.local,DNS:account.erpx.local\n' "$LAN_IP"
     } > "$cnf"
     if ! openssl req -x509 -newkey rsa:2048 -nodes -keyout "$KEY" -out "$CRT" -days "$cdays" -config "$cnf"; then
       rm -f "$cnf"
@@ -1707,6 +1754,36 @@ else
   printf 'WROTE: %s (0600)\n' "$CFG"
 fi
 
+cli_listen="$LISTEN"
+if [ "$have_cfg" = 1 ]; then
+  cli_listen="$cfg_listen"
+fi
+if [ -f "$CLI" ]; then
+  printf 'SKIPPED: client config exists; never overwritten: %s\n' "$CLI"
+  if [ -n "$cli_listen" ] && ! grep -qF "\"baseUrl\": \"http://$(je "$cli_listen")\"" "$CLI" 2>/dev/null; then
+    warn "existing $CLI baseUrl differs from config listen (http://$cli_listen); preserved unchanged (fix $CLI manually or remove it and re-run)"
+  fi
+elif [ -z "$cli_listen" ]; then
+  warn "existing $CFG listen could not be read; client config not written (fix $CFG and re-run)"
+else
+  clitmp="$CLI.tmp.$$"
+  rm -f "$clitmp"
+  {
+    printf '{\n'
+    printf '  "version": 1,\n'
+    printf '  "baseUrl": "http://%s",\n' "$(je "$cli_listen")"
+    printf '  "holdingSlug": "local"\n'
+    printf '}\n'
+  } > "$clitmp"
+  chmod 600 "$clitmp"
+  if ! ln "$clitmp" "$CLI"; then
+    rm -f "$clitmp"
+    die "client config appeared during install; refusing to overwrite it: $CLI (re-run; existing client config is always preserved)"
+  fi
+  rm -f "$clitmp"
+  printf 'WROTE: %s (0600)\n' "$CLI"
+fi
+
 seed
 grant_jobs_all
 
@@ -1749,6 +1826,7 @@ fi
 
 printf 'DONE: ERPX Local installed under %s\n' "$DH"
 printf '  config:  %s\n' "$CFG"
+printf '  client config: %s\n' "$CLI"
 printf '  listen:  %s\n' "$LISTEN"
 if [ "$emit_dbport" = 1 ]; then
   printf '  database port: %s\n' "$DBPORT"

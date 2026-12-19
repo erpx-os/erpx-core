@@ -121,6 +121,54 @@ fn scrub_link() -> bool {
     true
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn local_client_path(home: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(home).join("Library/Application Support/ERPX Local/client.json")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn usable_client_file(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 32 * 1024 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn discover_local_client() {
+    use std::os::unix::process::CommandExt;
+    if std::env::var_os("ERPX_CLIENT_CONFIG").is_some_and(|value| !value.is_empty()) {
+        return;
+    }
+    let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) else {
+        return;
+    };
+    let path = local_client_path(&home.to_string_lossy());
+    if !usable_client_file(&path) {
+        return;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        let _ = std::process::Command::new(exe)
+            .args(args)
+            .env("ERPX_CLIENT_CONFIG", path.as_os_str())
+            .exec();
+    }
+}
+
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
+fn discover_local_client() {}
+
 #[component]
 fn CatalogDenied() -> Element {
     let mut reason = use_signal(|| DENIED.get().cloned().unwrap_or_default());
@@ -322,6 +370,7 @@ fn main() {
 
 #[cfg(all(feature = "blitz", not(target_arch = "wasm32")))]
 fn main() {
+    discover_local_client();
     let window = dioxus::native::WindowAttributes::default()
         .with_title("ERPX · My inbox")
         .with_surface_size(dioxus::native::LogicalSize::new(1180.0, 840.0));
@@ -337,6 +386,8 @@ fn main() {
 
 #[cfg(not(feature = "blitz"))]
 fn main() {
+    #[cfg(not(target_arch = "wasm32"))]
+    discover_local_client();
     match start() {
         Some(app) => dioxus::launch(app),
         None if DENIED.get().is_some() => dioxus::launch(DeniedRoot),
@@ -380,5 +431,71 @@ mod tests {
         assert!(style < body);
         assert!(recovery.contains("section { class: \"fx-card\""));
         assert!(recovery.contains("class: \"fx-error\""));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn temp_client_file(name: &str) -> std::path::PathBuf {
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "erpx-launcher-test-{}-{serial}-{name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("client.json")
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn local_client_path_is_the_default_data_home_client_file() {
+        assert_eq!(
+            super::local_client_path("/Users/test"),
+            std::path::PathBuf::from(
+                "/Users/test/Library/Application Support/ERPX Local/client.json"
+            )
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn usable_client_file_accepts_an_owner_only_regular_file() {
+        let path = temp_client_file("ok");
+        std::fs::write(&path, "{}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(super::usable_client_file(&path));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    #[test]
+    fn usable_client_file_rejects_group_readable_and_symlink_paths() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_client_file("group");
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(!super::usable_client_file(&path));
+        let link = path.parent().unwrap().join("linked.json");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(!super::usable_client_file(&link));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn usable_client_file_rejects_missing_and_oversize_paths() {
+        let path = temp_client_file("big");
+        assert!(!super::usable_client_file(&path));
+        std::fs::write(&path, vec![b'x'; 32 * 1024 + 1]).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(!super::usable_client_file(&path));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
