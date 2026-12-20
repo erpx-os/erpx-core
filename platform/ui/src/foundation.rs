@@ -666,11 +666,15 @@ enum FinanceRecord {
 
 fn finance_record(row: &Row) -> Option<FinanceRecord> {
     let href = row.href.as_deref()?;
-    let parts: Vec<&str> = href.split('/').filter(|part| !part.is_empty()).collect();
+    let path = href.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     if parts.len() != 3 || parts[0] != "finance" {
         return None;
     }
     let id = parts[2];
+    if !record_id_ok(id) {
+        return None;
+    }
     if row.source_id.as_deref().is_some_and(|source| source != id) {
         return None;
     }
@@ -3280,6 +3284,14 @@ enum FinanceScreen {
     Engines,
     AssetPolicies,
     AccountingProfiles,
+    TaxRegister,
+    FixedAssets,
+    Instruments,
+    Sales,
+    Reports,
+    Setup,
+    Accounts,
+    Today,
     App,
 }
 
@@ -3421,14 +3433,56 @@ fn AccountingProfilesView(port: FinPort, slug: String) -> Element {
 }
 
 #[component]
+fn TaxRegisterView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::TaxRegister(port.0, slug)
+}
+
+#[component]
+fn FixedAssetsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::FixedAssets(port.0, slug)
+}
+
+#[component]
+fn InstrumentsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::Instruments(port.0, slug)
+}
+
+#[component]
+fn SalesView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::Sales(port.0, slug)
+}
+
+#[component]
+fn FinanceReportsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::Reports(port.0, slug)
+}
+
+#[component]
+fn SetupView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::Setup(port.0, slug)
+}
+
+#[component]
+fn AccountsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::Accounts(port.0, slug)
+}
+
+#[component]
+fn FinanceTodayView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::TodayScreen(port.0, slug)
+}
+
+#[component]
 fn FinanceAppView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::FinanceApp(port.0, slug)
 }
 
-const FIN_IDS: [&str; 21] = [
+const FIN_IDS: [&str; 29] = [
     "fx-fin-0", "fx-fin-1", "fx-fin-2", "fx-fin-3", "fx-fin-4", "fx-fin-5", "fx-fin-6",
     "fx-fin-7", "fx-fin-8", "fx-fin-9", "fx-fin-10", "fx-fin-11", "fx-fin-12", "fx-fin-13",
     "fx-fin-14", "fx-fin-15", "fx-fin-16", "fx-fin-17", "fx-fin-18", "fx-fin-19", "fx-fin-20",
+    "fx-fin-21", "fx-fin-22", "fx-fin-23", "fx-fin-24", "fx-fin-25", "fx-fin-26",
+    "fx-fin-27", "fx-fin-28",
 ];
 
 #[component]
@@ -3674,6 +3728,86 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     span { class: "fx-tile-label", "Finance app" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
+                button {
+                    class: if now == FinanceScreen::TaxRegister { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::TaxRegister { "true" } else { "false" },
+                    id: FIN_IDS[21],
+                    aria_label: "Open VAT register",
+                    onfocus: move |_| fin_focus.set(21),
+                    onclick: move |_| screen.set(FinanceScreen::TaxRegister),
+                    span { class: "fx-tile-label", "VAT register" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == FinanceScreen::FixedAssets { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::FixedAssets { "true" } else { "false" },
+                    id: FIN_IDS[22],
+                    aria_label: "Open fixed assets",
+                    onfocus: move |_| fin_focus.set(22),
+                    onclick: move |_| screen.set(FinanceScreen::FixedAssets),
+                    span { class: "fx-tile-label", "Fixed assets" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == FinanceScreen::Instruments { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Instruments { "true" } else { "false" },
+                    id: FIN_IDS[23],
+                    aria_label: "Open instruments",
+                    onfocus: move |_| fin_focus.set(23),
+                    onclick: move |_| screen.set(FinanceScreen::Instruments),
+                    span { class: "fx-tile-label", "Instruments" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == FinanceScreen::Sales { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Sales { "true" } else { "false" },
+                    id: FIN_IDS[24],
+                    aria_label: "Open sales",
+                    onfocus: move |_| fin_focus.set(24),
+                    onclick: move |_| screen.set(FinanceScreen::Sales),
+                    span { class: "fx-tile-label", "Sales" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == FinanceScreen::Reports { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Reports { "true" } else { "false" },
+                    id: FIN_IDS[25],
+                    aria_label: "Open reports",
+                    onfocus: move |_| fin_focus.set(25),
+                    onclick: move |_| screen.set(FinanceScreen::Reports),
+                    span { class: "fx-tile-label", "Reports" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == FinanceScreen::Setup { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Setup { "true" } else { "false" },
+                    id: FIN_IDS[26],
+                    aria_label: "Open setup",
+                    onfocus: move |_| fin_focus.set(26),
+                    onclick: move |_| screen.set(FinanceScreen::Setup),
+                    span { class: "fx-tile-label", "Setup" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == FinanceScreen::Accounts { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Accounts { "true" } else { "false" },
+                    id: FIN_IDS[27],
+                    aria_label: "Open accounts",
+                    onfocus: move |_| fin_focus.set(27),
+                    onclick: move |_| screen.set(FinanceScreen::Accounts),
+                    span { class: "fx-tile-label", "Accounts" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == FinanceScreen::Today { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Today { "true" } else { "false" },
+                    id: FIN_IDS[28],
+                    aria_label: "Open today",
+                    onfocus: move |_| fin_focus.set(28),
+                    onclick: move |_| screen.set(FinanceScreen::Today),
+                    span { class: "fx-tile-label", "Today" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
             }
             match now {
                 FinanceScreen::Home => rsx! {
@@ -3827,6 +3961,30 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 },
                 FinanceScreen::AccountingProfiles => rsx! {
                     AccountingProfilesView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::TaxRegister => rsx! {
+                    TaxRegisterView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::FixedAssets => rsx! {
+                    FixedAssetsView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Instruments => rsx! {
+                    InstrumentsView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Sales => rsx! {
+                    SalesView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Reports => rsx! {
+                    FinanceReportsView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Setup => rsx! {
+                    SetupView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Accounts => rsx! {
+                    AccountsView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Today => rsx! {
+                    FinanceTodayView { port: port.clone(), slug: slug.clone() }
                 },
                 FinanceScreen::App => rsx! {
                     FinanceAppView { port: port.clone(), slug: slug.clone() }
@@ -22258,6 +22416,46 @@ mod tests {
             Some(FinanceRecord::Refund("ref-1".to_owned()))
         );
         assert_eq!(finance_record(&cash[2]), None);
+        let sectioned = snapshot(&[
+            fin_item(
+                12,
+                "Invoice section",
+                "finance · invoice",
+                Some("/finance/invoices/inv-1?recordSection=lines"),
+                Some("inv-1"),
+            ),
+            fin_item(
+                13,
+                "Journal hash",
+                "finance · journal",
+                Some("/finance/journals/jv-1#history"),
+                Some("jv-1"),
+            ),
+            fin_item(
+                14,
+                "Dot id",
+                "finance · invoice",
+                Some("/finance/invoices/.."),
+                Some(".."),
+            ),
+            fin_item(
+                15,
+                "Space id",
+                "finance · invoice",
+                Some("/finance/invoices/has space"),
+                Some("has space"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&sectioned[0]),
+            Some(FinanceRecord::Invoice("inv-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&sectioned[1]),
+            Some(FinanceRecord::Journal("jv-1".to_owned()))
+        );
+        assert_eq!(finance_record(&sectioned[2]), None);
+        assert_eq!(finance_record(&sectioned[3]), None);
     }
 
     #[test]
@@ -23332,7 +23530,7 @@ mod tests {
 
     #[test]
     fn finance_tab_ids_are_unique_for_every_screen() {
-        assert_eq!(FIN_IDS.len(), 21);
+        assert_eq!(FIN_IDS.len(), 29);
         let mut seen = std::collections::HashSet::new();
         for id in FIN_IDS {
             assert!(seen.insert(id), "duplicate finance tab id {id}");
@@ -27771,6 +27969,76 @@ mod tests {
         live.click("Open finance home");
         assert!(live.text().contains("Finance home"));
         assert!(!live.text().contains("Fiscal year closings"));
+    }
+
+    #[test]
+    fn finance_panel_tile_switches_render_reports() {
+        let http = erpx_finance_product_ui::HttpFinancePort::new(
+            "https://localhost:57325",
+            "local",
+            Vec::new(),
+            FailTransport,
+        );
+        let mut live = PanelLive::start(
+            finance_root,
+            FinanceRootProps {
+                port: FinPort(Arc::new(http)),
+                slug: "local".to_owned(),
+            },
+        );
+        assert!(live.text().contains("Finance home"));
+        live.click("Open reports");
+        assert!(live.text().contains("Financial statements"));
+        assert!(!live.text().contains("Finance home"));
+        live.click("Open finance home");
+        assert!(live.text().contains("Finance home"));
+    }
+
+    #[test]
+    fn finance_panel_tile_switches_render_accounts() {
+        let http = erpx_finance_product_ui::HttpFinancePort::new(
+            "https://localhost:57325",
+            "local",
+            Vec::new(),
+            FailTransport,
+        );
+        let mut live = PanelLive::start(
+            finance_root,
+            FinanceRootProps {
+                port: FinPort(Arc::new(http)),
+                slug: "local".to_owned(),
+            },
+        );
+        assert!(live.text().contains("Finance home"));
+        live.click("Open accounts");
+        assert!(live.text().contains("Chart of accounts"));
+        assert!(!live.text().contains("Finance home"));
+        live.click("Open finance home");
+        assert!(live.text().contains("Finance home"));
+    }
+
+    #[test]
+    fn finance_panel_tile_switches_render_today() {
+        let http = erpx_finance_product_ui::HttpFinancePort::new(
+            "https://localhost:57325",
+            "local",
+            Vec::new(),
+            FailTransport,
+        );
+        let mut live = PanelLive::start(
+            finance_root,
+            FinanceRootProps {
+                port: FinPort(Arc::new(http)),
+                slug: "local".to_owned(),
+            },
+        );
+        assert!(live.text().contains("Finance home"));
+        live.click("Open today");
+        assert!(live.text().contains("Finance today"));
+        assert!(live.text().contains("Invoice-to-bank workflow"));
+        assert!(!live.text().contains("Finance home"));
+        live.click("Open finance home");
+        assert!(live.text().contains("Finance home"));
     }
 
     #[cfg(all(unix, not(target_arch = "wasm32")))]
