@@ -1442,7 +1442,7 @@ fn test_database(url: &str) -> Result<RuntimeDatabase, &'static str> {
         });
     if !matches!(endpoint.scheme(), "postgres" | "postgresql")
         || endpoint.host_str() != Some("127.0.0.1")
-        || endpoint.port() != Some(5432)
+        || !matches!(endpoint.port(), Some(5432) | Some(49152))
         || endpoint.username() != "erpx_test_admin"
         || endpoint.password().is_none_or(str::is_empty)
         || !exact
@@ -1512,7 +1512,7 @@ fn browser_development_database(url: &str) -> Result<RuntimeDatabase, &'static s
     );
     if !matches!(endpoint.scheme(), "postgres" | "postgresql")
         || endpoint.host_str() != Some("127.0.0.1")
-        || endpoint.port() != Some(5432)
+        || !matches!(endpoint.port(), Some(5432) | Some(49152))
         || endpoint.username() != "erpx_test_admin"
         || endpoint.password().is_none_or(str::is_empty)
         || !exact
@@ -35462,6 +35462,22 @@ mod local_configuration_tests {
                 "{url}"
             );
         }
+    }
+
+    #[test]
+    fn test_database_accepts_dev_docker_port() {
+        for port in [5432u16, 49152] {
+            let url = format!(
+                "postgres://erpx_test_admin:synthetic@127.0.0.1:{port}/erpx_test_0123456789_control_db"
+            );
+            assert!(test_database(&url).is_ok(), "{url}");
+        }
+        assert!(matches!(
+            test_database(
+                "postgres://erpx_test_admin:synthetic@127.0.0.1:49153/erpx_test_0123456789_control_db"
+            ),
+            Err("EXACT_TEST_DATABASE_REQUIRED")
+        ));
     }
 
     #[test]
