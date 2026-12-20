@@ -1636,6 +1636,7 @@ async fn review_decision(
         }
         if gate.outcome == MenuPublishOutcome::Denied
             && gate.reason == MenuPublishGateReason::IdentityMismatch
+            && gate.version_in_use == gate.assessment.published_version
         {
             return Err(stored_assessment_mismatch());
         }

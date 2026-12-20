@@ -3737,6 +3737,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generate_publish_lifecycle_preserves_core_and_counts_extension_rows() {
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_byok()), vec![true, true], provider_draft());
+        let mut store = store();
+        let input = generation_input(false);
+        let baseline = reread_published(&mut store).await;
+        let baseline_hash = baseline.content_hash();
+        assert_eq!(baseline.version, 1);
+        assert!(store.draft.is_none());
+        assert!(store.published_gate.is_none());
+        let record = generate_menu_draft(&mut generation, &mut store, &input)
+            .await
+            .unwrap();
+        assert_eq!(record.draft.definition.version, 2);
+        assert_eq!(record.draft.definition.state, MenuDefinitionState::Draft);
+        let after_generate = reread_published(&mut store).await;
+        assert_eq!(after_generate, baseline);
+        assert_eq!(after_generate.content_hash(), baseline_hash);
+        assert!(store.published_gate.is_none());
+        assert!(reread_pending(&mut store).await.is_none());
+        assert!(store.denied_gates.is_empty());
+        assert!(store.submissions.is_empty());
+        assert!(store.stored.is_empty());
+        assert!(store.edits.is_empty());
+        let mut core_draft = record.draft.definition.clone();
+        core_draft.storage.collection = "core_shift_records".to_owned();
+        let error = publish_menu_definition(
+            &mut store,
+            &publish_input(
+                &core_draft,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_CORE_BINDING");
+        assert_eq!(reread_published(&mut store).await, baseline);
+        assert!(store.published_gate.is_none());
+        assert!(reread_pending(&mut store).await.is_none());
+        assert!(store.denied_gates.is_empty());
+        let gate = publish_menu_definition(
+            &mut store,
+            &publish_input(
+                &record.draft.definition,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+        assert_eq!(
+            gate.assessment.content_hash,
+            record.draft.definition.content_hash()
+        );
+        let saved = reread_published(&mut store).await;
+        assert_eq!(saved.version, 2);
+        assert_eq!(saved.state, MenuDefinitionState::Published);
+        assert_ne!(saved.content_hash(), baseline_hash);
+        let stored_gate: &MenuPublishGate = store.published_gate.as_ref().unwrap();
+        assert_eq!(
+            stored_gate.assessment.content_hash,
+            record.draft.definition.content_hash()
+        );
+        assert!(reread_pending(&mut store).await.is_none());
+        assert!(store.denied_gates.is_empty());
+        assert!(store.submissions.is_empty());
+        assert!(store.stored.is_empty());
+        assert!(store.edits.is_empty());
+        let saved_draft = store
+            .load_draft("menu-shift-record", "company")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved_draft, record.draft);
+        for definition in [&record.draft.definition, &saved] {
+            assert_eq!(definition.storage.collection, "ext_shift_records");
+            assert!(!crate::domain::supplementary_menu::core_reference(
+                &definition.storage.collection
+            ));
+            for field in &definition.fields {
+                assert!(input
+                    .approved_extension_fields
+                    .contains(&field.extension_field));
+                assert!(!crate::domain::supplementary_menu::core_reference(
+                    &field.extension_field
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn generate_erpx_saves_draft_and_reserves_once() {
         let mut generation =
             FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], provider_draft());

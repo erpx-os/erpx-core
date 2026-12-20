@@ -1485,6 +1485,43 @@ mod tests {
     }
 
     #[test]
+    fn direct_caller_fallback_until_materialized() {
+        let mut definition = published();
+        assert!(definition.fields[0].read_permitted(&roles(&["staff"])));
+        assert!(definition.fields[0].export_permitted(&roles(&["staff"])));
+        assert!(definition.fields[0].export_permitted(&roles(&[])));
+        definition.fields[0].read_audience = vec!["auditors".to_owned()];
+        assert!(!definition.fields[0].read_permitted(&roles(&["staff"])));
+        assert!(definition.fields[0].export_permitted(&roles(&["staff"])));
+        definition.materialize_audiences();
+        assert_eq!(
+            definition.fields[0].read_audience,
+            vec!["auditors".to_owned()]
+        );
+        assert_eq!(
+            definition.fields[0].export_audience,
+            vec!["auditors".to_owned()]
+        );
+        assert!(!definition.fields[0].export_permitted(&roles(&["staff"])));
+        assert!(!definition.fields[0].export_permitted(&roles(&["managers"])));
+        assert!(definition.fields[0].export_permitted(&roles(&["auditors"])));
+        let stored: BTreeMap<String, Value> = [("note".to_owned(), json!("Morning shift"))]
+            .into_iter()
+            .collect();
+        let all: BTreeSet<String> = ["note".to_owned()].into_iter().collect();
+        let mut fresh = published();
+        let direct = fresh
+            .visible_values(&approved(), &roles(&["staff"]), &all, true, true, &stored)
+            .unwrap();
+        assert!(direct.contains_key("note"));
+        fresh.materialize_audiences();
+        let materialized = fresh
+            .visible_values(&approved(), &roles(&["staff"]), &all, true, true, &stored)
+            .unwrap();
+        assert!(!materialized.contains_key("note"));
+    }
+
+    #[test]
     fn form_fields_show_only_writable_fields_and_gate_defaults() {
         let mut definition = published();
         definition.fields[2].default = Some(json!(0));
