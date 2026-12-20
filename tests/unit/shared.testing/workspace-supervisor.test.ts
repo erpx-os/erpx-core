@@ -1648,3 +1648,50 @@ it('cuts over only the exact Holding Company selection POST', async () => {
   expect(holdingNativeCutoverPath(requestPreview, 'northstar', 'POST')).toBeUndefined();
   expect(holdingNativeCutoverPath(requestPreview + '/other', 'acme', 'POST')).toBeUndefined();
 });
+it('dispatches holding-host platform sign-out to the native API and keeps account-host sign-out on the account transport', async () => {
+  await free(3104);
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-signout-dispatch-')));
+  const calls: Array<{ host?: string; transport?: string; url?: string }> = [];
+  const owner = createServer((req, res) => {
+    calls.push({ host: req.headers.host, transport: req.headers['x-erpx-api-transport'] as string | undefined, url: req.url });
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: true }));
+  });
+  await new Promise<void>((resolve, reject) => { owner.once('error', reject); owner.listen(0, '127.0.0.1', resolve); });
+  const ownerAddress = owner.address();
+  if (!ownerAddress || typeof ownerAddress === 'string') throw new Error('EXPECTED_OWNER_LISTENER');
+  let gateway: Awaited<ReturnType<typeof startWorkspaceGateway>> | undefined;
+  try {
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'erpx' }));
+    gateway = await startWorkspaceGateway({ root, node: process.execPath, port: 3104, preview: false, fallback: null,
+      appPorts: new Map([['account', 3295]]),
+      environment: { PATH: process.env.PATH, NODE_ENV: 'development', ERPX_HOLDING_ROUTING: 'enabled', ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development', ERPX_DEV_NATIVE_API: `http://127.0.0.1:${ownerAddress.port}`, ERPX_DEV_NATIVE_PATHS: 'acme.jesadakorn.com|POST|/api/auth/sign-out' },
+      settings: () => ({ version: 1, activeApps: ['account'], maxApps: 1, idleMinutes: 10, bundlers: {}, defaultBundler: 'webpack' }) });
+    const send = (host: string, path: string, method: string, origin: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const payload = method === 'POST' ? '{}' : undefined;
+      const req = request({ host: '127.0.0.1', port: 3104, path, method, agent: false, headers: { Host: host, Origin: origin, Cookie: 'session=synthetic', ...(payload === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) }) } }, res => {
+        let text = '';
+        res.on('data', chunk => { text += chunk; });
+        res.once('end', () => resolve({ status: res.statusCode!, body: text }));
+      });
+      req.once('error', reject);
+      req.end(payload);
+    });
+    const holding = await send('acme.jesadakorn.com', '/api/auth/sign-out', 'POST', 'https://acme.jesadakorn.com');
+    expect(holding.status).toBe(200);
+    expect(calls).toEqual([{ host: 'acme.jesadakorn.com', transport: 'public', url: '/api/auth/sign-out' }]);
+    const account = await send('account-dev-erpx.jesadakorn.com', '/api/auth/sign-out', 'POST', 'https://account-dev-erpx.jesadakorn.com');
+    expect(account.status).toBe(200);
+    expect(calls[1]).toEqual({ host: 'account-dev-erpx.jesadakorn.com', transport: undefined, url: '/api/auth/sign-out' });
+    expect((await send('northstar.jesadakorn.com', '/api/auth/sign-out', 'POST', 'https://northstar.jesadakorn.com')).status).toBe(404);
+    expect((await send('acme.jesadakorn.com', '/api/auth/sign-in/email', 'POST', 'https://acme.jesadakorn.com')).status).toBe(404);
+    expect((await send('acme.jesadakorn.com', '/api/auth/sign-out', 'OPTIONS', 'https://acme.jesadakorn.com')).status).toBe(404);
+    expect(calls).toHaveLength(2);
+  } finally {
+    await gateway?.close();
+    owner.closeAllConnections();
+    await new Promise<void>((resolve, reject) => owner.close(error => error ? reject(error) : resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);

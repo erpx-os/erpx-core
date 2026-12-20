@@ -644,6 +644,10 @@
       "path": "workspace-preference"
     },
     {
+      "method": "POST",
+      "path": "workspace-preference"
+    },
+    {
       "method": "GET",
       "path": "work/intake"
     },

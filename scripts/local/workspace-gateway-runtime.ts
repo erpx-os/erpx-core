@@ -382,7 +382,12 @@ const server = createServer(async (req, res) => {
     await proxyEdgeSso({ base: edgeBase, req, res }).catch(error => failed(res, error));
     return;
   }
-  if (accountNativeRoute(requestUrl)) {
+  const accountRoute = accountNativeRoute(requestUrl);
+  const holdingPlatformAuthWrite = accountRoute === 'auth-write' && !!nativeBase
+    && req.headers.host !== new URL(accountDevelopmentOrigin(profile)).host
+    && !!holdingHostForProfile(req.headers.host, profile)
+    && nativeApiPath(environment, requestUrl, req.headers.host, req.method);
+  if (accountRoute && !holdingPlatformAuthWrite) {
     const accountOrigin = accountDevelopmentOrigin(profile);
     const transport = accountNativeTransportOptions(environment.ERPX_NATIVE_ACCOUNT_SESSION_CONFIG, accountOrigin,
       activeHoldingHosts(profile).map(entry => `https://${entry.hostname}`));
