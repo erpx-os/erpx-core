@@ -1464,6 +1464,14 @@
       "path": "sales/pricing/{id}"
     },
     {
+      "method": "GET",
+      "path": "sales/documents"
+    },
+    {
+      "method": "GET",
+      "path": "sales/today"
+    },
+    {
       "method": "POST",
       "path": "billing/plans/revise"
     },
