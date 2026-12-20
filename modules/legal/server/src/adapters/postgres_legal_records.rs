@@ -1702,7 +1702,7 @@ impl<'c> PgLegalRecords<'c> {
         .bind(key)
         .bind(&plan.operation)
         .bind(&plan.item_id)
-        .bind(i32_version(plan.next_version)?)
+        .bind(plan.next_version)
         .bind(payload)
         .bind(self.now)
         .execute(&mut *self.connection)
