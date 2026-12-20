@@ -542,7 +542,7 @@ fn create_listing_replays_idempotently_and_rejects_another_input() {
     let mut probe = ListingProbe {
         receipt: Some(CommandReceipt {
             request_hash: "a".repeat(64),
-            result_json: prior.clone(),
+            result_json: Some(prior.clone()),
             operation: Some("ecommerce.listing.create".into()),
             actor_id: Some("user".into()),
             record_id: Some(LISTING_ID.into()),
@@ -558,7 +558,7 @@ fn create_listing_replays_idempotently_and_rejects_another_input() {
     let mut conflict = ListingProbe {
         receipt: Some(CommandReceipt {
             request_hash: "b".repeat(64),
-            result_json: prior,
+            result_json: Some(prior),
             operation: Some("ecommerce.listing.create".into()),
             actor_id: Some("user".into()),
             record_id: Some(LISTING_ID.into()),
@@ -883,7 +883,7 @@ fn change_listing_replays_and_rejects_a_stale_commit_or_invalid_input() {
     let mut probe = ListingProbe {
         receipt: Some(CommandReceipt {
             request_hash: "a".repeat(64),
-            result_json: prior,
+            result_json: Some(prior),
             operation: Some("ecommerce.listing.change".into()),
             actor_id: Some("user".into()),
             record_id: Some("listing-1".into()),

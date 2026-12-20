@@ -421,7 +421,7 @@ async fn reconciles_once_and_replays_without_another_provider_read() {
             input().identity(&reviewer, "notice", KEY).hash(&mut hasher);
             hasher.finish()
         }),
-        result_json: receipt.wire().to_string(),
+        result_json: Some(receipt.wire().to_string()),
         operation: "commerce.customer-notification.reconcile".into(),
         actor_id: "reviewer".into(),
         record_id: "notice".into(),

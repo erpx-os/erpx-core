@@ -573,7 +573,7 @@ fn create_channel_replays_the_original_receipt_without_a_fresh_write() {
     let mut probe = CommandProbe {
         receipt: Some(CommandReceipt {
             request_hash: "a".repeat(64),
-            result_json: prior,
+            result_json: Some(prior),
             operation: Some("ecommerce.channel.create".into()),
             actor_id: Some("user".into()),
             record_id: Some(CHANNEL_ID.into()),
@@ -588,7 +588,7 @@ fn create_channel_replays_the_original_receipt_without_a_fresh_write() {
     let mut conflict = CommandProbe {
         receipt: Some(CommandReceipt {
             request_hash: "b".repeat(64),
-            result_json: json!({"id":CHANNEL_ID,"status":"draft","version":1}).to_string(),
+            result_json: Some(json!({"id":CHANNEL_ID,"status":"draft","version":1}).to_string()),
             operation: Some("ecommerce.channel.create".into()),
             actor_id: Some("user".into()),
             record_id: Some(CHANNEL_ID.into()),

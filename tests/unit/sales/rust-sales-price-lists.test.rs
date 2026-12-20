@@ -394,7 +394,7 @@ impl PriceListCommandRepository for Fake {
                 entry.key.into(),
                 PriceListCommandReceipt {
                     request_hash: entry.request_hash.into(),
-                    result_json: entry.result_json.into(),
+                    result_json: Some(entry.result_json.into()),
                     operation: Some(entry.operation.into()),
                     actor_id: Some(entry.actor.user_id.as_str().into()),
                     record_id: Some(entry.record_id.into()),
