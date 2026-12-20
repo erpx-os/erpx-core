@@ -3644,7 +3644,8 @@ mod tests {
         CommandCallerBinding, CommandInput, CommandStatus, FieldAccess, FieldAccessGrant, FieldClass,
         FieldDisposition, FieldSharingPolicy, InstallationId, InstallationPair, PairAppGrant,
         PairAppGrantState, PairState, PublicationRegistry, PublishedField, SharingDisposition,
-        SnapshotFreshness, command_payload_hash, prepare_and_send_pair_command,
+        SnapshotFreshness, command_payload_hash, pair_app_permission_ids,
+        prepare_and_send_pair_command,
         verify_pair_command,
     };
     use erpx_identity_access_server::public::field_sharing_replay::{
@@ -3755,7 +3756,7 @@ mod tests {
             pair_id: RecordId::new("pair-1").unwrap(),
             package_id: "pos".to_owned(),
             directions: vec![PairDirection::Transact],
-            permission_ids: vec!["pos.charge".to_owned()],
+            permission_ids: vec!["pos.sell".to_owned()],
             grant_revision: revision(),
             state: PairAppGrantState::Active,
             version: 1,
@@ -5091,6 +5092,10 @@ mod tests {
         assert_eq!(publications[0].kind, FieldClass::Normal);
         assert_eq!(envelope().kind, CHARGE_TO_ROOM_KIND);
         assert_eq!(envelope().package_id, CHARGE_TO_ROOM_PACKAGE);
+        assert_eq!(
+            pair_app_permission_ids(CHARGE_TO_ROOM_PACKAGE),
+            Some(&["pos.sell"][..])
+        );
         assert_eq!(envelope().fields[0].key, publications[0].key);
     }
 

@@ -81,7 +81,7 @@ fn catalog() -> PermissionCatalog {
         permitted_scopes: None,
         identity_based: false,
     };
-    PermissionCatalog::new(vec![permission("pos.read")]).unwrap()
+    PermissionCatalog::new(vec![permission("pos.sell")]).unwrap()
 }
 
 fn business_code(error: &FieldSharingError) -> &'static str {
@@ -309,7 +309,7 @@ async fn seed_grant(pool: &DatabasePool) {
         changes: vec![AppGrantChange::Upsert {
             package_id: "pos".to_owned(),
             directions: vec![PairDirection::Transact],
-            permission_ids: vec!["pos.read".to_owned()],
+            permission_ids: vec!["pos.sell".to_owned()],
             expected_version: 0,
         }],
         idempotency_key: "cmd-grant-key-0001".to_owned(),

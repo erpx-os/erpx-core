@@ -80,7 +80,7 @@ fn catalog() -> PermissionCatalog {
         permitted_scopes: None,
         identity_based: false,
     };
-    PermissionCatalog::new(vec![permission("crm.read"), permission("pos.read")]).unwrap()
+    PermissionCatalog::new(vec![permission("module.crm.read"), permission("pos.sell")]).unwrap()
 }
 
 fn business_code(error: &FieldSharingError) -> &'static str {
@@ -485,7 +485,7 @@ fn field_sharing_persistence_pair_grants_register_and_projection() {
                 changes: vec![AppGrantChange::Upsert {
                     package_id: "crm".to_owned(),
                     directions: vec![PairDirection::Send],
-                    permission_ids: vec!["crm.read".to_owned()],
+                    permission_ids: vec!["module.crm.read".to_owned()],
                     expected_version: 0,
                 }],
                 idempotency_key: "app-grant-key-0001".to_owned(),
@@ -510,7 +510,7 @@ fn field_sharing_persistence_pair_grants_register_and_projection() {
                 changes: vec![AppGrantChange::Upsert {
                     package_id: "crm".to_owned(),
                     directions: vec![PairDirection::Transact],
-                    permission_ids: vec!["crm.read".to_owned()],
+                    permission_ids: vec!["module.crm.read".to_owned()],
                     expected_version: 0,
                 }],
                 idempotency_key: "app-grant-key-0001".to_owned(),
@@ -527,13 +527,13 @@ fn field_sharing_persistence_pair_grants_register_and_projection() {
                     AppGrantChange::Upsert {
                         package_id: "crm".to_owned(),
                         directions: vec![PairDirection::Send, PairDirection::Transact],
-                        permission_ids: vec!["crm.read".to_owned()],
+                        permission_ids: vec!["module.crm.read".to_owned()],
                         expected_version: 1,
                     },
                     AppGrantChange::Upsert {
                         package_id: "pos".to_owned(),
                         directions: vec![PairDirection::Send],
-                        permission_ids: vec!["pos.read".to_owned()],
+                        permission_ids: vec!["pos.sell".to_owned()],
                         expected_version: 0,
                     },
                 ],
