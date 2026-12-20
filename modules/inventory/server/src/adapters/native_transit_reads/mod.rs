@@ -18,5 +18,8 @@ pub use domain::{
     DETAIL_PATH, DETAIL_VALUE_COUNT, LIST_PATH, LIST_VALUE_COUNT, TransitDetailRequest,
     TransitListRequest, not_found, unavailable, valid_id, valid_slug,
 };
-pub use http::{TransitTarget, router, router_for_holdings, router_with_reader};
+pub use http::{
+    TransitAuthority, TransitAuthorityFuture, TransitTarget, router, router_for_holdings,
+    router_for_holdings_with_authority, router_with_reader,
+};
 pub use postgres::{EVENTS_SQL, LINES_SQL, LIST_SQL, LOTS_SQL, PgInventoryTransitRead, SCOPED_SQL};

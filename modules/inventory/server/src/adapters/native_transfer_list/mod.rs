@@ -14,5 +14,8 @@ pub use application::{InventoryTransferListRead, TransferListFuture, envelope};
 pub use domain::{
     READ_PATH, TransferListRequest, TransferListResponse, VALUE_COUNT, valid_id, valid_slug,
 };
-pub use http::{TransferTarget, router, router_for_holdings, router_with_reader};
+pub use http::{
+    TransferListAuthority, TransferListAuthorityFuture, TransferTarget, router,
+    router_for_holdings, router_for_holdings_with_authority, router_with_reader,
+};
 pub use postgres::{OWNER_SQL, PgInventoryTransferListRead, statement};
