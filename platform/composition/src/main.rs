@@ -316,6 +316,17 @@ pub async fn run_cli(arguments: impl IntoIterator<Item = String>) -> Result<(), 
         }
         #[cfg(feature = "private-field-api")]
         [command, option, path]
+            if command == "people-lifecycle-worker" && option == "--development-config" =>
+        {
+            erpx_platform_composition::private_development_api::run_people_lifecycle_worker_file(
+                std::path::Path::new(path),
+                shutdown(),
+            )
+            .await
+            .map_err(str::to_owned)
+        }
+        #[cfg(feature = "private-field-api")]
+        [command, option, path]
             if command == "routine-occurrence-worker" && option == "--development-config" =>
         {
             erpx_platform_composition::private_development_api::run_routine_occurrence_worker_file(

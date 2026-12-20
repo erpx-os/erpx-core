@@ -32383,6 +32383,59 @@ pub async fn run_position_move_worker_file(
     Ok(())
 }
 
+#[cfg(feature = "existing-business")]
+pub async fn run_people_lifecycle_worker_file(
+    path: &Path,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), &'static str> {
+    let config = DevelopmentApiConfiguration::read_configuration_file(path, Profile::Development)?;
+    if config.holdings.is_empty() {
+        return Err("PEOPLE_LIFECYCLE_WORKER_TARGET_REQUIRED");
+    }
+    let limits = PoolLimits {
+        max_connections: 2,
+        acquire_timeout: Duration::from_secs(5),
+    };
+    let mut pools = Vec::new();
+    for holding in &config.holdings {
+        let pool = holding
+            .database
+            .connect(limits)
+            .await
+            .map_err(|_| "PEOPLE_LIFECYCLE_WORKER_DATABASE_UNAVAILABLE")?;
+        pools.push((holding.registration.holding_id.clone(), pool));
+    }
+    let mut shutdown = std::pin::pin!(shutdown);
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => break,
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+        }
+        let now = SystemAccountClock.now().get();
+        for (holding, pool) in &pools {
+            match crate::people_lifecycle_worker::run_once(pool.clone(), holding.clone(), now)
+                .await
+            {
+                Ok(processed) if processed > 0 => {
+                    eprintln!(
+                        "{{\"event\":\"people_lifecycle_drain\",\"holding\":\"{}\",\"processed\":{processed}}}",
+                        holding.as_str()
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!(
+                        "{{\"event\":\"people_lifecycle_drain_failed\",\"holding\":\"{}\",\"code\":\"{}\"}}",
+                        holding.as_str(),
+                        error.code
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Native scheduled routine occurrence worker. Drains one bounded 20-occurrence
 /// pass for every registered Holding on a 5s tick. The retained TypeScript
 /// scheduler drain is retired only after this process is running in deployment.

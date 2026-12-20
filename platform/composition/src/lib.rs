@@ -461,6 +461,8 @@ pub mod sales_notification_commands;
 #[cfg(feature = "existing-business")]
 pub mod sales_notification_reconciliation;
 #[cfg(feature = "existing-business")]
+pub mod people_lifecycle_worker;
+#[cfg(feature = "existing-business")]
 pub mod sales_notification_worker;
 pub mod staff_task_alert_worker;
 #[cfg(feature = "files-scan-worker")]
