@@ -3073,6 +3073,7 @@ fn live_inbox_with(selector: Option<CompanySelector>) -> (
     let transport = client_transport(config.fingerprint.clone());
     let mut http =
         erpx_client::HttpInbox::new(config.base.clone(), slug.clone(), headers, transport)
+            .with_origin(config.anchor.clone())
             .with_requested_company(stored_company_selector());
     if let Some(context) = live_context() {
         http = http.with_context(context);
@@ -3109,6 +3110,7 @@ fn live_inbox_shell() -> InboxState {
                 headers,
                 client_transport(config.fingerprint.clone()),
             )
+            .with_origin(config.anchor.clone())
             .with_requested_company(stored_company_selector());
             if let Some(context) = live_context() {
                 http = http.with_context(context);
@@ -20308,6 +20310,20 @@ mod tests {
         assert!(css.contains("@keyframes fx-skel-pulse"));
         let motion = css.find("prefers-reduced-motion").expect("motion");
         assert!(css[motion..].contains(".fx-skel"));
+    }
+
+    #[test]
+    fn foundation_live_inbox_passes_config_anchor_origin() {
+        let source = include_str!("foundation.rs");
+        let with_start = source.find("fn live_inbox_with").expect("with");
+        let with_end = source.find("type InboxState").expect("state");
+        let with_body = &source[with_start..with_end];
+        assert!(with_body.contains(".with_origin(config.anchor.clone())"));
+        let shell_start = source.find("fn live_inbox_shell").expect("shell");
+        let shell_rest = &source[shell_start..];
+        let shell_end = shell_rest.find("fn frame<").expect("frame");
+        let shell_body = &shell_rest[..shell_end];
+        assert!(shell_body.contains(".with_origin(config.anchor.clone())"));
     }
 
     fn counts(rows: &[Row]) -> (usize, usize, usize) {
