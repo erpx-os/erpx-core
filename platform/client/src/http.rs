@@ -194,6 +194,55 @@ fn valid_company_selector(value: &str) -> bool {
         && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }
 
+fn parse_port(digits: &str) -> Option<u16> {
+    if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn origin_of(value: &str) -> Option<String> {
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '\\')
+    {
+        return None;
+    }
+    let (scheme, rest) = value.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    if rest.contains('@') || rest.contains('?') || rest.contains('#') {
+        return None;
+    }
+    let lower = rest.split('/').next()?.to_ascii_lowercase();
+    let (host, port) = if let Some(stripped) = lower.strip_prefix('[') {
+        let end = stripped.find(']')?;
+        let tail = &stripped[end + 1..];
+        let port = if tail.is_empty() {
+            None
+        } else {
+            Some(parse_port(tail.strip_prefix(':')?)?)
+        };
+        (format!("[{}]", &stripped[..end]), port)
+    } else {
+        match lower.rsplit_once(':') {
+            Some((host, digits)) => (host.to_owned(), Some(parse_port(digits)?)),
+            None => (lower.clone(), None),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let default_port = if scheme == "http" { 80 } else { 443 };
+    Some(match port {
+        Some(port) if port != default_port => format!("{scheme}://{host}:{port}"),
+        _ => format!("{scheme}://{host}"),
+    })
+}
+
 fn with_requested_company(headers: &mut Vec<(String, String)>, selector: Option<String>) {
     let Some(selector) = selector.filter(|value| valid_company_selector(value)) else {
         return;
@@ -210,6 +259,7 @@ fn with_requested_company(headers: &mut Vec<(String, String)>, selector: Option<
 pub struct HttpInbox<T: Transport> {
     base: String,
     slug: String,
+    origin: Option<String>,
     headers: Vec<(String, String)>,
     requested_company: Option<String>,
     context: Option<Context>,
@@ -240,6 +290,7 @@ impl<T: Transport> HttpInbox<T> {
         Self {
             base: base_url.into().trim_end_matches('/').to_owned(),
             slug: holding_slug.into(),
+            origin: None,
             headers,
             requested_company: None,
             context: None,
@@ -268,6 +319,11 @@ impl<T: Transport> HttpInbox<T> {
 
     pub fn with_requested_company(mut self, selector: Option<String>) -> Self {
         self.requested_company = selector.filter(|value| valid_company_selector(value));
+        self
+    }
+
+    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
+        self.origin = origin_of(&origin.into());
         self
     }
 
@@ -461,7 +517,8 @@ impl<T: Transport> HttpInbox<T> {
         }
         let section = section_id.map(quoted).unwrap_or_else(|| "null".to_owned());
         let body = format!("{{\"sectionId\":{section},\"expectedRevision\":{expected_revision}}}");
-        let extra = vec![("content-type".to_owned(), "application/json".to_owned())];
+        let mut extra = vec![("content-type".to_owned(), "application/json".to_owned())];
+        extra.extend(self.origin_header());
         let response = self
             .transport
             .post(&self.preference_url(), &self.send_headers(&extra), &body)
@@ -662,10 +719,11 @@ impl<T: Transport> HttpInbox<T> {
 
     fn post_state(&mut self, wire_id: &str, key: &str) -> Result<(), HttpError> {
         self.gate()?;
-        let extra = vec![
+        let mut extra = vec![
             ("content-type".to_owned(), "application/json".to_owned()),
             ("idempotency-key".to_owned(), key.to_owned()),
         ];
+        extra.extend(self.origin_header());
         let url = self.url(&format!("/notifications/{}/state", escape(wire_id)));
         let response = self
             .transport
@@ -765,6 +823,16 @@ impl<T: Transport> HttpInbox<T> {
         )
     }
 
+    fn send_origin(&self) -> Option<String> {
+        self.origin.clone().or_else(|| origin_of(&self.base))
+    }
+
+    fn origin_header(&self) -> Vec<(String, String)> {
+        self.send_origin()
+            .map(|origin| vec![("origin".to_owned(), origin)])
+            .unwrap_or_default()
+    }
+
     fn send_headers(&self, extra: &[(String, String)]) -> Vec<(String, String)> {
         let mut headers = self.headers.clone();
         headers.retain(|(name, _)| {
@@ -772,6 +840,7 @@ impl<T: Transport> HttpInbox<T> {
                 .iter()
                 .any(|seen| seen.eq_ignore_ascii_case(name))
                 && !name.eq_ignore_ascii_case(REQUESTED_COMPANY_HEADER)
+                && !name.eq_ignore_ascii_case("origin")
         });
         if let Some(context) = &self.context {
             headers.extend(context.headers());
@@ -1661,7 +1730,8 @@ impl Parser {
 mod tests {
     use super::{
         ClientProbe, Context, HttpError, HttpInbox, Transport, TransportResponse, WorkContext,
-        ensure_ok, evaluate_probe, parse_error, parse_work_context, with_requested_company,
+        ensure_ok, evaluate_probe, origin_of, parse_error, parse_work_context,
+        with_requested_company,
     };
     use crate::InboxPort;
     use std::cell::RefCell;
@@ -2708,6 +2778,130 @@ mod tests {
         assert_eq!(
             header_values(&seen[0].1, "x-erpx-requested-company"),
             vec!["beacon-co"]
+        );
+    }
+
+    #[test]
+    fn origin_derivation_drops_default_ports_and_rejects_invalid() {
+        assert_eq!(
+            origin_of("https://acme.example.test:443/api"),
+            Some("https://acme.example.test".to_owned())
+        );
+        assert_eq!(
+            origin_of("http://127.0.0.1:54993"),
+            Some("http://127.0.0.1:54993".to_owned())
+        );
+        assert_eq!(
+            origin_of("HTTPS://ACME.EXAMPLE.TEST/"),
+            Some("https://acme.example.test".to_owned())
+        );
+        for invalid in [
+            "",
+            "acme.example.test",
+            "ftp://acme.example.test",
+            "https://",
+            "https://acme.example.test:xx",
+            "https://user@acme.example.test",
+        ] {
+            assert_eq!(origin_of(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn preference_save_posts_origin_derived_from_base() {
+        let (spy, seen) = Spy::new(vec![
+            ok(HEALTH),
+            ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy);
+        inbox.save_preference(Some("finance"), 1).unwrap();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].0.ends_with("/workspace-preference"));
+        assert_eq!(
+            header_values(&seen[1].1, "origin"),
+            vec!["https://acme.example.test"]
+        );
+        assert_eq!(
+            header_values(&seen[1].1, "content-type"),
+            vec!["application/json"]
+        );
+        assert!(header_values(&seen[0].1, "origin").is_empty());
+    }
+
+    #[test]
+    fn preference_save_uses_configured_origin_over_loopback_base() {
+        let (spy, seen) = Spy::new(vec![
+            ok(HEALTH),
+            ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
+        ]);
+        let mut inbox = HttpInbox::new("http://127.0.0.1:54993", "local", Vec::new(), spy)
+            .with_origin("https://LOCAL.erpx.local/");
+        inbox.save_preference(Some("finance"), 1).unwrap();
+        let seen = seen.borrow();
+        assert_eq!(
+            header_values(&seen[1].1, "origin"),
+            vec!["https://local.erpx.local"]
+        );
+    }
+
+    #[test]
+    fn invalid_configured_origin_falls_back_to_the_base_origin() {
+        let (spy, seen) = Spy::new(vec![
+            ok(HEALTH),
+            ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_origin("not a url");
+        inbox.save_preference(Some("finance"), 1).unwrap();
+        let seen = seen.borrow();
+        assert_eq!(
+            header_values(&seen[1].1, "origin"),
+            vec!["https://acme.example.test"]
+        );
+    }
+
+    #[test]
+    fn completion_posts_origin_derived_from_base() {
+        let page = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"Row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"x"}],"nextCursor":null,"hasMore":false}}"#;
+        let receipt = r#"{"data":{"id":"n-1"}}"#;
+        let (spy, seen) = Spy::new(vec![ok(HEALTH), ok(page), ok(receipt)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy);
+        inbox.refresh().unwrap();
+        inbox.complete(1).unwrap();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 3);
+        assert!(seen[2].0.ends_with("/inbox/notifications/n-1/state"));
+        assert_eq!(
+            header_values(&seen[2].1, "origin"),
+            vec!["https://acme.example.test"]
+        );
+        assert!(header_values(&seen[1].1, "origin").is_empty());
+    }
+
+    #[test]
+    fn context_read_sends_no_origin() {
+        let (spy, seen) = Spy::new(vec![ok(CTX_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_origin("https://local.erpx.local");
+        inbox.fetch_work_context().unwrap();
+        let seen = seen.borrow();
+        assert!(header_values(&seen[0].1, "origin").is_empty());
+    }
+
+    #[test]
+    fn caller_supplied_origin_is_replaced_by_the_derived_one() {
+        let (spy, seen) = Spy::new(vec![
+            ok(HEALTH),
+            ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
+        ]);
+        let headers = vec![("Origin".to_owned(), "https://evil.example".to_owned())];
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", headers, spy);
+        inbox.save_preference(Some("finance"), 1).unwrap();
+        let seen = seen.borrow();
+        assert_eq!(
+            header_values(&seen[1].1, "origin"),
+            vec!["https://acme.example.test"]
         );
     }
 }
