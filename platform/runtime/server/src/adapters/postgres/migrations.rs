@@ -573,6 +573,7 @@ const HOLDING_WRITE_MIGRATIONS: &[(&str, &str)] = &[
     ("1120_installation_pair_command_callers.sql", include_str!("../../../../../../migrations/postgres/holding-write/1120_installation_pair_command_callers.sql")),
     ("1121_deployment_editions.sql", include_str!("../../../../../../migrations/postgres/holding-write/1121_deployment_editions.sql")),
     ("1122_installation_pair_command_targets.sql", include_str!("../../../../../../migrations/postgres/holding-write/1122_installation_pair_command_targets.sql")),
+    ("1123_quality_spec_version_step.sql", include_str!("../../../../../../migrations/postgres/holding-write/1123_quality_spec_version_step.sql")),
 ];
 const HOLDING_READ_MIGRATIONS: &[(&str, &str)] = &[
     ("0001_baseline.sql", include_str!("../../../../../../migrations/postgres/holding-read/0001_baseline.sql")),
