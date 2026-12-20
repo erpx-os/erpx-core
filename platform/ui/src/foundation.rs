@@ -14420,13 +14420,6 @@ fn LrnLearnerView(port: LearnPort, slug: String, id: String) -> Element {
     erpx_learn_product_ui::LearnerRecordPaneSection(port.0, slug, id, None)
 }
 
-#[derive(Clone)]
-struct LearnGuard {
-    dirty: Signal<bool>,
-    pending: Signal<bool>,
-    release: Signal<u64>,
-}
-
 #[component]
 fn LearnPanel(port: LearnPort, slug: String) -> Element {
     let entry = learn_entry(&slug, learn_raw_route(&slug));
@@ -14466,14 +14459,14 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
     let learn_dirty = use_signal(|| false);
     let learn_pending = use_signal(|| false);
     let learn_release = use_signal(|| 0u64);
-    let mut learn_guard = use_context_provider(|| LearnGuard {
+    let mut learn_guard = use_context_provider(|| erpx_learn_product_ui::LearnGuard {
         dirty: learn_dirty,
         pending: learn_pending,
         release: learn_release,
     });
     let mut pending_screen = use_signal(|| None::<LearnScreen>);
     let go = Callback::new(move |target: LearnScreen| {
-        if *learn_guard.dirty.peek() {
+        if target != *screen.peek() && *learn_guard.dirty.peek() {
             pending_screen.set(Some(target));
             learn_guard.pending.set(true);
         } else {
@@ -26703,6 +26696,119 @@ mod tests {
         }
     }
 
+    struct GuardLearn;
+
+    fn guard_controls() -> erpx_learn_product_ui::PurchaseControls {
+        let control = erpx_learn_product_ui::PurchaseControl {
+            new_work: true,
+            settle_existing: true,
+            history: true,
+            revision: "rev-1".to_owned(),
+        };
+        [
+            erpx_learn_product_ui::CAP_ASSIGNMENTS,
+            erpx_learn_product_ui::CAP_CERTIFICATES,
+            erpx_learn_product_ui::CAP_COURSES,
+            erpx_learn_product_ui::CAP_LEARNER_REF,
+            erpx_learn_product_ui::CAP_RESULTS,
+        ]
+        .into_iter()
+        .map(|cap| (cap.to_owned(), control.clone()))
+        .collect()
+    }
+
+    impl erpx_learn_product_ui::LearnPort for GuardLearn {
+        fn list_courses<'a>(
+            &'a self,
+        ) -> erpx_learn_product_ui::port::Fut<'a, erpx_learn_product_ui::CoursePage> {
+            Box::pin(async move {
+                Ok(erpx_learn_product_ui::CoursePage { items: Vec::new() })
+            })
+        }
+
+        fn get_course<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> erpx_learn_product_ui::port::Fut<'a, Option<erpx_learn_product_ui::Course>> {
+            Box::pin(async move {
+                Ok(Some(erpx_learn_product_ui::Course {
+                    id: "c1".to_owned(),
+                    title: "Safety basics".to_owned(),
+                    description: "Work safely".to_owned(),
+                    provider: "Internal".to_owned(),
+                    duration_min: 60,
+                    required_for: String::new(),
+                    state: "published".to_owned(),
+                    version: 2,
+                    created_by: "u2".to_owned(),
+                    can_read_documents: false,
+                    can_manage_documents: false,
+                }))
+            })
+        }
+
+        fn list_assignments<'a>(
+            &'a self,
+        ) -> erpx_learn_product_ui::port::Fut<'a, erpx_learn_product_ui::AssignmentPage> {
+            Box::pin(async move {
+                Ok(erpx_learn_product_ui::AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> erpx_learn_product_ui::port::Fut<'a, Option<erpx_learn_product_ui::Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_workspace_access<'a>(
+            &'a self,
+        ) -> erpx_learn_product_ui::port::Fut<'a, erpx_learn_product_ui::WorkspaceAccess> {
+            Box::pin(async move {
+                Ok(erpx_learn_product_ui::WorkspaceAccess {
+                    can_write: true,
+                    can_review: true,
+                    actor_id: "u1".to_owned(),
+                    people: vec![erpx_learn_product_ui::Person {
+                        id: "p1".to_owned(),
+                        name: "Niran".to_owned(),
+                    }],
+                })
+            })
+        }
+
+        fn get_purchase_controls<'a>(
+            &'a self,
+        ) -> erpx_learn_product_ui::port::Fut<
+            'a,
+            Option<erpx_learn_product_ui::PurchaseControls>,
+        > {
+            Box::pin(async move { Ok(Some(guard_controls())) })
+        }
+
+        fn create_assignment<'a>(
+            &'a self,
+            request: &'a erpx_learn_product_ui::AssignmentRequest,
+            _key: &'a str,
+        ) -> erpx_learn_product_ui::port::Fut<'a, erpx_learn_product_ui::Assignment> {
+            let due_date = request.due_date.clone();
+            Box::pin(async move {
+                Ok(erpx_learn_product_ui::Assignment {
+                    id: "a1".to_owned(),
+                    course_id: "c1".to_owned(),
+                    course_title: "Safety basics".to_owned(),
+                    learner_name: "Niran".to_owned(),
+                    due_date,
+                    state: "assigned".to_owned(),
+                    score_bps: None,
+                })
+            })
+        }
+    }
+
     struct FailTransport;
 
     impl erpx_client::Transport for FailTransport {
@@ -27158,6 +27264,42 @@ mod tests {
                 .expect("button not found");
             self.id_of(at).expect("button element id")
         }
+
+        fn text_button_id(&self, label: &str) -> dioxus::dioxus_vdom::ElementId {
+            fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+                out.push(idx);
+                for kid in tree.els[idx].kids.clone() {
+                    walk(tree, kid, out);
+                }
+            }
+            let mut idxs = Vec::new();
+            walk(self, 0, &mut idxs);
+            let at = idxs
+                .iter()
+                .copied()
+                .find(|idx| {
+                    self.els[*idx].tag == "button" && self.text_of(*idx).trim() == label
+                })
+                .expect("text button not found");
+            self.id_of(at).expect("text button element id")
+        }
+
+        fn field_id(&self, id: &str) -> dioxus::dioxus_vdom::ElementId {
+            fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+                out.push(idx);
+                for kid in tree.els[idx].kids.clone() {
+                    walk(tree, kid, out);
+                }
+            }
+            let mut idxs = Vec::new();
+            walk(self, 0, &mut idxs);
+            let at = idxs
+                .iter()
+                .copied()
+                .find(|idx| self.attr(*idx, "id") == Some(id) || self.attr(*idx, "aria-label") == Some(id))
+                .expect("field not found");
+            self.id_of(at).expect("field element id")
+        }
     }
 
     struct ClickData;
@@ -27204,6 +27346,37 @@ mod tests {
         }
     }
 
+    struct FormText {
+        value: String,
+    }
+
+    impl dioxus::html::HasFileData for FormText {
+        fn files(&self) -> Vec<dioxus::html::FileData> {
+            Vec::new()
+        }
+    }
+
+    impl dioxus::html::HasFormData for FormText {
+        fn value(&self) -> String {
+            self.value.clone()
+        }
+
+        fn valid(&self) -> bool {
+            true
+        }
+
+        fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+            vec![(
+                "value".to_owned(),
+                dioxus::html::FormValue::Text(self.value.clone()),
+            )]
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
     struct TestConverter;
 
     impl dioxus::html::HtmlEventConverter for TestConverter {
@@ -27214,7 +27387,12 @@ mod tests {
         fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
         fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
         fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
-        fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
+        fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+            let data = e.downcast::<FormText>().expect("form text events carry text");
+            dioxus::html::FormData::new(FormText {
+                value: data.value.clone(),
+            })
+        }
         fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
         fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
         fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
@@ -27281,6 +27459,39 @@ mod tests {
             self.dom
                 .runtime()
                 .handle_event_for_target(dioxus::dioxus_vdom::RenderTargetId::ROOT, "click", event, id);
+            self.settle();
+        }
+
+        fn click_text(&mut self, label: &str) {
+            use std::rc::Rc;
+            let id = self.tree.text_button_id(label);
+            let event = dioxus::dioxus_vdom::Event::new(
+                Rc::new(dioxus::html::PlatformEventData::new(Box::new(
+                    dioxus::html::MouseData::new(ClickData),
+                ))) as Rc<dyn std::any::Any>,
+                true,
+            );
+            self.dom
+                .runtime()
+                .handle_event_for_target(dioxus::dioxus_vdom::RenderTargetId::ROOT, "click", event, id);
+            self.settle();
+        }
+
+        fn send_form(&mut self, field: &str, event_name: &str, value: &str) {
+            use std::rc::Rc;
+            let id = self.tree.field_id(field);
+            let event = dioxus::dioxus_vdom::Event::new(
+                Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+                    value: value.to_owned(),
+                }))) as Rc<dyn std::any::Any>,
+                true,
+            );
+            self.dom.runtime().handle_event_for_target(
+                dioxus::dioxus_vdom::RenderTargetId::ROOT,
+                event_name,
+                event,
+                id,
+            );
             self.settle();
         }
 
@@ -27365,7 +27576,7 @@ mod tests {
     fn learn_panel_guard_and_pane_mounts_are_wired() {
         let source = include_str!("foundation.rs");
         let provider = source
-            .find("use_context_provider(|| LearnGuard {")
+            .find("use_context_provider(|| erpx_learn_product_ui::LearnGuard {")
             .expect("learn guard provider");
         let go = source
             .find("let go = Callback::new(move |target: LearnScreen|")
@@ -27385,6 +27596,58 @@ mod tests {
         assert!(source
             .find("LearnerRecordPaneSection(port.0, slug, id, None)")
             .is_some());
+    }
+
+    #[test]
+    fn learn_panel_dirty_course_form_guards_tile_switch_until_discard() {
+        let mut live = PanelLive::start(
+            learn_seeded_root,
+            LearnSeededRootProps {
+                port: LearnPort(Arc::new(GuardLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
+            },
+        );
+        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
+        assert!(!live.text().contains("Discard changes?"));
+        live.click("Open learn home");
+        assert!(live.text().contains("Learn home"), "{}", live.text());
+        assert!(!live.text().contains("Discard changes?"));
+        live.click("Open course record");
+        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
+        live.send_form("lrn-enroll-due", "input", "2026-02-01");
+        live.click("Open learn home");
+        assert!(live.text().contains("Discard changes?"), "{}", live.text());
+        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
+        live.click_text("Keep editing");
+        assert!(!live.text().contains("Discard changes?"), "{}", live.text());
+        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
+        live.click("Open learn home");
+        assert!(live.text().contains("Discard changes?"), "{}", live.text());
+        live.click_text("Discard draft");
+        assert!(live.text().contains("Learn home"), "{}", live.text());
+        assert!(!live.text().contains("Discard changes?"));
+    }
+
+    #[test]
+    fn learn_panel_saved_course_form_clears_guard_and_navigates_directly() {
+        let mut live = PanelLive::start(
+            learn_seeded_root,
+            LearnSeededRootProps {
+                port: LearnPort(Arc::new(GuardLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
+            },
+        );
+        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
+        live.send_form("lrn-enroll-learner", "change", "p1");
+        live.send_form("lrn-enroll-due", "input", "2026-02-01");
+        live.send_form("lrn-enroll-reason", "input", "Safety training");
+        live.click_text("Enroll learner");
+        assert!(live.text().contains("Enrollment created"), "{}", live.text());
+        live.click("Open learn home");
+        assert!(live.text().contains("Learn home"), "{}", live.text());
+        assert!(!live.text().contains("Discard changes?"));
     }
 
     #[test]
