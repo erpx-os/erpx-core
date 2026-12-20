@@ -32475,7 +32475,7 @@ mod local_configuration_tests {
         let converted = parsed
             .into_development_configuration()
             .expect("local conversion");
-        let reads = &converted.holdings[0].inventory_availability_reads;
+        let reads = &converted.inventory_availability_reads;
         assert_eq!(reads.len(), 1);
         assert!(reads.values().next().is_some_and(|companies| {
             companies.contains(&CompanyId::new("local-co").expect("local company"))
