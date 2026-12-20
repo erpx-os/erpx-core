@@ -2384,6 +2384,89 @@ fn http_contexts_do_not_leak_between_ports() {
 }
 
 #[test]
+fn http_context_user_stamp_reaches_specs_get_and_reserve_post_once() {
+    let rec = Rec::new(200, r#"{"data":{"specifications":[]},"context":{}}"#);
+    let port = HttpManufacturingPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    assert!(run(port.list_specs()).expect("page").items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"reserved","version":2,"journalId":null},"context":{}}"#,
+    );
+    let port = HttpManufacturingPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    let done = run(port.reserve_order(
+        "ord1",
+        1,
+        1_900_000_000_000,
+        "hold materials",
+        None,
+        "key-reserve-001",
+    ))
+    .expect("reserve order");
+    assert_eq!(done.status, "reserved");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let rec = Rec::new(200, r#"{"data":{"specifications":[]},"context":{}}"#);
+    let port = HttpManufacturingPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("");
+    assert!(run(port.list_specs()).expect("page").items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-user"),
+        Some("stale-user")
+    );
+}
+
+#[test]
 fn http_reserve_and_issue_post_real_commands() {
     let rec = Rec::new(
         200,
