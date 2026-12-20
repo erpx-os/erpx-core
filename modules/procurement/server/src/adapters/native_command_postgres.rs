@@ -140,7 +140,11 @@ impl<'a> PgNativePlannedWriteExecutor<'a> {
             return Err(native_command::invalid());
         }
         let sql = positional(statement.sql);
-        let result = bind_batch(sqlx::query(AssertSqlSafe(sql.as_str())), values)
+        let result = bind_batch_typed(
+            sqlx::query(AssertSqlSafe(sql.as_str())),
+            values,
+            statement.int_nulls,
+        )
             .execute(&mut *self.connection)
             .await
             .map_err(|_| native_command::unavailable())?;

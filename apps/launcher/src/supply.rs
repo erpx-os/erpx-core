@@ -3,13 +3,14 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_supply_product_ui::screens::error_line;
 use erpx_supply_product_ui::{
-    BillDecisionJourney, BillList, BillRecord, HttpSupplyPort, InventoryLotRecord, LandedCostList,
-    LandedCostRecord, MovementRecord, PostingSetupPage, ProductList, ProductRecord,
-    PurchaseOrderList, PurchaseOrderRecord, QualityHoldList, QualityHoldRecord, ReorderPolicyList,
-    ReorderPolicyRecord, RfqActJourney, RfqCreateJourney, RfqList, RfqRecord, StockCountJourney,
-    StockCountList, StockCountRecord, StockCountReviseJourney, StockCountSaveJourney,
-    StockCountTransitionJourney, StockMovementJourney, StockPositionRecord, StockRegisterList,
-    SupplierList, SupplierPromiseJourney, SupplierRecord, SupplyHome, SupplyPort,
+    BillDecisionJourney, BillDetail, BillList, BillRecord, HttpSupplyPort, InventoryLotRecord,
+    LandedCostList, LandedCostRecord, MovementRecord, PostingSetupPage, ProductList,
+    ProductRecord, PurchaseOrderList, PurchaseOrderRecord, QualityHoldList, QualityHoldRecord,
+    ReorderPolicyList, ReorderPolicyRecord, RfqActJourney, RfqCreateJourney, RfqDetail, RfqList,
+    RfqRecord, StockCountDetail, StockCountJourney, StockCountList, StockCountRecord,
+    StockCountReviseJourney, StockCountSaveJourney, StockCountTransitionJourney,
+    StockMovementJourney, StockPositionRecord, StockRegisterList, SupplierList,
+    SupplierPromiseJourney, SupplierRecord, SupplyHome, SupplyPort, Transfer,
     TransferCreateJourney, TransferJourney, TransferList, TransferRecord,
     TransferTransitionJourney, TransitJourney, TransitList, TransitRecord, WarehouseList,
     WarehouseRecord,
@@ -634,6 +635,51 @@ fn StockPositionView(
 }
 
 #[component]
+fn RfqActJourneyView(
+    port: Port,
+    detail: RfqDetail,
+    on_done: Callback<String>,
+) -> Element {
+    RfqActJourney(port.0, detail, on_done)
+}
+
+#[component]
+fn BillDecisionJourneyView(
+    port: Port,
+    detail: BillDetail,
+    on_done: Callback<String>,
+) -> Element {
+    BillDecisionJourney(port.0, detail, on_done)
+}
+
+#[component]
+fn TransferTransitionJourneyView(
+    port: Port,
+    detail: Transfer,
+    on_done: Callback<String>,
+) -> Element {
+    TransferTransitionJourney(port.0, detail, on_done)
+}
+
+#[component]
+fn StockCountReviseJourneyView(
+    port: Port,
+    detail: StockCountDetail,
+    on_done: Callback<String>,
+) -> Element {
+    StockCountReviseJourney(port.0, detail, on_done)
+}
+
+#[component]
+fn StockCountTransitionJourneyView(
+    port: Port,
+    detail: StockCountDetail,
+    on_done: Callback<String>,
+) -> Element {
+    StockCountTransitionJourney(port.0, detail, on_done)
+}
+
+#[component]
 fn RfqActView(port: Port, id: String, on_done: Callback<String>) -> Element {
     let first = port.0.clone();
     let want = id.clone();
@@ -655,7 +701,7 @@ fn RfqActView(port: Port, id: String, on_done: Callback<String>) -> Element {
                         p { class: "sup-error", role: "alert", "{error_line(error)}" }
                     },
                     Some(Ok(Some(detail))) => rsx! {
-                        { RfqActJourney(port.0.clone(), detail.clone(), acted) }
+                        RfqActJourneyView { port: port.clone(), detail: detail.clone(), on_done: acted }
                     },
                     Some(Ok(None)) => rsx! { p { class: "sup-muted", "Request not found" } },
                 }
@@ -686,7 +732,7 @@ fn BillDecisionView(port: Port, id: String, on_done: Callback<String>) -> Elemen
                         p { class: "sup-error", role: "alert", "{error_line(error)}" }
                     },
                     Some(Ok(Some(detail))) => rsx! {
-                        { BillDecisionJourney(port.0.clone(), detail.clone(), decided) }
+                        BillDecisionJourneyView { port: port.clone(), detail: detail.clone(), on_done: decided }
                     },
                     Some(Ok(None)) => rsx! { p { class: "sup-muted", "Bill not found" } },
                 }
@@ -717,7 +763,7 @@ fn TransferTransitionView(port: Port, id: String, on_done: Callback<String>) -> 
                         p { class: "sup-error", role: "alert", "{error_line(error)}" }
                     },
                     Some(Ok(Some(transfer))) => rsx! {
-                        { TransferTransitionJourney(port.0.clone(), transfer.clone(), transitioned) }
+                        TransferTransitionJourneyView { port: port.clone(), detail: transfer.clone(), on_done: transitioned }
                     },
                     Some(Ok(None)) => rsx! { p { class: "sup-muted", "Warehouse transfer not found" } },
                 }
@@ -748,7 +794,7 @@ fn CountReviseView(port: Port, id: String, on_done: Callback<String>) -> Element
                         p { class: "sup-error", role: "alert", "{error_line(error)}" }
                     },
                     Some(Ok(Some(detail))) => rsx! {
-                        { StockCountReviseJourney(port.0.clone(), detail.clone(), saved) }
+                        StockCountReviseJourneyView { port: port.clone(), detail: detail.clone(), on_done: saved }
                     },
                     Some(Ok(None)) => rsx! { p { class: "sup-muted", "Stock count not found" } },
                 }
@@ -779,7 +825,7 @@ fn CountTransitionView(port: Port, id: String, on_done: Callback<String>) -> Ele
                         p { class: "sup-error", role: "alert", "{error_line(error)}" }
                     },
                     Some(Ok(Some(detail))) => rsx! {
-                        { StockCountTransitionJourney(port.0.clone(), detail.clone(), transitioned) }
+                        StockCountTransitionJourneyView { port: Port(port.0.clone()), detail: detail.clone(), on_done: transitioned }
                     },
                     Some(Ok(None)) => rsx! { p { class: "sup-muted", "Stock count not found" } },
                 }

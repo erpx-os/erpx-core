@@ -191,6 +191,7 @@ pub struct NativePlannedWrite {
     pub sql: &'static str,
     pub bind_count: usize,
     pub scope: &'static str,
+    pub int_nulls: &'static [usize],
 }
 
 /// Native successor of the TypeScript `ownerVersionStep` attachment version
@@ -204,6 +205,7 @@ const PLANNED_WRITE_ATTACHMENT_VERSION_RFQ: NativePlannedWrite = NativePlannedWr
     sql: SQL_WRITE_ATTACHMENT_VERSION_RFQ,
     bind_count: 3,
     scope: "holding",
+    int_nulls: &[2],
 };
 
 /// Native successor of the TypeScript `remainingOperationalAttachmentRecordVersionStep`
@@ -216,6 +218,7 @@ const PLANNED_WRITE_ATTACHMENT_VERSION_BILL: NativePlannedWrite = NativePlannedW
     sql: SQL_WRITE_ATTACHMENT_VERSION_BILL,
     bind_count: 3,
     scope: "holding",
+    int_nulls: &[2],
 };
 
 const PLANNED_WRITES: &[NativePlannedWrite] = &[
@@ -298,6 +301,7 @@ mod tests {
             let write = planned_write_statement(kind).expect("planned write kind");
             assert_eq!(write.sql, sql, "kind {kind}");
             assert_eq!(write.bind_count, 3, "kind {kind}");
+            assert_eq!(write.int_nulls, &[2], "kind {kind}");
             assert_eq!(write.sql.matches('?').count(), write.bind_count, "kind {kind}");
             assert_eq!(write.scope, "holding");
             assert!(is_planned_write(kind));
