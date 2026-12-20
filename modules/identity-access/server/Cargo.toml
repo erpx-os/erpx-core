@@ -366,6 +366,10 @@ name = "directory_operations_read"
 path = "tests/directory_operations_read.rs"
 
 [[test]]
+name = "restore_revocations_cli_postgres"
+path = "tests/restore_revocations_cli_postgres.rs"
+
+[[test]]
 name = "collaboration_mention_principals"
 path = "tests/collaboration_mention_principals.rs"
 
