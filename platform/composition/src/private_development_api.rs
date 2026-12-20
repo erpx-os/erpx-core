@@ -15478,6 +15478,58 @@ async fn assemble_checked(
         }
         #[cfg(feature = "existing-business")]
         for (i, holding) in config.holdings.iter().enumerate() {
+            if config
+                .operations_companies
+                .contains_key(&holding.registration.holding_id)
+            {
+                continue;
+            }
+            let Some(companies) = config
+                .assets_companies
+                .get(&holding.registration.holding_id)
+                .or_else(|| {
+                    config
+                        .finance_journal_reads
+                        .get(&holding.registration.holding_id)
+                })
+            else {
+                continue;
+            };
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.policy).clone(),
+                    clock.clone(),
+                    config.holdings_registry.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_OPERATIONS_CONFIGURATION_INVALID")?,
+            );
+            for company in companies {
+                specification_targets.push(
+                    erpx_manufacturing_server::public::specification::SpecificationHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::manufacturing::ManufacturingBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(crate::manufacturing::ManufacturingService::new(
+                                authorizer.clone(),
+                                crate::manufacturing::ManufacturingConfiguration::new(
+                                    holding.registration.holding_id.clone(),
+                                    company.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                            )),
+                        )),
+                    },
+                );
+            }
+        }
+        #[cfg(feature = "existing-business")]
+        for (i, holding) in config.holdings.iter().enumerate() {
             let Some(companies) = config
                 .legal_companies
                 .get(&holding.registration.holding_id)
@@ -31900,14 +31952,25 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         request.uri().path(),
         state.policy.audience(host).is_some(),
     );
-    let manufacturing = request.method() == axum::http::Method::GET
-        && match request
+    let manufacturing = match (
+        request.method(),
+        request
             .uri()
             .path()
             .split('/')
             .collect::<Vec<_>>()
-            .as_slice()
-        {
+            .as_slice(),
+    ) {
+        (
+            &axum::http::Method::GET,
+            ["", "api", "v1", "holdings", _, "manufacturing", "specifications"],
+        )
+        | (
+            &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", _, "manufacturing", "specifications"],
+        ) => state.policy.audience(host).is_some(),
+        (
+            &axum::http::Method::POST,
             [
                 "",
                 "api",
@@ -31916,9 +31979,11 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 _,
                 "manufacturing",
                 "specifications",
-            ] => state.policy.audience(host).is_some(),
-            _ => false,
-        };
+                specification_id,
+            ],
+        ) if !specification_id.is_empty() => state.policy.audience(host).is_some(),
+        _ => false,
+    };
     let agents_root = matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::POST
