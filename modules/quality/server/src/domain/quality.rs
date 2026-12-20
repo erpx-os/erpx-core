@@ -437,7 +437,6 @@ pub fn plan_cancellation(
     }
 }
 
-/// Trimmed text length counted in Unicode scalars.
 pub fn validate_text(
     value: &str,
     minimum: usize,
