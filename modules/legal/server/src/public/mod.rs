@@ -140,6 +140,7 @@ pub mod legal_service_sources;
 pub mod legal_signing_http;
 pub mod legal_source_read_scope;
 pub mod legal_sources_http;
+pub mod legal_upload_staging;
 pub mod legal_uploads_http;
 pub mod legal_work;
 pub mod native_command_http;

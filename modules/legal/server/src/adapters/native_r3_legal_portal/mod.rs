@@ -50,6 +50,7 @@ pub(crate) mod domain;
 mod http;
 mod postgres;
 mod purchase_ports;
+mod sandbox_scan;
 
 pub use application::{
     PortalActor, PortalAuthority, PortalBillingInput, PortalByteStore, PortalCommandInput,
@@ -127,4 +128,9 @@ pub use purchase_ports::{
     PortalEngineeringAttestation, PortalEngineeringIdentity, PortalPackageDependency,
     PortalRosterEntry, PortalScheduledShapePort, UnavailablePortalCapabilityCatalog,
     UnavailablePortalScheduledShapes,
+};
+pub use sandbox_scan::{
+    SANDBOX_CLAIM_SOURCE_SQL, SANDBOX_SCAN_ENGINE, SANDBOX_SETTLE_ATTEMPT_SQL,
+    SANDBOX_SETTLE_INTENT_SQL, SANDBOX_SETTLE_SOURCE_SQL, SANDBOX_SOURCE_SQL, SandboxPortalScanNow,
+    sandbox_scan_verdict, sandbox_scan_verdict_with_limit, sandbox_state_of,
 };

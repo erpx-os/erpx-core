@@ -55,6 +55,8 @@ pub(crate) mod legal_http_retention;
 pub(crate) mod legal_http_signing;
 pub(crate) mod legal_http_sources;
 pub(crate) mod legal_http_uploads;
+pub(crate) mod legal_inline_backfill;
+pub(crate) mod legal_upload_staging;
 pub(crate) mod legal_integrations_sources;
 pub(crate) mod legal_item_attachment_read;
 pub(crate) mod legal_operations_sources;

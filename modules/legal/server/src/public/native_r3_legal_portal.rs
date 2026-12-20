@@ -29,6 +29,9 @@ pub use crate::adapters::native_r3_legal_portal::{
     PgPortalDownloadSource, PgPortalFileBytes, PgPortalPreferences, PgPortalPurchasePorts,
     PgPortalScheduledShapes, PgPortalSnapshotSource, PgPortalSource, PgPortalUploadRecoverySource,
     PgPortalUploadStage, PgPortalUploadStore, PortalActionPorts, PortalActor, PortalAuthority,
+    SANDBOX_CLAIM_SOURCE_SQL, SANDBOX_SCAN_ENGINE, SANDBOX_SETTLE_ATTEMPT_SQL,
+    SANDBOX_SETTLE_INTENT_SQL, SANDBOX_SETTLE_SOURCE_SQL, SANDBOX_SOURCE_SQL,
+    SandboxPortalScanNow,
     PortalBillingInput, PortalByteStore, PortalCapabilityCandidate, PortalCapabilityCatalogPort,
     PortalCommandInput, PortalCommandRequest, PortalCommandStore, PortalContinueRequest,
     PortalContinueSource, PortalDetailAudit, PortalDetailRequest, PortalDetailSource,
@@ -74,5 +77,6 @@ pub use crate::adapters::native_r3_legal_portal::{
     router_with_snapshot, share_detail_sql, share_full_sql, shares_sql, snapshot_image_sql,
     stage_proves_not_applied, upload_fingerprint_input, valid_body, valid_enroll_body, valid_key,
     valid_origin, valid_portal_alias, valid_predicate, valid_purchase_fragment, valid_share_id,
-    valid_slug, valid_upload_media, valid_uuid,
+    sandbox_scan_verdict, sandbox_scan_verdict_with_limit, sandbox_state_of, valid_slug,
+    valid_upload_media, valid_uuid,
 };
