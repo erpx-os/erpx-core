@@ -55,6 +55,10 @@ use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
 
+#[cfg(test)]
+#[path = "../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
 const ISSUE_CAPABILITIES: &[&str] = &[
     "manufacturing.execution",
     "manufacturing.materials",
@@ -923,7 +927,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                     journal = Some(
                         prepare_order_journal(
                             c,
-                            self.current,
+                            &finance_actor(self.current),
                             self.clock,
                             self.request,
                             &entry_date,
@@ -1144,7 +1148,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                     journal = Some(
                         prepare_order_journal(
                             c,
-                            self.current,
+                            &finance_actor(self.current),
                             self.clock,
                             self.request,
                             &entry_date,
@@ -1275,7 +1279,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                     journal = Some(
                         prepare_order_journal(
                             c,
-                            self.current,
+                            &finance_actor(self.current),
                             self.clock,
                             self.request,
                             &entry_date,
@@ -1695,76 +1699,24 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                 order.reported_output_milli.unwrap_or(0),
             ),
         };
-        let journal_id = self
-            .journal
-            .as_ref()
-            .map(|plan| plan.journal_id().to_owned());
-        if amount > 0 {
-            let profile = self.profile.as_ref().ok_or_else(|| {
-                conflict(
-                    "MANUFACTURING_ACCOUNTING_REQUIRED",
-                    "Finance must approve the production account map.",
-                )
-            })?;
-            let journal_id = journal_id.as_deref().ok_or_else(|| {
-                conflict(
-                    "MANUFACTURING_FINANCE_BINDING_REQUIRED",
-                    "The production Finance posting is unavailable.",
-                )
-            })?;
-            sqlx::query(
-                "INSERT INTO manufacturing_order_postings(id,company_id,order_id,\
-                 source_order_version,phase,profile_id,profile_version,journal_id,currency,\
-                 amount_minor,account_snapshot_json,created_by,created_at) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
-            )
-            .bind(format!("mfg-posting-{}", self.request.key))
-            .bind(self.company.as_str())
-            .bind(self.id)
-            .bind(next)
-            .bind(phase)
-            .bind(&profile.id)
-            .bind(profile.version)
-            .bind(journal_id)
-            .bind(&profile.currency)
-            .bind(amount)
-            .bind(&profile.account_snapshot)
-            .bind(&actor)
-            .bind(now)
-            .execute(&mut *c)
-            .await
-            .map_err(|_| {
-                conflict(
-                    "MANUFACTURING_FINANCE_BINDING_REQUIRED",
-                    "The production posting could not be recorded.",
-                )
-            })?;
-            sqlx::query(
-                "INSERT INTO manufacturing_cost_movements(id,company_id,order_id,\
-                 movement_kind,quantity_milli,amount_minor,journal_id,source_type,\
-                 source_id,occurred_on,version,created_by,created_at) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,'production_event',$8,$9,1,$10,$11)",
-            )
-            .bind(format!("mfg-movement-{}-0", self.request.key))
-            .bind(self.company.as_str())
-            .bind(self.id)
-            .bind(phase)
-            .bind(quantity)
-            .bind(amount)
-            .bind(journal_id)
-            .bind(format!("mfg-event-{}", self.request.key))
-            .bind(&self.entry_date)
-            .bind(&actor)
-            .bind(now)
-            .execute(&mut *c)
-            .await?;
-        }
-        if let Some(journal) = self.journal.take() {
-            PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
-                .persist(&journal)
-                .await
-                .map_err(journal_error)?;
-        }
+        let profile = self.profile.as_ref();
+        persist_journal_and_posting(
+            c,
+            self.current.holding_id(),
+            self.company,
+            self.journal.take(),
+            profile,
+            phase,
+            amount,
+            quantity,
+            next,
+            self.request.key.as_str(),
+            self.id,
+            &self.entry_date,
+            &actor,
+            now,
+        )
+        .await?;
         for snapshot in self.money.drain(..) {
             snapshot.persist(&mut *c).await?;
         }
@@ -1848,9 +1800,109 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn persist_journal_and_posting(
+    c: &mut PgConnection,
+    holding_id: &HoldingId,
+    company: &CompanyId,
+    journal: Option<erpx_finance_server::public::JournalPreparation>,
+    profile: Option<&ApprovedProfile>,
+    phase: &str,
+    amount: i64,
+    quantity: i64,
+    next: i64,
+    key: &str,
+    order_id: &str,
+    entry_date: &str,
+    actor: &str,
+    now: i64,
+) -> Result<(), Error> {
+    if let Some(journal) = &journal {
+        PgJournalStore::new(holding_id.clone(), company.clone(), c)
+            .persist(journal)
+            .await
+            .map_err(journal_error)?;
+    }
+    if amount > 0 {
+        let profile = profile.ok_or_else(|| {
+            conflict(
+                "MANUFACTURING_ACCOUNTING_REQUIRED",
+                "Finance must approve the production account map.",
+            )
+        })?;
+        let journal_id = journal.as_ref().map(|plan| plan.journal_id()).ok_or_else(|| {
+            conflict(
+                "MANUFACTURING_FINANCE_BINDING_REQUIRED",
+                "The production Finance posting is unavailable.",
+            )
+        })?;
+        sqlx::query(
+            "INSERT INTO manufacturing_order_postings(id,company_id,order_id,\
+             source_order_version,phase,profile_id,profile_version,journal_id,currency,\
+             amount_minor,account_snapshot_json,created_by,created_at) \
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+        )
+        .bind(format!("mfg-posting-{key}"))
+        .bind(company.as_str())
+        .bind(order_id)
+        .bind(next)
+        .bind(phase)
+        .bind(&profile.id)
+        .bind(profile.version)
+        .bind(journal_id)
+        .bind(&profile.currency)
+        .bind(amount)
+        .bind(&profile.account_snapshot)
+        .bind(actor)
+        .bind(now)
+        .execute(&mut *c)
+        .await
+        .map_err(|error| {
+            tracing::error!(
+                order_id,
+                phase,
+                sqlstate = ?error
+                    .as_database_error()
+                    .and_then(|db| db.code()),
+                error = %error,
+                "production posting insert failed"
+            );
+            conflict(
+                "MANUFACTURING_FINANCE_BINDING_REQUIRED",
+                "The production posting could not be recorded.",
+            )
+        })?;
+        let movement_kind = match phase {
+            "issue" => "material_issue",
+            "scrap" => "abnormal_scrap",
+            other => other,
+        };
+        sqlx::query(
+            "INSERT INTO manufacturing_cost_movements(id,company_id,order_id,\
+             movement_kind,quantity_milli,amount_minor,journal_id,source_type,\
+             source_id,occurred_on,version,created_by,created_at) \
+             VALUES($1,$2,$3,$4,$5,$6,$7,'production_event',$8,$9,1,$10,$11)",
+        )
+        .bind(format!("mfg-movement-{key}-0"))
+        .bind(company.as_str())
+        .bind(order_id)
+        .bind(movement_kind)
+        .bind(quantity)
+        .bind(amount)
+        .bind(journal_id)
+        .bind(format!("mfg-event-{key}"))
+        .bind(entry_date)
+        .bind(actor)
+        .bind(now)
+        .execute(&mut *c)
+        .await?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn prepare_order_journal<C: Clock + Sync>(
     c: &mut PgConnection,
-    current: &AuthorizedWorkContext,
+    actor: &FinanceActor,
     clock: &C,
     request: &WorkflowRequest,
     entry_date: &str,
@@ -1860,7 +1912,7 @@ async fn prepare_order_journal<C: Clock + Sync>(
     order_version: i64,
     lines: Vec<erpx_finance_server::public::JournalLineInput>,
 ) -> Result<erpx_finance_server::public::JournalPreparation, Error> {
-    let actor = finance_actor(current);
+    let actor = actor.clone();
     let draft = JournalDraft {
         chart_id: profile.chart_id.clone(),
         period_id: period_id.to_owned(),
@@ -2087,6 +2139,168 @@ mod tests {
         assert_eq!(issue_stock_version(2, 1), None);
         assert_eq!(issue_stock_version(i64::MAX, i64::MAX), Some(i64::MAX));
         assert_eq!(issue_stock_version(i64::MAX, i64::MIN), None);
+    }
+
+    struct FixedClock(erpx_platform_shared_server::public::TimestampMillis);
+
+    impl erpx_platform_shared_server::public::Clock for FixedClock {
+        fn now(&self) -> erpx_platform_shared_server::public::TimestampMillis {
+            self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn pg_issue_posting_persists_journal_posting_movement_and_snapshot() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            eprintln!("skipping issue posting Postgres: ERPX_TEST_ADMIN_URL absent");
+            return;
+        }
+        super::fixture::with_database(2, |pool| async move {
+            use erpx_platform_runtime_server::public::postgres::{
+                MigrationTrack, load_migrations, migrate_database,
+            };
+            use sqlx::Connection;
+            let root =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+            let files = load_migrations(root, MigrationTrack::HoldingWrite)
+                .await
+                .unwrap();
+            migrate_database(&pool, MigrationTrack::HoldingWrite, &files)
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO finance_charts(id,company_id,name,base_currency,accounting_basis,created_by,created_at,updated_at) VALUES('chart-1','company-1','Main','THB','accrual','user-1',0,0); \
+                 INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,currency,created_at,updated_at) VALUES('acct-inv','company-1','chart-1','1001','Inventory','asset','THB',0,0),('acct-wip','company-1','chart-1','1002','WIP','asset','THB',0,0),('acct-lab','company-1','chart-1','6001','Labor','expense','THB',0,0),('acct-ovh','company-1','chart-1','6002','Overhead','expense','THB',0,0),('acct-scr','company-1','chart-1','6003','Scrap','expense','THB',0,0); \
+                 INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES('period-1','company-1','December','2026-12-01','2026-12-31',0); \
+                 INSERT INTO manufacturing_accounting_profiles(id,company_id,chart_id,currency,inventory_account_id,wip_account_id,labor_account_id,overhead_account_id,scrap_account_id,status,version,created_by,reviewed_by,created_at,updated_at) VALUES('profile-1','company-1','chart-1','THB','acct-inv','acct-wip','acct-lab','acct-ovh','acct-scr','approved',2,'creator-1','reviewer-1',1,1); \
+                 INSERT INTO commerce_products(id,company_id,sku,name,price_minor) VALUES('out-1','company-1','OUT-1','Output',0),('mat-1','company-1','MAT-1','Material',0); \
+                 INSERT INTO organization_nodes(id,kind,slug,display_name,company_id) VALUES('company-1','company','co','Company','company-1'),('branch-1','branch','main','Main','company-1'); \
+                 INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name) VALUES('wh-1','company-1','branch-1','WH1','Main'); \
+                 INSERT INTO manufacturing_specifications(id,company_id,name,mode,output_product_id,batch_quantity_milli,expected_yield_bps,created_by,created_at,updated_at) VALUES('spec-1','company-1','Spec','bom','out-1',4000,10000,'user-1',1,1); \
+                 INSERT INTO manufacturing_specification_lines(id,specification_id,product_id,quantity_milli,ordinal) VALUES('line-1','spec-1','mat-1',1001,1); \
+                 INSERT INTO planning_scenarios(id,company_id,branch_id,warehouse_id,specification_id,specification_version,demand_quantity_milli,due_date,capacity_minutes,shortages_json,created_by,created_at,updated_at) VALUES('scen-1','company-1','branch-1','wh-1','spec-1',1,10000,'2026-12-31',0,'[]','user-1',1,1); \
+                 INSERT INTO planning_recommendations(id,scenario_id,scenario_version,recommended_quantity_milli,required_minutes,feasible_date,created_by,created_at,updated_at) VALUES('rec-1','scen-1',1,10000,0,'2026-12-31','user-1',1,1); \
+                 INSERT INTO manufacturing_orders(id,company_id,branch_id,warehouse_id,recommendation_id,specification_id,specification_version,planned_quantity_milli,status,created_by,version,created_at,updated_at) VALUES('order-1','company-1','branch-1','wh-1','rec-1','spec-1',1,10000,'reserved','user-1',3,1,1); \
+                 INSERT INTO commerce_stock(warehouse_id,product_id,quantity_milli,value_minor,version) VALUES('wh-1','mat-1',10000,5000,3); \
+                 INSERT INTO manufacturing_material_reservations(id,order_id,warehouse_id,product_id,quantity_milli,consumed_milli,released_milli,expires_at,created_by,created_at) VALUES('res-1','order-1','wh-1','mat-1',2000,0,0,1797788268810,'user-1',1); \
+                 INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at) VALUES('fx-1','company-1','THB','2026-12-20',36,'user-1',1)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let mut conn = pool.raw().acquire().await.unwrap();
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            let profile = super::read_approved_profile(&mut tx, "company-1")
+                .await
+                .unwrap();
+            super::functional_currency_guard(
+                &mut tx,
+                "company-1",
+                &profile.chart_id,
+                &profile.inventory_account_id,
+            )
+            .await
+            .unwrap();
+            let period = super::read_period(&mut tx, "company-1", "2026-12-20")
+                .await
+                .unwrap();
+            let now = 1797784800000_i64;
+            let clock = FixedClock(
+                erpx_platform_shared_server::public::TimestampMillis::new(now),
+            );
+            let company =
+                erpx_platform_shared_server::public::CompanyId::new("company-1").unwrap();
+            let actor = erpx_finance_server::public::FinanceActor {
+                user_id: erpx_platform_shared_server::public::UserId::new("user-1").unwrap(),
+                holding_id: erpx_platform_shared_server::public::HoldingId::new("holding-1")
+                    .unwrap(),
+                company_id: company.clone(),
+                assignment_id: erpx_platform_shared_server::public::AssignmentId::new(
+                    "assignment-1",
+                )
+                .unwrap(),
+            };
+            let request = erpx_workflow_server::public::commands::WorkflowRequest {
+                key: "fleet763-issue-key".to_owned(),
+                operation: "manufacturing.order.issue".to_owned(),
+                record_id: "order-1".to_owned(),
+                input: erpx_workflow_server::public::commands::CommandJson::from_serializable(
+                    &serde_json::json!({}),
+                )
+                .unwrap(),
+            };
+            let lines = super::journal_lines(
+                &profile,
+                ManufacturingOrderAction::Issue,
+                1000,
+                1000,
+            );
+            let journal = super::prepare_order_journal(
+                &mut tx,
+                &actor,
+                &clock,
+                &request,
+                "2026-12-20",
+                &period,
+                &profile,
+                "issue",
+                4,
+                lines,
+            )
+            .await
+            .unwrap();
+            erpx_finance_server::public::money_snapshot::lock_money_snapshot_sources(&mut tx)
+                .await
+                .unwrap();
+            let snapshot =
+                erpx_finance_server::public::money_snapshot::prepare_money_snapshot(
+                    &mut tx,
+                    &company,
+                    erpx_finance_server::public::money_snapshot::MoneySnapshotInput {
+                        source_type: "manufacturing_cost_movement".to_owned(),
+                        source_id: "mfg-movement-fleet763-issue-key-0".to_owned(),
+                        amount_kind: "material_issue".to_owned(),
+                        transaction_date: "2026-12-20".to_owned(),
+                        currency: "THB".to_owned(),
+                        currency_scale: Some(2),
+                        amount_units: 1000,
+                    },
+                    &clock,
+                )
+                .await
+                .unwrap();
+            super::persist_journal_and_posting(
+                &mut tx,
+                &actor.holding_id,
+                &company,
+                Some(journal),
+                Some(&profile),
+                "issue",
+                1000,
+                0,
+                4,
+                "fleet763-issue-key",
+                "order-1",
+                "2026-12-20",
+                "user-1",
+                now,
+            )
+            .await
+            .unwrap();
+            snapshot.persist(&mut tx).await.unwrap();
+            tx.commit().await.unwrap();
+            let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM finance_journals WHERE company_id='company-1' AND source_type='manufacturing_issue'),(SELECT count(*) FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id='company-1' AND j.source_type='manufacturing_issue'),(SELECT count(*) FROM manufacturing_order_postings WHERE order_id='order-1'),(SELECT count(*) FROM manufacturing_cost_movements WHERE order_id='order-1'),(SELECT count(*) FROM money_transaction_snapshots WHERE company_id='company-1' AND source_type='manufacturing_cost_movement')",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(counts, (1, 2, 1, 1, 1));
+        })
+        .await;
     }
 
     #[test]
