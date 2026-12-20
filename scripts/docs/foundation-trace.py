@@ -221,11 +221,20 @@ def evidence_crates(r, maps, by_folder):
 
 def route_url(path):
     m = re.fullmatch(r"apps/([^/]+)/src/app/(.*)", path)
-    if not m:
-        return "", ""
-    rel = m.group(2).rsplit("/", 1)[0] if "/" in m.group(2) else ""
+    if m:
+        app, rest = m.group(1), m.group(2)
+    else:
+        m = re.fullmatch(r"platform/workplace/src/routes/(.*)", path)
+        if m:
+            app, rest = "workplace", m.group(1)
+        else:
+            m = re.fullmatch(r"(?:products|modules)/([^/]+)/ui/src/routes/(.*)", path)
+            if not m:
+                return "", ""
+            app, rest = m.group(1), m.group(2)
+    rel = rest.rsplit("/", 1)[0] if "/" in rest else ""
     segs = [s for s in rel.split("/") if s and not s.startswith("@")]
-    return m.group(1), ("/" + "/".join(segs)) if segs else "/"
+    return app, ("/" + "/".join(segs)) if segs else "/"
 
 
 def route_action(kind, path):
