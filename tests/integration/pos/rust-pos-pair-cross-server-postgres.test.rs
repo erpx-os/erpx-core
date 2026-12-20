@@ -827,6 +827,25 @@ fn sender_backend(pool: &DatabasePool, port: u16, configured: bool) -> PairComma
     .with_charge_sealant(PairEnvelopeSealant { key: seal_key() })
 }
 
+fn sender_backend_crossed(pool: &DatabasePool, port: u16, peer2_port: u16) -> PairCommandBackend {
+    PairCommandBackend::new(
+        [("holding-1".to_owned(), pool.clone())],
+        Arc::new(DeniedPairCommandOwner),
+        Some(source_identity()),
+        BTreeMap::from([
+            (
+                "pair-1".to_owned(),
+                PairPeerDestination::new(format!("http://127.0.0.1:{port}")),
+            ),
+            (
+                "pair-2".to_owned(),
+                PairPeerDestination::new(format!("http://127.0.0.1:{peer2_port}")),
+            ),
+        ]),
+    )
+    .with_charge_sealant(PairEnvelopeSealant { key: seal_key() })
+}
+
 fn propose2() -> ProposePair {
     ProposePair {
         id: RecordId::new("pair-2").unwrap(),
@@ -1005,7 +1024,11 @@ async fn pos_pair_backend_verify_restart_no_resend() {
             assert_eq!(seen_log(&seen).len(), 2);
             assert_eq!(count(&pos, receipts, "pair-restart-unknown").await, 0);
 
-            let restarted = sender_backend(&pos, port, true);
+            let dead_port = {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                listener.local_addr().unwrap().port()
+            };
+            let restarted = sender_backend_crossed(&pos, port, dead_port);
             let crossed = restarted
                 .verify_pair_command("pair-2", "pair-restart-0001", 700)
                 .await;
@@ -1023,7 +1046,7 @@ async fn pos_pair_backend_verify_restart_no_resend() {
             assert_eq!(count(&pms, entries, "pair-restart-0001").await, 1);
             assert_eq!(due(&pms).await, 1500);
 
-            let bare = sender_backend(&pos, port, false);
+            let bare = sender_backend(&pos, port, true);
             let short = bare
                 .verify_pair_command("pair-1", "pair-restart-0001", 800)
                 .await
@@ -1049,7 +1072,11 @@ async fn pos_pair_backend_verify_restart_no_resend() {
             assert_eq!(due(&pms).await, 2000);
             assert_eq!(seen_log(&seen).len(), 3);
 
-            let bare = sender_backend(&pos, port, false);
+            let dead_port = {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                listener.local_addr().unwrap().port()
+            };
+            let bare = sender_backend(&pos, dead_port, true);
             let awaiting = bare
                 .verify_pair_command("pair-1", "pair-restart-0002", 1000)
                 .await
