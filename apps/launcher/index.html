@@ -17,14 +17,27 @@
             var path = window.location.pathname;
             var onBlitz = path === "/blitz" || path.indexOf("/blitz/") === 0;
             var onDom = path === "/dom" || path.indexOf("/dom/") === 0;
-            if (onDom) return;
+            function showLoading() {
+                if (document.documentElement.className.indexOf("fx-loading") >= 0) return;
+                document.documentElement.className += " fx-loading";
+                if (!window.MutationObserver) return;
+                var obs = new MutationObserver(function () {
+                    var main = document.getElementById("main");
+                    if ((main && main.childNodes.length) || document.querySelector("body > canvas")) {
+                        document.documentElement.className = document.documentElement.className.replace(/ ?fx-loading/, "");
+                        obs.disconnect();
+                    }
+                });
+                obs.observe(document, { childList: true, subtree: true });
+            }
+            if (onDom) { showLoading(); return; }
             if (path === "/forgot-password" || path === "/reset-password") return;
             if (path.indexOf("/support/") === 0) return;
             var forced = null;
             try { forced = new URLSearchParams(window.location.search).get("renderer"); } catch (e) { forced = null; }
             if (forced === "self") return;
-            if (onBlitz && forced === "blitz") return;
-            if (!onBlitz) document.documentElement.className += " fx-loading";
+            if (onBlitz && forced === "blitz") { showLoading(); return; }
+            showLoading();
             var done = false;
             function cleanParams(raw) {
                 var text = raw && raw.charAt(0) === "?" ? raw.slice(1) : raw || "";

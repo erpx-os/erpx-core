@@ -1281,7 +1281,9 @@ fn rove(current: usize, count: usize, key: &Key) -> Option<usize> {
 
 #[cfg(target_arch = "wasm32")]
 fn focus_id(id: &str) {
-    document::eval(&format!("document.getElementById({id:?})?.focus();"));
+    document::eval(&format!(
+        "var el=document.getElementById({id:?});if(el&&!el.disabled)el.focus();"
+    ));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1472,7 +1474,11 @@ fn complete_task<P: erpx_client::InboxPort + 'static>(
             selected.set(next);
             drawer.set(false);
             if was_open {
-                focus_id(REVIEW_ID);
+                if rows.iter().any(|row| !row.done && row.id != id) {
+                    focus_id(REVIEW_ID);
+                } else {
+                    focus_id(TASKS_ID);
+                }
             }
             error.set(None);
             notice.set(Some(format!("Task read · {title}")));
@@ -20109,7 +20115,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                     id: row_id(row.id),
                                     class: if Some(row.id) == active_id { "fx-row fx-row-selected" } else { "fx-row" },
                                     aria_current: if Some(row.id) == active_id { "true" } else { "false" },
-                                    aria_label: "{row.title}",
+                                    aria_label: format!("{}, {}, {}", row.title, row.context, if row.done { "Read" } else if row.pending { "Pending" } else { "Open" }),
                                     onclick: move |_| {
                                         cancel_link(want, link_pages, link_stamp);
                                         selected.set(Some(row.id));
@@ -20215,6 +20221,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                 onclick: move |_| {
                                     error.set(None);
                                     drawer_open.set(true);
+                                    defer_after_paints(move || focus_id(DRAWER_CLOSE_ID));
                                     drawer_focus.set(0);
                                 },
                                 "Review task"
