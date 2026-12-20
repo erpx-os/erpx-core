@@ -1251,6 +1251,25 @@ fn finance_entry_values(
     values
 }
 
+fn assets_entry_values(
+    company_id: &str,
+    assignment: &LauncherAssignmentRef,
+    scope: &LauncherStartupScope,
+) -> Vec<Value> {
+    vec![
+        json!(company_id),
+        json!(assignment.id),
+        json!(scope.user_id),
+        json!(assignment.role),
+        json!(assignment.version),
+        json!(assignment.id),
+        json!(scope.user_id),
+        json!(assignment.role),
+        Value::Null,
+        Value::Null,
+    ]
+}
+
 fn expense_presentation_allowed(modules: &[String], permissions: &[String]) -> bool {
     modules.iter().any(|module| module == "finance")
         && permissions
@@ -1433,12 +1452,7 @@ async fn startup_fact(
                 && finance_row_exists(
                     connection,
                     "finance_rd_assets_financial_product_entry",
-                    &finance_entry_values(
-                        company_id,
-                        assignment,
-                        scope,
-                        &[Value::Null, Value::Null],
-                    ),
+                    &assets_entry_values(company_id, assignment, scope),
                 )
                 .await?
                 && permissions
@@ -3963,6 +3977,49 @@ mod tests {
                 .map(|entry| (*entry).to_owned())
                 .collect(),
         }
+    }
+
+    #[test]
+    fn finance_entry_values_match_registered_bind_counts() {
+        let assignment = LauncherAssignmentRef {
+            id: "a1".into(),
+            role: "auditor".into(),
+            version: 2,
+            modules: vec!["finance".into()],
+            scope_kind: "holding".into(),
+        };
+        let scope = LauncherStartupScope {
+            scope_kind: "holding".into(),
+            branch_id: None,
+            department_id: None,
+            user_id: "u1".into(),
+            session_id: Some("s1".into()),
+        };
+        let cases = [
+            (
+                "finance_rd_expense_posting_prerequisites_product_entry",
+                finance_entry_values("c1", &assignment, &scope, &[]),
+            ),
+            (
+                "finance_rd_payroll_posting_prerequisites_product_entry",
+                finance_entry_values("c1", &assignment, &scope, &[]),
+            ),
+            (
+                "finance_rd_assets_financial_product_entry",
+                assets_entry_values("c1", &assignment, &scope),
+            ),
+        ];
+        for (kind, values) in cases {
+            assert_eq!(
+                values.len(),
+                erpx_finance_server::public::native_finance_read::read_statement(kind)
+                    .expect(kind)
+                    .bind_count,
+                "{kind}"
+            );
+        }
+        let assets = assets_entry_values("c1", &assignment, &scope);
+        assert!(assets[8].is_null() && assets[9].is_null());
     }
 
     #[test]
