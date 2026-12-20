@@ -113,7 +113,9 @@ use erpx_identity_access_server::public::{
         save_account_profile,
     },
     account_revocation::{AccountHoldingWriter, PostgresAccountWorkContextInvalidation},
+    account_self_router,
     account_session_router,
+    account_sessions::{PostgresSessionOpsRepository, SessionOps, account_session_ops_router},
     account_sso::{
         AccountSso, PostgresAccountSso, SsoPolicy, SystemSsoCryptography, account_sso_router,
     },
@@ -137,7 +139,7 @@ use erpx_platform_runtime_server::public::{
     pool_billing_evidence, pool_client_schema, pool_jobs_heartbeat, pool_pending_holdings,
     postgres::{
         DatabaseConfig, DatabasePool, LeasedDevelopmentDatabase, MigrationFile, MigrationTrack,
-        PgRequestLease,
+        PersistenceError, PgRequestLease,
         PgTransactionError, PgUnitOfWork, PoolLimits, TransactionOptions, WorkerAttestationRequest,
         attest_worker_database, load_migrations, migrate_database,
         verify_current_migration_inventory,
@@ -2417,6 +2419,15 @@ impl DevelopmentApiConfiguration {
                 return Err("PRIVATE_API_FIELD_SERVICE_CONFIGURATION_INVALID");
             }
         }
+        let mut seeded = BTreeSet::new();
+        if field_service_reads.is_empty() && matches!(profile, Profile::Development) {
+            for (holding, companies) in &finance_journal_reads {
+                if companies.len() == 1 {
+                    field_service_reads.insert(holding.clone(), companies.clone());
+                    seeded.insert(holding.clone());
+                }
+            }
+        }
         let mut inventory_availability_reads: BTreeMap<HoldingId, BTreeSet<CompanyId>> =
             BTreeMap::new();
         match doc.inventory_availability_reads {
@@ -3074,6 +3085,20 @@ impl DevelopmentApiConfiguration {
             field_service_source_record_reads
                 .entry(holding.clone())
                 .or_insert(crate::field_service_source_record::SourceRecordMode::Enforced);
+        }
+        if matches!(profile, Profile::Development) {
+            for holding in &seeded {
+                field_attachment_binds.entry(holding.clone()).or_insert(false);
+            }
+            if field_service_workspace_reads.is_empty() {
+                field_service_workspace_reads.extend(field_service_reads.keys().cloned());
+            }
+            if field_service_work_reads.is_empty() {
+                field_service_work_reads.extend(field_service_reads.keys().cloned());
+            }
+            if field_service_detail_reads.is_empty() {
+                field_service_detail_reads.extend(field_service_reads.keys().cloned());
+            }
         }
         Ok(Self {
             profile,
@@ -4386,7 +4411,14 @@ impl LocalApiConfiguration {
     }
 }
 
-async fn apply_local_migrations(configuration: &LocalApiConfiguration) -> Result<(), &'static str> {
+fn local_migration_failed(error: &PersistenceError) -> String {
+    match error.sql_state() {
+        Some(state) => format!("LOCAL_MIGRATION_FAILED:{error}:{state}"),
+        None => format!("LOCAL_MIGRATION_FAILED:{error}"),
+    }
+}
+
+async fn apply_local_migrations(configuration: &LocalApiConfiguration) -> Result<(), String> {
     let root = Path::new("/nonexistent/erpx-migration-root-absent");
     let limits = PoolLimits {
         max_connections: 1,
@@ -4409,10 +4441,10 @@ async fn apply_local_migrations(configuration: &LocalApiConfiguration) -> Result
             .map_err(|_| "LOCAL_DATABASE_UNAVAILABLE")?;
         let files = load_migrations(&root, track)
             .await
-            .map_err(|_| "LOCAL_MIGRATION_FAILED")?;
+            .map_err(|error| local_migration_failed(&error))?;
         let result = migrate_database(&pool, track, &files)
             .await
-            .map_err(|_| "LOCAL_MIGRATION_FAILED");
+            .map_err(|error| local_migration_failed(&error));
         pool.close().await;
         result?;
     }
@@ -4645,7 +4677,7 @@ async fn local_lan_listener(
 pub async fn run_local_api_file(
     path: &Path,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     let mut configuration = LocalApiConfiguration::from_file(path)?;
     check_local_data_home(&configuration.data_home)?;
     if let Some(dir) = configuration.web_bundle_dir() {
@@ -4675,7 +4707,7 @@ pub async fn run_local_api_file(
         Ok(listener) => listener,
         Err(_) => {
             runtime.close().await;
-            return Err("PRIVATE_API_LISTEN_FAILED");
+            return Err("PRIVATE_API_LISTEN_FAILED".to_owned());
         }
     };
     eprintln!(
@@ -4728,7 +4760,7 @@ pub async fn run_local_api_file(
             }
             Err(code) => {
                 runtime.close().await;
-                return Err(code);
+                return Err(code.to_owned());
             }
         },
         _ => None,
@@ -4744,7 +4776,7 @@ pub async fn run_local_api_file(
         None => loopback.await,
     };
     runtime.close().await;
-    result.map_err(|_| "PRIVATE_API_HTTP_FAILED")
+    result.map_err(|_| "PRIVATE_API_HTTP_FAILED".to_owned())
 }
 
 fn first_admin_local_password(value: Option<String>) -> Result<String, &'static str> {
@@ -4783,7 +4815,7 @@ pub async fn run_first_admin_local_file(
     let password = first_admin_local_password(std::env::var("ERPX_FIRST_ADMIN_PASSWORD").ok())
         .map_err(str::to_owned)?;
     let configuration = first_admin_local_configuration(path).map_err(str::to_owned)?;
-    apply_local_migrations(&configuration).await.map_err(str::to_owned)?;
+    apply_local_migrations(&configuration).await?;
     let limits = PoolLimits {
         max_connections: 3,
         acquire_timeout: Duration::from_secs(5),
@@ -6312,11 +6344,43 @@ impl erpx_people_payroll_server::public::native_r3_project_worker_startup::Worke
                                 ));
                             }
                             let assignment = selected.assignment();
+                            let iam =
+                                erpx_identity_access_server::public::command_metadata::project_command_iam(
+                                    &current,
+                                )
+                                .map_err(PgTransactionError::Business)?;
+                            let iam = serde_json::to_value(iam).map_err(|_| {
+                                PgTransactionError::Business(
+                                    project_worker_startup_unavailable(),
+                                )
+                            })?;
                             Ok(erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupActor {
                                 company_id: workspace.company_id.as_str().to_owned(),
                                 user_id: current.user_id().as_str().to_owned(),
                                 assignment_id: assignment.id.as_str().to_owned(),
                                 permissions: current.command_iam_metadata().permissions.clone(),
+                                role: assignment.role.clone(),
+                                branch_id: workspace
+                                    .branch_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                department_id: workspace
+                                    .department_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                authority: Some(
+                                    erpx_people_payroll_server::public::native_r3_project_worker_startup::SealedWorkAuthority {
+                                        session_id: current.session_id().as_str().to_owned(),
+                                        revision: selected.revision(),
+                                        assignment_version: assignment.version,
+                                    },
+                                ),
+                                iam,
+                                assignment_scope_kind: assignment.scope_kind.as_str().to_owned(),
+                                assignment_scope_node_id: assignment
+                                    .scope_node_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
                             })
                         })
                     },
@@ -10249,7 +10313,21 @@ async fn assemble_checked(
             secrets,
             clock.clone(),
         ));
+        let session_ops = Arc::new(SessionOps::new(
+            auth.clone(),
+            Arc::new(
+                PostgresSessionOpsRepository::from_control_database(
+                    pools[0].clone(),
+                    config.environment.clone(),
+                    invalidation.clone(),
+                    config.holdings_registry.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_ACCOUNT_UNAVAILABLE")?,
+            ),
+        ));
         router = router
+            .merge(account_session_ops_router(session_ops))
+            .merge(account_self_router(auth.clone()))
             .merge(account_auth_router(auth))
             .merge(account_sso_router(sso));
     } else {
@@ -12010,6 +12088,123 @@ async fn assemble_checked(
         let mut legal_sources_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut legal_sources_service_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        struct LegalPairedByteStore(Arc<crate::files_object_store::HoldingOriginalStore>);
+        #[cfg(feature = "existing-business")]
+        impl erpx_legal_server::public::native_r3_legal_portal::PortalByteStore
+            for LegalPairedByteStore
+        {
+            fn read_verified<'a>(
+                &'a self,
+                key: &'a str,
+                size: usize,
+                checksum: &'a str,
+                limit: usize,
+            ) -> erpx_legal_server::public::native_r3_legal_portal::PortalFuture<'a, Vec<u8>> {
+                use erpx_files_server::public::canonical_original::OriginalByteStore as _;
+                Box::pin(async move { self.0.read_verified(key, size, checksum, limit).await })
+            }
+        }
+        #[cfg(feature = "existing-business")]
+        struct LegalPairedStageStore(
+            Arc<erpx_files_server::public::portal_attachment_commands::LocalPortalAttachmentQuarantineWriter>,
+        );
+        #[cfg(feature = "existing-business")]
+        impl erpx_legal_server::public::native_r3_legal_portal::PortalStageByteStore
+            for LegalPairedStageStore
+        {
+            fn put_once<'a>(
+                &'a self,
+                key: &'a str,
+                bytes: &'a [u8],
+                media_type: &'a str,
+                checksum: &'a str,
+                now: i64,
+            ) -> erpx_legal_server::public::native_r3_legal_portal::PortalFuture<
+                'a,
+                erpx_legal_server::public::native_r3_legal_portal::PortalStagePutOutcome,
+            > {
+                use erpx_files_server::public::portal_attachment_commands::PortalAttachmentQuarantineWriter as _;
+                Box::pin(async move {
+                    Ok(match self.0.put_once(key, bytes, media_type, checksum, now).await? {
+                        erpx_files_server::public::portal_attachment_commands::PortalAttachmentPutOutcome::Stored => erpx_legal_server::public::native_r3_legal_portal::PortalStagePutOutcome::Stored,
+                        erpx_files_server::public::portal_attachment_commands::PortalAttachmentPutOutcome::AlreadyStored => erpx_legal_server::public::native_r3_legal_portal::PortalStagePutOutcome::AlreadyStored,
+                    })
+                })
+            }
+        }
+        #[cfg(feature = "existing-business")]
+        let mut legal_scan_entries: Vec<(
+            String,
+            erpx_platform_runtime_server::public::postgres::DatabasePool,
+            Arc<dyn erpx_legal_server::public::native_r3_legal_portal::PortalByteStore>,
+        )> = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut legal_staff_stage_entries: Vec<(
+            String,
+            Arc<dyn erpx_legal_server::public::native_r3_legal_portal::PortalStageByteStore>,
+        )> = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut legal_portal_stage_entries: Vec<(
+            String,
+            erpx_platform_runtime_server::public::postgres::DatabasePool,
+            Arc<dyn erpx_legal_server::public::native_r3_legal_portal::PortalStageByteStore>,
+        )> = Vec::new();
+        #[cfg(feature = "existing-business")]
+        for (i, holding) in config.holdings.iter().enumerate() {
+            #[cfg(feature = "files-scan-worker")]
+            let local = project_files_stores
+                .get(&holding.registration.holding_id)
+                .cloned();
+            #[cfg(not(feature = "files-scan-worker"))]
+            let local = None;
+            let Some(store) = crate::files_object_store::HoldingOriginalStore::from_runtime(
+                &holding.registration.holding_id,
+                &attachment_storage_environment,
+                local,
+                config.profile != Profile::Test,
+            )
+            .ok()
+            .flatten()
+            else {
+                continue;
+            };
+            let Some(root) = messaging_files_roots.get(&holding.registration.holding_id) else {
+                continue;
+            };
+            let writer = Arc::new(
+                erpx_files_server::public::portal_attachment_commands::LocalPortalAttachmentQuarantineWriter::new(
+                    erpx_files_server::public::field_visit_upload::LocalFieldQuarantineWriter::open(root, 2)
+                        .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+                ),
+            );
+            let stage: Arc<
+                dyn erpx_legal_server::public::native_r3_legal_portal::PortalStageByteStore,
+            > = Arc::new(LegalPairedStageStore(writer));
+            let holding_id = holding.registration.holding_id.as_str().to_owned();
+            legal_scan_entries.push((
+                holding_id.clone(),
+                pools[i + 1].clone(),
+                Arc::new(LegalPairedByteStore(store)),
+            ));
+            legal_staff_stage_entries.push((holding_id.clone(), stage.clone()));
+            legal_portal_stage_entries.push((holding_id, pools[i + 1].clone(), stage));
+        }
+        #[cfg(feature = "existing-business")]
+        let legal_scan_now: Arc<
+            dyn erpx_legal_server::public::native_r3_legal_portal::PortalScanNow,
+        > = if legal_scan_entries.is_empty() {
+            Arc::new(erpx_legal_server::public::native_r3_legal_portal::UnavailablePortalScanNow)
+        } else {
+            Arc::new(
+                erpx_legal_server::public::native_r3_legal_portal::SandboxPortalScanNow::for_holdings(
+                    legal_scan_entries,
+                    Arc::new(SharedClock(clock.clone())),
+                    config.profile == Profile::Development,
+                )
+                .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+            )
+        };
         #[cfg(feature = "existing-business")]
         let mut legal_uploads_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -15879,9 +16074,24 @@ async fn assemble_checked(
                                     company.clone(),
                                 ),
                                 Arc::new(SharedClock(clock.clone())),
-                                Arc::new(
-                                    erpx_legal_server::public::legal_uploads_http::FailClosedLegalUploadStagingPorts,
-                                ),
+                                if legal_staff_stage_entries.is_empty() {
+                                    Arc::new(
+                                        erpx_legal_server::public::legal_uploads_http::FailClosedLegalUploadStagingPorts,
+                                    ) as Arc<
+                                        dyn erpx_legal_server::public::legal_uploads_http::LegalUploadStagingPorts,
+                                    >
+                                } else {
+                                    Arc::new(
+                                        erpx_legal_server::public::legal_upload_staging::PgLegalUploadStagingPorts::for_holdings(
+                                            legal_staff_stage_entries.clone(),
+                                            legal_scan_now.clone(),
+                                            Arc::new(SharedClock(clock.clone())),
+                                            Arc::new(crate::legal_portal_authority::LegalPortalIdentifiers),
+                                        ).map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+                                    ) as Arc<
+                                        dyn erpx_legal_server::public::legal_uploads_http::LegalUploadStagingPorts,
+                                    >
+                                },
                                 legal_purchase_controls,
                             )),
                         },
@@ -16135,7 +16345,8 @@ async fn assemble_checked(
                                 company.clone(),
                                 catalogue.clone(),
                             )
-                            .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
+                            .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?
+                            .with_purchase_mode(finance_package_mode),
                             Arc::new(SharedClock(clock.clone())),
                         ),
                     ),
@@ -22594,7 +22805,7 @@ if !finance_payment_export_stub_targets.is_empty() {
             router = router.merge(
                 erpx_identity_access_server::public::native_lane_44::router_for_holdings_with_browser_selection(
                     identity_targets,
-                    !matches!(config.profile, Profile::Development | Profile::Production),
+                    matches!(config.profile, Profile::Test),
                 )
                 .map_err(|_| "PRIVATE_API_IDENTITY_LANE44_INVALID")?,
             );
@@ -22790,45 +23001,6 @@ if !finance_payment_export_stub_targets.is_empty() {
                         holding.registration.holding_id.as_str().to_owned(),
                         pools[i + 1].clone(),
                         Arc::new(LegalByteStore(store)),
-                    ));
-                }
-            }
-            struct LegalStageByteStore(Arc<erpx_files_server::public::portal_attachment_commands::LocalPortalAttachmentQuarantineWriter>);
-            impl erpx_legal_server::public::native_r3_legal_portal::PortalStageByteStore
-                for LegalStageByteStore
-            {
-                fn put_once<'a>(
-                    &'a self,
-                    key: &'a str,
-                    bytes: &'a [u8],
-                    media_type: &'a str,
-                    checksum: &'a str,
-                    now: i64,
-                ) -> erpx_legal_server::public::native_r3_legal_portal::PortalFuture<
-                    'a,
-                    erpx_legal_server::public::native_r3_legal_portal::PortalStagePutOutcome,
-                > {
-                    use erpx_files_server::public::portal_attachment_commands::PortalAttachmentQuarantineWriter as _;
-                    Box::pin(async move {
-                        Ok(match self.0.put_once(key, bytes, media_type, checksum, now).await? {
-                            erpx_files_server::public::portal_attachment_commands::PortalAttachmentPutOutcome::Stored => erpx_legal_server::public::native_r3_legal_portal::PortalStagePutOutcome::Stored,
-                            erpx_files_server::public::portal_attachment_commands::PortalAttachmentPutOutcome::AlreadyStored => erpx_legal_server::public::native_r3_legal_portal::PortalStagePutOutcome::AlreadyStored,
-                        })
-                    })
-                }
-            }
-            let mut legal_stage_entries: Vec<(
-                String,
-                erpx_platform_runtime_server::public::postgres::DatabasePool,
-                Arc<dyn erpx_legal_server::public::native_r3_legal_portal::PortalStageByteStore>,
-            )> = Vec::new();
-            for (i, holding) in config.holdings.iter().enumerate() {
-                if let Some(root) = messaging_files_roots.get(&holding.registration.holding_id) {
-                    let writer = Arc::new(erpx_files_server::public::portal_attachment_commands::LocalPortalAttachmentQuarantineWriter::new(erpx_files_server::public::field_visit_upload::LocalFieldQuarantineWriter::open(root, 2).map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?));
-                    legal_stage_entries.push((
-                        holding.registration.holding_id.as_str().to_owned(),
-                        pools[i + 1].clone(),
-                        Arc::new(LegalStageByteStore(writer)),
                     ));
                 }
             }
@@ -23067,9 +23239,9 @@ if !finance_payment_export_stub_targets.is_empty() {
                             erpx_legal_server::public::native_r3_legal_portal::PgPortalCommandStore::for_holdings(portal_pools.clone(), clock.clone())
                                 .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
                         )),
-                        upload_stage: if legal_stage_entries.is_empty() { None } else {
+                        upload_stage: if legal_portal_stage_entries.is_empty() { None } else {
                             Some(Arc::new(
-                                erpx_legal_server::public::native_r3_legal_portal::PgPortalUploadStage::for_holdings(legal_stage_entries, clock.clone(), Arc::new(crate::legal_portal_authority::LegalPortalIdentifiers), Arc::new(erpx_legal_server::public::native_r3_legal_portal::UnavailablePortalScanNow))
+                                erpx_legal_server::public::native_r3_legal_portal::PgPortalUploadStage::for_holdings(legal_portal_stage_entries, clock.clone(), Arc::new(crate::legal_portal_authority::LegalPortalIdentifiers), legal_scan_now.clone())
                                     .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
                             ) as Arc<dyn erpx_legal_server::public::native_r3_legal_portal::PortalUploadStage>)
                         },
@@ -25596,7 +25768,10 @@ if !finance_payment_export_stub_targets.is_empty() {
                 ),
                 matches!(
                     config.profile,
-                    Profile::OasisDemoStaging | Profile::Development | Profile::Production
+                    Profile::OasisDemoStaging
+                        | Profile::Development
+                        | Profile::Production
+                        | Profile::Test
                 ),
             )
             .map_err(|_| "PRIVATE_API_FIELD_SERVICE_CONFIGURATION_INVALID")?,
@@ -27776,6 +27951,18 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
     let account_join = request.method() == axum::http::Method::POST
         && path == "/api/v1/join"
         && host == state.policy.account_host;
+    let account_self_update = request.method() == axum::http::Method::POST
+        && path == "/api/auth/update-user"
+        && state.policy.audience(host).is_some();
+    let account_session_ops = request.method() == axum::http::Method::POST
+        && matches!(
+            path,
+            "/api/auth/revoke-session"
+                | "/api/auth/revoke-sessions"
+                | "/api/auth/revoke-other-sessions"
+                | "/api/auth/verify-password"
+        )
+        && state.policy.audience(host).is_some();
     let account_work_context = request.method() == axum::http::Method::GET
         && path == "/api/v1/account/work-context"
         && (host == state.policy.account_host
@@ -32364,6 +32551,8 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         "/api/auth/get-session" | "/api/health" | "/api/ready"
     ) || account_mfa
         || account_join
+        || account_self_update
+        || account_session_ops
         || account_work_context
         || time_preference
         || pos_command
@@ -34541,6 +34730,24 @@ mod local_configuration_tests {
         assert_eq!(
             parsed.data_home,
             Path::new("/Users/tester/Library/Application Support/ERPX Local")
+        );
+    }
+
+    #[test]
+    fn local_migration_failure_keeps_code_and_includes_persistence_code() {
+        assert_eq!(
+            local_migration_failed(&PersistenceError::new("MIGRATION_CHANGED")),
+            "LOCAL_MIGRATION_FAILED:MIGRATION_CHANGED"
+        );
+    }
+
+    #[test]
+    fn local_migration_failure_includes_sql_state() {
+        assert_eq!(
+            local_migration_failed(&PersistenceError::serialization_failure(
+                "POSTGRES_OPERATION_FAILED"
+            )),
+            "LOCAL_MIGRATION_FAILED:POSTGRES_OPERATION_FAILED:40001"
         );
     }
 
@@ -37093,5 +37300,65 @@ mod local_web_bundle_tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
         let _ = fs::remove_dir_all(&root);
+    }
+}
+#[cfg(test)]
+mod service_seed_tests {
+    use super::*;
+    fn doc() -> serde_json::Value {
+        let database = |token: &str| {
+            serde_json::json!({"url":format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}"),"leaseToken":token})
+        };
+        serde_json::json!({"version":1,"mode":"development","transport":"direct-loopback","listen":"127.0.0.1:43117","accountHost":"account.example.test","requireEmailVerification":true,"passwordWorkers":1,"maximumRequests":8,"requestTimeoutMs":5000,"control":database("00000000000000000000000000000000"),"holdings":[{"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("11111111111111111111111111111111")},{"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("22222222222222222222222222222222")}]})
+    }
+    #[test]
+    fn development_seeds_field_service_reads_from_single_company_finance_reads() {
+        let mut d = doc();
+        d["financeJournalReads"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "acme-co"}]);
+        let config = DevelopmentApiConfiguration::parse(&d.to_string()).unwrap();
+        let holding = HoldingId::new("h001").unwrap();
+        let company = CompanyId::new("acme-co").unwrap();
+        assert_eq!(
+            config.field_service_reads.get(&holding),
+            Some(&BTreeSet::from([company]))
+        );
+        assert!(config.field_service_workspace_reads.contains(&holding));
+        assert!(config.field_service_work_reads.contains(&holding));
+        assert!(config.field_service_detail_reads.contains(&holding));
+        assert_eq!(
+            config.field_service_source_record_reads.get(&holding),
+            Some(&crate::field_service_source_record::SourceRecordMode::Enforced)
+        );
+        assert!(config.field_service_parts_prerequisite_reads.contains(&holding));
+        assert!(config.field_service_stock_reads.contains(&holding));
+        assert_eq!(config.field_attachment_binds.get(&holding), Some(&false));
+    }
+    #[test]
+    fn development_skips_seed_for_multi_company_finance_reads() {
+        let mut d = doc();
+        d["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "acme-co"},
+            {"holdingId": "h001", "companyId": "acme-two"}
+        ]);
+        let config = DevelopmentApiConfiguration::parse(&d.to_string()).unwrap();
+        assert!(config.field_service_reads.is_empty());
+        assert!(config.field_service_workspace_reads.is_empty());
+    }
+    #[test]
+    fn development_explicit_field_service_reads_win_over_seed() {
+        let mut d = doc();
+        d["financeJournalReads"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "acme-co"}]);
+        d["fieldServiceReads"] =
+            serde_json::json!([{"holdingId": "h002", "companyId": "north-co"}]);
+        let config = DevelopmentApiConfiguration::parse(&d.to_string()).unwrap();
+        let h001 = HoldingId::new("h001").unwrap();
+        let h002 = HoldingId::new("h002").unwrap();
+        assert!(!config.field_service_reads.contains_key(&h001));
+        assert!(config.field_service_reads.contains_key(&h002));
+        assert!(!config.field_service_workspace_reads.contains(&h001));
+        assert!(config.field_service_workspace_reads.contains(&h002));
+        assert!(!config.field_attachment_binds.contains_key(&h001));
     }
 }
