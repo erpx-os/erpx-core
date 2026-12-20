@@ -87,6 +87,10 @@ name = "order_postgres"
 path = "../../../tests/integration/commerce/rust-commerce-order-postgres.test.rs"
 
 [[test]]
+name = "commerce_purchase_order_postgres"
+path = "../../../tests/integration/commerce/rust-commerce-purchase-order-postgres.test.rs"
+
+[[test]]
 name = "sales_delivery_postgres"
 path = "../../../tests/integration/commerce/rust-sales-delivery-postgres.test.rs"
 
