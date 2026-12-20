@@ -87,6 +87,103 @@ pub fn replay_held<T>(held: &Option<T>, error: Option<&LearnError>) -> bool {
     held.is_some() && error.is_some_and(retryable)
 }
 
+#[derive(Clone)]
+pub struct LearnGuard {
+    pub dirty: Signal<bool>,
+    pub pending: Signal<bool>,
+    pub release: Signal<u64>,
+}
+
+fn learn_sync_guard(guard: &Option<LearnGuard>, dirty: bool) {
+    if let Some(mut dirty_sig) = guard.as_ref().map(|guard| guard.dirty) {
+        if *dirty_sig.peek() != dirty {
+            dirty_sig.set(dirty);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LearnCourseDraft {
+    pub enroll_learner: String,
+    pub enroll_due: String,
+    pub enroll_reason: String,
+    pub review_pick: CourseAction,
+    pub review_reason: String,
+    pub doc_picked: bool,
+}
+
+impl Default for LearnCourseDraft {
+    fn default() -> Self {
+        Self {
+            enroll_learner: String::new(),
+            enroll_due: String::new(),
+            enroll_reason: String::new(),
+            review_pick: CourseAction::Publish,
+            review_reason: String::new(),
+            doc_picked: false,
+        }
+    }
+}
+
+pub fn learn_course_dirty(draft: &LearnCourseDraft, baseline: &LearnCourseDraft, held: bool) -> bool {
+    held || draft != baseline
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LearnAssignmentDraft {
+    pub action: AssignmentAction,
+    pub attendance: String,
+    pub score: String,
+    pub evidence: String,
+    pub reason: String,
+    pub attach: String,
+    pub cert_from: String,
+    pub cert_until: String,
+    pub revoke_reason: String,
+    pub benefit_date: String,
+    pub benefit_election: String,
+    pub doc_picked: bool,
+    pub course_doc_picked: bool,
+}
+
+impl Default for LearnAssignmentDraft {
+    fn default() -> Self {
+        Self {
+            action: AssignmentAction::Start,
+            attendance: "attended".to_owned(),
+            score: String::new(),
+            evidence: String::new(),
+            reason: String::new(),
+            attach: String::new(),
+            cert_from: String::new(),
+            cert_until: String::new(),
+            revoke_reason: String::new(),
+            benefit_date: String::new(),
+            benefit_election: String::new(),
+            doc_picked: false,
+            course_doc_picked: false,
+        }
+    }
+}
+
+pub fn learn_assignment_dirty(
+    draft: &LearnAssignmentDraft,
+    baseline: &LearnAssignmentDraft,
+    held: bool,
+) -> bool {
+    held || draft != baseline
+}
+
+pub fn learn_learner_dirty(
+    form: &WorkerForm,
+    baseline: &WorkerForm,
+    in_mode: bool,
+    held: bool,
+    selection_changed: bool,
+) -> bool {
+    held || selection_changed || (in_mode && form != baseline)
+}
+
 pub fn course_row(course: &Course) -> Row {
     Row {
         id: course.id.clone(),
@@ -4802,6 +4899,8 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
     let mut review_pick = use_signal(|| CourseAction::Publish);
     let mut review_reason = use_signal(String::new);
     let mut review_draft = use_signal(|| None::<CourseChangeDraft>);
+    let mut course_baseline = use_signal(|| None::<LearnCourseDraft>);
+    let guard_ctx = try_consume_context::<LearnGuard>();
     let third = port.clone();
     let access = use_resource(move || {
         let p = third.clone();
@@ -5234,6 +5333,31 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         || replay_held(&doc_bind_draft.read().clone(), doc_bind_fail.as_ref());
     let doc_busy = (doc_add_draft.read().is_some() && (*got_doc_write).is_none())
         || (doc_bind_draft.read().is_some() && (*got_doc_bind).is_none());
+    let course_draft_now = LearnCourseDraft {
+        enroll_learner: learner_now.clone(),
+        enroll_due: due_now.clone(),
+        enroll_reason: enroll_reason_now.clone(),
+        review_pick: review_pick.read().clone(),
+        review_reason: review_reason_now.clone(),
+        doc_picked: doc_picked.read().is_some(),
+    };
+    if course_baseline.peek().is_none() {
+        course_baseline.set(Some(course_draft_now.clone()));
+    }
+    if saved_assignment.is_some()
+        || saved_review.is_some()
+        || doc_saved.is_some()
+        || doc_bind_saved.is_some()
+    {
+        if !matches!(&*course_baseline.peek(), Some(base) if base == &course_draft_now) {
+            course_baseline.set(Some(course_draft_now.clone()));
+        }
+    }
+    let course_held = replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref())
+        || replay_held(&review_draft.read().clone(), review_fail.as_ref())
+        || doc_held;
+    let course_dirty = matches!(&*course_baseline.peek(), Some(base) if learn_course_dirty(&course_draft_now, base, course_held));
+    learn_sync_guard(&guard_ctx, course_dirty);
     let doc_manageable = purchases_ready
         && shown_course.as_ref().is_some_and(|course| {
             can_manage_course_documents(course, shown_access.as_ref(), shown_purchases.as_ref())
@@ -6224,6 +6348,8 @@ pub fn AssignmentRecord(
     let mut benefit_election = use_signal(String::new);
     let mut eligibility_draft = use_signal(|| None::<EligibilityQuery>);
     let mut benefit_draft = use_signal(|| None::<ConsumeDraft>);
+    let mut assignment_baseline = use_signal(|| None::<LearnAssignmentDraft>);
+    let guard_ctx = try_consume_context::<LearnGuard>();
     let second = port.clone();
     let write = use_resource(move || {
         let p = second.clone();
@@ -7192,6 +7318,43 @@ pub fn AssignmentRecord(
         || replay_held(&cdoc_bind_draft.read().clone(), cdoc_bind_fail.as_ref());
     let cdoc_busy = (cdoc_add_draft.read().is_some() && (*got_cdoc_write).is_none())
         || (cdoc_bind_draft.read().is_some() && (*got_cdoc_bind).is_none());
+    let assignment_draft_now = LearnAssignmentDraft {
+        action: action_pick.read().clone(),
+        attendance: attendance_now.clone(),
+        score: score_now.clone(),
+        evidence: evidence_now.clone(),
+        reason: reason_now.clone(),
+        attach: attach_now.clone(),
+        cert_from: cert_from_now.clone(),
+        cert_until: cert_until_now.clone(),
+        revoke_reason: revoke_reason_now.clone(),
+        benefit_date: benefit_date_now.clone(),
+        benefit_election: benefit_election_now.clone(),
+        doc_picked: doc_picked.read().is_some(),
+        course_doc_picked: cdoc_picked.read().is_some(),
+    };
+    if assignment_baseline.peek().is_none() {
+        assignment_baseline.set(Some(assignment_draft_now.clone()));
+    }
+    if saved_detail.is_some()
+        || revoke_saved.is_some()
+        || saved_receipt.is_some()
+        || doc_saved.is_some()
+        || doc_bind_saved.is_some()
+        || cdoc_saved.is_some()
+        || cdoc_bind_saved.is_some()
+    {
+        if !matches!(&*assignment_baseline.peek(), Some(base) if base == &assignment_draft_now) {
+            assignment_baseline.set(Some(assignment_draft_now.clone()));
+        }
+    }
+    let assignment_held = replay_held(&draft.read().clone(), write_error.as_ref())
+        || replay_held(&revoke_draft.read().clone(), revoke_error.as_ref())
+        || replay_held(&benefit_draft.read().clone(), benefit_error.as_ref())
+        || doc_held
+        || cdoc_held;
+    let assignment_dirty = matches!(&*assignment_baseline.peek(), Some(base) if learn_assignment_dirty(&assignment_draft_now, base, assignment_held));
+    learn_sync_guard(&guard_ctx, assignment_dirty);
     let cdoc_manageable = purchases_ready
         && shown_course.as_ref().is_some_and(|course| {
             can_manage_course_documents(
@@ -8318,6 +8481,8 @@ pub fn LearnerSettings(
     let mut submit_draft = use_signal(|| None::<WorkerSubmitDraft>);
     let mut cancel_draft = use_signal(|| None::<WorkerCancelDraft>);
     let mut preview_plan = use_signal(|| None::<(String, WorkerSource, WorkerPlacementRequest)>);
+    let mut form_baseline = use_signal(WorkerForm::default);
+    let guard_ctx = try_consume_context::<LearnGuard>();
     let fourth = port.clone();
     let prepare_write = use_resource(move || {
         let p = fourth.clone();
@@ -8646,14 +8811,16 @@ pub fn LearnerSettings(
             review_hint.set(None);
             seed_view.set(Some(value));
             mode.set(Some(next));
-            form.set(WorkerForm {
+            let seeded_form = WorkerForm {
                 timezone: if next == WorkerMode::Placement {
                     "Asia/Bangkok".to_owned()
                 } else {
                     String::new()
                 },
                 ..WorkerForm::default()
-            });
+            };
+            form_baseline.set(seeded_form.clone());
+            form.set(seeded_form);
             prepare_draft.set(None);
             submit_draft.set(None);
             cancel_draft.set(None);
@@ -8846,6 +9013,17 @@ pub fn LearnerSettings(
         ),
         None => (false, false, None, None),
     };
+    if mode_saved.is_some() && *form_baseline.peek() != form_now {
+        form_baseline.set(form_now.clone());
+    }
+    let learner_dirty = learn_learner_dirty(
+        &form_now,
+        &*form_baseline.peek(),
+        current_mode.is_some(),
+        mode_locked,
+        selection_dirty,
+    );
+    learn_sync_guard(&guard_ctx, learner_dirty);
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
@@ -10349,6 +10527,69 @@ mod tests {
 
     fn calls(calls: &Arc<std::sync::atomic::AtomicUsize>) -> usize {
         calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn learn_course_dirty_tracks_edits_held_and_saved_baseline() {
+        let base = LearnCourseDraft::default();
+        assert!(!learn_course_dirty(&base, &base, false));
+        let mut enrolled = base.clone();
+        enrolled.enroll_learner = "p1".to_owned();
+        assert!(learn_course_dirty(&enrolled, &base, false));
+        let mut due = base.clone();
+        due.enroll_due = "2026-02-01".to_owned();
+        assert!(learn_course_dirty(&due, &base, false));
+        let mut reviewed = base.clone();
+        reviewed.review_reason = "Needs work".to_owned();
+        assert!(learn_course_dirty(&reviewed, &base, false));
+        let mut picked = base.clone();
+        picked.review_pick = CourseAction::Reject;
+        assert!(learn_course_dirty(&picked, &base, false));
+        let mut documented = base.clone();
+        documented.doc_picked = true;
+        assert!(learn_course_dirty(&documented, &base, false));
+        assert!(learn_course_dirty(&base, &base, true));
+        assert!(!learn_course_dirty(&enrolled, &enrolled, false));
+    }
+
+    #[test]
+    fn learn_assignment_dirty_tracks_edits_held_and_saved_baseline() {
+        let base = LearnAssignmentDraft::default();
+        assert!(!learn_assignment_dirty(&base, &base, false));
+        let mut scored = base.clone();
+        scored.score = "9000".to_owned();
+        assert!(learn_assignment_dirty(&scored, &base, false));
+        let mut attended = base.clone();
+        attended.attendance = "absent".to_owned();
+        assert!(learn_assignment_dirty(&attended, &base, false));
+        let mut acted = base.clone();
+        acted.action = AssignmentAction::Complete;
+        assert!(learn_assignment_dirty(&acted, &base, false));
+        let mut revoked = base.clone();
+        revoked.revoke_reason = "Issued in error".to_owned();
+        assert!(learn_assignment_dirty(&revoked, &base, false));
+        let mut elected = base.clone();
+        elected.benefit_election = "course".to_owned();
+        assert!(learn_assignment_dirty(&elected, &base, false));
+        let mut documented = base.clone();
+        documented.course_doc_picked = true;
+        assert!(learn_assignment_dirty(&documented, &base, false));
+        assert!(learn_assignment_dirty(&base, &base, true));
+        assert!(!learn_assignment_dirty(&scored, &scored, false));
+    }
+
+    #[test]
+    fn learn_learner_dirty_tracks_mode_form_held_and_selection() {
+        let base = WorkerForm::default();
+        assert!(!learn_learner_dirty(&base, &base, false, false, false));
+        let mut edited = base.clone();
+        edited.legal_name = "Niran Jaidee".to_owned();
+        assert!(!learn_learner_dirty(&edited, &base, false, false, false));
+        assert!(learn_learner_dirty(&edited, &base, true, false, false));
+        assert!(learn_learner_dirty(&base, &base, true, true, false));
+        assert!(learn_learner_dirty(&base, &base, false, true, false));
+        assert!(learn_learner_dirty(&base, &base, false, false, true));
+        assert!(!learn_learner_dirty(&edited, &edited, true, false, false));
     }
 
     #[test]
