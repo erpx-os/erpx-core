@@ -1394,6 +1394,7 @@ pub struct HttpProjectsPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    context_user: Option<String>,
     transport: T,
     upload_transport: Option<std::sync::Arc<dyn BytesTransport>>,
 }
@@ -1410,6 +1411,7 @@ impl<T: Transport> HttpProjectsPort<T> {
             slug: holding_slug.into(),
             headers,
             context: None,
+            context_user: None,
             transport,
             upload_transport: None,
         }
@@ -1422,6 +1424,17 @@ impl<T: Transport> HttpProjectsPort<T> {
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
+        let user_id = user_id.into();
+        if !user_id.is_empty()
+            && user_id.len() <= 256
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+        {
+            self.context_user = Some(user_id);
+        }
         self
     }
 
@@ -1450,6 +1463,10 @@ impl<T: Transport> HttpProjectsPort<T> {
             if let Some(department) = context.department() {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
             }
+        }
+        if let Some(user_id) = &self.context_user {
+            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
+            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
         }
         if !out
             .iter()

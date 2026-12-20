@@ -1104,6 +1104,73 @@ fn http_list_projects_request_shape() {
 }
 
 #[test]
+fn http_context_user_stamp_reaches_list_get_and_save_post_once() {
+    fn user_headers(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    let rec = Rec::new(200, r#"{"data":[]}"#);
+    let port = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    run(port.list_projects()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), vec!["u-1"]);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let input = SaveProject {
+        id: None,
+        title: "Alpha build".to_owned(),
+        description: "Site build".to_owned(),
+        member_user_ids: vec!["user-1".to_owned()],
+        expected_version: 0,
+    };
+    let key = save_command_key(&input);
+    let body = format!("{{\"data\":{{\"id\":\"project-{key}\",\"version\":1}}}}");
+    let rec = Rec::posting(200, "{}", 200, &body);
+    let port = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    run(port.save_project(&input)).expect("receipt");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert_eq!(user_headers(&calls[0].2), vec!["u-1"]);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let rec = Rec::new(200, r#"{"data":[]}"#);
+    let port = HttpProjectsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("");
+    run(port.list_projects()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(user_headers(&calls[0].2), vec!["stale-user"]);
+}
+
+#[test]
 fn http_list_projects_parse_page() {
     let rec = Rec::new(
         200,
