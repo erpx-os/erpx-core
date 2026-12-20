@@ -1107,7 +1107,7 @@ struct ConfigurationDocument {
     #[serde(default)]
     finance_field_service_journal_posts: Vec<String>,
     #[serde(default)]
-    finance_journal_creates: Vec<String>,
+    finance_journal_creates: Option<Vec<String>>,
     #[serde(default)]
     finance_journal_edits: Vec<String>,
     #[serde(default)]
@@ -1840,7 +1840,10 @@ impl DevelopmentApiConfiguration {
         #[cfg(not(feature = "finance-field-write"))]
         if !doc.finance_journal_posts.is_empty()
             || !doc.finance_field_service_journal_posts.is_empty()
-            || !doc.finance_journal_creates.is_empty()
+            || doc
+                .finance_journal_creates
+                .as_ref()
+                .is_some_and(|creates| !creates.is_empty())
             || !doc.finance_journal_edits.is_empty()
             || !doc.finance_journal_reversals.is_empty()
         {
@@ -2332,14 +2335,27 @@ impl DevelopmentApiConfiguration {
             }
         }
         let mut finance_journal_creates = BTreeSet::new();
-        for id in doc.finance_journal_creates {
-            let holding =
-                HoldingId::new(id).map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?;
-            if !finance_journal_reads.contains_key(&holding)
-                || !finance_journal_creates.insert(holding)
-            {
-                return Err("PRIVATE_API_FINANCE_CONFIGURATION_INVALID");
+        match doc.finance_journal_creates {
+            Some(creates) => {
+                for id in creates {
+                    let holding = HoldingId::new(id)
+                        .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?;
+                    if !finance_journal_reads.contains_key(&holding)
+                        || !finance_journal_creates.insert(holding)
+                    {
+                        return Err("PRIVATE_API_FINANCE_CONFIGURATION_INVALID");
+                    }
+                }
             }
+            None if matches!(profile, Profile::Development) => {
+                finance_journal_creates.extend(
+                    finance_journal_reads
+                        .iter()
+                        .filter(|(_, companies)| companies.len() == 1)
+                        .map(|(holding, _)| holding.clone()),
+                );
+            }
+            None => {}
         }
         let mut finance_journal_reversals = BTreeSet::new();
         let mut finance_journal_edits = BTreeSet::new();
@@ -3402,6 +3418,14 @@ impl LocalApiConfiguration {
                     return Err("PRIVATE_API_FINANCE_CONFIGURATION_INVALID");
                 }
             }
+        } else if finance_journal_reads
+            .as_ref()
+            .is_some_and(|companies| companies.len() == 1)
+        {
+            finance_journal_creates.insert(
+                HoldingId::new(LOCAL_HOLDING_ID)
+                    .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
+            );
         }
         Ok(Self {
             listen,
@@ -33364,6 +33388,42 @@ mod directory_configuration_tests {
         }
     }
 
+    #[test]
+    fn absent_journal_creates_derive_single_company_read_holdings() {
+        let mut derived_document = document();
+        derived_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-1"},
+            {"holdingId": "h002", "companyId": "co-1"},
+            {"holdingId": "h002", "companyId": "co-2"}
+        ]);
+        let parsed = DevelopmentApiConfiguration::parse(&derived_document.to_string()).unwrap();
+        let creates: Vec<String> = parsed
+            .finance_journal_creates
+            .iter()
+            .map(|holding| holding.as_str().to_owned())
+            .collect();
+        assert_eq!(creates, vec!["h001".to_owned()]);
+        let mut empty_document = document();
+        empty_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-1"}
+        ]);
+        empty_document["financeJournalCreates"] = serde_json::json!([]);
+        let parsed = DevelopmentApiConfiguration::parse(&empty_document.to_string()).unwrap();
+        assert!(parsed.finance_journal_creates.is_empty());
+        let mut explicit_document = document();
+        explicit_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-1"}
+        ]);
+        explicit_document["financeJournalCreates"] = serde_json::json!(["h001"]);
+        let parsed = DevelopmentApiConfiguration::parse(&explicit_document.to_string()).unwrap();
+        let creates: Vec<String> = parsed
+            .finance_journal_creates
+            .iter()
+            .map(|holding| holding.as_str().to_owned())
+            .collect();
+        assert_eq!(creates, vec!["h001".to_owned()]);
+    }
+
     #[cfg(feature = "directory-ldaps")]
     #[test]
     fn an_explicit_absolute_profile_and_provenance_ring_configure_the_router() {
@@ -33450,6 +33510,31 @@ mod local_configuration_tests {
             parsed.data_home,
             Path::new("/Users/tester/Library/Application Support/ERPX Local")
         );
+    }
+
+    #[test]
+    fn absent_journal_creates_derive_local_single_company_read() {
+        let mut derived_document = document();
+        derived_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": LOCAL_HOLDING_ID, "companyId": "local-co"}
+        ]);
+        let parsed = LocalApiConfiguration::parse(&derived_document.to_string())
+            .expect("valid local document");
+        assert_eq!(
+            parsed.finance_journal_creates,
+            BTreeSet::from([HoldingId::new(LOCAL_HOLDING_ID).expect("local holding")])
+        );
+        let mut empty_document = document();
+        empty_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": LOCAL_HOLDING_ID, "companyId": "local-co"}
+        ]);
+        empty_document["financeJournalCreates"] = serde_json::json!([]);
+        let parsed =
+            LocalApiConfiguration::parse(&empty_document.to_string()).expect("valid local document");
+        assert!(parsed.finance_journal_creates.is_empty());
+        let parsed =
+            LocalApiConfiguration::parse(&document().to_string()).expect("valid local document");
+        assert!(parsed.finance_journal_creates.is_empty());
     }
 
     #[test]
