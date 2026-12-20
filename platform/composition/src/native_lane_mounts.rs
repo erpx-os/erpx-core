@@ -3160,27 +3160,6 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_COMMERCE_RETURN_LINES_INVALID")?,
     );
 
-    // Inventory: stock-transfer list read.
-    router = router.merge(
-        erpx_inventory_server::public::native_transfer_list::router_for_holdings(
-            config
-                .holdings
-                .iter()
-                .enumerate()
-                .map(|(i, holding)| {
-                    (
-                        erpx_inventory_server::public::native_transfer_list::TransferTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                        },
-                        pools[i + 1].clone(),
-                    )
-                })
-                .collect(),
-        )
-        .map_err(|_| "PRIVATE_API_INVENTORY_TRANSFER_LIST_INVALID")?,
-    );
-
     // Maintenance: eligible-owner option read.
     router = router.merge(
         erpx_maintenance_server::public::native_owner_options::router_for_holdings(
