@@ -262,6 +262,32 @@ async fn drop_owned(admin: &mut PgConnection, owned: &Owned) {
     }
 }
 
+fn pct_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            assert!(
+                i + 2 < bytes.len(),
+                "invalid percent-encoding in test admin URL password"
+            );
+            let hi = (bytes[i + 1] as char)
+                .to_digit(16)
+                .expect("invalid percent-encoding in test admin URL password");
+            let lo = (bytes[i + 2] as char)
+                .to_digit(16)
+                .expect("invalid percent-encoding in test admin URL password");
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).expect("test admin URL password must be utf8")
+}
+
 pub async fn with_database_pair<F, Fut>(max_connections: u32, test: F)
 where
     F: FnOnce(DatabasePool, DatabasePool, Restorer) -> Fut + Send + 'static,
@@ -274,7 +300,7 @@ where
         .nth(1)
         .and_then(|rest| rest.split('@').next())
         .and_then(|userinfo| userinfo.split_once(':'))
-        .map(|(_, password)| password.to_owned());
+        .map(|(_, password)| pct_decode(password));
     let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
     assert!(
         admin_options.get_host() == "127.0.0.1",
