@@ -931,3 +931,49 @@ fn submit_without_an_origin_makes_no_call() {
     assert!(matches!(error, FormError::Invalid(_)), "{error:?}");
     assert!(rec.calls().is_empty());
 }
+
+#[test]
+fn http_context_user_stamp_reaches_load_get_and_submit_post_once() {
+    let rec = Rec::new(vec![
+        Ok((200, ready_body())),
+        Ok((
+            201,
+            json!({"data":{"id":"lead-1","status":"pending"}}).to_string(),
+        )),
+    ]);
+    let port = HttpFormPort::new(rec.clone()).with_context_user("u-1");
+    port.load(&config()).unwrap();
+    port.submit(
+        &config(),
+        2,
+        &submission(),
+        "pubform-0123456789abcdef0123456789abcdef",
+    )
+    .unwrap();
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        let stamped: Vec<&(String, String)> = call
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .collect();
+        assert_eq!(stamped.len(), 1, "{call:?}");
+        assert_eq!(stamped[0].1, "u-1");
+        assert!(
+            call.headers
+                .iter()
+                .any(|(name, value)| name.eq_ignore_ascii_case("host")
+                    && value == "acme.example.test")
+        );
+    }
+    let bare_rec = Rec::new(vec![Ok((200, ready_body()))]);
+    let bare = HttpFormPort::new(bare_rec.clone()).with_context_user("");
+    bare.load(&config()).unwrap();
+    let bare_calls = bare_rec.calls();
+    let bare_stamped = bare_calls[0]
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"));
+    assert!(!bare_stamped);
+}
