@@ -19389,9 +19389,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             state.read().0.context().cloned(),
             confirmed_now.as_deref(),
         );
+        let ports_key = people_key(&held_now);
         let bound_now = ports_bound.read().clone();
-        if ports_stale(bound_now.as_deref(), confirmed_now.as_deref()) {
-            ports_bound.set(confirmed_now);
+        if ports_stale(bound_now.as_deref(), Some(&ports_key)) {
+            ports_bound.set(Some(ports_key));
             finance_port.set(live_finance_port(held_now.clone()));
             sales_port.set(live_sales_port(held_now.clone()));
             assets_port.set(live_assets_port(held_now.clone()));
@@ -19689,6 +19690,13 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             onfocus: move |_| ctx_focus.set(i + 1),
                             onclick: move |_| {
                                 cancel_link(want, link_pages, link_stamp);
+                                refresh_context_task(state, selected, error, notice, gone);
+                                projects_port.set(live_projects_port(state.read().3.clone()));
+                                projects_bound.set(state.read().0.context().cloned());
+                                people_port.set(live_people_port(state.read().3.clone()));
+                                people_bound.set(state.read().0.context().cloned());
+                                crm_port.set(live_crm_port(state.read().3.clone()));
+                                crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(item.term.clone()));
                                 focus_id(TASKS_ID);
                             },
@@ -19818,6 +19826,13 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             onfocus: move |_| area_focus.set(i),
                             onclick: move |_| {
                                 cancel_link(want, link_pages, link_stamp);
+                                refresh_context_task(state, selected, error, notice, gone);
+                                projects_port.set(live_projects_port(state.read().3.clone()));
+                                projects_bound.set(state.read().0.context().cloned());
+                                people_port.set(live_people_port(state.read().3.clone()));
+                                people_bound.set(state.read().0.context().cloned());
+                                crm_port.set(live_crm_port(state.read().3.clone()));
+                                crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(term.clone()));
                                 focus_id(TASKS_ID);
                             },
@@ -19851,6 +19866,13 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             onfocus: move |_| sec_focus.set(i),
                             onclick: move |_| {
                                 cancel_link(want, link_pages, link_stamp);
+                                refresh_context_task(state, selected, error, notice, gone);
+                                projects_port.set(live_projects_port(state.read().3.clone()));
+                                projects_bound.set(state.read().0.context().cloned());
+                                people_port.set(live_people_port(state.read().3.clone()));
+                                people_bound.set(state.read().0.context().cloned());
+                                crm_port.set(live_crm_port(state.read().3.clone()));
+                                crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(term.clone()));
                                 focus_id(TASKS_ID);
                             },
@@ -24455,6 +24477,37 @@ mod tests {
     }
 
     #[test]
+    fn ports_stale_on_revision_only_change_via_people_key() {
+        let held =
+            erpx_client::Context::new("co-acme", "as-7", 42, 3, None, None).expect("held");
+        let revised =
+            erpx_client::Context::new("co-acme", "as-7", 43, 3, None, None).expect("held");
+        let bound = people_key(&Some(held.clone()));
+        assert!(!ports_stale(
+            Some(&bound),
+            Some(&people_key(&Some(held.clone())))
+        ));
+        assert!(ports_stale(
+            Some(&bound),
+            Some(&people_key(&Some(revised.clone())))
+        ));
+        assert!(ports_stale(None, Some(&people_key(&Some(held)))));
+        assert!(!ports_stale(
+            Some(&people_key(&None)),
+            Some(&people_key(&None))
+        ));
+        let source = include_str!("foundation.rs");
+        let key = source.find("people_key(&held_now)").expect("path a key");
+        let stale = source
+            .find("ports_stale(bound_now.as_deref(), Some(&ports_key))")
+            .expect("path a stale");
+        let rebind = source
+            .find("finance_port.set(live_finance_port(held_now.clone()))")
+            .expect("path a rebind");
+        assert!(key < stale && stale < rebind);
+    }
+
+    #[test]
     fn projects_port_rebinds_on_context_change_not_only_company() {
         let source = include_str!("foundation.rs");
         let init = source.find("projects_bound = use_signal").expect("init");
@@ -24465,6 +24518,54 @@ mod tests {
             .find("projects_port.set(live_projects_port(people_now))")
             .expect("rebind");
         assert!(init < stale && stale < rebind);
+    }
+
+    #[test]
+    fn tile_onclicks_refresh_context_before_area_set() {
+        let source = include_str!("foundation.rs");
+        let ctx = source
+            .find("area.set(Some(item.term.clone()));")
+            .expect("ctx tile");
+        let first = source
+            .find("area.set(Some(term.clone()));")
+            .expect("area tile");
+        let second = first
+            + 1
+            + source[first + 1..]
+                .find("area.set(Some(term.clone()));")
+                .expect("section tile");
+        for site in [ctx, first, second] {
+            let before = &source[..site];
+            let refresh = before
+                .rfind("refresh_context_task(state, selected, error, notice, gone);")
+                .expect("tile refresh");
+            let tail = &before[refresh..];
+            let projects = tail
+                .find("projects_port.set(live_projects_port(state.read().3.clone()));")
+                .expect("projects rebind");
+            let projects_bound = tail
+                .find("projects_bound.set(state.read().0.context().cloned());")
+                .expect("projects bound");
+            let people = tail
+                .find("people_port.set(live_people_port(state.read().3.clone()));")
+                .expect("people rebind");
+            let people_bound = tail
+                .find("people_bound.set(state.read().0.context().cloned());")
+                .expect("people bound");
+            let crm = tail
+                .find("crm_port.set(live_crm_port(state.read().3.clone()));")
+                .expect("crm rebind");
+            let crm_bound = tail
+                .find("crm_bound.set(state.read().0.context().cloned());")
+                .expect("crm bound");
+            assert!(
+                projects < projects_bound
+                    && projects_bound < people
+                    && people < people_bound
+                    && people_bound < crm
+                    && crm < crm_bound
+            );
+        }
     }
 
     #[test]
