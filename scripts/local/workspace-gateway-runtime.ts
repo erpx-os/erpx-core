@@ -18,7 +18,7 @@ import { consoleWorkspaceCutoverBlockers } from "./console-workspace-cutover";
 import {consoleRetirementResult,developmentConsoleRetired} from '@erpx/platform-contracts/console-retirement';
 import { edgeSsoBase, edgeSsoDelegated, proxyEdgeSso } from "./edge-sso-proxy";
 import { proxyOperatorReadiness, readinessPath } from "./native-api-proxy";
-import { isPlatformBillingForecastPath, marketingPublicRoute, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic } from "./native-api-proxy";
+import { isPlatformBillingForecastPath, isShellBundlePath, marketingPublicRoute, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic, proxyShellBundle, respondToShellBundleMethod } from "./native-api-proxy";
 import { holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods } from "./native-cutover-routes";
 
 /** Optional local budget; isolated fixtures always retain their declared cap. */
@@ -367,6 +367,15 @@ const server = createServer(async (req, res) => {
   if (nativeBase && readinessPath(requestUrl)) {
     try { target(req); } catch (error) { failed(res, error); return; }
     await proxyOperatorReadiness(nativeBase, req.method, res);
+    return;
+  }
+  if (isShellBundlePath(requestUrl)) {
+    const loopbackHost = [`127.0.0.1:${options.port}`, `localhost:${options.port}`, `[::1]:${options.port}`].includes(req.headers.host ?? "");
+    const allowed = !!holdingHostForProfile(req.headers.host, profile) || !!appForHost(req.headers.host ?? "", environment, profile) || loopbackHost;
+    if (!allowed) { nativeApiError(res, 404, "NOT_FOUND", "Not found."); return; }
+    if (respondToShellBundleMethod(res, req.method)) return;
+    if (!nativeBase) { nativeApiError(res, 503, "NATIVE_SHELL_BUNDLE_UNAVAILABLE", "The native shell bundle is unavailable."); return; }
+    await proxyShellBundle({ base: nativeBase, req, res, url: requestUrl }).catch(error => failed(res, error));
     return;
   }
   if (edgeSsoDelegated(environment, req.headers.host, req.method, requestUrl)) {

@@ -22,6 +22,18 @@ export function isBetaStripeWebhookPath(url: string, method?: string, host?: str
   return method === "POST" && host === "admin.jesadakorn.com" && url.split("?", 1)[0] === "/api/v1/stripe/webhook";
 }
 
+export function isShellBundlePath(url: string): boolean {
+  const path = url.split("?", 1)[0];
+  return path === "/dom" || path === "/blitz" || path.startsWith("/dom/") || path.startsWith("/blitz/");
+}
+
+export function respondToShellBundleMethod(res: ServerResponse, method: string | undefined): boolean {
+  if (method === "GET" || method === "HEAD") return false;
+  res.writeHead(405, { Allow: "GET, HEAD", "Cache-Control": "private, no-store" });
+  res.end();
+  return true;
+}
+
 /** The Rust listener accepts readiness only on its loopback authority. */
 export async function proxyOperatorReadiness(
   base: URL,
@@ -55,6 +67,36 @@ export async function proxyOperatorReadiness(
   }
   response.writeHead(status, { "Cache-Control": "no-store", "Content-Type": "application/json" });
   response.end(method === "HEAD" ? undefined : JSON.stringify({ status: status === 200 ? "ready" : "unavailable" }));
+}
+
+export async function proxyShellBundle(options: { base: URL; req: IncomingMessage; res: ServerResponse; url?: string }): Promise<void> {
+  const { base, req, res } = options;
+  const url = options.url ?? req.url ?? "/";
+  await new Promise<void>(done => {
+    const upstream = httpRequest({
+      host: base.hostname,
+      port: Number(base.port || 80),
+      method: req.method,
+      path: url,
+      headers: stripInternalHeaders(req.headers),
+    }, response => {
+      res.writeHead(response.statusCode ?? 502, response.headers);
+      response.pipe(res);
+      response.once("end", done);
+      response.once("error", () => { res.destroy(); done(); });
+    });
+    upstream.once("error", () => {
+      if (res.headersSent) res.destroy();
+      else {
+        res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store" });
+        res.end("Bad Gateway\n");
+      }
+      done();
+    });
+    req.once("aborted", () => upstream.destroy());
+    res.once("close", () => { if (!res.writableFinished) upstream.destroy(); });
+    upstream.end();
+  });
 }
 
 function matchesNativeTemplate(template: string, path: string): boolean {
