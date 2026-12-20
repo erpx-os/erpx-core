@@ -35380,6 +35380,8 @@ mod supplementary_menu_gate_tests {
         assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/publish", true));
         assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/generate", true));
         assert!(supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/published", true));
+        assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/disable", true));
+        assert!(supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/uninstall", true));
     }
 
     #[test]
@@ -35414,6 +35416,18 @@ mod supplementary_menu_gate_tests {
         assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/assessments", false));
         assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus//assessments", true));
         assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/assessments/extra", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/disable", false));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/uninstall", false));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/disable", true));
+        assert!(!supplementary_menu_admits("GET", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/uninstall", true));
+        assert!(!supplementary_menu_admits("DELETE", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/disable", true));
+        assert!(!supplementary_menu_admits("DELETE", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/uninstall", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus//disable", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus//uninstall", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings//agent/supplementary-menus/menu-1/disable", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings//agent/supplementary-menus/menu-1/uninstall", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/disable/extra", true));
+        assert!(!supplementary_menu_admits("POST", "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/uninstall/extra", true));
     }
 
     #[cfg(feature = "existing-business")]
@@ -35429,6 +35443,8 @@ mod supplementary_menu_gate_tests {
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/pending-review/decisions",
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions",
             "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/submissions/export",
+            "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/disable",
+            "/api/v1/holdings/acme/agent/supplementary-menus/menu-1/uninstall",
             "/api/v1/holdings/acme/agent/supplementary-menus/published",
         ] {
             assert_eq!(supplementary_menu_gate_slug(path).as_deref(), Some("acme"), "{path}");
@@ -35439,6 +35455,10 @@ mod supplementary_menu_gate_tests {
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/published/extra"), None);
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus//published"), None);
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus//assessments"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus//disable"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus//uninstall"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/disable/extra"), None);
+        assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/supplementary-menus/menu-1/uninstall/extra"), None);
         assert_eq!(supplementary_menu_gate_slug("/api/v1/holdings/acme/agent/other/menu-1/published"), None);
     }
 

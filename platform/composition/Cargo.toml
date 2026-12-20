@@ -892,6 +892,11 @@ path = "../../tests/integration/files/rust-talent-attachment-postgres.test.rs"
 required-features = ["existing-business"]
 
 [[test]]
+name = "supplementary_menu_lifecycle_postgres"
+path = "../../tests/integration/agent/rust-supplementary-menu-lifecycle-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "catalog_verify_http"
 path = "../../tests/integration/shared.foundation/rust-catalog-verify-http.test.rs"
 required-features = ["existing-business"]
