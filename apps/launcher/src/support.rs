@@ -295,7 +295,7 @@ fn live_context(
     slug: &str,
     headers: &[(String, String)],
     fallback: Option<erpx_client::Context>,
-) -> Option<erpx_client::Context> {
+) -> (Option<erpx_client::Context>, Option<String>) {
     let mut inbox = erpx_client::HttpInbox::new(
         base.to_owned(),
         slug.to_owned(),
@@ -304,7 +304,10 @@ fn live_context(
     )
     .with_requested_company(company_selector());
     let _ = inbox.bootstrap();
-    inbox.context().cloned().or(fallback)
+    let user_id = inbox
+        .work_context()
+        .and_then(|work| work.user_id().map(str::to_owned));
+    (inbox.context().cloned().or(fallback), user_id)
 }
 
 fn synthesized_route(slug: &str) -> Option<String> {
@@ -426,6 +429,7 @@ pub fn SupportStandalone() -> Element {
     let stand = crate::select::stand("SUPPORT");
     let fallback = crate::select::context("SUPPORT");
     let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
+    let (held_context, held_user) = held.read().clone();
     let mut desk_dirty = use_signal(|| false);
     let mut desk_pending = use_signal(|| false);
     let mut desk_release = use_signal(|| 0u64);
@@ -435,7 +439,7 @@ pub fn SupportStandalone() -> Element {
         release: desk_release,
     });
     let mut pending_screen = use_signal(|| None::<Screen>);
-    let Gate::Open(context) = gate(held.read().clone()) else {
+    let Gate::Open(context) = gate(held_context) else {
         return rsx! {
             div { class: "sup-root",
                 section { class: "sup-card", aria_label: "Support sign in required",
@@ -445,13 +449,16 @@ pub fn SupportStandalone() -> Element {
             }
         };
     };
-    let http = HttpSupportPort::new(
+    let mut http = HttpSupportPort::new(
         stand.base,
         stand.slug.clone(),
         stand.headers,
         erpx_ui::live_transport(),
     )
     .with_context(context);
+    if let Some(user_id) = held_user {
+        http = http.with_context_user(user_id);
+    }
     let port: Arc<dyn SupportPort> = Arc::new(http);
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
@@ -1053,6 +1060,7 @@ mod tests {
         let view = mount.find("HomeView").expect("view");
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
+        assert!(mount.contains(".with_context_user(user_id)"));
         assert!(mount.contains("Sign in required"));
     }
 

@@ -1902,6 +1902,7 @@ pub struct HttpSupportPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    context_user: Option<String>,
     transport: T,
     upload_transport: Option<std::sync::Arc<dyn BytesTransport>>,
 }
@@ -1918,6 +1919,7 @@ impl<T: Transport> HttpSupportPort<T> {
             slug: holding_slug.into(),
             headers,
             context: None,
+            context_user: None,
             transport,
             upload_transport: None,
         }
@@ -1933,6 +1935,17 @@ impl<T: Transport> HttpSupportPort<T> {
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
+        let user_id = user_id.into();
+        if !user_id.is_empty()
+            && user_id.len() <= 256
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+        {
+            self.context_user = Some(user_id);
+        }
         self
     }
 
@@ -1964,6 +1977,10 @@ impl<T: Transport> HttpSupportPort<T> {
             if let Some(department) = context.department() {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
             }
+        }
+        if let Some(user_id) = &self.context_user {
+            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
+            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
         }
         if !out
             .iter()
@@ -6302,6 +6319,63 @@ mod tests {
             Some("support-evidence-create-001")
         );
         assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    }
+
+    #[test]
+    fn http_context_user_stamp_reaches_tickets_and_incidents_once() {
+        let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
+        let port = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            rec.clone(),
+        )
+        .with_context(ctx())
+        .with_context_user("u-1");
+        run(port.list_tickets()).expect("ticket list");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+        let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
+        let port = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec.clone(),
+        )
+        .with_context(ctx())
+        .with_context_user("u-1");
+        run(port.list_incidents()).expect("incident list");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+        let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
+        let port = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            rec.clone(),
+        )
+        .with_context(ctx())
+        .with_context_user("");
+        run(port.list_tickets()).expect("ticket list passthrough");
+        let calls = rec.calls();
+        assert_eq!(
+            header(&calls[0].2, "x-erpx-context-user"),
+            Some("stale-user")
+        );
     }
 
     #[test]
