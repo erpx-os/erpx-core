@@ -1067,3 +1067,11 @@ PASS (holding_owner, PDA stamped): people-list `200` (133 rows), payroll-runs `2
 BLOCKED: people-list gateway `404` (unproxied) blocks the browser directory card (`That record was not found.`); leave-summary gateway `502`; benefits `403 PACKAGE_REQUIRED` both paths (needs package fixture); browser port never sends `x-erpx-context-user` (leave/roster screens cannot pass by construction). Payroll writes NOT RUN (lane 335 disposable slice owns them).
 
 `-02` remains NOT Done-ready until (1) the gateway people-list proxy + leave `502` diagnosis, (2) the port context-user fix, and (3) a benefits package fixture land; tier-2 acceptance still held at the P08 gate. Evidence: `.scratch/dev/ember-native/lane460/REPORT.md`.
+
+### -02 lane 471 browser re-drive (2026-12-21, HEAD `66c4f7d39b` task / `40d0d152ab` end)
+
+Bundle provenance proven (lane 451 release DOM bundle reused; `git diff ea622b5a71..HEAD` over people paths empty; SHAs `1f82ebe0…a7b998` / `420eb0f1…f9ceb2e43`). Mount via own scratch proxy on `:3471` upstream = gateway `:3100` (lane 451 pattern; PDA pid `99987` + gateway `12590` unchanged, health 200/200, proxy terminated at end).
+
+Signed-in `holding_owner`: signed-out gate card exact PASS; People home PASS (`133` First page, payroll runs `3`); directory card PASS — `133 of 133 people`, `Page 1 of 7`, `people-list -> 200` len 92925 — **lane 274 residual 2 discharged in browser** via the lane 465 gateway route; payroll-runs card PASS (`3 of 3`); leave card PASS via gateway (`Leave setup required`, `leave/summary -> 200`; PDA-direct stamped still 422 — gateway supplies user context, port fix still owed for non-gateway paths); benefits card BLOCKED package-bound (`403 PACKAGE_REQUIRED`; UI conflates it with session expiry — wording defect noted). API corroboration PDA+GW identical (people-list 200×133, runs 200×3, payslips 200×0, benefits 403); signed-out denies no leak; signed out at end.
+
+Remaining for `-02`: benefits package fixture (lane 474 traced: Enforced `people.benefits` needs `people-benefits` v1 + dependency `people` v1 grants on `acme-co`; seeder exists in the composed benefits suite, lead SQL spec in lane 474 report), the port `x-erpx-context-user` fix, and the registered-origin mount. Evidence: `.scratch/dev/ember-native/lane471/REPORT.md`.
