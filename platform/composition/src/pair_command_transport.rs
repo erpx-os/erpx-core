@@ -2739,15 +2739,24 @@ impl ServerCertVerifier for PinnedPeerVerifier {
     }
 }
 
+fn webpki_roots() -> rustls::RootCertStore {
+    rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
+}
+
 fn pinned_tls_config(pin: &str) -> Result<rustls::ClientConfig, FieldSharingError> {
+    pinned_tls_config_with_roots(pin, webpki_roots())
+}
+
+fn pinned_tls_config_with_roots(
+    pin: &str,
+    roots: rustls::RootCertStore,
+) -> Result<rustls::ClientConfig, FieldSharingError> {
     if !hex64(pin) {
         return Err(unavailable().into());
     }
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
-        Arc::new(rustls::RootCertStore::from_iter(
-            webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-        )),
+        Arc::new(roots),
         provider.clone(),
     )
     .build()
@@ -2859,13 +2868,23 @@ async fn peer_request(
     identity: Option<&PairInstallationIdentity>,
     body: Option<&PairCommandEnvelopeWire>,
     tls_fingerprint: Option<&str>,
+    additional_roots: &[rustls::pki_types::CertificateDer<'static>],
 ) -> Result<(u16, Vec<u8>), FieldSharingError> {
     let parsed = url::Url::parse(url).map_err(|_| unavailable())?;
     if !request_allowed(&parsed) {
         return Err(unavailable().into());
     }
     let config = if parsed.scheme() == "https" {
-        pinned_tls_config(tls_fingerprint.ok_or_else(unavailable)?)?
+        let pin = tls_fingerprint.ok_or_else(unavailable)?;
+        if additional_roots.is_empty() {
+            pinned_tls_config(pin)?
+        } else {
+            let mut roots = webpki_roots();
+            for root in additional_roots {
+                roots.add(root.clone()).map_err(|_| unavailable())?;
+            }
+            pinned_tls_config_with_roots(pin, roots)?
+        }
     } else {
         tls_config()?
     };
@@ -2914,6 +2933,7 @@ pub struct HttpPairCommandTransport {
     sealant: Option<PairEnvelopeSealant>,
     charge_target: Option<PairChargeTargetWire>,
     charge_targets: BTreeMap<String, PairChargeTargetWire>,
+    additional_roots: Vec<rustls::pki_types::CertificateDer<'static>>,
 }
 
 impl HttpPairCommandTransport {
@@ -2941,6 +2961,7 @@ impl HttpPairCommandTransport {
             sealant: None,
             charge_target: None,
             charge_targets: BTreeMap::new(),
+            additional_roots: Vec::new(),
         }
     }
 
@@ -2963,6 +2984,14 @@ impl HttpPairCommandTransport {
 
     pub fn with_seal(mut self, sealant: PairEnvelopeSealant) -> Self {
         self.sealant = Some(sealant);
+        self
+    }
+
+    pub fn with_additional_roots(
+        mut self,
+        roots: Vec<rustls::pki_types::CertificateDer<'static>>,
+    ) -> Self {
+        self.additional_roots = roots;
         self
     }
 
@@ -3069,6 +3098,7 @@ impl PairCommandTransport for HttpPairCommandTransport {
                 self.identity.as_ref(),
                 Some(&wire),
                 destination.tls_fingerprint.as_deref(),
+                &self.additional_roots,
             )
             .await?;
             if status != 200 {
@@ -3106,6 +3136,7 @@ impl PairCommandTransport for HttpPairCommandTransport {
                 self.identity.as_ref(),
                 None,
                 destination.tls_fingerprint.as_deref(),
+                &self.additional_roots,
             )
             .await
             {
