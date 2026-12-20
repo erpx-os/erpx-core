@@ -227,7 +227,7 @@ fn live_context(
     base: &str,
     slug: &str,
     headers: &[(String, String)],
-) -> Option<erpx_client::Context> {
+) -> (Option<erpx_client::Context>, Option<String>) {
     let mut inbox = erpx_client::HttpInbox::new(
         base.to_owned(),
         slug.to_owned(),
@@ -236,7 +236,10 @@ fn live_context(
     )
     .with_requested_company(company_selector());
     let _ = inbox.bootstrap();
-    inbox.context().cloned()
+    let user_id = inbox
+        .work_context()
+        .and_then(|work| work.user_id().map(str::to_owned));
+    (inbox.context().cloned(), user_id)
 }
 
 fn synthesized_route(slug: &str) -> Option<String> {
@@ -376,7 +379,9 @@ pub fn RecruitStandalone() -> Element {
         };
     };
     let held = use_signal(|| live_context(&stand.base, &slug, &stand.headers));
-    let context = match resolve_context(held.read().clone(), fallback) {
+    let (held_context, held_user) = held.read().clone();
+    let live_won = held_context.is_some();
+    let context = match resolve_context(held_context, fallback) {
         Ok(context) => context,
         Err(()) => {
             return rsx! {
@@ -401,13 +406,16 @@ pub fn RecruitStandalone() -> Element {
             }
         };
     };
-    let http = HttpRecruitPort::new(
+    let mut http = HttpRecruitPort::new(
         stand.base,
         slug.clone(),
         stand.headers,
         erpx_ui::live_transport(),
     )
     .with_context(context);
+    if let Some(user_id) = held_user.filter(|_| live_won) {
+        http = http.with_context_user(user_id);
+    }
     let port: Arc<dyn RecruitPort> = Arc::new(http);
     let entry = entry_for(&slug, raw);
     let linked_screen = match &entry {
@@ -870,6 +878,7 @@ mod tests {
         let view = mount.find("HomeView").expect("view");
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
+        assert!(mount.contains(".with_context_user(user_id)"));
         assert!(mount.contains("Sign in required"));
         assert!(source.contains("products/recruit/ui-dioxus/src/recruit.css"));
         assert_eq!(mount.matches("style { \"{CSS}\" }").count(), 5);
