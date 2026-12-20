@@ -21635,7 +21635,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                         &holding.host,
                         &holding.registration.slug,
                         None,
-                        "collaboration.push.preferences",
+                        "iam.self",
                     )
                     .map_err(|_| "PRIVATE_API_PUSH_CONFIGURATION_INVALID")?,
                 );
