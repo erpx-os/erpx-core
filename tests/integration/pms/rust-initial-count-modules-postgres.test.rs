@@ -135,7 +135,10 @@ where
     )
     .unwrap();
     assert_eq!(options.get_host(), "127.0.0.1");
-    assert_eq!(options.get_port(), 5432);
+    assert!(
+        matches!(options.get_port(), 5432 | 49152),
+        "only the shared or ERPX macOS development PostgreSQL port is authorized"
+    );
     assert_eq!(options.get_database(), Some("postgres"));
     assert_eq!(options.get_username(), "erpx_test_admin");
     let mut admin = PgConnection::connect_with(&options).await.unwrap();
