@@ -2379,6 +2379,7 @@ pub struct HttpServicePort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    context_user: Option<String>,
     transport: T,
     documents: Option<Arc<dyn BytesTransport>>,
 }
@@ -2395,6 +2396,7 @@ impl<T: Transport> HttpServicePort<T> {
             slug: holding_slug.into(),
             headers,
             context: None,
+            context_user: None,
             transport,
             documents: None,
         }
@@ -2402,6 +2404,17 @@ impl<T: Transport> HttpServicePort<T> {
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
+        let user_id = user_id.into();
+        if !user_id.is_empty()
+            && user_id.len() <= 256
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+        {
+            self.context_user = Some(user_id);
+        }
         self
     }
 
@@ -2435,6 +2448,10 @@ impl<T: Transport> HttpServicePort<T> {
             if let Some(department) = context.department() {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
             }
+        }
+        if let Some(user_id) = &self.context_user {
+            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
+            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
         }
         if !out
             .iter()
@@ -10465,6 +10482,93 @@ mod tests {
             stub.calls()[0].1,
             "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/workspace"
         );
+    }
+
+    #[test]
+    fn http_context_user_stamp_reaches_jobs_get_and_visit_post_once() {
+        fn user_headers(headers: &[(String, String)]) -> Vec<&str> {
+            headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+            headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+        }
+        let context = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context");
+        let stub = Stub::new(200, r#"{"data":{"orders":[]},"context":{}}"#);
+        let port = HttpServicePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ],
+            stub.clone(),
+        )
+        .with_context(context.clone())
+        .with_context_user("u-1");
+        run(port.list_jobs()).expect("page");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(user_headers(&calls[0].2), vec!["u-1"]);
+        assert_eq!(
+            header_value(&calls[0].2, "x-erpx-context-company"),
+            Some("co1")
+        );
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+        );
+        let port = HttpServicePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ],
+            stub.clone(),
+        )
+        .with_context(context.clone())
+        .with_context_user("u-1");
+        run(port.visit_action(
+            "job1",
+            DispatchAction::Dispatch,
+            3,
+            None,
+            None,
+            "Ready now",
+            "key-1",
+        ))
+        .expect("job");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(user_headers(&calls[0].2), vec!["u-1"]);
+        assert_eq!(
+            header_value(&calls[0].2, "x-erpx-context-company"),
+            Some("co1")
+        );
+        assert_eq!(calls[1].0, "GET");
+        assert_eq!(user_headers(&calls[1].2), vec!["u-1"]);
+        let stub = Stub::new(200, r#"{"data":{"orders":[]},"context":{}}"#);
+        let port = HttpServicePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            stub.clone(),
+        )
+        .with_context(context)
+        .with_context_user("");
+        run(port.list_jobs()).expect("page");
+        let calls = stub.calls();
+        assert_eq!(user_headers(&calls[0].2), vec!["stale-user"]);
     }
 
     #[test]
