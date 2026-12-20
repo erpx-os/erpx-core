@@ -81,7 +81,8 @@ use crate::{
 use crate::{
     finance_journal_detail::{FinanceJournalDetailService, FinanceJournalReadConfiguration},
     finance_journal_detail_http::{
-        FinanceJournalReadScopeHeaders, FinanceJournalReadTarget, finance_journal_read_router,
+        FinanceJournalReadScopeHeaders, FinanceJournalReadTarget,
+        finance_journal_read_router_with_unregistered_fallback,
     },
     finance_journal_environment::FinanceJournalEnvironment,
 };
@@ -18417,12 +18418,115 @@ finance_payment_export_stub_targets.push(
                 );
             }
         }
+        let journal_fallback: Option<
+            crate::finance_journal_detail_http::FinanceJournalReadFallback<SharedClock>,
+        > = if matches!(config.profile, Profile::Development) {
+            let entries: Vec<(String, String, HoldingId, DatabasePool)> = config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        holding.registration.holding_id.clone(),
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect();
+            let control = pools[0].clone();
+            let policy = config.policy.clone();
+            let registry = config.holdings_registry.clone();
+            let clock = clock.clone();
+            let catalogue = catalogue.clone();
+            let environment = finance_composition_environment(config);
+            let cache: std::sync::Mutex<
+                std::collections::BTreeMap<
+                    (String, String, String),
+                    FinanceJournalReadTarget<SharedClock>,
+                >,
+            > = std::sync::Mutex::new(std::collections::BTreeMap::new());
+            Some(Arc::new(
+                move |host: &str, slug: &str, company: CompanyId| {
+                    let key = (host.to_owned(), slug.to_owned(), company.as_str().to_owned());
+                    if let Ok(cache) = cache.lock() {
+                        if let Some(target) = cache.get(&key) {
+                            return Ok(FinanceJournalReadTarget {
+                                host: target.host.clone(),
+                                holding_slug: target.holding_slug.clone(),
+                                service: target.service.clone(),
+                            });
+                        }
+                    }
+                    let Some((holding_id, pool)) = entries
+                        .iter()
+                        .find(|(h, s, _, _)| h == host && s == slug)
+                        .map(|(_, _, holding_id, pool)| (holding_id.clone(), pool.clone()))
+                    else {
+                        return Err(BusinessError::new(
+                            FailureKind::NotFound,
+                            "NOT_FOUND",
+                            "Not found.",
+                        ));
+                    };
+                    let unavailable = || {
+                        BusinessError::new(
+                            FailureKind::Unavailable,
+                            "FINANCE_READ_UNAVAILABLE",
+                            "The finance read is unavailable.",
+                        )
+                    };
+                    let authorizer = Arc::new(
+                        HoldingWorkAuthorizer::new(
+                            control.clone(),
+                            pool,
+                            holding_id.clone(),
+                            (*policy).clone(),
+                            clock.clone(),
+                            registry.clone(),
+                        )
+                        .map_err(|_| unavailable())?,
+                    );
+                    let configuration = FinanceJournalReadConfiguration::new(
+                        environment,
+                        holding_id,
+                        company.clone(),
+                        catalogue.clone(),
+                    )
+                    .map_err(|_| unavailable())?
+                    .with_purchase_mode(finance_package_mode);
+                    let target = FinanceJournalReadTarget {
+                        host: host.to_owned(),
+                        holding_slug: slug.to_owned(),
+                        service: Arc::new(FinanceJournalDetailService::new(
+                            authorizer,
+                            configuration,
+                            Arc::new(SharedClock(clock.clone())),
+                        )),
+                    };
+                    if let Ok(mut cache) = cache.lock() {
+                        cache.insert(
+                            key,
+                            FinanceJournalReadTarget {
+                                host: target.host.clone(),
+                                holding_slug: target.holding_slug.clone(),
+                                service: target.service.clone(),
+                            },
+                        );
+                    }
+                    Ok(target)
+                },
+            ) as crate::finance_journal_detail_http::FinanceJournalReadFallback<SharedClock>)
+        } else {
+            None
+        };
         router = router.merge(
-            finance_journal_read_router(
+            finance_journal_read_router_with_unregistered_fallback(
                 config.policy.clone(),
                 config.holdings_registry.clone(),
                 Arc::new(FinanceJournalReadScopeHeaders),
                 targets,
+                journal_fallback,
             )
             .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
         );
@@ -19313,13 +19417,118 @@ if !finance_payment_export_stub_targets.is_empty() {
                 .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
             );
         }
+        let bank_fallback: Option<
+            crate::finance_bank_workspace::FinanceBankWorkspaceFallback<SharedClock>,
+        > = if matches!(config.profile, Profile::Development) {
+            let entries: Vec<(String, String, HoldingId, DatabasePool)> = config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        holding.registration.holding_id.clone(),
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect();
+            let control = pools[0].clone();
+            let policy = config.policy.clone();
+            let registry = config.holdings_registry.clone();
+            let clock = clock.clone();
+            let catalogue = catalogue.clone();
+            let cache: std::sync::Mutex<
+                std::collections::BTreeMap<
+                    (String, String, String),
+                    crate::finance_bank_workspace::FinanceBankWorkspaceTarget<SharedClock>,
+                >,
+            > = std::sync::Mutex::new(std::collections::BTreeMap::new());
+            Some(Arc::new(
+                move |host: &str, slug: &str, company: CompanyId| {
+                    let key = (host.to_owned(), slug.to_owned(), company.as_str().to_owned());
+                    if let Ok(cache) = cache.lock() {
+                        if let Some(target) = cache.get(&key) {
+                            return Ok(crate::finance_bank_workspace::FinanceBankWorkspaceTarget {
+                                host: target.host.clone(),
+                                holding_slug: target.holding_slug.clone(),
+                                service: target.service.clone(),
+                            });
+                        }
+                    }
+                    let Some((holding_id, pool)) = entries
+                        .iter()
+                        .find(|(h, s, _, _)| h == host && s == slug)
+                        .map(|(_, _, holding_id, pool)| (holding_id.clone(), pool.clone()))
+                    else {
+                        return Err(BusinessError::new(
+                            FailureKind::NotFound,
+                            "NOT_FOUND",
+                            "Not found.",
+                        ));
+                    };
+                    let unavailable = || {
+                        BusinessError::new(
+                            FailureKind::Unavailable,
+                            "FINANCE_BANK_UNAVAILABLE",
+                            "The bank workflow is unavailable.",
+                        )
+                    };
+                    let authorizer = Arc::new(
+                        HoldingWorkAuthorizer::new(
+                            control.clone(),
+                            pool,
+                            holding_id.clone(),
+                            (*policy).clone(),
+                            clock.clone(),
+                            registry.clone(),
+                        )
+                        .map_err(|_| unavailable())?,
+                    );
+                    let configuration =
+                        crate::finance_bank_workspace::FinanceBankWorkspaceConfiguration::new(
+                            holding_id,
+                            company.clone(),
+                            catalogue.clone(),
+                        )
+                        .map_err(|_| unavailable())?
+                        .with_purchase_mode(finance_package_mode);
+                    let target =
+                        crate::finance_bank_workspace::FinanceBankWorkspaceTarget {
+                            host: host.to_owned(),
+                            holding_slug: slug.to_owned(),
+                            service: Arc::new(
+                                crate::finance_bank_workspace::FinanceBankWorkspaceService::new(
+                                    authorizer,
+                                    configuration,
+                                    Arc::new(SharedClock(clock.clone())),
+                                ),
+                            ),
+                        };
+                    if let Ok(mut cache) = cache.lock() {
+                        cache.insert(
+                            key,
+                            crate::finance_bank_workspace::FinanceBankWorkspaceTarget {
+                                host: target.host.clone(),
+                                holding_slug: target.holding_slug.clone(),
+                                service: target.service.clone(),
+                            },
+                        );
+                    }
+                    Ok(target)
+                },
+            ) as crate::finance_bank_workspace::FinanceBankWorkspaceFallback<SharedClock>)
+        } else {
+            None
+        };
         if !bank_workspace_targets.is_empty() {
             router = router.merge(
-                crate::finance_bank_workspace::finance_bank_workspace_router(
+                crate::finance_bank_workspace::finance_bank_workspace_router_with_unregistered_fallback(
                     config.policy.clone(),
                     config.holdings_registry.clone(),
                     Arc::new(FinanceJournalReadScopeHeaders),
                     bank_workspace_targets,
+                    bank_fallback,
                 )
                 .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
             );

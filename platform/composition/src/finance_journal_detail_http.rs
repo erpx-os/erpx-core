@@ -65,16 +65,31 @@ pub struct FinanceJournalReadTarget<C> {
     pub holding_slug: String,
     pub service: Arc<FinanceJournalDetailService<C>>,
 }
+pub type FinanceJournalReadFallback<C> = Arc<
+    dyn Fn(&str, &str, CompanyId) -> Result<FinanceJournalReadTarget<C>, BusinessError>
+        + Send
+        + Sync,
+>;
 struct ReadState<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
     targets: BTreeMap<(String, String, String), FinanceJournalReadTarget<C>>,
+    fallback: Option<FinanceJournalReadFallback<C>>,
 }
 pub fn finance_journal_read_router<C: Clock + Send + Sync + 'static>(
     policy: Arc<AccountPolicy>,
     registry: Arc<ConfiguredHoldingRegistry>,
     scopes: Arc<dyn BusinessScopeSlugs>,
     targets: Vec<FinanceJournalReadTarget<C>>,
+) -> Result<Router, BusinessError> {
+    finance_journal_read_router_with_unregistered_fallback(policy, registry, scopes, targets, None)
+}
+pub fn finance_journal_read_router_with_unregistered_fallback<C: Clock + Send + Sync + 'static>(
+    policy: Arc<AccountPolicy>,
+    registry: Arc<ConfiguredHoldingRegistry>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    targets: Vec<FinanceJournalReadTarget<C>>,
+    fallback: Option<FinanceJournalReadFallback<C>>,
 ) -> Result<Router, BusinessError> {
     policy.validate()?;
     let mut configured = BTreeMap::new();
@@ -273,7 +288,85 @@ pub fn finance_journal_read_router<C: Clock + Send + Sync + 'static>(
             policy,
             scopes,
             targets: configured,
+            fallback,
         })))
+}
+enum Pick {
+    Exact(String),
+    Synth(String),
+    Legacy,
+}
+fn pick(requested: Option<String>, exact: bool, paired: bool, has_factory: bool) -> Pick {
+    match requested {
+        Some(stamp) if exact => Pick::Exact(stamp),
+        Some(stamp) if has_factory && paired => Pick::Synth(stamp),
+        _ => Pick::Legacy,
+    }
+}
+fn clone_target<C>(target: &FinanceJournalReadTarget<C>) -> FinanceJournalReadTarget<C> {
+    FinanceJournalReadTarget {
+        host: target.host.clone(),
+        holding_slug: target.holding_slug.clone(),
+        service: target.service.clone(),
+    }
+}
+fn tile_target<C: Clock + Send + Sync + 'static>(
+    state: &ReadState<C>,
+    host: &str,
+    slug: &str,
+    headers: &HeaderMap,
+) -> Result<FinanceJournalReadTarget<C>, BusinessError> {
+    let requested =
+        unique_request_header(headers, "x-erpx-context-company")?.map(str::to_owned);
+    let exact = requested.as_deref().is_some_and(|company| {
+        state
+            .targets
+            .contains_key(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+    });
+    let paired = state
+        .targets
+        .keys()
+        .any(|(h, s, _)| h == host && s == slug);
+    match pick(requested, exact, paired, state.fallback.is_some()) {
+        Pick::Exact(stamp) => {
+            let target = state
+                .targets
+                .get(&(host.to_owned(), slug.to_owned(), stamp))
+                .ok_or_else(missing)?;
+            Ok(clone_target(target))
+        }
+        Pick::Synth(stamp) => {
+            let company = CompanyId::new(stamp)?;
+            let made = match &state.fallback {
+                Some(factory) => factory(host, slug, company.clone())?,
+                None => {
+                    let target = crate::http_scope::selected_company_target(
+                        &state.targets,
+                        host,
+                        slug,
+                        headers,
+                    )?;
+                    return Ok(clone_target(target));
+                }
+            };
+            if made.service.company_id() == &company {
+                Ok(made)
+            } else {
+                let target = crate::http_scope::selected_company_target(
+                    &state.targets,
+                    host,
+                    slug,
+                    headers,
+                )?;
+                Ok(clone_target(target))
+            }
+        }
+        Pick::Legacy => {
+            let target =
+                crate::http_scope::selected_company_target(&state.targets, host, slug, headers)?;
+            Ok(clone_target(target))
+        }
+    }
 }
 #[cfg(feature = "finance-field-write")]
 async fn financial_work<C: Clock + Send + Sync + 'static>(
@@ -447,8 +540,7 @@ async fn finance_invoices_page<C: Clock + Send + Sync + 'static>(
 ) -> Response {
     let result = async {
         let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
-        let target =
-            crate::http_scope::selected_company_target(&state.targets, host, &slug, &headers)?;
+        let target = tile_target(&state, host, &slug, &headers)?;
         let inbound = parse_inbound_account_request(&state.policy, &headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(missing().into());
@@ -3046,8 +3138,7 @@ async fn list<C: Clock + Send + Sync + 'static>(
 ) -> Response {
     let result = async {
         let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
-        let target =
-            crate::http_scope::selected_company_target(&state.targets, host, &slug, &headers)?;
+        let target = tile_target(&state, host, &slug, &headers)?;
         let inbound = parse_inbound_account_request(&state.policy, &headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(missing().into());
@@ -3629,5 +3720,46 @@ impl<C: Clock + Send + Sync + 'static>
                 .await
                 .map_err(Self::business)
         })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{Pick, pick};
+
+    #[test]
+    fn exact_stamp_picks_exact_even_with_factory() {
+        assert!(matches!(
+            pick(Some("acme-co".to_owned()), true, true, true),
+            Pick::Exact(stamp) if stamp == "acme-co"
+        ));
+    }
+
+    #[test]
+    fn missed_stamp_with_factory_and_pair_synthesizes_stamp_company() {
+        assert!(matches!(
+            pick(Some("beacon-co".to_owned()), false, true, true),
+            Pick::Synth(stamp) if stamp == "beacon-co"
+        ));
+    }
+
+    #[test]
+    fn missed_stamp_without_factory_is_legacy() {
+        assert!(matches!(
+            pick(Some("beacon-co".to_owned()), false, true, false),
+            Pick::Legacy
+        ));
+    }
+
+    #[test]
+    fn missed_stamp_without_pair_is_legacy() {
+        assert!(matches!(
+            pick(Some("beacon-co".to_owned()), false, false, true),
+            Pick::Legacy
+        ));
+    }
+
+    #[test]
+    fn no_stamp_is_legacy_even_with_factory() {
+        assert!(matches!(pick(None, false, true, true), Pick::Legacy));
     }
 }

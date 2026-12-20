@@ -41,6 +41,7 @@ pub struct FinanceBankWorkspaceConfiguration {
     holding: HoldingId,
     company: CompanyId,
     catalogue: Arc<CommercialCatalogue>,
+    purchase_mode: PackageEnforcementMode,
 }
 
 impl FinanceBankWorkspaceConfiguration {
@@ -53,11 +54,21 @@ impl FinanceBankWorkspaceConfiguration {
             holding,
             company,
             catalogue,
+            purchase_mode: PackageEnforcementMode::Enforced,
         })
+    }
+
+    pub fn with_purchase_mode(mut self, mode: PackageEnforcementMode) -> Self {
+        self.purchase_mode = mode;
+        self
     }
 
     pub fn company_id(&self) -> &CompanyId {
         &self.company
+    }
+
+    pub(crate) fn purchase_mode(&self) -> PackageEnforcementMode {
+        self.purchase_mode
     }
 }
 
@@ -165,7 +176,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceBankWorkspaceService<C> {
                             &PurchaseRequest {
                                 capabilities: vec!["finance.banking".into()],
                                 purpose: CapabilityPurpose::SettleExisting,
-                                mode: PackageEnforcementMode::Enforced,
+                                mode: configuration.purchase_mode(),
                             },
                             now,
                         )
@@ -247,10 +258,17 @@ pub struct FinanceBankWorkspaceTarget<C> {
     pub service: Arc<FinanceBankWorkspaceService<C>>,
 }
 
+pub type FinanceBankWorkspaceFallback<C> = Arc<
+    dyn Fn(&str, &str, CompanyId) -> Result<FinanceBankWorkspaceTarget<C>, BusinessError>
+        + Send
+        + Sync,
+>;
+
 struct WorkspaceState<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
     targets: BTreeMap<(String, String, String), FinanceBankWorkspaceTarget<C>>,
+    fallback: Option<FinanceBankWorkspaceFallback<C>>,
 }
 
 pub fn finance_bank_workspace_router<C: Clock + Send + Sync + 'static>(
@@ -258,6 +276,20 @@ pub fn finance_bank_workspace_router<C: Clock + Send + Sync + 'static>(
     registry: Arc<ConfiguredHoldingRegistry>,
     scopes: Arc<dyn BusinessScopeSlugs>,
     targets: Vec<FinanceBankWorkspaceTarget<C>>,
+) -> Result<Router, BusinessError> {
+    finance_bank_workspace_router_with_unregistered_fallback(
+        policy, registry, scopes, targets, None,
+    )
+}
+
+pub fn finance_bank_workspace_router_with_unregistered_fallback<
+    C: Clock + Send + Sync + 'static,
+>(
+    policy: Arc<AccountPolicy>,
+    registry: Arc<ConfiguredHoldingRegistry>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    targets: Vec<FinanceBankWorkspaceTarget<C>>,
+    fallback: Option<FinanceBankWorkspaceFallback<C>>,
 ) -> Result<Router, BusinessError> {
     policy.validate()?;
     let mut configured = BTreeMap::new();
@@ -296,6 +328,7 @@ pub fn finance_bank_workspace_router<C: Clock + Send + Sync + 'static>(
             policy,
             scopes,
             targets: configured,
+            fallback,
         })))
 }
 
@@ -408,6 +441,69 @@ fn query(raw: Option<&str>) -> Result<BankWorkspaceQuery, BusinessError> {
     Ok(query)
 }
 
+enum Pick {
+    Exact(String),
+    Synth(String),
+    Legacy,
+}
+fn pick(requested: Option<String>, exact: bool, paired: bool, has_factory: bool) -> Pick {
+    match requested {
+        Some(stamp) if exact => Pick::Exact(stamp),
+        Some(stamp) if has_factory && paired => Pick::Synth(stamp),
+        _ => Pick::Legacy,
+    }
+}
+fn clone_target<C>(target: &FinanceBankWorkspaceTarget<C>) -> FinanceBankWorkspaceTarget<C> {
+    FinanceBankWorkspaceTarget {
+        host: target.host.clone(),
+        holding_slug: target.holding_slug.clone(),
+        service: target.service.clone(),
+    }
+}
+fn bank_target<C: Clock + Send + Sync + 'static>(
+    state: &WorkspaceState<C>,
+    host: &str,
+    slug: &str,
+    headers: &HeaderMap,
+) -> Result<(FinanceBankWorkspaceTarget<C>, Result<(), BusinessError>), BusinessError> {
+    let requested =
+        unique_request_header(headers, "x-erpx-context-company")?.map(str::to_owned);
+    let exact = requested.as_deref().is_some_and(|company| {
+        state
+            .targets
+            .contains_key(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+    });
+    let paired = state
+        .targets
+        .keys()
+        .any(|(h, s, _)| h == host && s == slug);
+    let legacy = |state: &WorkspaceState<C>| {
+        crate::http_scope::deferred_company_target(&state.targets, host, slug, headers)
+            .map(|(target, deferred)| (clone_target(target), deferred))
+    };
+    match pick(requested, exact, paired, state.fallback.is_some()) {
+        Pick::Exact(stamp) => {
+            let target = state
+                .targets
+                .get(&(host.to_owned(), slug.to_owned(), stamp))
+                .ok_or_else(missing)?;
+            Ok((clone_target(target), Ok(())))
+        }
+        Pick::Synth(stamp) => {
+            let company = CompanyId::new(stamp)?;
+            let made = match &state.fallback {
+                Some(factory) => factory(host, slug, company.clone())?,
+                None => return legacy(state),
+            };
+            if made.service.company_id() == &company {
+                Ok((made, Ok(())))
+            } else {
+                legacy(state)
+            }
+        }
+        Pick::Legacy => legacy(state),
+    }
+}
 async fn read<C: Clock + Send + Sync + 'static>(
     State(state): State<Arc<WorkspaceState<C>>>,
     Path(slug): Path<String>,
@@ -418,8 +514,7 @@ async fn read<C: Clock + Send + Sync + 'static>(
         let host = unique_request_header(&headers, "host")?
             .ok_or_else(missing)?
             .to_owned();
-        let (target, target_selection) =
-            crate::http_scope::deferred_company_target(&state.targets, &host, &slug, &headers)?;
+        let (target, target_selection) = bank_target(&state, &host, &slug, &headers)?;
         let inbound = parse_inbound_account_request(&state.policy, &headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(missing().into());
@@ -471,5 +566,76 @@ async fn read<C: Clock + Send + Sync + 'static>(
             ))),
         },
         Err(error) => response(error),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{FinanceBankWorkspaceConfiguration, Pick, pick};
+    use erpx_commercial_server::public::purchases::PackageEnforcementMode;
+    use erpx_platform_shared_server::public::{CompanyId, HoldingId};
+    use std::sync::Arc;
+
+    fn configuration() -> FinanceBankWorkspaceConfiguration {
+        FinanceBankWorkspaceConfiguration::new(
+            HoldingId::new("h001").unwrap(),
+            CompanyId::new("acme-co").unwrap(),
+            Arc::new(
+                erpx_commercial_server::public::purchases::current_package_catalogue().unwrap(),
+            ),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn default_purchase_mode_is_enforced() {
+        assert_eq!(
+            configuration().purchase_mode(),
+            PackageEnforcementMode::Enforced
+        );
+    }
+
+    #[test]
+    fn with_purchase_mode_overrides() {
+        assert_eq!(
+            configuration()
+                .with_purchase_mode(PackageEnforcementMode::Disabled)
+                .purchase_mode(),
+            PackageEnforcementMode::Disabled
+        );
+        assert_eq!(
+            configuration()
+                .with_purchase_mode(PackageEnforcementMode::Shadow)
+                .purchase_mode(),
+            PackageEnforcementMode::Shadow
+        );
+    }
+
+    #[test]
+    fn exact_stamp_picks_exact_even_with_factory() {
+        assert!(matches!(
+            pick(Some("acme-co".to_owned()), true, true, true),
+            Pick::Exact(stamp) if stamp == "acme-co"
+        ));
+    }
+
+    #[test]
+    fn missed_stamp_with_factory_and_pair_synthesizes_stamp_company() {
+        assert!(matches!(
+            pick(Some("beacon-co".to_owned()), false, true, true),
+            Pick::Synth(stamp) if stamp == "beacon-co"
+        ));
+    }
+
+    #[test]
+    fn missed_stamp_without_factory_or_pair_is_legacy() {
+        assert!(matches!(
+            pick(Some("beacon-co".to_owned()), false, true, false),
+            Pick::Legacy
+        ));
+        assert!(matches!(
+            pick(Some("beacon-co".to_owned()), false, false, true),
+            Pick::Legacy
+        ));
+        assert!(matches!(pick(None, false, true, true), Pick::Legacy));
     }
 }
