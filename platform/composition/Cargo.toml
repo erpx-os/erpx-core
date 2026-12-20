@@ -689,7 +689,7 @@ required-features = ["existing-business"]
 [[test]]
 name = "pos_initial_stock_bridge_postgres"
 path = "../../tests/integration/pos/rust-pos-initial-stock-bridge-postgres.test.rs"
-required-features = ["existing-business"]
+required-features = ["existing-business", "private-field-api"]
 
 [[test]]
 name = "pos_stripe_composed_http_postgres"
