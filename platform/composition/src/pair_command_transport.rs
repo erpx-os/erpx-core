@@ -2276,9 +2276,11 @@ impl PairCommandBackend {
         command_id: &str,
         now: i64,
     ) -> Result<CommandTransportOutcome, BusinessError> {
+        validate_peer_map(&self.peers)?;
+        let destination = self.peers.get(pair_id).ok_or_else(peer_not_configured)?;
+        destination.validate()?;
         let pool = self.pool_for_pair(pair_id).await?;
-        let transport =
-            HttpPairCommandTransport::new_pinned(self.peers.clone(), self.local.clone());
+        let transport = self.transport();
         let pair_owned = pair_id.to_owned();
         let command_owned = command_id.to_owned();
         PgUnitOfWork::new(pool)
