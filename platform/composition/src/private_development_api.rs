@@ -2990,6 +2990,12 @@ impl DevelopmentApiConfiguration {
             }
         }
         let products = policy.products.clone();
+        let field_service_parts_posting_reads: BTreeSet<HoldingId> =
+            field_service_reads.keys().cloned().collect();
+        let field_service_parts_prerequisite_reads: BTreeSet<HoldingId> =
+            field_service_reads.keys().cloned().collect();
+        let field_service_stock_reads: BTreeSet<HoldingId> =
+            field_service_reads.keys().cloned().collect();
         Ok(Self {
             profile,
             environment,
@@ -3036,9 +3042,9 @@ impl DevelopmentApiConfiguration {
             field_service_parts_posting_setups,
             field_service_parts_prerequisites,
             field_service_stock_setups,
-            field_service_parts_posting_reads: BTreeSet::new(),
-            field_service_parts_prerequisite_reads: BTreeSet::new(),
-            field_service_stock_reads: BTreeSet::new(),
+            field_service_parts_posting_reads,
+            field_service_parts_prerequisite_reads,
+            field_service_stock_reads,
             field_service_initial_counts,
             field_service_source_record_reads,
             field_attachment_links,
