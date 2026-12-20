@@ -38,7 +38,7 @@ erpx-agent-product-ui = { path = "../../products/agent/ui-dioxus" }
 erpx-ui = { path = "../../platform/ui" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "=0.3.104", features = ["Location", "Window"] }
+web-sys = { workspace = true, features = ["Location", "Window"] }
 
 [lints]
 workspace = true

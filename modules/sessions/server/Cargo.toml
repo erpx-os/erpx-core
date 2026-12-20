@@ -10,10 +10,10 @@ publish = false
 erpx-platform-runtime-server = { path = "../../../platform/runtime/server" }
 erpx-platform-shared-server = { path = "../../../platform/shared/server" }
 getrandom.workspace = true
-serde = { version = "=1.0.229", features = ["derive"] }
+serde.workspace = true
 sha2.workspace = true
-serde_json = { version = "=1.0.151", features = ["float_roundtrip"] }
-sqlx = { version = "=0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring", "json", "time", "uuid"] }
+serde_json.workspace = true
+sqlx.workspace = true
 
 [dev-dependencies]
-tokio = { version = "=1.53.1", default-features = false, features = ["macros", "rt-multi-thread"] }
+tokio.workspace = true

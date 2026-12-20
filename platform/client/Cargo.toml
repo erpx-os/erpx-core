@@ -10,7 +10,7 @@ publish.workspace = true
 path = "src/lib.rs"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "=0.3.104", features = ["Crypto", "Performance", "Window", "XmlHttpRequest"] }
+web-sys = { workspace = true, features = ["Crypto", "Performance", "Window", "XmlHttpRequest"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom.workspace = true
