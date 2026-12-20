@@ -1249,6 +1249,22 @@
     },
     {
       "method": "GET",
+      "path": "manufacturing/specifications"
+    },
+    {
+      "method": "GET",
+      "path": "production/orders"
+    },
+    {
+      "method": "GET",
+      "path": "production/orders/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "production/orders/{id}/events"
+    },
+    {
+      "method": "GET",
       "path": "production/posting-setup"
     },
     {
@@ -2026,6 +2042,10 @@
     {
       "method": "POST",
       "path": "planning/package-obligations"
+    },
+    {
+      "method": "GET",
+      "path": "planning/workspace"
     },
     {
       "method": "POST",
