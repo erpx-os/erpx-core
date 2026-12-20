@@ -1357,8 +1357,11 @@ impl FieldPublication {
         Ok(())
     }
 
-    pub fn register(&self, registration: FieldRegistration) -> FieldSharingPolicy {
-        FieldSharingPolicy {
+    pub fn register(
+        &self,
+        registration: FieldRegistration,
+    ) -> Result<FieldSharingPolicy, BusinessError> {
+        let policy = FieldSharingPolicy {
             pair_id: registration.pair_id,
             app_id: self.key.app_id.clone(),
             module_id: self.key.module_id.clone(),
@@ -1372,7 +1375,9 @@ impl FieldPublication {
             version: registration.version,
             field_class: Some(self.kind),
             fresh_until: registration.fresh_until,
-        }
+        };
+        policy.validate()?;
+        Ok(policy)
     }
 }
 
@@ -3580,12 +3585,33 @@ mod tests {
             grant_revision: revision(),
             version: 1,
             fresh_until: Some(2_000_000),
-        });
+        })
+        .unwrap();
         assert_eq!(registered.field_class, Some(FieldClass::Core));
         assert_eq!(registered.fresh_until, Some(2_000_000));
         assert_eq!(registered.key(), key("customer.email"));
         registered.validate().unwrap();
         validate_field_sharing_register(&[registered]).unwrap();
+    }
+
+    #[test]
+    fn register_rejects_missing_or_stale_fresh_until() {
+        let declaration = declaration("customer.email", FieldClass::Core);
+        for fresh_until in [None, Some(150), Some(149)] {
+            let error = declaration
+                .register(FieldRegistration {
+                    pair_id: RecordId::new("pair-1").unwrap(),
+                    sharing: SharingDisposition::Shareable,
+                    purpose: "contact".to_owned(),
+                    approver_person_id: "person-peer".to_owned(),
+                    effective_at: 150,
+                    grant_revision: revision(),
+                    version: 1,
+                    fresh_until,
+                })
+                .unwrap_err();
+            assert_eq!(code(&error), "FIELD_SHARING_POLICY_INVALID");
+        }
     }
 
     #[test]

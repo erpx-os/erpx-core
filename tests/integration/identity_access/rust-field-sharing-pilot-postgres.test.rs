@@ -90,6 +90,7 @@ fn pilot_policies() -> Vec<FieldSharingPolicy> {
                 version: 1,
                 fresh_until: Some(2_000_000),
             })
+            .unwrap()
         })
         .collect()
 }
