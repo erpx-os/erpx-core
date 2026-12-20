@@ -1196,6 +1196,8 @@ struct ConfigurationDocument {
     directory_provenance_keys: Option<Vec<DirectoryProvenanceKeyDocument>>,
     #[serde(default)]
     supplementary_menu_extension_fields: Vec<SupplementaryExtensionFieldsDocument>,
+    #[serde(default)]
+    web_bundle_dir: Option<String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
@@ -1297,6 +1299,7 @@ pub struct DevelopmentApiConfiguration {
     directory: Option<DirectoryConfiguration>,
     installation: Option<LocalInstallationIdentity>,
     supplementary_menu_extension_fields: BTreeMap<(HoldingId, CompanyId), BTreeSet<String>>,
+    web_bundle_dir: Option<std::path::PathBuf>,
 }
 
 impl DevelopmentApiConfiguration {
@@ -1852,6 +1855,19 @@ impl DevelopmentApiConfiguration {
         {
             return Err("PRIVATE_API_FINANCE_CONFIGURATION_INVALID");
         }
+        let web_bundle_dir = match &doc.web_bundle_dir {
+            Some(raw) => {
+                if profile != Profile::Development {
+                    return Err("LOCAL_WEB_BUNDLE_CONFIGURATION_INVALID");
+                }
+                let path = std::path::PathBuf::from(raw);
+                if !path.is_absolute() {
+                    return Err("LOCAL_WEB_BUNDLE_CONFIGURATION_INVALID");
+                }
+                Some(path)
+            }
+            None => None,
+        };
         let environment = match (profile, doc.environment.as_deref()) {
             (Profile::Development, None | Some("development")) => "development".to_owned(),
             (Profile::OasisDemoStaging, Some("staging")) => "staging".to_owned(),
@@ -3175,6 +3191,7 @@ impl DevelopmentApiConfiguration {
             local_health: false,
             installation: None,
             supplementary_menu_extension_fields,
+            web_bundle_dir,
         })
     }
     pub fn from_file(path: &Path) -> Result<Self, &'static str> {
@@ -3221,6 +3238,9 @@ impl DevelopmentApiConfiguration {
     }
     pub fn listen_address(&self) -> SocketAddr {
         self.listen
+    }
+    pub fn web_bundle_dir(&self) -> Option<&Path> {
+        self.web_bundle_dir.as_deref()
     }
 }
 
@@ -4407,6 +4427,7 @@ impl LocalApiConfiguration {
             directory: None,
             installation: self.installation,
             supplementary_menu_extension_fields: BTreeMap::new(),
+            web_bundle_dir: None,
         })
     }
 }
@@ -5769,6 +5790,18 @@ pub async fn assemble_development_api(
     secrets: Arc<dyn AuthenticationSecrets>,
 ) -> Result<DevelopmentApiRuntime, &'static str> {
     crate::module_assembly::validate_build()?;
+    #[cfg(feature = "private-field-api")]
+    if config.profile != Profile::Test && crate::files_object_store::minio_required() {
+        match config.holdings.first() {
+            Some(holding) => crate::files_object_store::probe_runtime_minio(
+                &holding.registration.holding_id,
+                config.environment(),
+            )
+            .await
+            .map_err(|_| "PRIVATE_API_STORAGE_UNAVAILABLE")?,
+            None => return Err("PRIVATE_API_STORAGE_UNAVAILABLE"),
+        }
+    }
     let limits = PoolLimits {
         max_connections: 3,
         acquire_timeout: Duration::from_secs(5),
@@ -33471,12 +33504,20 @@ pub async fn run_development_api_file(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), &'static str> {
     let configuration = DevelopmentApiConfiguration::from_file(path)?;
+    if let Some(dir) = configuration.web_bundle_dir() {
+        check_local_web_bundle_dir(dir)?;
+    }
+    let web_bundle_dir = configuration.web_bundle_dir().map(Path::to_path_buf);
     let runtime = assemble_development_api(
         configuration,
         Arc::new(SystemAccountClock),
         Arc::new(SystemAuthenticationSecrets),
     )
     .await?;
+    let mut router = runtime.router();
+    if let Some(dir) = &web_bundle_dir {
+        router = router.merge(local_web_bundle_router(dir.clone())?);
+    }
     let listener = match tokio::net::TcpListener::bind(runtime.listen_address()).await {
         Ok(listener) => listener,
         Err(_) => {
@@ -33488,7 +33529,7 @@ pub async fn run_development_api_file(
         "Private development session API listening on {}; readiness remains unavailable.",
         runtime.listen_address()
     );
-    let result = axum::serve(listener, runtime.router())
+    let result = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown)
         .await;
     runtime.close().await;
@@ -37425,6 +37466,46 @@ mod local_web_bundle_tests {
         }
         let parsed = LocalApiConfiguration::parse(&local_document().to_string()).unwrap();
         assert_eq!(parsed.web_bundle_dir(), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn development_document() -> serde_json::Value {
+        let database = |token: &str| {
+            serde_json::json!({"url":format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}"),"leaseToken":token})
+        };
+        serde_json::json!({"version":1,"mode":"development","transport":"direct-loopback","listen":"127.0.0.1:43117","accountHost":"account.example.test","requireEmailVerification":true,"passwordWorkers":1,"maximumRequests":8,"requestTimeoutMs":5000,"control":database("00000000000000000000000000000000"),"holdings":[{"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("11111111111111111111111111111111")},{"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("22222222222222222222222222222222")}]})
+    }
+
+    #[test]
+    fn development_document_accepts_an_absolute_web_bundle_dir_only() {
+        let root = bundle_root();
+        let mut document = development_document();
+        document["webBundleDir"] = root.to_str().unwrap().into();
+        let parsed = DevelopmentApiConfiguration::parse(&document.to_string()).unwrap();
+        assert_eq!(parsed.web_bundle_dir(), Some(root.as_path()));
+        for raw in ["relative/bundle", "", "~/bundle"] {
+            let mut document = development_document();
+            document["webBundleDir"] = raw.into();
+            assert_eq!(
+                DevelopmentApiConfiguration::parse(&document.to_string()).err(),
+                Some("LOCAL_WEB_BUNDLE_CONFIGURATION_INVALID"),
+                "{raw}"
+            );
+        }
+        let parsed = DevelopmentApiConfiguration::parse(&development_document().to_string()).unwrap();
+        assert_eq!(parsed.web_bundle_dir(), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn non_development_profiles_reject_web_bundle_dir() {
+        let root = bundle_root();
+        let mut document = development_document();
+        document["webBundleDir"] = root.to_str().unwrap().into();
+        assert_eq!(
+            DevelopmentApiConfiguration::parse_production(&document.to_string()).err(),
+            Some("LOCAL_WEB_BUNDLE_CONFIGURATION_INVALID")
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

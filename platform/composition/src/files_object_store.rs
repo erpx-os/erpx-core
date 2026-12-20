@@ -41,6 +41,7 @@ pub(crate) struct MinioOriginalConfig {
     pub(crate) access: String,
     pub(crate) secret: String,
     pub(crate) region: String,
+    pub(crate) required: bool,
 }
 
 #[cfg(any(feature = "private-field-api", test))]
@@ -53,6 +54,7 @@ pub struct MinioOriginalStore {
     access: String,
     signing_secret: hmac::Key,
     region: String,
+    required: bool,
     fallback: Option<Arc<LocalOriginalStore>>,
     readers: Semaphore,
 }
@@ -72,6 +74,7 @@ impl MinioOriginalStore {
             access,
             secret,
             region,
+            required,
         } = config;
         let holding_id = holding_id.as_str();
         let prefix = format!("environments/{environment}/holdings/{holding_id}");
@@ -130,6 +133,7 @@ impl MinioOriginalStore {
             access,
             signing_secret: hmac::Key::new(hmac::HMAC_SHA256, format!("AWS4{secret}").as_bytes()),
             region,
+            required,
             fallback,
             readers: Semaphore::new(8),
         })
@@ -188,6 +192,20 @@ impl MinioOriginalStore {
             request = request.header(IF_MATCH, etag);
         }
         request.send().await.map_err(|_| storage_failure())
+    }
+
+    pub(crate) async fn probe(&self) -> Result<(), BusinessError> {
+        if !self.required {
+            return Ok(());
+        }
+        let mut url = self.endpoint.clone();
+        url.set_path(&format!("/{}", self.bucket));
+        let response = self.request(Method::HEAD, url, None).await?;
+        if response.status() == StatusCode::OK || response.status() == StatusCode::NOT_FOUND {
+            Ok(())
+        } else {
+            Err(storage_failure())
+        }
     }
 }
 
@@ -305,6 +323,19 @@ fn sign(key: &[u8], value: &[u8]) -> hmac::Tag {
 }
 
 #[cfg(any(feature = "private-field-api", test))]
+fn minio_required_from(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("true" | "1" | "yes")
+    )
+}
+
+#[cfg(any(feature = "private-field-api", test))]
+pub(crate) fn minio_required() -> bool {
+    minio_required_from(std::env::var("ERPX_MINIO_REQUIRED").ok().as_deref())
+}
+
+#[cfg(any(feature = "private-field-api", test))]
 fn storage_failure() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -351,7 +382,23 @@ pub(crate) fn minio_config_for_holding(
         access: configured("ERPX_MINIO_ACCESS_KEY").ok_or_else(storage_failure)?,
         secret: configured("ERPX_MINIO_SECRET_KEY").ok_or_else(storage_failure)?,
         region: configured("ERPX_MINIO_REGION").unwrap_or_else(|| "us-east-1".to_owned()),
+        required: minio_required(),
     }))
+}
+
+#[cfg(feature = "private-field-api")]
+pub(crate) async fn probe_runtime_minio(
+    holding_id: &HoldingId,
+    environment: &str,
+) -> Result<(), BusinessError> {
+    if !minio_required() {
+        return Ok(());
+    }
+    let Some(config) = minio_config_for_holding(holding_id)? else {
+        return Err(storage_failure());
+    };
+    let store = MinioOriginalStore::for_holding(config, environment, holding_id, None)?;
+    store.probe().await
 }
 
 #[cfg(feature = "private-field-api")]
@@ -400,6 +447,7 @@ impl HoldingOriginalStore {
                 access: configured("ERPX_MINIO_ACCESS_KEY").ok_or_else(storage_failure)?,
                 secret: configured("ERPX_MINIO_SECRET_KEY").ok_or_else(storage_failure)?,
                 region: configured("ERPX_MINIO_REGION").unwrap_or_else(|| "us-east-1".to_owned()),
+                required: minio_required(),
             },
             environment,
             holding_id,
@@ -444,6 +492,7 @@ mod tests {
                     access: required("ERPX_MINIO_PROOF_ACCESS_KEY"),
                     secret: required("ERPX_MINIO_PROOF_SECRET_KEY"),
                     region: "us-east-1".to_owned(),
+                    required: false,
                 },
                 "local",
                 &HoldingId::new(holding).unwrap(),
@@ -520,6 +569,82 @@ mod tests {
             .await
             .unwrap_err();
             assert_eq!(error.code, "FILE_ORIGINAL_STORAGE");
+        }
+    }
+
+    #[test]
+    fn minio_required_parses_true_spellings_only() {
+        for value in [Some("true"), Some("TRUE"), Some("1"), Some("yes"), Some(" Yes ")] {
+            assert!(minio_required_from(value), "{value:?}");
+        }
+        for value in [None, Some(""), Some("false"), Some("0"), Some("no"), Some("junk")] {
+            assert!(!minio_required_from(value), "{value:?}");
+        }
+    }
+
+    fn probe_store(endpoint: Url, required: bool) -> MinioOriginalStore {
+        MinioOriginalStore::for_holding(
+            MinioOriginalConfig {
+                endpoint,
+                bucket: "erpx-probe".to_owned(),
+                access: "probe-access".to_owned(),
+                secret: "probe-secret".to_owned(),
+                region: "us-east-1".to_owned(),
+                required,
+            },
+            "local",
+            &HoldingId::new("h001").unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn probe_required_dead_endpoint_fails_and_not_required_passes() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let endpoint = Url::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        let required = probe_store(endpoint.clone(), true);
+        assert_eq!(
+            required.probe().await.unwrap_err().code,
+            "FILE_ORIGINAL_STORAGE"
+        );
+        let optional = probe_store(endpoint, false);
+        optional.probe().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_required_live_endpoint_statuses() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (status_line, expected_ok) in [
+            ("200 OK", true),
+            ("404 Not Found", true),
+            ("500 Internal Server Error", false),
+            ("403 Forbidden", false),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buffer = vec![0u8; 8192];
+                let _ = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buffer)).await;
+                let _ = socket
+                    .write_all(
+                        format!("HTTP/1.1 {status_line}\r\ncontent-length: 0\r\n\r\n").as_bytes(),
+                    )
+                    .await;
+                let _ = socket.flush().await;
+            });
+            let endpoint = Url::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+            let store = probe_store(endpoint, true);
+            let result = store.probe().await;
+            server.await.unwrap();
+            if expected_ok {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().code, "FILE_ORIGINAL_STORAGE", "{status_line}");
+            }
         }
     }
 }
