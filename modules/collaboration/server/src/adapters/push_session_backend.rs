@@ -1908,6 +1908,124 @@ mod tests {
         );
     }
 
+    struct ResolvedFakeActors {
+        actor: PushActor,
+        queued: PushQueuedAuthorityFacts,
+    }
+
+    impl PushActorPort for ResolvedFakeActors {
+        fn work_actor<'a>(
+            &'a self,
+            _headers: &'a HeaderMap,
+            _host: &'a str,
+            _holding_slug: &'a str,
+        ) -> PushSessionHttpFuture<'a, PushActor> {
+            Box::pin(async move { Ok(self.actor.clone()) })
+        }
+
+        fn resolved_actor<'a>(
+            &'a self,
+            _headers: &'a HeaderMap,
+            _host: &'a str,
+            _holding_slug: &'a str,
+        ) -> PushSessionHttpFuture<'a, Option<ResolvedPushActor>> {
+            Box::pin(async move {
+                Ok(Some(ResolvedPushActor {
+                    actor: self.actor.clone(),
+                    queued: self.queued.clone(),
+                }))
+            })
+        }
+    }
+
+    fn valid_preferences_body() -> RawJson {
+        RawJson::from_value(&json!({
+            "work": true, "mention": false, "system": true, "calendar": false,
+            "notice": true, "quietStartMinute": null, "quietEndMinute": null
+        }))
+    }
+
+    #[tokio::test]
+    async fn preferences_resolved_invalid_queued_facts_fail_before_pool_despite_static_unavailable(
+    ) {
+        let backend = fake_backend(
+            Arc::new(ResolvedFakeActors {
+                actor: actor("company-1"),
+                queued: PushQueuedAuthorityFacts {
+                    assignment_id: String::new(),
+                    ..queued_facts()
+                },
+            }),
+            Some(Arc::new(FakeSeal { configured: true })),
+        );
+        let headers = HeaderMap::default();
+        let preferences = valid_preferences_body();
+        let error = backend
+            .preferences(PushSessionPreferencesRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                preferences: &preferences,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PUSH_PREFERENCE_AUTHORITY_CONFIGURATION_INVALID");
+    }
+
+    #[tokio::test]
+    async fn preferences_resolved_valid_queued_facts_reach_pool_gate() {
+        let backend = fake_backend(
+            Arc::new(ResolvedFakeActors {
+                actor: actor("company-1"),
+                queued: queued_facts(),
+            }),
+            Some(Arc::new(FakeSeal { configured: true })),
+        );
+        let headers = HeaderMap::default();
+        let preferences = valid_preferences_body();
+        let error = backend
+            .preferences(PushSessionPreferencesRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                preferences: &preferences,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "NATIVE_PUSH_SESSION_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn preferences_resolved_empty_actor_is_unauthenticated_before_witness() {
+        let backend = fake_backend(
+            Arc::new(ResolvedFakeActors {
+                actor: PushActor {
+                    company_id: String::new(),
+                    user_id: "user-1".into(),
+                    session_id: Some("session-1".into()),
+                },
+                queued: PushQueuedAuthorityFacts {
+                    assignment_id: String::new(),
+                    ..queued_facts()
+                },
+            }),
+            Some(Arc::new(FakeSeal { configured: true })),
+        );
+        let headers = HeaderMap::default();
+        let preferences = valid_preferences_body();
+        let error = backend
+            .preferences(PushSessionPreferencesRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                preferences: &preferences,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "UNAUTHENTICATED");
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+    }
+
     #[cfg(feature = "push-provider")]
     #[test]
     fn provider_seal_wiring_uses_data_key_helpers() {
