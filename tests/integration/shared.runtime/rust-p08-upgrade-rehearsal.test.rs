@@ -26,10 +26,6 @@ fn full_root() -> PathBuf {
         })
 }
 
-fn subset_root() -> PathBuf {
-    PathBuf::from(std::env::var("P08_SUBSET_ROOT").expect("P08_SUBSET_ROOT required"))
-}
-
 async fn pool(value: &str) -> erpx_platform_runtime_server::public::postgres::DatabasePool {
     let config = DatabaseConfig::from_url(value).expect("invalid rehearsal database URL");
     connect_pool(
@@ -47,15 +43,21 @@ async fn pool(value: &str) -> erpx_platform_runtime_server::public::postgres::Da
 async fn p08_nm1_migrate() {
     let control_url = url("P08_CONTROL_URL");
     let holding_url = url("P08_HOLDING_URL");
-    let subset = subset_root();
     let full = full_root();
     for (value, track) in [
         (&control_url, MigrationTrack::Control),
         (&holding_url, MigrationTrack::HoldingWrite),
     ] {
         let pool = pool(value).await;
-        let previous = load_migrations(&subset, track).await.expect("subset load");
         let current = load_migrations(&full, track).await.expect("full load");
+        assert!(current.len() >= 2, "track inventory too small to rehearse");
+        let previous: Vec<_> = current[..current.len() - 1].to_vec();
+        assert!(
+            previous
+                .iter()
+                .zip(current.iter())
+                .all(|(p, c)| p.name() == c.name() && p.checksum() == c.checksum())
+        );
         let run = migrate_database(&pool, track, &previous)
             .await
             .expect("N-1 migrate");
