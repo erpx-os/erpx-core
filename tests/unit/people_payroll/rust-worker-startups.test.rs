@@ -218,7 +218,7 @@ impl proj::WorkerStartupAuthority for HeaderProjectAuthority {
                     }
                 })
             };
-            let permissions = one("x-erpx-context-permissions")
+            let permissions: Vec<String> = one("x-erpx-context-permissions")
                 .map(|raw| {
                     raw.split(',')
                         .map(|p| p.trim().to_owned())
@@ -230,7 +230,14 @@ impl proj::WorkerStartupAuthority for HeaderProjectAuthority {
                 company_id: required("x-erpx-context-company")?,
                 user_id: required("x-erpx-context-user")?,
                 assignment_id: required("x-erpx-context-assignment")?,
+                iam: json!({"permissions": permissions.clone()}),
                 permissions,
+                role: String::new(),
+                branch_id: None,
+                department_id: None,
+                authority: None,
+                assignment_scope_kind: String::new(),
+                assignment_scope_node_id: None,
             })
         })
     }
@@ -382,7 +389,7 @@ impl learn::LearningWorkerStartupAuthority for HeaderLearnAuthority {
                     }
                 })
             };
-            let permissions = one("x-erpx-context-permissions")
+            let permissions: Vec<String> = one("x-erpx-context-permissions")
                 .map(|raw| {
                     raw.split(',')
                         .map(|p| p.trim().to_owned())
@@ -394,7 +401,14 @@ impl learn::LearningWorkerStartupAuthority for HeaderLearnAuthority {
                 company_id: required("x-erpx-context-company")?,
                 user_id: required("x-erpx-context-user")?,
                 assignment_id: required("x-erpx-context-assignment")?,
+                iam: json!({"permissions": permissions.clone()}),
                 permissions,
+                role: String::new(),
+                branch_id: None,
+                department_id: None,
+                authority: None,
+                assignment_scope_kind: String::new(),
+                assignment_scope_node_id: None,
             })
         })
     }
