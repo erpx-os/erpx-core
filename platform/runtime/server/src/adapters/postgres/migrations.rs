@@ -879,6 +879,21 @@ async fn fetch_receipts(
         Ok(receipts) => Ok(receipts),
         Err(error) => {
             let error = PersistenceError::from(error);
+            if error.sql_state() == Some("42703") {
+                return match sqlx::query_scalar::<_, String>(
+                    "SELECT name FROM erpx_migration_receipts() ORDER BY name LIMIT $1",
+                )
+                .bind(limit)
+                .fetch_all(pool.raw())
+                .await
+                {
+                    Ok(names) => Ok(names
+                        .into_iter()
+                        .map(|name| (name, String::new()))
+                        .collect()),
+                    Err(error) => Err(PersistenceError::from(error)),
+                };
+            }
             if !matches!(error.sql_state(), Some("42P01" | "42883")) {
                 return Err(error);
             }
