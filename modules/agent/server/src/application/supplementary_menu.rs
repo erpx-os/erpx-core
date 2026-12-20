@@ -257,6 +257,22 @@ pub trait SupplementaryMenuPorts {
         gate: &MenuPublishGate,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
+    fn disable_published(
+        &mut self,
+        _menu_id: &str,
+        _company_id: &str,
+    ) -> impl Future<Output = Result<Option<MenuDefinition>, Self::Error>> + Send {
+        std::future::ready(Err(list_published_unavailable().into()))
+    }
+
+    fn uninstall_published(
+        &mut self,
+        _menu_id: &str,
+        _company_id: &str,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
+        std::future::ready(Err(list_published_unavailable().into()))
+    }
+
     fn record_denied_gate(
         &mut self,
         _gate: &MenuPublishGate,
@@ -1008,6 +1024,78 @@ pub async fn publish_initial_menu_definition<P: SupplementaryMenuPorts>(
     definition.materialize_audiences();
     ports.save_published(&definition, &gate).await?;
     Ok(gate)
+}
+
+fn lifecycle_not_permitted() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_LIFECYCLE_NOT_PERMITTED",
+        "Disabling or uninstalling a supplementary menu requires publish permission.",
+    )
+}
+
+fn lifecycle_missing_actor() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "MENU_LIFECYCLE_MISSING_ACTOR",
+        "Disabling or uninstalling a supplementary menu requires a recorded actor.",
+    )
+}
+
+fn lifecycle_not_published() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "MENU_LIFECYCLE_NOT_PUBLISHED",
+        "No published supplementary menu exists for this menu.",
+    )
+}
+
+fn require_lifecycle_actor(
+    actor_id: Option<&str>,
+    has_permission: bool,
+) -> Result<(), BusinessError> {
+    if actor_id.is_none_or(|actor| actor.trim().is_empty()) {
+        return Err(lifecycle_missing_actor());
+    }
+    if !has_permission {
+        return Err(lifecycle_not_permitted());
+    }
+    Ok(())
+}
+
+pub async fn disable_menu_definition<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    menu_id: &str,
+    company_id: &str,
+    actor_id: Option<&str>,
+    has_publish_permission: bool,
+) -> Result<MenuDefinition, P::Error> {
+    require_lifecycle_actor(actor_id, has_publish_permission)?;
+    let published = ports
+        .published(menu_id, company_id)
+        .await?
+        .ok_or_else(lifecycle_not_published)?;
+    if published.id != menu_id || published.company_id != company_id {
+        return Err(lifecycle_not_published().into());
+    }
+    if published.state == MenuDefinitionState::Disabled {
+        return Ok(published);
+    }
+    ports
+        .disable_published(menu_id, company_id)
+        .await?
+        .ok_or_else(|| lifecycle_not_published().into())
+}
+
+pub async fn uninstall_menu_definition<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    menu_id: &str,
+    company_id: &str,
+    actor_id: Option<&str>,
+    has_publish_permission: bool,
+) -> Result<bool, P::Error> {
+    require_lifecycle_actor(actor_id, has_publish_permission)?;
+    ports.uninstall_published(menu_id, company_id).await
 }
 
 pub async fn preview_permission_impact<P: SupplementaryMenuPorts>(
@@ -1954,6 +2042,48 @@ mod tests {
             self.published_gate = Some(gate.clone());
             self.pending = None;
             Ok(())
+        }
+
+        async fn disable_published(
+            &mut self,
+            menu_id: &str,
+            company_id: &str,
+        ) -> Result<Option<MenuDefinition>, BusinessError> {
+            let Some(definition) = self.published.as_mut() else {
+                return Ok(None);
+            };
+            if definition.id != menu_id || definition.company_id != company_id {
+                return Ok(None);
+            }
+            definition.state = MenuDefinitionState::Disabled;
+            Ok(Some(definition.clone()))
+        }
+
+        async fn uninstall_published(
+            &mut self,
+            menu_id: &str,
+            company_id: &str,
+        ) -> Result<bool, BusinessError> {
+            let existed = self
+                .published
+                .as_ref()
+                .is_some_and(|value| value.id == menu_id && value.company_id == company_id);
+            if existed {
+                self.published = None;
+            }
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|(value, _)| value.id == menu_id && value.company_id == company_id)
+            {
+                self.pending = None;
+            }
+            if self.draft.as_ref().is_some_and(|record| {
+                record.definition.id == menu_id && record.definition.company_id == company_id
+            }) {
+                self.draft = None;
+            }
+            Ok(existed)
         }
 
         async fn record_denied_gate(
@@ -3832,6 +3962,126 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn disable_uninstall_lifecycle_preserves_core_and_counts_extension_rows() {
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_byok()), vec![true, true], provider_draft());
+        let mut store = store();
+        let record = generate_menu_draft(&mut generation, &mut store, &generation_input(false))
+            .await
+            .unwrap();
+        let gate = publish_menu_definition(
+            &mut store,
+            &publish_input(
+                &record.draft.definition,
+                MenuHumanDecision::PublishApproved,
+                Some("editor-1".to_owned()),
+                true,
+                1,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+        let published_v2 = reread_published(&mut store).await;
+        assert_eq!(published_v2.state, MenuDefinitionState::Published);
+        let denied = disable_menu_definition(
+            &mut store,
+            "menu-shift-record",
+            "company",
+            Some("editor-1"),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied.code, "MENU_LIFECYCLE_NOT_PERMITTED");
+        assert_eq!(reread_published(&mut store).await, published_v2);
+        let anonymous = disable_menu_definition(
+            &mut store,
+            "menu-shift-record",
+            "company",
+            None,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(anonymous.code, "MENU_LIFECYCLE_MISSING_ACTOR");
+        assert_eq!(reread_published(&mut store).await, published_v2);
+        let disabled = disable_menu_definition(
+            &mut store,
+            "menu-shift-record",
+            "company",
+            Some("editor-1"),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(disabled.id, published_v2.id);
+        assert_eq!(disabled.company_id, published_v2.company_id);
+        assert_eq!(disabled.version, published_v2.version);
+        assert_eq!(disabled.state, MenuDefinitionState::Disabled);
+        assert_eq!(disabled.storage, published_v2.storage);
+        assert_eq!(disabled.fields, published_v2.fields);
+        assert_ne!(disabled.content_hash(), published_v2.content_hash());
+        assert_eq!(reread_published(&mut store).await, disabled);
+        let disabled_again = disable_menu_definition(
+            &mut store,
+            "menu-shift-record",
+            "company",
+            Some("editor-1"),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(disabled_again, disabled);
+        assert!(store.published_gate.is_some());
+        assert!(reread_pending(&mut store).await.is_none());
+        assert!(store.denied_gates.is_empty());
+        assert!(store.submissions.is_empty());
+        assert!(store.stored.is_empty());
+        assert!(store.edits.is_empty());
+        assert!(uninstall_menu_definition(
+            &mut store,
+            "menu-shift-record",
+            "company",
+            Some("editor-1"),
+            true,
+        )
+        .await
+        .unwrap());
+        assert!(store
+            .published("menu-shift-record", "company")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(reread_pending(&mut store).await.is_none());
+        assert!(store.draft.is_none());
+        assert!(store.published_gate.is_some());
+        assert!(store.denied_gates.is_empty());
+        assert!(store.submissions.is_empty());
+        assert!(store.stored.is_empty());
+        assert!(store.edits.is_empty());
+        assert!(!uninstall_menu_definition(
+            &mut store,
+            "menu-shift-record",
+            "company",
+            Some("editor-1"),
+            true,
+        )
+        .await
+        .unwrap());
+        let missing = disable_menu_definition(
+            &mut store,
+            "menu-shift-record",
+            "company",
+            Some("editor-1"),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing.code, "MENU_LIFECYCLE_NOT_PUBLISHED");
     }
 
     #[tokio::test]

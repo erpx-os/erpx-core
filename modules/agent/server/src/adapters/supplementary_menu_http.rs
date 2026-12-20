@@ -2,7 +2,8 @@ use crate::application::supplementary_menu::{
     MenuPublishGate, MenuPublishGateReason, MenuPublishInput, MenuPublishOutcome,
     MenuPublishedSummary, MenuSubmissionEditInput, MenuSubmissionInput, MenuSubmissionReadInput,
     SupplementaryMenuPorts, VisibleMenuSubmission, adjust_narrowing, decode_menu_cursor,
-    edit_menu_submission, export_menu_submissions, gate_menu_publish, parse_menu_definition,
+    disable_menu_definition, edit_menu_submission, export_menu_submissions, gate_menu_publish,
+    parse_menu_definition, uninstall_menu_definition,
     preview_permission_impact, publish_initial_menu_definition, publish_menu_definition,
     read_menu_submissions, submit_menu_submission, validate_menu_definition,
     validate_menu_submission,
@@ -157,6 +158,14 @@ pub struct SupplementaryMenuReviewDecisionHttpRequest<'a> {
     pub input: MenuReviewDecisionHttpInput,
 }
 
+pub struct SupplementaryMenuLifecycleHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub menu_id: &'a str,
+    pub key: &'a str,
+}
+
 pub struct SupplementaryMenuPermissionImpactHttpRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
@@ -237,6 +246,22 @@ pub trait SupplementaryMenuHttpBackend: Send + Sync {
         &'a self,
         request: SupplementaryMenuPermissionImpactHttpRequest<'a>,
     ) -> SupplementaryMenuHttpFuture<'a, PermissionImpact> {
+        let _ = request;
+        Box::pin(async move { Err(unavailable()) })
+    }
+
+    fn disable<'a>(
+        &'a self,
+        request: SupplementaryMenuLifecycleHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, MenuDefinition> {
+        let _ = request;
+        Box::pin(async move { Err(unavailable()) })
+    }
+
+    fn uninstall<'a>(
+        &'a self,
+        request: SupplementaryMenuLifecycleHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, bool> {
         let _ = request;
         Box::pin(async move { Err(unavailable()) })
     }
@@ -386,6 +411,14 @@ fn money_write_denied() -> BusinessError {
         FailureKind::Forbidden,
         "MENU_PUBLISH_MONEY_WRITE_DENIED",
         "Publishing a supplementary menu that adds or changes a money field requires money-write permission.",
+    )
+}
+
+fn lifecycle_not_permitted() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_LIFECYCLE_NOT_PERMITTED",
+        "Disabling or uninstalling a supplementary menu requires publish permission.",
     )
 }
 
@@ -827,6 +860,7 @@ pub async fn published_http<P: SupplementaryMenuPorts>(
     let found = ports.published(menu_id, &context.company_id).await?;
     if let Some(definition) = &found {
         if definition.company_id != context.company_id
+            || definition.state != MenuDefinitionState::Published
             || !menu_visible(&context.visible_menu_ids, &definition.id)
         {
             return Ok(None);
@@ -958,6 +992,50 @@ pub async fn review_decision_http<P: SupplementaryMenuPorts>(
             Ok(gate)
         }
     }
+}
+
+pub async fn disable_http<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuPublishContext,
+    menu_id: &str,
+) -> Result<MenuDefinition, P::Error> {
+    require_actor::<P>(context)?;
+    if !context.has_publish_permission {
+        return Err(lifecycle_not_permitted().into());
+    }
+    if !valid_menu_id(menu_id) {
+        return Err(invalid().into());
+    }
+    disable_menu_definition(
+        ports,
+        menu_id,
+        &context.company_id,
+        context.actor_id.as_deref(),
+        context.has_publish_permission,
+    )
+    .await
+}
+
+pub async fn uninstall_http<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuPublishContext,
+    menu_id: &str,
+) -> Result<bool, P::Error> {
+    require_actor::<P>(context)?;
+    if !context.has_publish_permission {
+        return Err(lifecycle_not_permitted().into());
+    }
+    if !valid_menu_id(menu_id) {
+        return Err(invalid().into());
+    }
+    uninstall_menu_definition(
+        ports,
+        menu_id,
+        &context.company_id,
+        context.actor_id.as_deref(),
+        context.has_publish_permission,
+    )
+    .await
 }
 
 fn require_submission_actor<P: SupplementaryMenuPorts>(
@@ -1256,6 +1334,14 @@ pub fn supplementary_menu_http_router(
         .route(
             "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/submissions/{submission_id}",
             post(submission_edit),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/disable",
+            post(disable),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/uninstall",
+            post(uninstall),
         )
         .with_state(Arc::new(SupplementaryMenuHttpState {
             targets: configured,
@@ -1641,6 +1727,76 @@ async fn review_decision(
             return Err(stored_assessment_mismatch());
         }
         Ok(serde_json::json!({"data": serde_json::to_value(gate).map_err(|_| invalid())?}))
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(data),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn disable(
+    State(state): State<Arc<SupplementaryMenuHttpState>>,
+    Path((slug, menu_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let has_query = request.uri().query().is_some();
+    let result = async {
+        let target = target(&state, &headers, &slug)?;
+        if has_query || !valid_menu_id(&menu_id) {
+            return Err(invalid());
+        }
+        let key = unique_header(&headers, KEY_HEADER)?
+            .and_then(|value| CommandKey::new(&value).ok())
+            .ok_or_else(invalid)?;
+        let definition = target
+            .backend
+            .disable(SupplementaryMenuLifecycleHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                menu_id: &menu_id,
+                key: key.as_str(),
+            })
+            .await?;
+        Ok(serde_json::json!({"data": {
+            "definition": serde_json::to_value(definition).map_err(|_| invalid())?
+        }}))
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(data),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn uninstall(
+    State(state): State<Arc<SupplementaryMenuHttpState>>,
+    Path((slug, menu_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let has_query = request.uri().query().is_some();
+    let result = async {
+        let target = target(&state, &headers, &slug)?;
+        if has_query || !valid_menu_id(&menu_id) {
+            return Err(invalid());
+        }
+        let key = unique_header(&headers, KEY_HEADER)?
+            .and_then(|value| CommandKey::new(&value).ok())
+            .ok_or_else(invalid)?;
+        let removed = target
+            .backend
+            .uninstall(SupplementaryMenuLifecycleHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                menu_id: &menu_id,
+                key: key.as_str(),
+            })
+            .await?;
+        Ok(serde_json::json!({"data": {"removed": removed}}))
     }
     .await;
     match result {

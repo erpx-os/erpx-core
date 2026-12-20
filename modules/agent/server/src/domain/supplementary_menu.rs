@@ -112,6 +112,7 @@ pub enum MenuDefinitionState {
     #[default]
     Draft,
     Published,
+    Disabled,
 }
 
 impl MenuDefinitionState {
@@ -119,6 +120,7 @@ impl MenuDefinitionState {
         match self {
             Self::Draft => "draft",
             Self::Published => "published",
+            Self::Disabled => "disabled",
         }
     }
 }

@@ -509,7 +509,7 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
             .into());
         }
         let rows = sqlx::query(
-            "SELECT definition_json FROM supplementary_menu_published WHERE company_id=$1 AND state='published' AND ($2::text IS NULL OR menu_id > $2) ORDER BY menu_id LIMIT $3",
+            "SELECT definition_json FROM supplementary_menu_published WHERE company_id=$1 AND state='published' AND definition_json->>'state'='published' AND ($2::text IS NULL OR menu_id > $2) ORDER BY menu_id LIMIT $3",
         )
         .bind(company_id)
         .bind(after_id)
@@ -622,6 +622,79 @@ impl SupplementaryMenuPorts for PgSupplementaryMenu<'_> {
         .await?;
         Self::append_assessment(&mut *self.connection, gate).await?;
         Ok(())
+    }
+
+    async fn disable_published(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+    ) -> Result<Option<MenuDefinition>, Self::Error> {
+        Self::require_transaction(&mut *self.connection).await?;
+        Self::lock(&mut *self.connection, company_id, menu_id).await?;
+        let row = sqlx::query(
+            "SELECT definition_json FROM supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
+        )
+        .bind(company_id)
+        .bind(menu_id)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let mut definition: MenuDefinition = Self::stored(row.try_get("definition_json")?)?;
+        if definition.id != menu_id || definition.company_id != company_id {
+            return Ok(None);
+        }
+        if definition.state == MenuDefinitionState::Disabled {
+            return Ok(Some(definition));
+        }
+        definition.state = MenuDefinitionState::Disabled;
+        let definition_json = serde_json::to_string(&definition).map_err(|_| {
+            BusinessError::invalid(
+                "SUPPLEMENTARY_MENU_INPUT_INVALID",
+                "Provide a valid supplementary menu definition.",
+            )
+        })?;
+        sqlx::query(
+            "UPDATE supplementary_menu_published SET definition_json=$3::jsonb,updated_at=floor(extract(epoch from clock_timestamp())*1000)::bigint WHERE company_id=$1 AND menu_id=$2",
+        )
+        .bind(company_id)
+        .bind(menu_id)
+        .bind(definition_json)
+        .execute(&mut *self.connection)
+        .await?;
+        Ok(Some(definition))
+    }
+
+    async fn uninstall_published(
+        &mut self,
+        menu_id: &str,
+        company_id: &str,
+    ) -> Result<bool, Self::Error> {
+        Self::require_transaction(&mut *self.connection).await?;
+        Self::lock(&mut *self.connection, company_id, menu_id).await?;
+        let removed = sqlx::query(
+            "DELETE FROM supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
+        )
+        .bind(company_id)
+        .bind(menu_id)
+        .execute(&mut *self.connection)
+        .await?;
+        sqlx::query(
+            "DELETE FROM supplementary_menu_pending_review WHERE company_id=$1 AND menu_id=$2",
+        )
+        .bind(company_id)
+        .bind(menu_id)
+        .execute(&mut *self.connection)
+        .await?;
+        sqlx::query(
+            "DELETE FROM supplementary_menu_generation_drafts WHERE company_id=$1 AND menu_id=$2",
+        )
+        .bind(company_id)
+        .bind(menu_id)
+        .execute(&mut *self.connection)
+        .await?;
+        Ok(removed.rows_affected() > 0)
     }
 
     async fn record_denied_gate(
