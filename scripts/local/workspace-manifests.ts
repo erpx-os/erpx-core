@@ -43,7 +43,8 @@ for (const [name, directory] of [...allNames].sort(([a], [b]) => a.localeCompare
   const deps = dependencies(sourceFiles); delete deps[name];
   writeFileSync(resolve(root, directory, "package.json"), JSON.stringify({ name, version: "0.0.0", private: true, type: "module", exports,
     scripts: { typecheck: "tsc --noEmit --project tsconfig.json", lint: "eslint src" }, dependencies: deps }, null, 2) + "\n");
-  writeFileSync(resolve(root, directory, "tsconfig.json"), JSON.stringify({ extends: "../../tsconfig.base.json", compilerOptions: { incremental: true, tsBuildInfoFile: ".cache/typecheck.tsbuildinfo" }, include: ["src/**/*.ts", "src/**/*.tsx", "src/**/*.mts"], exclude: ["node_modules"] }, null, 2) + "\n");
+  const workplace = directory === "platform/workplace";
+  writeFileSync(resolve(root, directory, "tsconfig.json"), JSON.stringify({ extends: workplace ? "../../tests/config/tsconfig.frontend.json" : "../../tsconfig.base.json", compilerOptions: { incremental: true, tsBuildInfoFile: ".cache/typecheck.tsbuildinfo", ...(workplace ? { types: ["node", "bun", "next", "next/image-types/global"] } : {}) }, include: ["src/**/*.ts", "src/**/*.tsx", "src/**/*.mts"], exclude: ["node_modules"] }, null, 2) + "\n");
   // Workspaces are linked by Bun; root orchestration must not depend on every owner.
 }
 for (const app of appDefinitions) {
