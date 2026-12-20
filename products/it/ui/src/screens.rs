@@ -73,7 +73,36 @@ pub fn view<'a, T>(value: Option<&'a Result<T, ItError>>) -> View<'a, T> {
     }
 }
 
+pub(crate) fn offline_text(error: &ItError) -> Option<String> {
+    let message = match error {
+        ItError::Unavailable(message) | ItError::Uncertain(message) => message,
+        _ => return None,
+    };
+    if !raw_transport(message) {
+        return None;
+    }
+    Some(match error {
+        ItError::Uncertain(_) => {
+            "This change may not have completed because the connection was lost. Reconnect, then review before trying again."
+                .to_owned()
+        }
+        _ => "You appear to be offline. Reconnect, then try again.".to_owned(),
+    })
+}
+
+fn raw_transport(message: &str) -> bool {
+    let text = message.trim();
+    text.is_empty()
+        || text.contains("browser request failed")
+        || text.contains("JsValue(")
+        || text.contains("NetworkError")
+        || text.contains("XMLHttpRequest")
+}
+
 pub fn error_line(error: &ItError) -> String {
+    if let Some(text) = offline_text(error) {
+        return text;
+    }
     match error {
         ItError::Unauthorized => SIGN_IN_TEXT.to_owned(),
         ItError::Denied(message) if !message.trim().is_empty() => message.clone(),
