@@ -1972,7 +1972,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             &PurchaseRequest {
                                 capabilities: vec!["finance.accounting".into()],
                                 purpose: CapabilityPurpose::History,
-                                mode: PackageEnforcementMode::Enforced,
+                                mode: configuration.purchase_mode(),
                             },
                             clock.now(),
                         )
@@ -2094,7 +2094,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                     &PurchaseRequest {
                         capabilities: vec![capability.into()],
                         purpose,
-                        mode: PackageEnforcementMode::Enforced,
+                        mode: configuration.purchase_mode(),
                     },
                     now,
                 )
@@ -2169,7 +2169,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
             &PurchaseRequest {
                 capabilities: vec![capability.into()],
                 purpose,
-                mode: PackageEnforcementMode::Enforced,
+                mode: configuration.purchase_mode(),
             },
             now,
         )
@@ -6282,5 +6282,48 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                 },
             )
             .await
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{FinanceJournalEnvironment, FinanceJournalReadConfiguration};
+    use erpx_commercial_server::public::purchases::PackageEnforcementMode;
+    use erpx_platform_shared_server::public::{CompanyId, HoldingId};
+    use std::sync::Arc;
+
+    fn configuration() -> FinanceJournalReadConfiguration {
+        FinanceJournalReadConfiguration::new(
+            FinanceJournalEnvironment::Development,
+            HoldingId::new("h001").unwrap(),
+            CompanyId::new("beacon-co").unwrap(),
+            Arc::new(
+                erpx_commercial_server::public::purchases::current_package_catalogue().unwrap(),
+            ),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn default_purchase_mode_is_enforced() {
+        assert_eq!(
+            configuration().purchase_mode(),
+            PackageEnforcementMode::Enforced
+        );
+    }
+
+    #[test]
+    fn with_purchase_mode_overrides() {
+        assert_eq!(
+            configuration()
+                .with_purchase_mode(PackageEnforcementMode::Disabled)
+                .purchase_mode(),
+            PackageEnforcementMode::Disabled
+        );
+        assert_eq!(
+            configuration()
+                .with_purchase_mode(PackageEnforcementMode::Shadow)
+                .purchase_mode(),
+            PackageEnforcementMode::Shadow
+        );
     }
 }
