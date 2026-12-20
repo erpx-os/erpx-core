@@ -14176,12 +14176,208 @@ fn learn_id(text: &str) -> Option<String> {
     (!id.is_empty()).then(|| id.to_owned())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LearnLink {
+    Course(String),
+    Assignment(String),
+    Learner(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LearnEntry {
+    Nav,
+    Link(LearnLink),
+    Unavailable,
+}
+
+fn learn_clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()
+        && text.chars().count() <= 200
+        && !text
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '/' || ch == '?' || ch == '#'))
+    .then(|| text.to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn learn_slug_ok(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 128
+        && text.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
+}
+
+fn learn_entry(slug: &str, raw: Option<String>) -> LearnEntry {
+    let Some(raw) = raw else {
+        return LearnEntry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/learn/") {
+        return LearnEntry::Nav;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "learn" && parts[2] == slug {
+        return LearnEntry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "learn" || parts[2] != slug {
+        return LearnEntry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || learn_clean_id(id).is_none() {
+        return LearnEntry::Unavailable;
+    }
+    match parts[3] {
+        "course" => LearnEntry::Link(LearnLink::Course(id.to_owned())),
+        "assignment" => LearnEntry::Link(LearnLink::Assignment(id.to_owned())),
+        "learner" => LearnEntry::Link(LearnLink::Learner(id.to_owned())),
+        _ => LearnEntry::Unavailable,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn learn_synthesized_route(slug: &str) -> Option<String> {
+    if !learn_slug_ok(slug) {
+        return None;
+    }
+    if let Some(id) =
+        setting("ERPX_LEARN_COURSE_ID").and_then(|value| learn_clean_id(&value))
+    {
+        return Some(format!("/learn/{slug}/course/{id}"));
+    }
+    if let Some(id) =
+        setting("ERPX_LEARN_ASSIGNMENT_ID").and_then(|value| learn_clean_id(&value))
+    {
+        return Some(format!("/learn/{slug}/assignment/{id}"));
+    }
+    setting("ERPX_LEARN_LEARNER_ID")
+        .and_then(|value| learn_clean_id(&value))
+        .map(|id| format!("/learn/{slug}/learner/{id}"))
+}
+
+fn learn_raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let location = web_sys::window()?.location();
+        Some(format!(
+            "{}{}{}",
+            location.pathname().ok()?,
+            location.search().unwrap_or_default(),
+            location.hash().unwrap_or_default()
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = setting("ERPX_LEARN_ROUTE") {
+            return Some(route);
+        }
+        learn_synthesized_route(slug)
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn learn_id_trims_and_rejects_empty() {
     assert_eq!(learn_id("  course-1  "), Some("course-1".to_owned()));
     assert_eq!(learn_id(""), None);
     assert_eq!(learn_id("   "), None);
+}
+
+#[cfg(test)]
+#[test]
+fn learn_clean_id_rejects_whitespace_control_and_overlong() {
+    assert_eq!(learn_clean_id("  c1  ").as_deref(), Some("c1"));
+    assert_eq!(learn_clean_id(""), None);
+    assert_eq!(learn_clean_id("   "), None);
+    assert_eq!(learn_clean_id("a 1"), None);
+    assert_eq!(learn_clean_id("a\n1"), None);
+    assert_eq!(learn_clean_id("a/1"), None);
+    assert_eq!(learn_clean_id("a?1"), None);
+    assert_eq!(learn_clean_id("a#1"), None);
+    assert_eq!(learn_clean_id(&"x".repeat(201)), None);
+    assert!(learn_clean_id(&"x".repeat(200)).is_some());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+#[test]
+fn learn_slug_ok_accepts_only_bounded_lowercase_slugs() {
+    assert!(learn_slug_ok("acme"));
+    assert!(learn_slug_ok("a1-b_c"));
+    assert!(learn_slug_ok(&"x".repeat(128)));
+    assert!(!learn_slug_ok(""));
+    assert!(!learn_slug_ok("ACME"));
+    assert!(!learn_slug_ok("ac.me"));
+    assert!(!learn_slug_ok("ac me"));
+    assert!(!learn_slug_ok(&"x".repeat(129)));
+}
+
+#[cfg(test)]
+#[test]
+fn learn_entry_links_open_typed_records_in_the_matching_workspace() {
+    assert_eq!(learn_entry("acme", None), LearnEntry::Nav);
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/course/c1".to_owned())),
+        LearnEntry::Link(LearnLink::Course("c1".to_owned()))
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/assignment/a1".to_owned())),
+        LearnEntry::Link(LearnLink::Assignment("a1".to_owned()))
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/learner/p1".to_owned())),
+        LearnEntry::Link(LearnLink::Learner("p1".to_owned()))
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/course/c1?tab=pay".to_owned())),
+        LearnEntry::Link(LearnLink::Course("c1".to_owned()))
+    );
+    assert_eq!(learn_entry("acme", Some("/".to_owned())), LearnEntry::Nav);
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme".to_owned())),
+        LearnEntry::Nav
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/nowhere".to_owned())),
+        LearnEntry::Nav
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn learn_entry_fails_closed_on_unscoped_or_malformed_record_links() {
+    assert_eq!(
+        learn_entry("acme", Some("/learn/other/course/c1".to_owned())),
+        LearnEntry::Unavailable
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/course/".to_owned())),
+        LearnEntry::Unavailable
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/course".to_owned())),
+        LearnEntry::Unavailable
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/bogus/c1".to_owned())),
+        LearnEntry::Unavailable
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn//acme/course/c1".to_owned())),
+        LearnEntry::Unavailable
+    );
+    assert_eq!(
+        learn_entry("acme", Some("/learn/acme/course/has space".to_owned())),
+        LearnEntry::Unavailable
+    );
+    assert_eq!(
+        learn_entry(
+            "acme",
+            Some(format!("/learn/acme/assignment/{}", "x".repeat(201)))
+        ),
+        LearnEntry::Unavailable
+    );
 }
 
 #[component]
@@ -14196,7 +14392,7 @@ fn LrnListView(port: LearnPort, slug: String) -> Element {
 
 #[component]
 fn LrnCourseView(port: LearnPort, slug: String, id: String) -> Element {
-    erpx_learn_product_ui::CourseRecord(port.0, slug, id)
+    erpx_learn_product_ui::CourseRecordPaneSection(port.0, slug, id, None)
 }
 
 #[component]
@@ -14206,7 +14402,7 @@ fn LrnAssignmentsView(port: LearnPort, slug: String) -> Element {
 
 #[component]
 fn LrnAssignmentView(port: LearnPort, slug: String, id: String) -> Element {
-    erpx_learn_product_ui::AssignmentRecord(port.0, slug, id)
+    erpx_learn_product_ui::AssignmentRecordPaneSection(port.0, slug, id, None)
 }
 
 #[component]
@@ -14224,16 +14420,86 @@ fn LrnLearnerView(port: LearnPort, slug: String, id: String) -> Element {
     erpx_learn_product_ui::LearnerRecordPaneSection(port.0, slug, id, None)
 }
 
+#[derive(Clone)]
+struct LearnGuard {
+    dirty: Signal<bool>,
+    pending: Signal<bool>,
+    release: Signal<u64>,
+}
+
 #[component]
 fn LearnPanel(port: LearnPort, slug: String) -> Element {
+    let entry = learn_entry(&slug, learn_raw_route(&slug));
+    rsx! {
+        LearnView { port, slug, entry }
+    }
+}
+
+#[component]
+fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
     let port = port.0.clone();
-    let mut screen = use_signal(|| LearnScreen::Home);
-    let mut course_text = use_signal(String::new);
-    let mut course_id = use_signal(|| None::<String>);
-    let mut assignment_text = use_signal(String::new);
-    let mut assignment_id = use_signal(|| None::<String>);
-    let mut learner_text = use_signal(String::new);
-    let mut learner_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        LearnEntry::Link(LearnLink::Course(_)) => LearnScreen::Course,
+        LearnEntry::Link(LearnLink::Assignment(_)) => LearnScreen::Assignment,
+        LearnEntry::Link(LearnLink::Learner(_)) => LearnScreen::LearnerRecord,
+        LearnEntry::Nav | LearnEntry::Unavailable => LearnScreen::Home,
+    };
+    let linked_course = match &entry {
+        LearnEntry::Link(LearnLink::Course(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_assignment = match &entry {
+        LearnEntry::Link(LearnLink::Assignment(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_learner = match &entry {
+        LearnEntry::Link(LearnLink::Learner(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let mut screen = use_signal(|| linked_screen);
+    let mut course_text = use_signal(|| linked_course.clone().unwrap_or_default());
+    let mut course_id = use_signal(|| linked_course.clone());
+    let mut assignment_text = use_signal(|| linked_assignment.clone().unwrap_or_default());
+    let mut assignment_id = use_signal(|| linked_assignment.clone());
+    let mut learner_text = use_signal(|| linked_learner.clone().unwrap_or_default());
+    let mut learner_id = use_signal(|| linked_learner.clone());
+    let learn_dirty = use_signal(|| false);
+    let learn_pending = use_signal(|| false);
+    let learn_release = use_signal(|| 0u64);
+    let mut learn_guard = use_context_provider(|| LearnGuard {
+        dirty: learn_dirty,
+        pending: learn_pending,
+        release: learn_release,
+    });
+    let mut pending_screen = use_signal(|| None::<LearnScreen>);
+    let go = Callback::new(move |target: LearnScreen| {
+        if *learn_guard.dirty.peek() {
+            pending_screen.set(Some(target));
+            learn_guard.pending.set(true);
+        } else {
+            screen.set(target);
+        }
+    });
+    use_effect(move || {
+        if *learn_guard.release.read() > 0 {
+            if let Some(target) = pending_screen.write().take() {
+                screen.set(target);
+            }
+        }
+    });
+    if entry == LearnEntry::Unavailable {
+        return rsx! {
+            section { class: "fx-card", aria_label: "Learn record link unavailable",
+                h2 { class: "fx-h2", "Record link unavailable" }
+                p { class: "fx-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+            }
+        };
+    }
+    let mut keep_pending = learn_pending;
+    let mut drop_pending = learn_pending;
+    let mut drop_dirty = learn_dirty;
+    let mut drop_release = learn_release;
+    let learn_pending_now = *learn_pending.read();
     let now = *screen.read();
     let course_value = course_text.read().clone();
     let assignment_value = assignment_text.read().clone();
@@ -14248,7 +14514,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     class: if now == LearnScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == LearnScreen::Home { "true" } else { "false" },
                     aria_label: "Open learn home",
-                    onclick: move |_| screen.set(LearnScreen::Home),
+                    onclick: move |_| go.call(LearnScreen::Home),
                     span { class: "fx-tile-label", "Home" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -14256,7 +14522,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     class: if now == LearnScreen::Courses { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == LearnScreen::Courses { "true" } else { "false" },
                     aria_label: "Open courses",
-                    onclick: move |_| screen.set(LearnScreen::Courses),
+                    onclick: move |_| go.call(LearnScreen::Courses),
                     span { class: "fx-tile-label", "Courses" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -14264,7 +14530,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     class: if now == LearnScreen::Course { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == LearnScreen::Course { "true" } else { "false" },
                     aria_label: "Open course record",
-                    onclick: move |_| screen.set(LearnScreen::Course),
+                    onclick: move |_| go.call(LearnScreen::Course),
                     span { class: "fx-tile-label", "Course record" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -14272,7 +14538,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     class: if now == LearnScreen::Assignments { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == LearnScreen::Assignments { "true" } else { "false" },
                     aria_label: "Open assignments",
-                    onclick: move |_| screen.set(LearnScreen::Assignments),
+                    onclick: move |_| go.call(LearnScreen::Assignments),
                     span { class: "fx-tile-label", "Assignments" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -14280,7 +14546,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     class: if now == LearnScreen::Assignment { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == LearnScreen::Assignment { "true" } else { "false" },
                     aria_label: "Open assignment record",
-                    onclick: move |_| screen.set(LearnScreen::Assignment),
+                    onclick: move |_| go.call(LearnScreen::Assignment),
                     span { class: "fx-tile-label", "Assignment record" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -14288,7 +14554,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     class: if now == LearnScreen::Mine { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == LearnScreen::Mine { "true" } else { "false" },
                     aria_label: "Open my learning",
-                    onclick: move |_| screen.set(LearnScreen::Mine),
+                    onclick: move |_| go.call(LearnScreen::Mine),
                     span { class: "fx-tile-label", "My learning" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -14296,7 +14562,7 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     class: if now == LearnScreen::LearnerSettings { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == LearnScreen::LearnerSettings { "true" } else { "false" },
                     aria_label: "Open learner settings",
-                    onclick: move |_| screen.set(LearnScreen::LearnerSettings),
+                    onclick: move |_| go.call(LearnScreen::LearnerSettings),
                     span { class: "fx-tile-label", "Learner settings" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -14304,9 +14570,32 @@ fn LearnPanel(port: LearnPort, slug: String) -> Element {
                     class: if now == LearnScreen::LearnerRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == LearnScreen::LearnerRecord { "true" } else { "false" },
                     aria_label: "Open learner record",
-                    onclick: move |_| screen.set(LearnScreen::LearnerRecord),
+                    onclick: move |_| go.call(LearnScreen::LearnerRecord),
                     span { class: "fx-tile-label", "Learner record" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+            }
+            if learn_pending_now {
+                div { class: "fx-card", role: "alert",
+                    p { class: "fx-h2", "Discard changes?" }
+                    p { class: "fx-muted", "Your draft has unsaved changes. Leaving this screen will lose the draft." }
+                    button {
+                        class: "fx-btn fx-btn-ghost",
+                        r#type: "button",
+                        onclick: move |_| keep_pending.set(false),
+                        "Keep editing"
+                    }
+                    button {
+                        class: "fx-btn",
+                        r#type: "button",
+                        onclick: move |_| {
+                            drop_pending.set(false);
+                            drop_dirty.set(false);
+                            let next = drop_release.peek().saturating_add(1);
+                            drop_release.set(next);
+                        },
+                        "Discard draft"
+                    }
                 }
             }
             match now {
@@ -26497,6 +26786,19 @@ mod tests {
     }
 
     #[derive(Clone, PartialEq, Props)]
+    struct LearnSeededRootProps {
+        port: LearnPort,
+        slug: String,
+        entry: LearnEntry,
+    }
+
+    fn learn_seeded_root(props: LearnSeededRootProps) -> Element {
+        rsx! {
+            LearnView { port: props.port, slug: props.slug, entry: props.entry }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
     struct CustomerRootProps {
         port: CustomerPort,
         slug: String,
@@ -27005,6 +27307,84 @@ mod tests {
         assert!(!live.text().contains("Create a course"));
         live.click("Open learn home");
         assert!(live.text().contains("Learn home"));
+    }
+
+    #[test]
+    fn learn_panel_course_link_seeds_course_screen_and_id() {
+        let live = PanelLive::start(
+            learn_seeded_root,
+            LearnSeededRootProps {
+                port: LearnPort(Arc::new(StubLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
+            },
+        );
+        assert!(!live.text().contains("Learn home"));
+        assert!(!live.text().contains("Enter a course number or ID to open the course."));
+        assert!(live.text().contains("Course not found"));
+    }
+
+    #[test]
+    fn learn_panel_assignment_link_seeds_assignment_screen_and_id() {
+        let live = PanelLive::start(
+            learn_seeded_root,
+            LearnSeededRootProps {
+                port: LearnPort(Arc::new(StubLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Link(LearnLink::Assignment("a1".to_owned())),
+            },
+        );
+        assert!(!live.text().contains("Learn home"));
+        assert!(
+            !live
+                .text()
+                .contains("Enter an assignment number or ID to open the assignment.")
+        );
+        assert!(live
+            .text()
+            .contains("Assignment detail is not available in this workspace."));
+    }
+
+    #[test]
+    fn learn_panel_unavailable_link_mounts_no_screen() {
+        let live = PanelLive::start(
+            learn_seeded_root,
+            LearnSeededRootProps {
+                port: LearnPort(Arc::new(StubLearn)),
+                slug: "local".to_owned(),
+                entry: LearnEntry::Unavailable,
+            },
+        );
+        assert!(live.text().contains("Record link unavailable"));
+        assert!(!live.text().contains("Learn home"));
+        assert!(!live.text().contains("Course not found"));
+        assert!(!live.text().contains("Assignment not found"));
+    }
+
+    #[test]
+    fn learn_panel_guard_and_pane_mounts_are_wired() {
+        let source = include_str!("foundation.rs");
+        let provider = source
+            .find("use_context_provider(|| LearnGuard {")
+            .expect("learn guard provider");
+        let go = source
+            .find("let go = Callback::new(move |target: LearnScreen|")
+            .expect("learn go interception");
+        let tile = source
+            .find("go.call(LearnScreen::Home)")
+            .expect("learn tile go");
+        let keep = source.find("\"Keep editing\"").expect("keep editing");
+        let discard = source.find("\"Discard draft\"").expect("discard draft");
+        assert!(provider < go && go < tile && tile < keep && keep < discard);
+        assert!(source
+            .find("CourseRecordPaneSection(port.0, slug, id, None)")
+            .is_some());
+        assert!(source
+            .find("AssignmentRecordPaneSection(port.0, slug, id, None)")
+            .is_some());
+        assert!(source
+            .find("LearnerRecordPaneSection(port.0, slug, id, None)")
+            .is_some());
     }
 
     #[test]
