@@ -3,6 +3,8 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabaseConfig, DatabasePool, PoolLimits, connect_pool,
 };
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgConnectOptions};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::{future::Future, str::FromStr, time::Duration};
 
 pub async fn with_database<F, Fut>(max_connections: u32, test: F)
@@ -77,6 +79,242 @@ where
             ),
         }
     }
+    if let Err(error) = result {
+        if error.is_panic() {
+            std::panic::resume_unwind(error.into_panic());
+        }
+        panic!("native database test was cancelled");
+    }
+}
+
+pub struct Restorer {
+    host: String,
+    port: u16,
+    user: String,
+    password: Option<String>,
+    source: String,
+    target: String,
+    file: PathBuf,
+}
+
+impl Restorer {
+    pub async fn restore(&self) {
+        let host = self.host.clone();
+        let port = self.port.to_string();
+        let user = self.user.clone();
+        let password = self.password.clone();
+        let source = self.source.clone();
+        let target = self.target.clone();
+        let file = self.file.clone();
+        tokio::task::spawn_blocking(move || {
+            let dump = pg_tool("pg_dump");
+            let restore = pg_tool("pg_restore");
+            let file_arg = file.to_str().expect("dump file path must be utf8");
+            let dumped = run_tool(
+                &dump,
+                &[
+                    "-Fc", "-h", &host, "-p", &port, "-U", &user, "-d", &source, "-f", file_arg,
+                ],
+                &password,
+            );
+            let restored = if dumped.0 {
+                run_tool(
+                    &restore,
+                    &[
+                        "--exit-on-error",
+                        "-h",
+                        &host,
+                        "-p",
+                        &port,
+                        "-U",
+                        &user,
+                        "-d",
+                        &target,
+                        file_arg,
+                    ],
+                    &password,
+                )
+            } else {
+                (false, String::new())
+            };
+            let _ = std::fs::remove_file(&file);
+            assert!(dumped.0, "pg_dump failed: {}", dumped.1);
+            assert!(restored.0, "pg_restore failed: {}", restored.1);
+        })
+        .await
+        .unwrap();
+    }
+}
+
+fn pg_tool(name: &str) -> PathBuf {
+    let directory = std::env::var("ERPX_TEST_PG_BIN")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let mut candidates = Vec::new();
+    if let Some(directory) = &directory {
+        assert!(
+            Path::new(directory).is_absolute(),
+            "ERPX_TEST_PG_BIN must be absolute"
+        );
+        candidates.push(Path::new(directory).join(name));
+    } else {
+        candidates.push(PathBuf::from(name));
+    }
+    for candidate in candidates {
+        if let Ok(output) = Command::new(&candidate).arg("--version").output() {
+            if output.status.success() {
+                if let Ok(text) = String::from_utf8(output.stdout) {
+                    if is_pg18(&text, name) {
+                        return candidate;
+                    }
+                }
+            }
+        }
+    }
+    panic!("PostgreSQL 18 {name} required via ERPX_TEST_PG_BIN or PATH")
+}
+
+fn is_pg18(text: &str, name: &str) -> bool {
+    let Some(rest) = text
+        .trim()
+        .strip_prefix(&format!("{name} (PostgreSQL) 18."))
+    else {
+        return false;
+    };
+    rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+}
+
+fn run_tool(tool: &Path, args: &[&str], password: &Option<String>) -> (bool, String) {
+    let mut command = Command::new(tool);
+    command.args(args);
+    if let Some(password) = password {
+        command.env("PGPASSWORD", password);
+    }
+    command.env("PGCONNECT_TIMEOUT", "10");
+    match command.output() {
+        Ok(output) => (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ),
+        Err(error) => (false, error.to_string()),
+    }
+}
+
+struct Owned {
+    name: String,
+    lease: String,
+    pool: DatabasePool,
+}
+
+async fn create_owned(
+    admin: &mut PgConnection,
+    admin_options: &PgConnectOptions,
+    max_connections: u32,
+) -> Owned {
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let name = format!("erpx_dev_rust_{token}");
+    let lease = format!("erpx-rust-test:{token}");
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "CREATE DATABASE \"{name}\" TEMPLATE template0"
+    )))
+    .execute(&mut *admin)
+    .await
+    .unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!("REVOKE CONNECT ON DATABASE \"{name}\" FROM PUBLIC; COMMENT ON DATABASE \"{name}\" IS '{lease}'"))).execute(&mut *admin).await.unwrap();
+    let pool = connect_pool(
+        &DatabaseConfig::from_options(admin_options.clone().database(&name)).unwrap(),
+        PoolLimits {
+            max_connections,
+            acquire_timeout: Duration::from_secs(5),
+        },
+    )
+    .await
+    .unwrap();
+    Owned { name, lease, pool }
+}
+
+async fn drop_owned(admin: &mut PgConnection, owned: &Owned) {
+    let ownership=sqlx::query("SELECT pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=$1").bind(&owned.name).fetch_one(&mut *admin).await.unwrap();
+    assert!(owned.name.starts_with("erpx_dev_rust_"));
+    assert_eq!(ownership.get::<String, _>("owner"), "erpx_test_admin");
+    assert_eq!(
+        ownership.get::<String, _>("lease"),
+        owned.lease,
+        "refusing to drop a database without our exact lease"
+    );
+    for attempt in 0..30 {
+        match sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{}\"", owned.name)))
+            .execute(&mut *admin)
+            .await
+        {
+            Ok(_) => break,
+            Err(error)
+                if error.as_database_error().and_then(|e| e.code()).as_deref() == Some("55006")
+                    && attempt < 29 =>
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await
+            }
+            Err(error) => panic!(
+                "owned test database cleanup failed (SQLSTATE {:?})",
+                error.as_database_error().and_then(|e| e.code())
+            ),
+        }
+    }
+}
+
+pub async fn with_database_pair<F, Fut>(max_connections: u32, test: F)
+where
+    F: FnOnce(DatabasePool, DatabasePool, Restorer) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let admin_url = std::env::var("ERPX_TEST_ADMIN_URL")
+        .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
+    let admin_password = admin_url
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split('@').next())
+        .and_then(|userinfo| userinfo.split_once(':'))
+        .map(|(_, password)| password.to_owned());
+    let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
+    assert!(
+        admin_options.get_host() == "127.0.0.1",
+        "test admin must be local"
+    );
+    assert!(
+        matches!(admin_options.get_port(), 5432 | 49152),
+        "only the shared or ERPX macOS development PostgreSQL port is authorized"
+    );
+    assert_eq!(admin_options.get_database(), Some("postgres"));
+    assert_eq!(admin_options.get_username(), "erpx_test_admin");
+    let mut admin = PgConnection::connect_with(&admin_options)
+        .await
+        .expect("test administrator unavailable");
+    let role=sqlx::query("SELECT current_user::text AS role,rolsuper,rolcreatedb,rolcreaterole FROM pg_roles WHERE rolname=current_user").fetch_one(&mut admin).await.unwrap();
+    assert_eq!(role.get::<String, _>("role"), "erpx_test_admin");
+    assert!(!role.get::<bool, _>("rolsuper"));
+    assert!(role.get::<bool, _>("rolcreatedb"));
+    assert!(!role.get::<bool, _>("rolcreaterole"));
+    let source = create_owned(&mut admin, &admin_options, max_connections).await;
+    let target = create_owned(&mut admin, &admin_options, max_connections).await;
+    let restorer = Restorer {
+        host: admin_options.get_host().to_owned(),
+        port: admin_options.get_port(),
+        user: admin_options.get_username().to_owned(),
+        password: admin_password,
+        source: source.name.clone(),
+        target: target.name.clone(),
+        file: std::env::temp_dir().join(format!(
+            "erpx-rust-test-{}.dump",
+            uuid::Uuid::new_v4().simple()
+        )),
+    };
+    let test_pool = source.pool.clone();
+    let restore_pool = target.pool.clone();
+    let result = tokio::spawn(async move { test(test_pool, restore_pool, restorer).await }).await;
+    source.pool.close().await;
+    target.pool.close().await;
+    drop_owned(&mut admin, &source).await;
+    drop_owned(&mut admin, &target).await;
     if let Err(error) = result {
         if error.is_panic() {
             std::panic::resume_unwind(error.into_panic());

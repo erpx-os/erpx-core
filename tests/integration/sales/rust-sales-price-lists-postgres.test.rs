@@ -1156,3 +1156,87 @@ for(const id of [undefined,'specific'])await resolveSalesPricing({companyId:'com
         let mut writer=pool.raw().begin().await.unwrap();sqlx::query("LOCK TABLE public.sales_price_list_items IN ROW EXCLUSIVE MODE").execute(&mut *writer).await.unwrap();let mut blocked=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *blocked).await.unwrap();let error=lock_commerce_selected_pricing(&mut blocked).await.unwrap_err();assert!(matches!(error,PgTransactionError::Persistence(ref e) if e.sql_state()==Some("55P03") && e.retryable()));blocked.rollback().await.unwrap();writer.rollback().await.unwrap();
     }).await;
 }
+
+async fn price_list_measures(
+    pool: &DatabasePool,
+    id: &str,
+) -> (i64, i64, String, i64, i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT count(*)::bigint FROM sales_price_lists WHERE company_id='company'),\
+         (SELECT version::bigint FROM sales_price_lists WHERE id=$1),\
+         (SELECT status FROM sales_price_lists WHERE id=$1),\
+         (SELECT count(*)::bigint FROM sales_price_list_items WHERE price_list_id=$1),\
+         (SELECT coalesce(sum(price_minor),0)::bigint FROM sales_price_list_items WHERE price_list_id=$1),\
+         (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('sales-price-list-restore-create','sales-price-list-restore-update','sales-price-list-restore-activate')),\
+         (SELECT count(*)::bigint FROM audit_events WHERE command_id IN ('sales-price-list-restore-create','sales-price-list-restore-update','sales-price-list-restore-activate')),\
+         (SELECT count(*)::bigint FROM outbox_events WHERE command_id IN ('sales-price-list-restore-create','sales-price-list-restore-update','sales-price-list-restore-activate'))",
+    )
+    .bind(id)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restored_backup_reproduces_price_list_measures_byte_exact() {
+    fixture::with_database_pair(4, |source, target, restorer| async move {
+        setup(&source).await;
+        let created = run_create(
+            &source,
+            creator(),
+            input("Restore pricing"),
+            key("sales-price-list-restore-create"),
+        )
+        .await
+        .unwrap();
+        let id = created.id.clone();
+        assert_eq!(created.version, 1);
+        let updated_input = PriceListInput {
+            items: vec![
+                PriceListItemInput {
+                    product_id: "product-1".into(),
+                    price_minor: 11_000,
+                    tax_bps: 700,
+                },
+                PriceListItemInput {
+                    product_id: "product-2".into(),
+                    price_minor: 21_000,
+                    tax_bps: 700,
+                },
+            ],
+            ..input("Updated restore pricing")
+        };
+        let updated = run_update(
+            &source,
+            creator(),
+            &id,
+            PriceListUpdate {
+                input: updated_input,
+                expected_version: 1,
+            },
+            key("sales-price-list-restore-update"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.version, 2);
+        let activated = run_decide(
+            &source,
+            reviewer(),
+            &id,
+            decision(PriceListDecisionAction::Activate, 2),
+            key("sales-price-list-restore-activate"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(activated.status, "active");
+        assert_eq!(activated.version, 3);
+        let expected = (1, 3, "active".to_string(), 2, 32_000, 3, 3, 3);
+        let source_measures = price_list_measures(&source, &id).await;
+        assert_eq!(source_measures, expected);
+        restorer.restore().await;
+        let restored_measures = price_list_measures(&target, &id).await;
+        assert_eq!(restored_measures, expected);
+        assert_eq!(restored_measures, source_measures);
+    })
+    .await;
+}
