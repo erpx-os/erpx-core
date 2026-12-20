@@ -40,6 +40,23 @@ pub fn inventory_count_http_router<C: Clock + Send + Sync + 'static>(
     scopes: Arc<dyn BusinessScopeSlugs>,
     targets: Vec<InventoryCountHttpTarget<C>>,
 ) -> Result<Router, BusinessError> {
+    router_with_seed(policy, scopes, targets, true)
+}
+
+pub fn inventory_count_http_router_without_seed<C: Clock + Send + Sync + 'static>(
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    targets: Vec<InventoryCountHttpTarget<C>>,
+) -> Result<Router, BusinessError> {
+    router_with_seed(policy, scopes, targets, false)
+}
+
+fn router_with_seed<C: Clock + Send + Sync + 'static>(
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    targets: Vec<InventoryCountHttpTarget<C>>,
+    seed: bool,
+) -> Result<Router, BusinessError> {
     policy.validate()?;
     let mut registered = BTreeMap::new();
     for target in targets {
@@ -61,14 +78,10 @@ pub fn inventory_count_http_router<C: Clock + Send + Sync + 'static>(
             "Configure at least one Inventory Holding target.",
         ));
     }
-    Ok(Router::new()
+    let mut router = Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/stock-counts",
             post(create_count::<C>),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical",
-            post(seed_count::<C>),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/stock-counts/{id}",
@@ -77,12 +90,18 @@ pub fn inventory_count_http_router<C: Clock + Send + Sync + 'static>(
         .route(
             "/api/v1/holdings/{holding_slug}/stock-counts/{id}/{action}",
             post(transition_count::<C>),
-        )
-        .with_state(Arc::new(InventoryCountHttpState {
-            policy,
-            scopes,
-            targets: registered,
-        })))
+        );
+    if seed {
+        router = router.route(
+            "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical",
+            post(seed_count::<C>),
+        );
+    }
+    Ok(router.with_state(Arc::new(InventoryCountHttpState {
+        policy,
+        scopes,
+        targets: registered,
+    })))
 }
 
 struct RequestFacts {

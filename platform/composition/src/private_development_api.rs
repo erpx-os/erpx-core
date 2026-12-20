@@ -33,7 +33,10 @@ use crate::{
     },
     inventory_availability_read::InventoryAvailabilityReadService,
     inventory_count_commands::InventoryCountCommand,
-    inventory_count_http::{InventoryCountHttpTarget, inventory_count_http_router},
+    inventory_count_http::{
+        InventoryCountHttpTarget, inventory_count_http_router,
+        inventory_count_http_router_without_seed,
+    },
     inventory_landed_cost_commands::{
         InventoryLandedCostCommand, InventoryLandedCostDetailBackend,
     },
@@ -23684,13 +23687,22 @@ if !finance_payment_export_stub_targets.is_empty() {
                 );
             }
             if !count_targets.is_empty() {
-                router = router.merge(
+                let count_router = if initial_read_targets.is_empty() {
                     inventory_count_http_router(
                         config.policy.clone(),
                         Arc::new(FieldServiceReadScopeHeaders),
                         count_targets,
                     )
-                    .map_err(|_| "PRIVATE_API_INVENTORY_COUNT_CONFIGURATION_INVALID")?,
+                } else {
+                    inventory_count_http_router_without_seed(
+                        config.policy.clone(),
+                        Arc::new(FieldServiceReadScopeHeaders),
+                        count_targets,
+                    )
+                };
+                router = router.merge(
+                    count_router
+                        .map_err(|_| "PRIVATE_API_INVENTORY_COUNT_CONFIGURATION_INVALID")?,
                 );
             }
             if !initial_command_targets.is_empty() {
