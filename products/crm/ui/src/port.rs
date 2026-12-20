@@ -1140,6 +1140,7 @@ pub struct HttpCrmPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    context_user: Option<String>,
     user: Option<String>,
     scopes: Vec<String>,
     transport: T,
@@ -1157,6 +1158,7 @@ impl<T: Transport> HttpCrmPort<T> {
             slug: holding_slug.into(),
             headers,
             context: None,
+            context_user: None,
             user: None,
             scopes: Vec::new(),
             transport,
@@ -1165,6 +1167,17 @@ impl<T: Transport> HttpCrmPort<T> {
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
+        let user_id = user_id.into();
+        if !user_id.is_empty()
+            && user_id.len() <= 256
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+        {
+            self.context_user = Some(user_id);
+        }
         self
     }
 
@@ -1212,6 +1225,10 @@ impl<T: Transport> HttpCrmPort<T> {
             if let Some(department) = context.department() {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
             }
+        }
+        if let Some(user_id) = &self.context_user {
+            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
+            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
         }
         if !out
             .iter()
@@ -8240,5 +8257,127 @@ mod tests {
         let denied = plain.with_user_scope(" ", &[" ".to_owned()]);
         assert_eq!(denied.user_id(), None);
         assert!(denied.scope_ids().is_empty());
+    }
+
+    #[derive(Clone)]
+    struct HdrRec {
+        calls: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+        body: String,
+    }
+
+    impl HdrRec {
+        fn new(body: &str) -> Self {
+            Self {
+                calls: Arc::new(Mutex::new(Vec::new())),
+                body: body.to_owned(),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+            self.calls.lock().expect("hdr log lock").clone()
+        }
+    }
+
+    impl Transport for HdrRec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("hdr log lock").push((
+                String::new(),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+    }
+
+    fn hdr_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn http_context_user_stamp_reaches_work_and_case_events_once() {
+        let ctx = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context");
+        let rec = HdrRec::new("[]");
+        let port = HttpCrmPort::new(
+            "https://host.test",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            rec.clone(),
+        )
+        .with_context(ctx.clone())
+        .with_context_user("u-1");
+        assert_eq!(port.user_id(), None);
+        run(port.list_work()).expect("work list");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            1
+        );
+        assert_eq!(hdr_header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(hdr_header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+        let rec = HdrRec::new("{\"data\":[]}");
+        let port = HttpCrmPort::new(
+            "https://host.test",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec.clone(),
+        )
+        .with_context(ctx.clone())
+        .with_context_user("u-1");
+        run(port.list_case_events("lead-1")).expect("case events");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(hdr_header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+        let rec = HdrRec::new("[]");
+        let port = HttpCrmPort::new(
+            "https://host.test",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            rec.clone(),
+        )
+        .with_context(ctx)
+        .with_context_user("");
+        run(port.list_work()).expect("work list passthrough");
+        let calls = rec.calls();
+        assert_eq!(
+            hdr_header(&calls[0].2, "x-erpx-context-user"),
+            Some("stale-user")
+        );
     }
 }

@@ -186,7 +186,7 @@ fn live_context(
     slug: &str,
     headers: &[(String, String)],
     fallback: Option<erpx_client::Context>,
-) -> Option<erpx_client::Context> {
+) -> (Option<erpx_client::Context>, Option<String>) {
     let mut inbox = erpx_client::HttpInbox::new(
         base.to_owned(),
         slug.to_owned(),
@@ -195,7 +195,10 @@ fn live_context(
     )
     .with_requested_company(company_selector());
     let _ = inbox.bootstrap();
-    inbox.context().cloned().or(fallback)
+    let user_id = inbox
+        .work_context()
+        .and_then(|work| work.user_id().map(str::to_owned));
+    (inbox.context().cloned().or(fallback), user_id)
 }
 
 fn synthesized_route(slug: &str) -> Option<String> {
@@ -267,7 +270,8 @@ pub fn CrmStandalone() -> Element {
     let stand = crate::select::stand("CRM");
     let fallback = crate::select::context("CRM");
     let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
-    let Gate::Open(context) = gate(held.read().clone()) else {
+    let (held_context, held_user) = held.read().clone();
+    let Gate::Open(context) = gate(held_context) else {
         return rsx! {
             div { class: "crm-root",
                 section { class: "crm-card", aria_label: "CRM sign in required",
@@ -277,13 +281,16 @@ pub fn CrmStandalone() -> Element {
             }
         };
     };
-    let http = HttpCrmPort::new(
+    let mut http = HttpCrmPort::new(
         stand.base,
         stand.slug.clone(),
         stand.headers,
         erpx_ui::live_transport(),
     )
     .with_context(context);
+    if let Some(user_id) = held_user {
+        http = http.with_context_user(user_id);
+    }
     let port: Arc<dyn CrmPort> = Arc::new(http);
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
@@ -635,6 +642,7 @@ mod tests {
         let view = mount.find("HomeView").expect("view");
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
+        assert!(mount.contains(".with_context_user(user_id)"));
         assert!(mount.contains("Sign in required"));
         assert!(mount.contains("Entry::Link(Link::Lead(_)) => Screen::Lead"));
         assert!(mount.contains("Entry::Link(Link::Identities) => Screen::Identities"));
