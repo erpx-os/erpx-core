@@ -1374,7 +1374,7 @@ if [ "$have_sec" = 1 ]; then
     elif grep -q '^ERPX_LOCAL_CONTROL_READ_PASSWORD=' "$SEC"; then
       die "secrets file has a malformed control-read password (expected 64 hex chars); refusing: $SEC"
     else
-      crpw="$(sed -n 's|.*erpx_local_control_read_app:\([^@]*\)@127\.0\.0\.1:[0-9]*/erpx_local_control_read".*|\1|p' "$CFG" 2>/dev/null | head -n 1)"
+      crpw="$(sed -n 's|.*erpx_local_control_read_app:\([^@]*\)@127\.0\.0\.1:[0-9]*/erpx_local_control_read".*|\1|p' "$CFG" 2>/dev/null | head -n 1 || true)"
       if ! hexpw "$crpw"; then
         crpw="$(openssl rand -hex 32)"
       fi
@@ -1389,7 +1389,7 @@ if [ "$have_sec" = 1 ]; then
     elif grep -q '^ERPX_LOCAL_HOLDING_READ_PASSWORD=' "$SEC"; then
       die "secrets file has a malformed holding-read password (expected 64 hex chars); refusing: $SEC"
     else
-      hrpw="$(sed -n 's|.*erpx_local_holding_read_app:\([^@]*\)@127\.0\.0\.1:[0-9]*/erpx_local_holding_read".*|\1|p' "$CFG" 2>/dev/null | head -n 1)"
+      hrpw="$(sed -n 's|.*erpx_local_holding_read_app:\([^@]*\)@127\.0\.0\.1:[0-9]*/erpx_local_holding_read".*|\1|p' "$CFG" 2>/dev/null | head -n 1 || true)"
       if ! hexpw "$hrpw"; then
         hrpw="$(openssl rand -hex 32)"
       fi
