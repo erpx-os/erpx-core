@@ -1281,9 +1281,17 @@ fn rove(current: usize, count: usize, key: &Key) -> Option<usize> {
 
 #[cfg(target_arch = "wasm32")]
 fn focus_id(id: &str) {
-    document::eval(&format!(
-        "var el=document.getElementById({id:?});if(el&&!el.disabled)el.focus();"
-    ));
+    use web_sys::wasm_bindgen::JsCast;
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(id))
+    {
+        if !el.has_attribute("disabled") {
+            if let Ok(el) = el.dyn_into::<web_sys::HtmlElement>() {
+                let _ = el.focus();
+            }
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
