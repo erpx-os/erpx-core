@@ -717,6 +717,11 @@ path = "../../tests/integration/procurement/rust-rfq-notice-composed-postgres.te
 required-features = ["existing-business"]
 
 [[test]]
+name = "promise_notify_composed_postgres"
+path = "../../tests/integration/procurement/rust-supplier-promise-notify-composed-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "rfq_receipt_composed_postgres"
 path = "../../tests/integration/procurement/rust-rfq-receipt-composed-postgres.test.rs"
 required-features = ["existing-business"]

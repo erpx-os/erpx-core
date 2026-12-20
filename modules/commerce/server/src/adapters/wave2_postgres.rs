@@ -155,9 +155,17 @@ impl WarehouseSaveRepository for PgWarehouseSave<'_> {
             let Some(row) = row else {
                 return Ok(None);
             };
+            let result_text: Option<String> = row.try_get("result_json")?;
+            let result = match result_text {
+                Some(text) => Some(
+                    serde_json::from_str(&text)
+                        .map_err(|_| PersistenceError::new("COMMERCE_WAVE2_RECEIPT_INVALID"))?,
+                ),
+                None => None,
+            };
             Ok(Some(StoredWarehouseReceipt {
                 request_hash: row.try_get("request_hash")?,
-                result: row.try_get("result_json")?,
+                result,
             }))
         })
     }

@@ -133,3 +133,7 @@ path = "../../../tests/integration/sales/rust-sales-service-products-postgres.te
 [[test]]
 name = "commerce_posting_setup_postgres"
 path = "../../../tests/integration/commerce/rust-commerce-posting-setup-postgres.test.rs"
+
+[[test]]
+name = "wave2_warehouse_postgres"
+path = "../../../tests/integration/commerce/rust-commerce-wave2-warehouse-postgres.test.rs"
