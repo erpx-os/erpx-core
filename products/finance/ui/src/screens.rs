@@ -483,6 +483,14 @@ pub fn default_chart_id(charts: &[ChartRef]) -> String {
     pick.map(|chart| chart.id.clone()).unwrap_or_default()
 }
 
+pub fn initial_chart_sel(current: &str, charts: &[ChartRef]) -> String {
+    if current.is_empty() {
+        default_chart_id(charts)
+    } else {
+        current.to_owned()
+    }
+}
+
 pub fn build_journal_draft(
     chart_id: &str,
     period_id: &str,
@@ -9622,12 +9630,13 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
         }
     });
     use_effect(move || {
-        if !chart_sel.read().is_empty() {
+        let current = chart_sel.read().clone();
+        if !current.is_empty() {
             return;
         }
         if let Some(Ok(charts)) = &*charts_res.read() {
-            if let Some(first) = charts.first() {
-                let id = first.id.clone();
+            let id = initial_chart_sel(&current, charts);
+            if !id.is_empty() {
                 chart_sel.set(id);
             }
         }
@@ -36323,6 +36332,19 @@ mod review_tests {
         assert_eq!(default_chart_id(&[]), "");
     }
 
+    fn untouched_init_selects_operations_ledger() {
+        let charts = vec![
+            chart_ref("chart-acme-co", "Acme Corporation IFRS"),
+            chart_ref("chart-99c", "Demo THB PMS trial"),
+            chart_ref("commerce-chart-acme-co", "Operations ledger"),
+        ];
+        assert_eq!(initial_chart_sel("", &charts), "commerce-chart-acme-co");
+        assert_eq!(
+            initial_chart_sel("chart-acme-co", &charts),
+            "chart-acme-co"
+        );
+        assert_eq!(initial_chart_sel("", &[]), "");
+    }
     #[test]
     fn build_draft_fails_closed() {
         let lines = vec![
