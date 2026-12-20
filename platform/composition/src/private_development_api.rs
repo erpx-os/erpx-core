@@ -21820,7 +21820,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                 )
                 .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
             );
-            let pair_backend =
+            let pair_backend_builder =
                 crate::pair_command_transport::PairCommandBackend::try_new(
                     agent_pools.clone(),
                     pair_owner,
@@ -21833,11 +21833,11 @@ if !finance_payment_export_stub_targets.is_empty() {
                 .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?
                 .with_detach_pins(pair_detach_pins);
             #[cfg(feature = "existing-business")]
-            let pair_backend = match pair_local_signer_for(&config) {
-                Some(signer) => pair_backend.with_handshake_signer(signer),
-                None => pair_backend,
+            let pair_backend_builder = match pair_local_signer_for(&config) {
+                Some(signer) => pair_backend_builder.with_handshake_signer(signer),
+                None => pair_backend_builder,
             };
-            let pair_backend = Arc::new(pair_backend);
+            let pair_backend = Arc::new(pair_backend_builder);
             pair_worker = PairReplayWorkerHandle::start_with_restore_barrier(
                 pair_backend.clone(),
                 &pair_transport,
