@@ -234,12 +234,28 @@ pub(crate) fn js_trim(value: &str) -> &str {
 pub(crate) fn text_trimmed(value: &str, minimum: usize, maximum: usize) -> bool {
     let chars = value.chars().count();
     chars >= minimum
-        && value.len() <= maximum
+        && chars <= maximum
         && js_trim(value) == value
         && !value.chars().any(char::is_control)
 }
 
 pub(crate) fn text_bare(value: &str, minimum: usize, maximum: usize) -> bool {
+    let chars = value.chars().count();
+    chars >= minimum
+        && chars <= maximum
+        && js_trim(value) == value
+        && !value.chars().any(char::is_control)
+}
+
+fn dual_trimmed(value: &str, minimum: usize, maximum: usize) -> bool {
+    let chars = value.chars().count();
+    chars >= minimum
+        && value.len() <= maximum
+        && js_trim(value) == value
+        && !value.chars().any(char::is_control)
+}
+
+fn dual_bare(value: &str, minimum: usize, maximum: usize) -> bool {
     let bytes = value.len();
     bytes >= minimum
         && bytes <= maximum
@@ -273,15 +289,15 @@ fn valid_line(line: &BomLine, specification: &BomSpecification) -> bool {
         && line
             .substitution_group
             .as_deref()
-            .is_none_or(|value| text_bare(value, 1, 80))
+            .is_none_or(|value| dual_bare(value, 1, 80))
 }
 
 fn valid_operation(operation: &BomOperation, specification: &BomSpecification) -> bool {
     identifier(&operation.id)
         && operation.specification_id == specification.id
         && identifier(&operation.resource_id)
-        && text_trimmed(&operation.resource_name, 2, 160)
-        && text_trimmed(&operation.name, 2, 160)
+        && dual_trimmed(&operation.resource_name, 2, 160)
+        && dual_trimmed(&operation.name, 2, 160)
         && nonnegative(operation.setup_minutes)
         && positive(operation.run_minutes_per_batch)
         && nonnegative(operation.ordinal)
@@ -290,7 +306,7 @@ fn valid_operation(operation: &BomOperation, specification: &BomSpecification) -
 fn valid_specification(specification: &BomSpecification, company: &CompanyId) -> bool {
     identifier(&specification.id)
         && specification.company_id == company.as_str()
-        && text_trimmed(&specification.name, 2, 160)
+        && dual_trimmed(&specification.name, 2, 160)
         && valid_mode(&specification.mode)
         && identifier(&specification.output_product_id)
         && positive(specification.batch_quantity_milli)
