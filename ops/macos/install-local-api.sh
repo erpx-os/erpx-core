@@ -11,7 +11,7 @@ LAN=""
 LAN_DAYS=""
 DBPORT_RAW=""
 READS=0
-JOBS=0
+JOBS=1
 BIN="/usr/local/bin/erpx-server"
 LOAD=0
 DRY=0
@@ -152,7 +152,7 @@ Usage: install-local-api.sh [options]
   --binary PATH        erpx-server binary (default: /usr/local/bin/erpx-server)
   --database-port N    Owned cluster port: 5432 (default) or ephemeral 49152-65535
   --read-databases     Also create separate control/holding read databases (4-DB setup)
-  --jobs-roles         Also create jobs roles and databases-jobs.json in the data home (opt-in)
+  --jobs-roles         Also create jobs roles and databases-jobs.json in the data home (on by default)
   --label LABEL        LaunchAgent label (default: com.erpx.local-api)
   --plist-dir DIR      LaunchAgent plist directory (default: ~/Library/LaunchAgents)
   --web-bundle-dir DIR Web bundle root written as webBundleDir in private.json (optional)
