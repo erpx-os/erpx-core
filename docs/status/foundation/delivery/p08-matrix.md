@@ -1,17 +1,17 @@
 # P08-MATRIX · Readiness matrix design and current-state inventory
 
-Task `P08-MATRIX` ("Build a readiness matrix by app, version, operating system, and install mode") in [queue.json](../queue.json), on branch `codex/erpx-dioxus-foundation`. Inventory taken at HEAD `9e1f5abb9fbd50ac860b3165845e5126f63ec10d` (2026-12-16, "foundation: claim P06/P07/P08 discovery audits [skip ci]"), confirmed with `git rev-parse HEAD` in this checkout.
+Task `P08-MATRIX` ("Build a readiness matrix by app, version, operating system, and install mode") in [queue.json](../queue.json), on branch `codex/erpx-dioxus-foundation`. Inventory taken at HEAD `9e1f5abb9fbd50ac860b3165845e5126f63ec10d` (2026-12-16, "foundation: claim P06/P07/P08 discovery audits [skip ci]") — dated inventory; current state is the block below, rebound at its stated HEAD.
 
 This document is the design and the current fill state only. It records no pass mark that the queue does not support: every cell below that lacks reviewed queue evidence reads `unrun` or `blocked`, never `pass`. Development readiness and release approval stay separate throughout, per the P08 row in [GOAL.md](../../../../GOAL.md) ("P08-RELEASE records readiness and approval status. Never infer release authorization") and the `P08-RELEASE` row in [queue.json](../queue.json) ("Separate release approval from development completion").
 
-**Current-state update at HEAD `4fee6723c5` (2026-12-20, `4fee6723c595b367e7f63d682b28e0cbe197fcf8`; this block supersedes the previous current-state block at `1533437154` and the counts in sections 3–5 below, which remain the dated inventory at `9e1f5abb9f`; the schema in sections 1–2 is unchanged).** Board re-read was attempted live this session with `python3 scripts/community/board.py` for `P08-MATRIX`, `P08-UPGRADE`, `P08-NOTES`, and `P08-RELEASE` and failed on a GitHub GraphQL API rate limit, so no new live board state is quoted here and every board state below is **pending lead re-read** before this block is relied on. Last successful live reads (independent review lane `p08rev`, 2026-12-20): `P08-MATRIX` **In Progress** (implementation **Implemented**, verification **In Review**), `P08-UPGRADE` **In Progress** (implementation **In Progress**), `P08-NOTES` **In Progress** (verification **In Review**; card body cites `6d71b3e77b`, 225 links resolve), `P08-RELEASE` **rate-limited, pending re-read** (fallback evidence agrees not started). The historical [queue.json](../queue.json) at this HEAD reads `P08-MATRIX` `review`, `P08-UPGRADE` `in_progress`, `P08-NOTES` `review`, `P08-RELEASE` `planned` and diverges from those live reads; queue.json is historical and never governs. Per-family board states are unchanged from the previous block pending re-read: POS and CUSTOMER `-02`/`-03`/`-04` are **In Review** (status; moved from In Progress by the lead on 2026-12-19 with proof commits `449fff1ea1`, `04aeb9af10`, `fb5c635cf9`); all other families remain **Verification** for `-02`/`-03`/`-04`; every `-05` remains **Blocked**; `P04-READY` remains **Blocked** (device gate); final CI remains **deferred**. In Review is a workflow state, not Done, not a cell pass, and not approval — implementation, verification, and release readiness stay separate, and no unverified scope is marked passed here. Result unchanged: **0 of 216 cells pass, 0 fail, 216 pending (`blocked`/`unrun`); approval `not-submitted` for all 18 products.** No `P08-UPGRADE` rehearsal row exists at any SHA (catalog-plane and synthetic data-plane mechanism partials in `p08upg31` earn 0 cells); the CSV register remains spec-only (section 2). Per-family live-leg evidence has been refreshed from the `fam*34` HEAD reruns tabled below: 17 families now hold bounded executed trips and 1 (IT) remains executed-failed — none of that evidence completes a cell.
+**Current-state update at HEAD `ce92d43ab8` (2026-12-21; supersedes the `4fee6723c5` block; sections 3–5 below remain the dated inventory at `9e1f5abb9f` and must not be lifted as current; schema in sections 1–2 unchanged).** Live board sampled 2026-12-21 (lane 449): `P08-MATRIX` Verification, `P08-UPGRADE` In Progress, `P08-NOTES` Verification, `P08-RELEASE` Backlog/Planned, `P04-READY` Blocked; `P05-POS-04` and `P05-CUSTOMER-04` **Done** (verification In Review); every `-05` Blocked; remaining `-02..-05` cards pending lead re-read. Result unchanged: **0 of 216 cells pass, 0 fail, 216 pending; approval `not-submitted` 18/18.** Historical queue.json recompute retained for reference only: 44 done / 82 review / 7 in_progress / 6 planned / 1 blocked / 1 waived (queue.json never governs). Upgrade mechanism (0 cells): lane 438 schema legs proven at `edd6544fa6`; lane 441 dump/restore data leg proven Control-only on a synthetic table (MATCH + tamper detected); carried risks: skip-green vacuity (evidence must grep `P08_DATA_DONE`), PG tools 18.7/18.6 skew, frozen-candidate rerun with pinned 18.6 tools owed, HoldingWrite data leg owed. P06 (0 cells): lane 431 RETRY wiring proven at HEAD (commit `832d300fcc`); lane 432 EXIT 3-case proof **stale at HEAD** (registration current, rerun owed); `P06-REVOKE` evidence inspection-only at `6777bc0fd5`; `P06-OFF` per-user grant leg missing. Per-family live-leg evidence remains the bounded `36228d915a`–`1e5b5ef48c` trips tabled below — vintage, HEAD rerun owed before quoting as current; IT still MISSING/executed-failed.
 
 Per-product readiness at this HEAD (each row: 12 cells = 2 version relations × 3 OS × 2 install modes; every cell pending with its gate):
 
 | Product | Standalone `-02` | Shell `-03` | Correctness `-04` | Submission `-05` | Cells | Approval |
 | --- | --- | --- | --- | --- | --- | --- |
 | APPS | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
-| POS | In Review — pending | In Review — pending; gate `P04-READY` Blocked | In Review — pending | Blocked — pending | 0/12 pending | `not-submitted` |
+| POS | In Review — pending | In Review — pending; gate `P04-READY` Blocked | Done (board; verification In Review) — pending | Blocked — pending | 0/12 pending | `not-submitted` |
 | PMS | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
 | FINANCE | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
 | PEOPLE | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
@@ -27,9 +27,9 @@ Per-product readiness at this HEAD (each row: 12 cells = 2 version relations × 
 | MANUFACTURING | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
 | IT | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
 | CRM | Verification — pending | Verification — pending; gate `P04-READY` Blocked | Verification — pending | Blocked — pending | 0/12 pending | `not-submitted` |
-| CUSTOMER | In Review — pending | In Review — pending; gate `P04-READY` Blocked | In Review — pending | Blocked — pending | 0/12 pending | `not-submitted` |
+| CUSTOMER | In Review — pending | In Review — pending; gate `P04-READY` Blocked | Done (board; verification In Review) — pending | Blocked — pending | 0/12 pending | `not-submitted` |
 
-Live-leg evidence per family at this HEAD (bounded `-04` trips only; a trip is evidence toward `-04`, never a cell pass — cells additionally need install/upgrade/restore/data/denial on one candidate SHA per OS × version relation). `MISSING` = no executed real PG/HTTP/browser proof in native-wave reports (`native/*/REPORT.md`) or proof commits; crate and fake-transport greens do not count. Refreshed from the `fam*34` lane reruns executed at `36228d915a`–`1e5b5ef48c` (each lane report binds its executed HEAD; scratch reports are lead-held evidence, not commits), superseding the `1533437154` vintage table. Source audit for the superseded table: matrix33 lane synthesis of `famgap33` + `finlive32`/`peoplelive31`/`saleslive31`/`supportlive31`/`cust31` + family verifier lanes (`fama31`/`famb31`/`famc31`), all read-only.
+Live-leg evidence per family at this HEAD (bounded `-04` trips only; a trip is evidence toward `-04`, never a cell pass — cells additionally need install/upgrade/restore/data/denial on one candidate SHA per OS × version relation). `MISSING` = no executed real PG/HTTP/browser proof in native-wave reports (`native/*/REPORT.md`) or proof commits; crate and fake-transport greens do not count. Refreshed from the `fam*34` lane reruns executed at `36228d915a`–`1e5b5ef48c` (each lane report binds its executed HEAD; scratch reports are lead-held evidence, not commits), superseding the `1533437154` vintage table. Source audit for the superseded table: matrix33 lane synthesis of `famgap33` + `finlive32`/`peoplelive31`/`saleslive31`/`supportlive31`/`cust31` + family verifier lanes (`fama31`/`famb31`/`famc31`), all read-only. Executed HEADs `36228d915a`–`1e5b5ef48c`; HEAD rerun owed before quoting as current; IT stays MISSING/executed-failed.
 
 | Family | Live-leg state | Pointer |
 | --- | --- | --- |
@@ -155,6 +155,8 @@ product_id,product_family,queue_tasks,release_version,package_digest_sha256,api_
 
 ## 3. Current fill state, derived from the queue
 
+> Dated inventory at `9e1f5abb9f` (2026-12-16) — historical; current state is the block at the top of this document.
+
 ### 3.1 Queue totals at HEAD
 
 Counted directly from [queue.json](../queue.json) (version 1.5, 141 tasks); identical to the generated [progress.md](../progress.md) phase table.
@@ -263,6 +265,8 @@ Searched `scripts/`, `ops/`, and `docs/` for install, upgrade, N−1, release-no
 
 ## 4. Gaps in dependency order toward P08-UPGRADE, P08-NOTES, and P08-RELEASE
 
+> Dated inventory at `9e1f5abb9f` (2026-12-16) — historical; current state is the block at the top of this document.
+
 Ordered by dependency: each gap lists the smallest next step that unblocks the following ones. Task counts are queue counts at the HEAD above; no step below is claimed started beyond its queue status.
 
 **G1 — Unblock the two `blocked` base tasks (`P03-CUT`, `P03-DEV`).** Smallest step: close the remaining open checkboxes recorded in [p03.md](p03.md) — for `P03-CUT`, verify signed-in requests, cookie boundaries, logout, replay, and rollback through a real browser session (edge-level denial is already proven); for `P03-DEV`, repeat the clean-fork protocol natively on Linux AMD64 with the editor and on WSL 2 (ARM64 native and AMD64-under-emulation numbers already recorded; emulation timings must not be reported as native). Unblocks: every OS/architecture claim in the matrix (72 `linux` + 72 `wsl2` cells, and native AMD64 rows inside `macos` cells).
@@ -296,6 +300,8 @@ Ordered by dependency: each gap lists the smallest next step that unblocks the f
 Dependency summary: G1 → G2 → G3 → (G4 → G5 → G6 → G7 per product, in parallel across families) with G8, G9, G10 as cross-cutting predecessors → G11 → G12 → G13, and G14 certifying the candidate on which G11–G13 evidence was produced. `P08-MATRIX` (this document) is the design predecessor of G11 only; it unblocks no product task.
 
 ## 5. Final-CI-gate entry checklist, in GOAL.md terms
+
+> Dated inventory at `9e1f5abb9f` (2026-12-16) — historical; current state is the block at the top of this document.
 
 Mapped term-for-term to "Parallel work and final CI policy" in [GOAL.md](../../../../GOAL.md). Nothing in this section has been run by this task; during implementation CI stays deferred and intermediate milestones push with `[skip ci]` (current HEAD itself carries the marker).
 
