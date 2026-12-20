@@ -558,10 +558,10 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
         Box::pin(async move {
             self.ready().await?;
             // procurement_stmt_5 bind order. The retained commit stores the
-            // post-stage receipt version (`expectedVersion + 1`): the staging
-            // step advances the Commerce fulfillment inside this same unit.
+            // post-stage receipt version (`expectedVersion + 2`): the staging
+            // steps advance the Commerce fulfillment twice inside this unit.
             let id = format!("{}-receipt-{index}", plan.match_id);
-            let captured = expected_version.checked_add(1).ok_or_else(changed)?;
+            let captured = expected_version.checked_add(2).ok_or_else(changed)?;
             let inserted = sqlx::query(
                 "INSERT INTO procurement_bill_match_receipts(id,match_id,fulfillment_id,captured_version) VALUES($1,$2,$3,$4)",
             )

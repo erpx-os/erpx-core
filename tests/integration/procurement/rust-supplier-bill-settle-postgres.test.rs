@@ -18,7 +18,7 @@ use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId, 
 use erpx_procurement_server::public::supplier_bill_command::{
     PgSupplierBillCommand, SupplierBillCommandActor, SupplierBillCommandFuture,
     SupplierBillCommandStaging, SupplierBillDecidePlan, SupplierBillRecordReceipt,
-    capture_supplier_bill,
+    capture_supplier_bill, decide_supplier_bill,
 };
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
@@ -367,6 +367,149 @@ async fn capture_settles_fleet762_shaped_receipt() {
         .await
         .unwrap();
         assert_eq!(ledger, (2, 2));
+    })
+    .await;
+}
+
+fn reviewer(user: &str) -> SupplierBillCommandActor {
+    SupplierBillCommandActor {
+        user_id: user.into(),
+        assignment_id: format!("assignment-{user}"),
+        company_id: CompanyId::new("company").unwrap(),
+        branch_id: Some("branch".into()),
+        department_id: None,
+        revision: 1,
+        assignment_version: 1,
+        permissions: vec![
+            "finance.read".into(),
+            "finance.write".into(),
+            "finance.approve".into(),
+            "commerce.read".into(),
+        ],
+        expires_at: NOW.get() + 60_000,
+    }
+}
+
+async fn run_decide(
+    pool: &DatabasePool,
+    actor: SupplierBillCommandActor,
+    match_id: &str,
+    input: Value,
+    key: &str,
+) -> Result<SupplierBillRecordReceipt, Error> {
+    let company = actor.company_id.clone();
+    PgUnitOfWork::new(pool.clone())
+        .run::<SupplierBillRecordReceipt, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let actor = actor.clone();
+                let input = input.clone();
+                let key = key.to_owned();
+                let match_id = match_id.to_owned();
+                let company = company.clone();
+                Box::pin(async move {
+                    let key = CommandKey::new(key)?;
+                    let mut repository = PgSupplierBillCommand::new(connection);
+                    let mut staging = SettleStaging { intents: Vec::new() };
+                    let receipt = decide_supplier_bill(
+                        &actor,
+                        &mut repository,
+                        &mut staging,
+                        &match_id,
+                        &input,
+                        key.as_str(),
+                        NOW,
+                    )
+                    .await?;
+                    settle(connection, &company, staging.intents, NOW).await?;
+                    Ok(receipt)
+                })
+            },
+        )
+        .await
+}
+
+#[tokio::test]
+async fn capture_decide_then_handoff_and_post_version_guards_hold() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let captured = run_capture_settle(&pool, preparer("preparer"), capture_input(), "chain-01")
+            .await
+            .unwrap_or_else(|error| panic!("CAPTURE_FAILED error={error:?}"));
+        assert_eq!(captured.id, "bill-match-chain-01");
+        let decided = run_decide(
+            &pool,
+            reviewer("reviewer"),
+            "bill-match-chain-01",
+            serde_json::json!({
+                "action": "approve",
+                "expectedVersion": 1,
+                "reason": "Receipt and invoice agree",
+                "varianceAccountId": "expense",
+            }),
+            "chain-decide-01",
+        )
+        .await
+        .unwrap_or_else(|error| panic!("DECIDE_FAILED error={error:?}"));
+        assert_eq!(decided.status.as_deref(), Some("approved"));
+        assert_eq!(decided.version, 2);
+        let versions: (i64, i64) = sqlx::query_as(
+            "SELECT \
+             (SELECT version FROM commerce_fulfillments WHERE id='fulfillment-1'),\
+             (SELECT captured_version FROM procurement_bill_match_receipts WHERE match_id='bill-match-chain-01')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            versions.0, versions.1,
+            "captured_version must equal the fulfillment version after capture settle"
+        );
+        let handoff_guard: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br \
+             JOIN commerce_fulfillments f ON f.id=br.fulfillment_id \
+             WHERE br.id=$1 AND br.match_id=$2 AND br.active=TRUE \
+             AND f.version=br.captured_version AND f.invoice_id IS NULL)",
+        )
+        .bind("bill-match-chain-01-receipt-0")
+        .bind("bill-match-chain-01")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert!(
+            handoff_guard,
+            "commerce invoicing handoff guard must pass for a captured+approved receipt"
+        );
+        sqlx::query(
+            "INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,\
+             due_date,currency,subtotal_minor,tax_minor,total_minor,outstanding_minor,\
+             debit_account_id,credit_account_id,status,version,created_by,created_at,updated_at) \
+             VALUES('invoice-chain-01','company','supplier','payable','BILL-CHAIN-01','2026-12-01',\
+             '2027-01-15','THB',160000,0,160000,160000,'clearing','payable','draft',1,'preparer',10,10)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE commerce_fulfillments SET invoice_id='invoice-chain-01',version=version+1 \
+             WHERE id='fulfillment-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let post_versions: (i64, i64) = sqlx::query_as(
+            "SELECT \
+             (SELECT version FROM commerce_fulfillments WHERE id='fulfillment-1'),\
+             (SELECT captured_version FROM procurement_bill_match_receipts WHERE match_id='bill-match-chain-01')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            post_versions.0,
+            post_versions.1 + 1,
+            "finance matched-post predicate must hold after invoice staging"
+        );
     })
     .await;
 }

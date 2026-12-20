@@ -355,7 +355,7 @@ async fn captures_bill_and_replays_idempotently() {
         .fetch_one(pool.raw())
         .await
         .unwrap();
-        assert_eq!(captured, 2);
+        assert_eq!(captured, 3);
         let line_count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM procurement_bill_match_lines WHERE match_id='bill-match-capture-1'",
         )
