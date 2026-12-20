@@ -9666,6 +9666,120 @@ async fn canonical_public_booking_response(
     }
 }
 
+struct RfqSessionBackend {
+    resolver: crate::rfq_bind::RfqSessionActorResolver,
+    inner: Arc<dyn erpx_procurement_server::public::native_r3_rfq::RfqHttpBackend>,
+}
+
+fn rfq_headers(
+    actor: &erpx_procurement_server::public::native_r3_rfq::RfqActor,
+) -> erpx_platform_runtime_server::public::http_support::HeaderMap {
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+    let mut headers = erpx_platform_runtime_server::public::http_support::HeaderMap::new();
+    let mut put = |name: &'static str, value: String| {
+        headers.insert(
+            HeaderName::from_static(name),
+            HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static("")),
+        );
+    };
+    put("x-erpx-context-user", actor.user_id.clone());
+    put("x-erpx-context-company", actor.company_id.as_str().to_owned());
+    put("x-erpx-context-assignment", actor.assignment_id.clone());
+    put(
+        "x-erpx-context-assignment-version",
+        actor.assignment_version.to_string(),
+    );
+    put("x-erpx-context-revision", actor.revision.to_string());
+    put("x-erpx-context-permissions", actor.permissions.join(","));
+    put("x-erpx-context-expires-at", actor.expires_at.to_string());
+    put(
+        "x-erpx-context-branch-id",
+        actor.branch_id.clone().unwrap_or_else(|| "-".to_owned()),
+    );
+    put(
+        "x-erpx-context-department-id",
+        actor.department_id.clone().unwrap_or_else(|| "-".to_owned()),
+    );
+    headers
+}
+
+impl RfqSessionBackend {
+    async fn resolve(
+        &self,
+        request: &erpx_procurement_server::public::native_r3_rfq::RfqHttpRequest<'_>,
+    ) -> Result<erpx_platform_runtime_server::public::http_support::HeaderMap, BusinessError> {
+        Ok(rfq_headers(&self.resolver.resolve(request).await?))
+    }
+}
+
+impl erpx_procurement_server::public::native_r3_rfq::RfqHttpBackend for RfqSessionBackend {
+    fn workspace<'a>(
+        &'a self,
+        request: erpx_procurement_server::public::native_r3_rfq::RfqHttpRequest<'a>,
+    ) -> erpx_procurement_server::public::native_r3_rfq::RfqHttpFuture<'a, serde_json::Value> {
+        Box::pin(async move {
+            let headers = self.resolve(&request).await?;
+            let request = erpx_procurement_server::public::native_r3_rfq::RfqHttpRequest {
+                host: request.host,
+                holding_slug: request.holding_slug,
+                headers: &headers,
+            };
+            self.inner.workspace(request).await
+        })
+    }
+
+    fn create<'a>(
+        &'a self,
+        request: erpx_procurement_server::public::native_r3_rfq::RfqHttpRequest<'a>,
+        input: serde_json::Value,
+        key: &'a str,
+    ) -> erpx_procurement_server::public::native_r3_rfq::RfqHttpFuture<'a, serde_json::Value> {
+        Box::pin(async move {
+            let headers = self.resolve(&request).await?;
+            let request = erpx_procurement_server::public::native_r3_rfq::RfqHttpRequest {
+                host: request.host,
+                holding_slug: request.holding_slug,
+                headers: &headers,
+            };
+            self.inner.create(request, input, key).await
+        })
+    }
+
+    fn detail<'a>(
+        &'a self,
+        request: erpx_procurement_server::public::native_r3_rfq::RfqHttpRequest<'a>,
+        id: &'a str,
+    ) -> erpx_procurement_server::public::native_r3_rfq::RfqHttpFuture<'a, serde_json::Value> {
+        Box::pin(async move {
+            let headers = self.resolve(&request).await?;
+            let request = erpx_procurement_server::public::native_r3_rfq::RfqHttpRequest {
+                host: request.host,
+                holding_slug: request.holding_slug,
+                headers: &headers,
+            };
+            self.inner.detail(request, id).await
+        })
+    }
+
+    fn act<'a>(
+        &'a self,
+        request: erpx_procurement_server::public::native_r3_rfq::RfqHttpRequest<'a>,
+        id: &'a str,
+        input: serde_json::Value,
+        key: &'a str,
+    ) -> erpx_procurement_server::public::native_r3_rfq::RfqHttpFuture<'a, serde_json::Value> {
+        Box::pin(async move {
+            let headers = self.resolve(&request).await?;
+            let request = erpx_procurement_server::public::native_r3_rfq::RfqHttpRequest {
+                host: request.host,
+                holding_slug: request.holding_slug,
+                headers: &headers,
+            };
+            self.inner.act(request, id, input, key).await
+        })
+    }
+}
+
 async fn assemble_checked(
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
@@ -13075,24 +13189,32 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(
-                            erpx_procurement_server::public::native_r3_rfq::pg_rfq_http_backend_with_staging(
-                                PgUnitOfWork::new(pools[i + 1].clone()),
-                                |request: &erpx_procurement_server::public::native_r3_rfq::RfqHttpRequest<'_>| {
-                                    crate::rfq_bind::rfq_actor_of(request)
-                                },
-                                Some(crate::work_probe::commerce_purchased_access_port(
-                                    holding.registration.holding_id.clone(),
-                                )),
-                                rfq_mode,
-                                Some(Arc::new(
-                                    |actor: &erpx_procurement_server::public::native_r3_rfq::RfqActor| {
-                                        crate::rfq_bind::rfq_evidence_port(actor)
-                                    },
-                                )),
-                                Some(Arc::new(crate::rfq_bind::RfqNoticeAdapter)),
+                        backend: Arc::new(RfqSessionBackend {
+                            resolver: crate::rfq_bind::RfqSessionActorResolver::new(
+                                config.policy.clone(),
+                                authorizer.clone(),
+                                holding.registration.holding_id.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
                             ),
-                        ),
+                            inner: Arc::new(
+                                erpx_procurement_server::public::native_r3_rfq::pg_rfq_http_backend_with_staging(
+                                    PgUnitOfWork::new(pools[i + 1].clone()),
+                                    |request: &erpx_procurement_server::public::native_r3_rfq::RfqHttpRequest<'_>| {
+                                        crate::rfq_bind::rfq_actor_of(request)
+                                    },
+                                    Some(crate::work_probe::commerce_purchased_access_port(
+                                        holding.registration.holding_id.clone(),
+                                    )),
+                                    rfq_mode,
+                                    Some(Arc::new(
+                                        |actor: &erpx_procurement_server::public::native_r3_rfq::RfqActor| {
+                                            crate::rfq_bind::rfq_evidence_port(actor)
+                                        },
+                                    )),
+                                    Some(Arc::new(crate::rfq_bind::RfqNoticeAdapter)),
+                                ),
+                            ),
+                        }),
                     },
                 );
                 ecommerce_native_targets.push(
@@ -14186,9 +14308,12 @@ async fn assemble_checked(
                         backend: Arc::new(
                             erpx_procurement_server::public::native_r3_supplier_bill_workspace::PgSupplierBillWorkspaceHttpBackend::new(
                                 PgUnitOfWork::new(pools[i + 1].clone()),
-                                Arc::new(crate::supplier_bill_workspace_bind::SupplierBillWorkspaceActorPortImpl::new(
+                                Arc::new(crate::supplier_bill_workspace_bind::SupplierBillWorkspaceActorPortImpl::new_with_session(
                                     pools[i + 1].clone(),
                                     holding.registration.holding_id.clone(),
+                                    config.policy.clone(),
+                                    authorizer.clone(),
+                                    Arc::new(FinanceJournalReadScopeHeaders),
                                 )),
                             ),
                         ),
