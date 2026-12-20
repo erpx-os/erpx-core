@@ -7568,7 +7568,7 @@ async fn pos_room_charge_submit(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_millis() as i64)
                 .unwrap_or(0);
-            crate::pair_pos_inbox::sync_submit(
+            let inbox = crate::pair_pos_inbox::sync_submit(
                 state.pool.clone(),
                 &outcome,
                 &authority,
@@ -7580,6 +7580,12 @@ async fn pos_room_charge_submit(
                 "command_id": outcome.command_id,
                 "status": outcome.status.as_str(),
                 "payload_hash": outcome.payload_hash,
+                "inboxSync": serde_json::json!({
+                    "outcome": inbox.outcome_str(),
+                    "code": inbox.code(),
+                    "caseOpened": inbox.case_opened(),
+                    "commandId": inbox.command_id(),
+                }),
                 "receipt": outcome
                     .receipt
                     .as_ref()

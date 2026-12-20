@@ -463,7 +463,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
             assert_eq!(opened.receipt_outcome, None);
             assert_eq!(count(&pos, cases, "bridge-cmd-0001").await, 1);
 
-            let restarted = PairInboxBridge::new(sender_backend(&pos, port, false));
+            let restarted = PairInboxBridge::new(std::sync::Arc::new(sender_backend(&pos, port, false)));
             let still = restarted
                 .verify_and_sync(
                     pos.clone(),
@@ -484,7 +484,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
             assert_eq!(count(&pos, receipts, "bridge-cmd-0001").await, 0);
             assert_eq!(seen_log(&seen), vec![post.clone()]);
 
-            let recovered = PairInboxBridge::new(sender_backend(&pos, port, true));
+            let recovered = PairInboxBridge::new(std::sync::Arc::new(sender_backend(&pos, port, true)));
             let done = recovered
                 .verify_and_sync(
                     pos.clone(),
@@ -514,7 +514,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
             assert_eq!(count(&pms, receipts, "bridge-cmd-0001").await, 1);
             assert_eq!(seen_log(&seen), vec![post.clone(), get1.clone()]);
 
-            let again = PairInboxBridge::new(sender_backend(&pos, port, false));
+            let again = PairInboxBridge::new(std::sync::Arc::new(sender_backend(&pos, port, false)));
             let dup = again
                 .verify_and_sync(
                     pos.clone(),

@@ -2395,10 +2395,26 @@ impl PairCommandBackend {
                 })
                 .await;
             match result {
-                Ok(report) => {
-                    for outcome in &report.outcomes {
-                        crate::pair_pos_inbox::sync_drain_outcome(pool.clone(), outcome, intent_now)
-                            .await;
+                Ok(mut report) => {
+                    for outcome in &mut report.outcomes {
+                        let inbox = crate::pair_pos_inbox::sync_drain_outcome(
+                            pool.clone(),
+                            outcome,
+                            intent_now,
+                        )
+                        .await;
+                        if !inbox.is_synced()
+                            && matches!(
+                                outcome.status,
+                                CommandStatus::AwaitingOutcome | CommandStatus::Conflicted
+                            )
+                        {
+                            let code = inbox.code();
+                            outcome.held = Some(match outcome.held.take() {
+                                Some(previous) => format!("{previous};{code}"),
+                                None => code,
+                            });
+                        }
                     }
                     outcomes.extend(report.outcomes);
                 }

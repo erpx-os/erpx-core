@@ -1,6 +1,6 @@
 use crate::domain::branch_offline::{
-    FieldConflict, OfflinePolicy, QueuedWork, RevokedField, WorkOutcome, WorkStatus,
-    plan_queued_work, reconcile_queued_work,
+    FieldConflict, InboxPlan, OfflinePolicy, QueuedWork, RevokedField, WorkOutcome, WorkStatus,
+    inbox_plan, plan_queued_work, reconcile_queued_work,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
@@ -51,10 +51,18 @@ pub trait HeadOfficePolicyRead {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InboxPlanEntry {
+    pub work_id: String,
+    pub status: WorkStatus,
+    pub plan: InboxPlan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReconcileReport {
     pub branch_id: String,
     pub reconciled_at: i64,
     pub outcomes: Vec<WorkOutcome>,
+    pub inbox_plans: Vec<InboxPlanEntry>,
 }
 
 pub async fn queue_work<Q: BranchWorkQueue>(
@@ -95,8 +103,14 @@ where
     let current = policies.current(branch_id).await?;
     let revoked = policies.revoked(branch_id).await?;
     let mut outcomes = Vec::with_capacity(queued.len());
+    let mut inbox_plans = Vec::with_capacity(queued.len());
     for work in &queued {
         if let Some(existing) = queue.outcome(&work.work_id).await? {
+            inbox_plans.push(InboxPlanEntry {
+                work_id: existing.work_id.clone(),
+                status: existing.status,
+                plan: inbox_plan(&existing),
+            });
             outcomes.push(existing);
             continue;
         }
@@ -113,12 +127,18 @@ where
             },
         };
         queue.record_outcome(&outcome).await?;
+        inbox_plans.push(InboxPlanEntry {
+            work_id: outcome.work_id.clone(),
+            status: outcome.status,
+            plan: inbox_plan(&outcome),
+        });
         outcomes.push(outcome);
     }
     Ok(ReconcileReport {
         branch_id: branch_id.to_owned(),
         reconciled_at: now,
         outcomes,
+        inbox_plans,
     })
 }
 
@@ -235,6 +255,16 @@ mod tests {
         assert_eq!(sim.outcome("work-a"), Some(report.outcomes[0].clone()));
         assert_eq!(sim.outcome("work-b"), Some(report.outcomes[1].clone()));
         assert_eq!(sim.outcome("work-c"), Some(report.outcomes[2].clone()));
+        assert_eq!(report.inbox_plans.len(), 3);
+        assert_eq!(report.inbox_plans[0].work_id, "work-a");
+        assert_eq!(report.inbox_plans[0].status, WorkStatus::Conflicted);
+        assert_eq!(report.inbox_plans[0].plan, InboxPlan::OpenCase);
+        assert_eq!(report.inbox_plans[1].work_id, "work-b");
+        assert_eq!(report.inbox_plans[1].status, WorkStatus::Reconciled);
+        assert_eq!(report.inbox_plans[1].plan, InboxPlan::NoCase);
+        assert_eq!(report.inbox_plans[2].work_id, "work-c");
+        assert_eq!(report.inbox_plans[2].status, WorkStatus::Conflicted);
+        assert_eq!(report.inbox_plans[2].plan, InboxPlan::OpenCase);
     }
 
     #[tokio::test]
@@ -320,6 +350,10 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(second.outcomes, vec![stored.clone()]);
+        assert_eq!(second.inbox_plans.len(), 1);
+        assert_eq!(second.inbox_plans[0].work_id, "work-a");
+        assert_eq!(second.inbox_plans[0].status, WorkStatus::Reconciled);
+        assert_eq!(second.inbox_plans[0].plan, InboxPlan::NoCase);
         assert_eq!(sim.outcome("work-a"), Some(stored));
     }
 }

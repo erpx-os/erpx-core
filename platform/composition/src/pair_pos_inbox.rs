@@ -11,6 +11,7 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{AssignmentId, BusinessError, FailureKind};
+use erpx_workflow_server::public::branch_offline::InboxSyncOutcome;
 
 pub fn submit_actor(
     authority: &PosPairSubmitAuthority,
@@ -54,12 +55,10 @@ async fn sync(
     actor: &Actor,
     scope: &CaseScope,
     now: i64,
-) {
-    if let Err(error) = sync_transport_outcome(pool, outcome, actor, scope, now).await {
-        eprintln!(
-            "POS Inbox sync failed ({}). Verify the command status before retrying.",
-            error.code
-        );
+) -> InboxSyncOutcome {
+    match sync_transport_outcome(pool, outcome, actor, scope, now).await {
+        Ok(case) => InboxSyncOutcome::synced(&outcome.command_id, case.is_some()),
+        Err(error) => InboxSyncOutcome::failed(&outcome.command_id, &error.code),
     }
 }
 
@@ -69,10 +68,10 @@ pub async fn sync_submit(
     authority: &PosPairSubmitAuthority,
     assignment: &AssignmentId,
     now: i64,
-) {
+) -> InboxSyncOutcome {
     let actor = submit_actor(authority, assignment, now);
     let scope = submit_scope(authority);
-    sync(pool, outcome, &actor, &scope, now).await;
+    sync(pool, outcome, &actor, &scope, now).await
 }
 
 pub async fn sync_status(
@@ -81,10 +80,10 @@ pub async fn sync_status(
     actor: &PosPairVerifyActor,
     binding: &CommandCallerBinding,
     now: i64,
-) {
+) -> InboxSyncOutcome {
     let inbox_actor = status_actor(actor, now);
     let scope = status_scope(binding);
-    sync(pool, outcome, &inbox_actor, &scope, now).await;
+    sync(pool, outcome, &inbox_actor, &scope, now).await
 }
 
 pub fn drain_actor(binding: &CommandCallerBinding, assignment: &AssignmentId, now: i64) -> Actor {
@@ -145,37 +144,32 @@ async fn load_drain_facts(
         .map_err(business)
 }
 
-pub async fn sync_drain_outcome(pool: DatabasePool, outcome: &QueuedReplayOutcome, now: i64) {
+pub async fn sync_drain_outcome(
+    pool: DatabasePool,
+    outcome: &QueuedReplayOutcome,
+    now: i64,
+) -> InboxSyncOutcome {
     let facts = match load_drain_facts(&pool, &outcome.command_id, now).await {
         Ok(Some(facts)) => facts,
         Ok(None) => {
-            eprintln!(
-                "POS Inbox drain sync skipped: no caller binding. Verify the command status before retrying."
-            );
-            return;
+            return InboxSyncOutcome::skipped_no_caller_binding(&outcome.command_id);
         }
         Err(error) => {
-            eprintln!(
-                "POS Inbox drain sync failed ({}). Verify the command status before retrying.",
-                error.code
+            return InboxSyncOutcome::skipped_facts_unavailable(
+                &outcome.command_id,
+                &error.code,
             );
-            return;
         }
     };
     let (binding, assignment) = facts;
     let Some(assignment) = assignment else {
-        eprintln!(
-            "POS Inbox drain sync skipped: no unique current assignment. Verify the command status before retrying."
-        );
-        return;
+        return InboxSyncOutcome::skipped_no_unique_assignment(&outcome.command_id);
     };
     let actor = drain_actor(&binding, &assignment, now);
     let scope = drain_scope(&binding);
-    if let Err(error) = sync_replay_outcome(pool, outcome, &actor, &scope, now).await {
-        eprintln!(
-            "POS Inbox drain sync failed ({}). Verify the command status before retrying.",
-            error.code
-        );
+    match sync_replay_outcome(pool, outcome, &actor, &scope, now).await {
+        Ok(case) => InboxSyncOutcome::synced(&outcome.command_id, case.is_some()),
+        Err(error) => InboxSyncOutcome::failed(&outcome.command_id, &error.code),
     }
 }
 

@@ -13,6 +13,8 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
+use erpx_workflow_server::public::branch_offline::InboxSyncOutcome;
+use std::sync::Arc;
 
 const PAYLOAD_MAX: usize = 65_536;
 
@@ -30,7 +32,7 @@ pub struct PairInboxSync {
 }
 
 pub struct PairInboxBridge {
-    backend: PairCommandBackend,
+    backend: Arc<PairCommandBackend>,
 }
 
 #[derive(Debug)]
@@ -406,7 +408,7 @@ pub async fn sync_replay_report(
 }
 
 impl PairInboxBridge {
-    pub fn new(backend: PairCommandBackend) -> Self {
+    pub fn new(backend: Arc<PairCommandBackend>) -> Self {
         Self { backend }
     }
 
@@ -444,6 +446,38 @@ impl PairInboxBridge {
             status: outcome.status,
             case,
         })
+    }
+
+    pub async fn verify_and_sync_typed(
+        &self,
+        pool: DatabasePool,
+        pair_id: &str,
+        command_id: &str,
+        actor: &Actor,
+        scope: &CaseScope,
+        now: i64,
+    ) -> Result<(CommandTransportOutcome, InboxSyncOutcome), BusinessError> {
+        let outcome = self
+            .backend
+            .verify_pair_command(pair_id, command_id, now)
+            .await?;
+        let sync = match sync_outcome(
+            pool,
+            outcome.command_id.clone(),
+            outcome.status,
+            outcome.payload_hash.clone(),
+            outcome.receipt.clone(),
+            Some(pair_id.to_owned()),
+            actor.clone(),
+            scope.clone(),
+            now,
+        )
+        .await
+        {
+            Ok(case) => InboxSyncOutcome::synced(&outcome.command_id, case.is_some()),
+            Err(error) => InboxSyncOutcome::failed(&outcome.command_id, &error.code),
+        };
+        Ok((outcome, sync))
     }
 
     pub async fn replay_and_sync(

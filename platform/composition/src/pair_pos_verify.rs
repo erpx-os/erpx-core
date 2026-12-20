@@ -29,6 +29,7 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
+use erpx_workflow_server::public::branch_offline::InboxSyncOutcome;
 use sqlx::PgConnection;
 use std::{
     collections::BTreeMap,
@@ -154,6 +155,7 @@ pub struct PosPairStatus {
     pub payload_hash: String,
     pub checked_at: i64,
     pub receipt: Option<CommandReceipt>,
+    pub inbox: InboxSyncOutcome,
 }
 
 fn require_pair_status_access(
@@ -196,6 +198,7 @@ fn status_from_outcome(
     binding: &CommandCallerBinding,
     intent: &CommandIntent,
     outcome: CommandTransportOutcome,
+    inbox: InboxSyncOutcome,
     now: i64,
 ) -> Result<PosPairStatus, BusinessError> {
     if outcome.command_id != intent.command_id || outcome.payload_hash != intent.payload_hash {
@@ -221,6 +224,7 @@ fn status_from_outcome(
         payload_hash: intent.payload_hash.clone(),
         checked_at,
         receipt: outcome.receipt,
+        inbox,
     })
 }
 
@@ -266,7 +270,13 @@ where
     let outcome = verify_pair_command(repository, transport, command_id, now)
         .await
         .map_err(business)?;
-    status_from_outcome(&binding, &intent, outcome, now)
+    status_from_outcome(
+        &binding,
+        &intent,
+        outcome,
+        InboxSyncOutcome::not_attempted(&intent.command_id),
+        now,
+    )
 }
 
 async fn pool_for_pair(
@@ -336,7 +346,7 @@ async fn load_status_facts(
 
 pub struct PosPairVerifyBackend {
     holdings: BTreeMap<String, DatabasePool>,
-    pair_backend: Arc<crate::pair_command_transport::PairCommandBackend>,
+    bridge: crate::pair_inbox_bridge::PairInboxBridge,
 }
 
 impl PosPairVerifyBackend {
@@ -346,7 +356,7 @@ impl PosPairVerifyBackend {
     ) -> Self {
         Self {
             holdings,
-            pair_backend,
+            bridge: crate::pair_inbox_bridge::PairInboxBridge::new(pair_backend),
         }
     }
 
@@ -370,19 +380,25 @@ impl PosPairVerifyBackend {
         let pair = pair.ok_or_else(pair_not_found)?;
         let binding = binding.ok_or_else(pair_not_found)?;
         require_pair_status_access(actor, pair_id, &intent, &pair, &binding, receipt.as_ref())?;
-        let outcome = self
-            .pair_backend
-            .verify_pair_command(pair_id, command_id, now)
+        let inbox_actor = crate::pair_pos_inbox::status_actor(actor, now);
+        let scope = crate::pair_pos_inbox::status_scope(&binding);
+        let (outcome, inbox) = self
+            .bridge
+            .verify_and_sync_typed(
+                pool.clone(),
+                pair_id,
+                command_id,
+                &inbox_actor,
+                &scope,
+                now,
+            )
             .await?;
         let (intent, pair, stored, binding) = load_status_facts(&pool, command_id).await?;
         let intent = intent.ok_or_else(transport_command_not_found)?;
         let pair = pair.ok_or_else(pair_not_found)?;
         let binding = binding.ok_or_else(pair_not_found)?;
         require_pair_status_access(actor, pair_id, &intent, &pair, &binding, stored.as_ref())?;
-        let sync_outcome = outcome.clone();
-        let status = status_from_outcome(&binding, &intent, outcome, now)?;
-        crate::pair_pos_inbox::sync_status(pool.clone(), &sync_outcome, actor, &binding, now).await;
-        Ok(status)
+        status_from_outcome(&binding, &intent, outcome, inbox, now)
     }
 }
 
@@ -535,6 +551,12 @@ fn status_json(status: &PosPairStatus) -> serde_json::Value {
             "recordedAt": receipt.recorded_at,
             "checkedAt": receipt.checked_at,
         })),
+        "inboxSync": serde_json::json!({
+            "outcome": status.inbox.outcome_str(),
+            "code": status.inbox.code(),
+            "caseOpened": status.inbox.case_opened(),
+            "commandId": status.inbox.command_id(),
+        }),
     })
 }
 
