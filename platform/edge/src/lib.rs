@@ -1242,6 +1242,7 @@ fn has_product_cookie(headers: &HeaderMap) -> bool {
 }
 
 pub const CATALOG_VERIFY_PATH: &str = "/api/v1/catalog/verify";
+pub const SIGN_OUT_PATH: &str = "/api/auth/sign-out";
 
 fn selector_unsafe(path: &str) -> bool {
     let Some(decoded_path) = decoded(path) else {
@@ -1364,6 +1365,9 @@ pub fn select_route_with_identity(
         } else {
             Route::Fallback
         };
+    }
+    if *method == Method::POST && path == SIGN_OUT_PATH {
+        return Route::Native;
     }
     let mut segments = path.split('/');
     if segments.next() != Some("")
@@ -3138,6 +3142,74 @@ mod tests {
     }
 
     #[test]
+    fn cutover_selects_native_for_sign_out_on_holding_hosts() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["__Host-erpx-product=tok-1"]);
+        let unauthed = cookie_headers(&[]);
+        for headers in [&authed, &unauthed] {
+            assert_eq!(
+                select_route_with_identity(
+                    holding.host,
+                    &Method::POST,
+                    SIGN_OUT_PATH,
+                    headers,
+                    false,
+                ),
+                Route::Native
+            );
+        }
+        assert_eq!(
+            select_route_with_identity(
+                holding.host,
+                &Method::POST,
+                "/api/auth/sign-out?next=1",
+                &authed,
+                false,
+            ),
+            Route::Native
+        );
+        assert_eq!(
+            select_route_with_identity(
+                "ACME.JESADAKORN.COM:443",
+                &Method::POST,
+                SIGN_OUT_PATH,
+                &authed,
+                false,
+            ),
+            Route::Native
+        );
+        for method in [Method::GET, Method::PUT, Method::DELETE] {
+            assert_eq!(
+                select_route_with_identity(holding.host, &method, SIGN_OUT_PATH, &authed, false,),
+                Route::Fallback,
+                "{method}"
+            );
+        }
+        assert_eq!(
+            select_route(holding.host, SIGN_OUT_PATH, &authed),
+            Route::Fallback
+        );
+        for (host, path) in [
+            (ACCOUNT_HOST, SIGN_OUT_PATH),
+            (RETIRED_CONSOLE_HOST, SIGN_OUT_PATH),
+            ("unknown.test", SIGN_OUT_PATH),
+            (holding.host, "/api/auth/sign-out/"),
+            (holding.host, "/api/auth/sign-out/extra"),
+            (holding.host, "/api/auth/SIGN-OUT"),
+            (holding.host, "/api/auth/sign%2dout"),
+            (holding.host, "/api//auth/sign-out"),
+            (holding.host, "/api/auth/sign-outx"),
+            (holding.host, "/api/auth/sign-in/email"),
+        ] {
+            assert_eq!(
+                select_route_with_identity(host, &Method::POST, path, &authed, false),
+                Route::Fallback,
+                "{host} {path}"
+            );
+        }
+    }
+
+    #[test]
     fn cutover_selects_native_for_learn_pages_with_product_cookie() {
         let holding = &HOLDINGS[0];
         let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
@@ -3730,6 +3802,72 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn cutover_dispatches_sign_out_to_native_on_holding_hosts() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::POST,
+            holding.host,
+            SIGN_OUT_PATH,
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "native"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::POST,
+            holding.host,
+            SIGN_OUT_PATH,
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "native"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::POST,
+            ACCOUNT_HOST,
+            SIGN_OUT_PATH,
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            SIGN_OUT_PATH,
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+        let (status, _) = call_cutover(
+            router,
+            Method::POST,
+            RETIRED_CONSOLE_HOST,
+            SIGN_OUT_PATH,
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
         assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
     }
 
