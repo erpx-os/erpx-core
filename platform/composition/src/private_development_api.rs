@@ -3136,6 +3136,8 @@ struct LocalConfigurationDocument {
     web_bundle_dir: Option<String>,
     #[serde(default)]
     finance_journal_reads: Option<Vec<FinanceReadDocument>>,
+    #[serde(default)]
+    finance_journal_creates: Option<Vec<String>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -3173,6 +3175,7 @@ pub struct LocalApiConfiguration {
     installation: Option<LocalInstallationIdentity>,
     web_bundle_dir: Option<std::path::PathBuf>,
     finance_journal_reads: Option<BTreeSet<CompanyId>>,
+    finance_journal_creates: BTreeSet<HoldingId>,
 }
 impl fmt::Debug for LocalApiConfiguration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -3350,6 +3353,19 @@ impl LocalApiConfiguration {
                 Some(companies)
             }
         };
+        let mut finance_journal_creates = BTreeSet::new();
+        if let Some(creates) = &doc.finance_journal_creates {
+            for id in creates {
+                if id.as_str() != LOCAL_HOLDING_ID {
+                    return Err("PRIVATE_API_FINANCE_CONFIGURATION_INVALID");
+                }
+                let holding = HoldingId::new(id.as_str())
+                    .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?;
+                if !finance_journal_creates.insert(holding) {
+                    return Err("PRIVATE_API_FINANCE_CONFIGURATION_INVALID");
+                }
+            }
+        }
         Ok(Self {
             listen,
             data_home,
@@ -3362,6 +3378,7 @@ impl LocalApiConfiguration {
             installation: None,
             web_bundle_dir,
             finance_journal_reads,
+            finance_journal_creates,
         })
     }
     pub fn listen_address(&self) -> SocketAddr {
@@ -3955,7 +3972,7 @@ impl LocalApiConfiguration {
             finance_field_service_receipt_writes: BTreeSet::new(),
             finance_journal_posts: BTreeSet::new(),
             finance_field_service_journal_posts: BTreeSet::new(),
-            finance_journal_creates: BTreeSet::new(),
+            finance_journal_creates: self.finance_journal_creates,
             finance_journal_edits: BTreeSet::new(),
             finance_journal_reversals: BTreeSet::new(),
             support_ticket_writes: vec![(
