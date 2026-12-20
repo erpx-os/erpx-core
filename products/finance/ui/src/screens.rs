@@ -258,6 +258,10 @@ pub fn merge_journals(base: &[Journal], extra: &[Journal], incoming: &[Journal])
     merged
 }
 
+pub fn chartless(error: &FinanceError) -> bool {
+    matches!(error, FinanceError::Conflict(message) if message == "Create a chart of accounts first.")
+}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -15888,9 +15892,13 @@ pub fn FinanceHome(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
         (page.items.len(), page.next_cursor.is_some())
     });
     let got_journals = journals.read();
-    let (jou_value, jou_caption) = tile(view((*got_journals).as_ref()), |page: &JournalPage| {
-        (page.items.len(), page.next_cursor.is_some())
-    });
+    let jou_view = view((*got_journals).as_ref());
+    let (jou_value, jou_caption) = match &jou_view {
+        View::Fail(error) if chartless(error) => ("0".to_owned(), "First page".to_owned()),
+        _ => tile(jou_view, |page: &JournalPage| {
+            (page.items.len(), page.next_cursor.is_some())
+        }),
+    };
     let got_refunds = refunds.read();
     let (ref_value, ref_caption) = tile(view((*got_refunds).as_ref()), |page: &RefundPage| {
         (page.items.len(), false)
@@ -16277,6 +16285,7 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
             merged.extend(more_now.iter().map(journal_row));
             (merged, None)
         }
+        View::Fail(error) if chartless(error) => (Vec::new(), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
@@ -36332,6 +36341,7 @@ mod review_tests {
         assert_eq!(default_chart_id(&[]), "");
     }
 
+    #[test]
     fn untouched_init_selects_operations_ledger() {
         let charts = vec![
             chart_ref("chart-acme-co", "Acme Corporation IFRS"),
@@ -36345,6 +36355,24 @@ mod review_tests {
         );
         assert_eq!(initial_chart_sel("", &[]), "");
     }
+
+    #[test]
+    fn chartless_conflict_is_exactly_the_chart_required_message() {
+        assert!(chartless(&FinanceError::Conflict(
+            "Create a chart of accounts first.".to_owned()
+        )));
+        assert!(!chartless(&FinanceError::Conflict(
+            "Create a chart of accounts first".to_owned()
+        )));
+        assert!(!chartless(&FinanceError::Conflict(
+            "The record changed.".to_owned()
+        )));
+        assert!(!chartless(&FinanceError::Unavailable(
+            "Create a chart of accounts first.".to_owned()
+        )));
+        assert!(!chartless(&FinanceError::Unauthorized));
+    }
+
     #[test]
     fn build_draft_fails_closed() {
         let lines = vec![
