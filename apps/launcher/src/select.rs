@@ -5,6 +5,7 @@ pub enum Product {
     Assets,
     Pos,
     Projects,
+    Quality,
     Support,
     Manufacturing,
     Pms,
@@ -19,6 +20,7 @@ pub enum Product {
     Service,
     Apps,
     Agent,
+    Admin,
 }
 
 impl Product {
@@ -29,6 +31,7 @@ impl Product {
             Product::Assets => "assets",
             Product::Pos => "pos",
             Product::Projects => "projects",
+            Product::Quality => "quality",
             Product::Support => "support",
             Product::Manufacturing => "manufacturing",
             Product::Pms => "pms",
@@ -43,6 +46,7 @@ impl Product {
             Product::Service => "service",
             Product::Apps => "apps",
             Product::Agent => "agent",
+            Product::Admin => "admin",
         }
     }
 
@@ -53,6 +57,7 @@ impl Product {
             Product::Assets => "ASSETS",
             Product::Pos => "POS",
             Product::Projects => "PROJECTS",
+            Product::Quality => "QUALITY",
             Product::Support => "SUPPORT",
             Product::Manufacturing => "MANUFACTURING",
             Product::Pms => "PMS",
@@ -67,6 +72,7 @@ impl Product {
             Product::Service => "SERVICE",
             Product::Apps => "APPS",
             Product::Agent => "AGENT",
+            Product::Admin => "ADMIN",
         }
     }
 
@@ -77,6 +83,7 @@ impl Product {
             "assets" => Some(Product::Assets),
             "pos" => Some(Product::Pos),
             "projects" => Some(Product::Projects),
+            "quality" => Some(Product::Quality),
             "support" => Some(Product::Support),
             "manufacturing" => Some(Product::Manufacturing),
             "pms" => Some(Product::Pms),
@@ -91,6 +98,7 @@ impl Product {
             "service" => Some(Product::Service),
             "apps" => Some(Product::Apps),
             "agent" => Some(Product::Agent),
+            "admin" => Some(Product::Admin),
             _ => None,
         }
     }
@@ -1771,6 +1779,7 @@ mod tests {
             "assets",
             "pos",
             "projects",
+            "quality",
             "support",
             "manufacturing",
             "pms",
@@ -1785,6 +1794,7 @@ mod tests {
             "service",
             "apps",
             "agent",
+            "admin",
         ] {
             assert_eq!(Product::from_slug(slug).map(|p| p.slug()), Some(slug));
         }

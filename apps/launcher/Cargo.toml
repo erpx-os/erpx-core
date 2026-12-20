@@ -21,6 +21,7 @@ erpx-sales-product-ui = { path = "../../products/sales/ui" }
 erpx-assets-product-ui = { path = "../../products/assets/ui" }
 erpx-pos-product-ui = { path = "../../products/pos/ui" }
 erpx-projects-product-ui = { path = "../../products/projects/ui" }
+erpx-quality-product-ui = { path = "../../products/quality/ui" }
 erpx-support-product-ui = { path = "../../products/support/ui" }
 erpx-manufacturing-product-ui = { path = "../../products/manufacturing/ui" }
 erpx-pms-product-ui = { path = "../../products/pms/ui" }
@@ -35,6 +36,7 @@ erpx-recruit-product-ui = { path = "../../products/recruit/ui-dioxus" }
 erpx-service-product-ui = { path = "../../products/service/ui-dioxus" }
 erpx-apps-product-ui = { path = "../../products/apps/ui-dioxus" }
 erpx-agent-product-ui = { path = "../../products/agent/ui-dioxus" }
+erpx-admin-product-ui = { path = "../../products/admin/ui-dioxus" }
 erpx-ui = { path = "../../platform/ui" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

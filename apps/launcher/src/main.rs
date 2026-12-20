@@ -1,3 +1,4 @@
+mod admin;
 mod agent;
 mod apps;
 mod assets;
@@ -14,6 +15,7 @@ mod people;
 mod pms;
 mod pos;
 mod projects;
+mod quality;
 mod recruit;
 mod role_choice;
 mod sales;
@@ -286,6 +288,7 @@ fn root(product: select::Product) -> fn() -> dioxus::prelude::Element {
         select::Product::Assets => assets::AssetsStandalone,
         select::Product::Pos => pos::PosStandalone,
         select::Product::Projects => projects::ProjectsStandalone,
+        select::Product::Quality => quality::QualityStandalone,
         select::Product::Support => support::SupportStandalone,
         select::Product::Manufacturing => manufacturing::ManufacturingStandalone,
         select::Product::Pms => pms::PmsStandalone,
@@ -300,6 +303,7 @@ fn root(product: select::Product) -> fn() -> dioxus::prelude::Element {
         select::Product::Service => service::ServiceStandalone,
         select::Product::Apps => apps::AppsStandalone,
         select::Product::Agent => agent::AgentStandalone,
+        select::Product::Admin => admin::AdminStandalone,
     }
 }
 
