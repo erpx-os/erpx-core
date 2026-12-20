@@ -857,6 +857,10 @@
     },
     {
       "method": "GET",
+      "path": "people-payroll/people-list"
+    },
+    {
+      "method": "GET",
       "path": "people/payroll/summary"
     },
     {
@@ -2110,6 +2114,14 @@
     {
       "method": "POST",
       "path": "iam/people-relationships/apply"
+    },
+    {
+      "method": "GET",
+      "path": "iam/directory-operations"
+    },
+    {
+      "method": "GET",
+      "path": "iam/people-access"
     },
     {
       "method": "POST",
