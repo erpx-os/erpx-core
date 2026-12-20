@@ -19,6 +19,7 @@
             var onDom = path === "/dom" || path.indexOf("/dom/") === 0;
             if (onDom) return;
             if (path === "/forgot-password" || path === "/reset-password") return;
+            if (path.indexOf("/support/") === 0) return;
             var forced = null;
             try { forced = new URLSearchParams(window.location.search).get("renderer"); } catch (e) { forced = null; }
             if (forced === "self") return;

@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_support_product_ui::{
-    CaseList, CaseRecord, DeskList, DeskNew, DeskRecord, HttpSupportPort, IncidentList,
+    CaseList, CaseRecord, DeskList, DeskNew, DeskNewGuard, DeskRecord, HttpSupportPort,
+    IncidentList,
     IncidentRecord, PortalList, PortalRecord, ServiceTeamList, SessionList, SessionRecord, SlaList,
     SupportHome, SupportPort, TicketList, TicketRecord, desk_request_kind,
 };
@@ -186,6 +187,31 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         "session" => Entry::Link(Link::Session(id.to_owned())),
         "portal" => Entry::Link(Link::PortalRecord(id.to_owned())),
         _ => Entry::Unavailable,
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn entry_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let valid_slug = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 128
+            && value.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+            })
+    };
+    match parts.as_slice() {
+        ["", "support", slug] => valid_slug(slug),
+        ["", "support", slug, "desk-new"] => valid_slug(slug),
+        ["", "support", slug, kind, id] => {
+            valid_slug(slug)
+                && matches!(
+                    *kind,
+                    "ticket" | "desk" | "case" | "incident" | "session" | "portal"
+                )
+                && clean_id(id).is_some_and(|value| value == *id)
+        }
+        _ => false,
     }
 }
 
@@ -400,6 +426,15 @@ pub fn SupportStandalone() -> Element {
     let stand = crate::select::stand("SUPPORT");
     let fallback = crate::select::context("SUPPORT");
     let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
+    let mut desk_dirty = use_signal(|| false);
+    let mut desk_pending = use_signal(|| false);
+    let mut desk_release = use_signal(|| 0u64);
+    let mut desk_guard = use_context_provider(|| DeskNewGuard {
+        dirty: desk_dirty,
+        pending: desk_pending,
+        release: desk_release,
+    });
+    let mut pending_screen = use_signal(|| None::<Screen>);
     let Gate::Open(context) = gate(held.read().clone()) else {
         return rsx! {
             div { class: "sup-root",
@@ -459,6 +494,21 @@ pub fn SupportStandalone() -> Element {
         _ => None,
     };
     let mut screen = use_signal(|| linked_screen);
+    let go = Callback::new(move |target: Screen| {
+        if target != Screen::DeskNew && *desk_guard.dirty.peek() {
+            pending_screen.set(Some(target));
+            desk_guard.pending.set(true);
+        } else {
+            screen.set(target);
+        }
+    });
+    use_effect(move || {
+        if *desk_guard.release.read() > 0 {
+            if let Some(target) = pending_screen.write().take() {
+                screen.set(target);
+            }
+        }
+    });
     let mut ticket_text = use_signal(|| linked_ticket.clone().unwrap_or_default());
     let mut ticket_id = use_signal(|| linked_ticket.clone());
     let mut desk_text = use_signal(|| linked_desk.clone().unwrap_or_default());
@@ -629,7 +679,7 @@ pub fn SupportStandalone() -> Element {
                     class: if tabbed == active { "sup-btn" } else { "sup-btn sup-btn-ghost" },
                     type: "button",
                     aria_pressed: if tabbed == active { "true" } else { "false" },
-                    onclick: move |_| screen.set(tabbed),
+                    onclick: move |_| go.call(tabbed),
                     "{tabbed.label()}"
                 }
             }
@@ -874,7 +924,7 @@ pub fn SupportStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Gate, Link, Screen, clean_id, entry_for, gate, lookup_ready};
+    use super::{Entry, Gate, Link, Screen, clean_id, entry_for, entry_path, gate, lookup_ready};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -1004,6 +1054,34 @@ mod tests {
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains("Sign in required"));
+    }
+
+    #[test]
+    fn entry_path_accepts_support_deep_links_only() {
+        for path in [
+            "/support/local",
+            "/support/local/desk-new",
+            "/support/local/ticket/supbrowser-desk-1",
+            "/support/acme/desk/req-1",
+            "/support/acme/case/case-1",
+            "/support/acme/incident/inc-1",
+            "/support/acme/session/ses-1",
+            "/support/acme/portal/por-1",
+        ] {
+            assert!(entry_path(path), "{path}");
+        }
+        for path in [
+            "/support",
+            "/support/",
+            "/support/local/unknown/req-1",
+            "/support/local/ticket/",
+            "/support/local/ticket/a/b",
+            "/support/ACME/ticket/req-1",
+            "/dom/support/local/ticket/req-1",
+            "/support/local/desk-new/extra",
+        ] {
+            assert!(!entry_path(path), "{path}");
+        }
     }
 
     #[test]

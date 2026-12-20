@@ -6211,6 +6211,30 @@ fn ServiceTeamRecordView(port: SupportPort, slug: String, id: String) -> Element
 #[component]
 fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) -> Element {
     let mut screen = use_signal(|| SupportScreen::Home);
+    let mut desk_dirty = use_signal(|| false);
+    let mut desk_pending = use_signal(|| false);
+    let mut desk_release = use_signal(|| 0u64);
+    let mut desk_guard = use_context_provider(|| erpx_support_product_ui::DeskNewGuard {
+        dirty: desk_dirty,
+        pending: desk_pending,
+        release: desk_release,
+    });
+    let mut pending_screen = use_signal(|| None::<SupportScreen>);
+    let go = Callback::new(move |target: SupportScreen| {
+        if target != SupportScreen::DeskNew && *desk_guard.dirty.peek() {
+            pending_screen.set(Some(target));
+            desk_guard.pending.set(true);
+        } else {
+            screen.set(target);
+        }
+    });
+    use_effect(move || {
+        if *desk_guard.release.read() > 0 {
+            if let Some(target) = pending_screen.write().take() {
+                screen.set(target);
+            }
+        }
+    });
     let mut ticket_text = use_signal(String::new);
     let mut ticket_id = use_signal(|| None::<String>);
     let mut desk_text = use_signal(String::new);
@@ -6259,7 +6283,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::Home { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::Home { "true" } else { "false" },
                     aria_label: "Open support home",
-                    onclick: move |_| screen.set(SupportScreen::Home),
+                    onclick: move |_| go.call(SupportScreen::Home),
                     span { class: "fx-tile-label", "Home" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6267,7 +6291,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::Tickets { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::Tickets { "true" } else { "false" },
                     aria_label: "Open tickets",
-                    onclick: move |_| screen.set(SupportScreen::Tickets),
+                    onclick: move |_| go.call(SupportScreen::Tickets),
                     span { class: "fx-tile-label", "Tickets" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6275,7 +6299,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::Ticket { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::Ticket { "true" } else { "false" },
                     aria_label: "Open ticket",
-                    onclick: move |_| screen.set(SupportScreen::Ticket),
+                    onclick: move |_| go.call(SupportScreen::Ticket),
                     span { class: "fx-tile-label", "Ticket" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6283,7 +6307,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::DeskTickets { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::DeskTickets { "true" } else { "false" },
                     aria_label: "Open desk tickets",
-                    onclick: move |_| screen.set(SupportScreen::DeskTickets),
+                    onclick: move |_| go.call(SupportScreen::DeskTickets),
                     span { class: "fx-tile-label", "Desk tickets" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6291,7 +6315,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::DeskTicket { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::DeskTicket { "true" } else { "false" },
                     aria_label: "Open desk ticket",
-                    onclick: move |_| screen.set(SupportScreen::DeskTicket),
+                    onclick: move |_| go.call(SupportScreen::DeskTicket),
                     span { class: "fx-tile-label", "Desk ticket" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6299,7 +6323,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::DeskNew { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::DeskNew { "true" } else { "false" },
                     aria_label: "Open new desk request",
-                    onclick: move |_| screen.set(SupportScreen::DeskNew),
+                    onclick: move |_| go.call(SupportScreen::DeskNew),
                     span { class: "fx-tile-label", "New desk request" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6307,7 +6331,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::CaseTickets { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::CaseTickets { "true" } else { "false" },
                     aria_label: "Open cases",
-                    onclick: move |_| screen.set(SupportScreen::CaseTickets),
+                    onclick: move |_| go.call(SupportScreen::CaseTickets),
                     span { class: "fx-tile-label", "Cases" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6315,7 +6339,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::CaseTicket { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::CaseTicket { "true" } else { "false" },
                     aria_label: "Open case",
-                    onclick: move |_| screen.set(SupportScreen::CaseTicket),
+                    onclick: move |_| go.call(SupportScreen::CaseTicket),
                     span { class: "fx-tile-label", "Case" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6323,7 +6347,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::Incidents { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::Incidents { "true" } else { "false" },
                     aria_label: "Open incidents",
-                    onclick: move |_| screen.set(SupportScreen::Incidents),
+                    onclick: move |_| go.call(SupportScreen::Incidents),
                     span { class: "fx-tile-label", "Incidents" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6331,7 +6355,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::Incident { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::Incident { "true" } else { "false" },
                     aria_label: "Open incident",
-                    onclick: move |_| screen.set(SupportScreen::Incident),
+                    onclick: move |_| go.call(SupportScreen::Incident),
                     span { class: "fx-tile-label", "Incident" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6339,7 +6363,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::Sessions { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::Sessions { "true" } else { "false" },
                     aria_label: "Open sessions",
-                    onclick: move |_| screen.set(SupportScreen::Sessions),
+                    onclick: move |_| go.call(SupportScreen::Sessions),
                     span { class: "fx-tile-label", "Sessions" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6347,7 +6371,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::Session { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::Session { "true" } else { "false" },
                     aria_label: "Open session",
-                    onclick: move |_| screen.set(SupportScreen::Session),
+                    onclick: move |_| go.call(SupportScreen::Session),
                     span { class: "fx-tile-label", "Session" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6355,7 +6379,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::Sla { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::Sla { "true" } else { "false" },
                     aria_label: "Open SLA",
-                    onclick: move |_| screen.set(SupportScreen::Sla),
+                    onclick: move |_| go.call(SupportScreen::Sla),
                     span { class: "fx-tile-label", "SLA" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6363,7 +6387,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::SlaRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::SlaRecord { "true" } else { "false" },
                     aria_label: "Open SLA record",
-                    onclick: move |_| screen.set(SupportScreen::SlaRecord),
+                    onclick: move |_| go.call(SupportScreen::SlaRecord),
                     span { class: "fx-tile-label", "SLA record" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6371,7 +6395,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::Portal { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::Portal { "true" } else { "false" },
                     aria_label: "Open portal",
-                    onclick: move |_| screen.set(SupportScreen::Portal),
+                    onclick: move |_| go.call(SupportScreen::Portal),
                     span { class: "fx-tile-label", "Portal" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6379,7 +6403,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::PortalRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::PortalRecord { "true" } else { "false" },
                     aria_label: "Open portal record",
-                    onclick: move |_| screen.set(SupportScreen::PortalRecord),
+                    onclick: move |_| go.call(SupportScreen::PortalRecord),
                     span { class: "fx-tile-label", "Portal record" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6387,7 +6411,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::ServiceTeams { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::ServiceTeams { "true" } else { "false" },
                     aria_label: "Open service teams",
-                    onclick: move |_| screen.set(SupportScreen::ServiceTeams),
+                    onclick: move |_| go.call(SupportScreen::ServiceTeams),
                     span { class: "fx-tile-label", "Service teams" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
@@ -6395,7 +6419,7 @@ fn SupportPanel(port: SupportPort, slug: String, record: Option<SupportRecord>) 
                     class: if now == SupportScreen::ServiceTeamRecord { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if now == SupportScreen::ServiceTeamRecord { "true" } else { "false" },
                     aria_label: "Open service team record",
-                    onclick: move |_| screen.set(SupportScreen::ServiceTeamRecord),
+                    onclick: move |_| go.call(SupportScreen::ServiceTeamRecord),
                     span { class: "fx-tile-label", "Service team record" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }

@@ -3504,6 +3504,22 @@ fn local_web_bundle_router(root: std::path::PathBuf) -> Result<Router, &'static 
             .with_state(Arc::clone(&dir));
         router = router.merge(bundle);
     }
+    let dom_dir = Arc::new(root.join("dom"));
+    let support = Router::new()
+        .route(
+            "/support/local",
+            axum::routing::get(local_web_bundle_index),
+        )
+        .route(
+            "/support/local/",
+            axum::routing::get(local_web_bundle_index),
+        )
+        .route(
+            "/support/local/{*path}",
+            axum::routing::get(local_web_bundle_support_file),
+        )
+        .with_state(Arc::clone(&dom_dir));
+    router = router.merge(support);
     Ok(router)
 }
 
@@ -3518,6 +3534,36 @@ async fn local_web_bundle_file(
     axum::extract::Path(path): axum::extract::Path<String>,
 ) -> Response {
     local_web_bundle_serve(&dir, &path).await
+}
+
+async fn local_web_bundle_support_file(
+    axum::extract::State(dir): axum::extract::State<Arc<std::path::PathBuf>>,
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> Response {
+    if local_web_bundle_support_entry(&path) {
+        local_web_bundle_serve(&dir, "").await
+    } else {
+        local_web_bundle_serve(&dir, &path).await
+    }
+}
+
+fn local_web_bundle_support_entry(path: &str) -> bool {
+    let trimmed = path.trim_matches('/');
+    if trimmed == "desk-new" {
+        return true;
+    }
+    let mut parts = trimmed.split('/');
+    let (kind, id) = match (parts.next(), parts.next(), parts.next()) {
+        (Some(kind), Some(id), None) => (kind, id),
+        _ => return false,
+    };
+    matches!(
+        kind,
+        "ticket" | "desk" | "case" | "incident" | "session" | "portal"
+    ) && !id.is_empty()
+        && id.chars().count() <= 200
+        && id.trim() == id
+        && !id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
 }
 
 fn local_web_bundle_dom_ticket_entry(dir: &Path, trimmed: &str) -> bool {
@@ -35774,6 +35820,22 @@ mod local_web_bundle_tests {
         assert!(body.contains("dom index"), "{body}");
         let (status, _, _) = get(&router, "/blitz/customer-portal/local/tickets").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        for uri in [
+            "/support/local",
+            "/support/local/",
+            "/support/local/ticket/supbrowser-desk-1",
+            "/support/local/desk-new?kind=service",
+            "/support/local/desk/req-1",
+            "/support/local/case/case-1",
+            "/support/local/incident/inc-1",
+            "/support/local/session/ses-1",
+            "/support/local/portal/por-1",
+        ] {
+            let (status, content_type, body) = get(&router, uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert!(content_type.starts_with("text/html"), "{uri} {content_type}");
+            assert!(body.contains("dom index"), "{uri} {body}");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -35793,6 +35855,13 @@ mod local_web_bundle_tests {
             "/dom/customer-portal/local/tickets/extra",
             "/dom/customer-portal/LOCAL/tickets",
             "/dom/customer-portal//tickets",
+            "/support/local/unknown-thing",
+            "/support/local/ticket/",
+            "/support/local/ticket/a/b",
+            "/support/local/%2e%2e/secret.txt",
+            "/support/local/ticket/%2e%2e/%2e%2e/secret.txt",
+            "/support/other/ticket/req-1",
+            "/support/localx/ticket/req-1",
         ] {
             let (status, _, _) = get(&router, uri).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");

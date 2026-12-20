@@ -8702,6 +8702,55 @@ fn empty_desk_item() -> DeskRequestItem {
     }
 }
 
+#[derive(Clone)]
+pub struct DeskNewGuard {
+    pub dirty: Signal<bool>,
+    pub pending: Signal<bool>,
+    pub release: Signal<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DeskDraft {
+    title: String,
+    description: String,
+    location: String,
+    category: String,
+    impact: String,
+    branch_id: String,
+    department_id: String,
+    needed_date: String,
+    currency: String,
+    items: Vec<DeskRequestItem>,
+}
+
+fn desk_draft_dirty(draft: &DeskDraft, baseline: &DeskDraft) -> bool {
+    draft != baseline
+}
+
+#[cfg(target_arch = "wasm32")]
+fn desk_guard_js(script: &str) {
+    document::eval(script);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn desk_guard_js(_script: &str) {}
+
+fn desk_guard_install_script() -> &'static str {
+    "if(!window.__erpxDeskLeaveGuard){window.__erpxDeskDirty=false;window.__erpxDeskLeaveGuard=function(e){if(window.__erpxDeskDirty){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',window.__erpxDeskLeaveGuard);}"
+}
+
+fn desk_guard_script(active: bool) -> &'static str {
+    if active {
+        "window.__erpxDeskDirty=true;"
+    } else {
+        "window.__erpxDeskDirty=false;"
+    }
+}
+
+fn desk_guard_remove_script() -> &'static str {
+    "if(window.__erpxDeskLeaveGuard){window.removeEventListener('beforeunload',window.__erpxDeskLeaveGuard);delete window.__erpxDeskLeaveGuard;delete window.__erpxDeskDirty;}"
+}
+
 #[allow(non_snake_case)]
 pub fn DeskNew(
     port: Arc<dyn SupportPort>,
@@ -8728,6 +8777,21 @@ pub fn DeskNew(
     let mut seq = use_signal(|| 0u64);
     let mut seeded_opts = use_signal(|| false);
     let mut seeded_parent = use_signal(|| false);
+    let mut baseline = use_signal(|| None::<DeskDraft>);
+    let mut dirty_now = use_signal(|| false);
+    let mut guard_sent = use_signal(|| None::<bool>);
+    let guard_ctx = try_consume_context::<DeskNewGuard>();
+    use_effect(move || {
+        let active = *dirty_now.read();
+        if *guard_sent.read() != Some(active) {
+            if guard_sent.read().is_none() {
+                desk_guard_js(desk_guard_install_script());
+            }
+            desk_guard_js(desk_guard_script(active));
+            guard_sent.set(Some(active));
+        }
+    });
+    use_drop(|| desk_guard_js(desk_guard_remove_script()));
     let first = port.clone();
     let options_res = use_resource(move || {
         let p = first.clone();
@@ -8874,6 +8938,39 @@ pub fn DeskNew(
     let needed_now = needed_date.read().clone();
     let currency_now = currency.read().clone();
     let items_now = items_sig.read().clone();
+    let draft_now = DeskDraft {
+        title: title_now.clone(),
+        description: description_now.clone(),
+        location: location_now.clone(),
+        category: category_now.clone(),
+        impact: impact_now.clone(),
+        branch_id: branch_now.clone(),
+        department_id: department_now.clone(),
+        needed_date: needed_now.clone(),
+        currency: currency_now.clone(),
+        items: items_now.clone(),
+    };
+    if resolved.is_some() && options_row.is_some() && parent_now.is_some() && baseline.peek().is_none() {
+        baseline.set(Some(draft_now.clone()));
+    }
+    if receipt.is_some() && !matches!(&*baseline.peek(), Some(base) if base == &draft_now) {
+        baseline.set(Some(draft_now.clone()));
+    }
+    let draft_dirty = matches!(&*baseline.peek(), Some(base) if desk_draft_dirty(&draft_now, base));
+    if *dirty_now.peek() != draft_dirty {
+        dirty_now.set(draft_dirty);
+    }
+    let guard_pending = guard_ctx
+        .as_ref()
+        .is_some_and(|guard| *guard.pending.read());
+    let guard_pending_sig = guard_ctx.as_ref().map(|guard| guard.pending);
+    let guard_dirty_sig = guard_ctx.as_ref().map(|guard| guard.dirty);
+    let guard_release_sig = guard_ctx.as_ref().map(|guard| guard.release);
+    if let Some(mut dirty_sig) = guard_dirty_sig {
+        if *dirty_sig.peek() != draft_dirty {
+            dirty_sig.set(draft_dirty);
+        }
+    }
     let kind_for_submit = kind_key.clone();
     let parent_for_submit = parent_id.clone();
     rsx! {
@@ -9105,6 +9202,33 @@ pub fn DeskNew(
                                 items_sig.set(next);
                             },
                             "Add item"
+                        }
+                    }
+                    if guard_pending {
+                        if let (Some(mut pending_sig), Some(mut dirty_sig), Some(mut release_sig)) =
+                            (guard_pending_sig, guard_dirty_sig, guard_release_sig)
+                        {
+                            div { class: "sup-card", role: "alert",
+                                p { class: "sup-empty-title", "Discard changes?" }
+                                p { class: "sup-muted", "Your draft has unsaved changes. Leaving this screen will lose the draft." }
+                                button {
+                                    class: "sup-btn sup-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| pending_sig.set(false),
+                                    "Keep editing"
+                                }
+                                button {
+                                    class: "sup-btn",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        pending_sig.set(false);
+                                        dirty_sig.set(false);
+                                        let next = release_sig.peek().saturating_add(1);
+                                        release_sig.set(next);
+                                    },
+                                    "Discard draft"
+                                }
+                            }
                         }
                     }
                     if let Some(message) = &validation_now {
@@ -14278,6 +14402,36 @@ mod tests {
         let text = desk_settle(&mut dom);
         assert!(text.contains("no records.read"), "{text}");
         assert!(!text.contains("Save request draft"), "{text}");
+    }
+
+    #[test]
+    fn desk_draft_dirty_tracks_edits_against_seeded_baseline() {
+        let base = DeskDraft {
+            title: String::new(),
+            description: String::new(),
+            location: "Bangkok".to_owned(),
+            category: "it".to_owned(),
+            impact: "normal".to_owned(),
+            branch_id: "bkk".to_owned(),
+            department_id: String::new(),
+            needed_date: String::new(),
+            currency: "THB".to_owned(),
+            items: vec![empty_desk_item()],
+        };
+        assert!(!desk_draft_dirty(&base, &base));
+        let mut edited = base.clone();
+        edited.title = "Printer down".to_owned();
+        assert!(desk_draft_dirty(&edited, &base));
+        let mut relocated = base.clone();
+        relocated.location = "Chiang Mai office".to_owned();
+        assert!(desk_draft_dirty(&relocated, &base));
+        let mut itemized = base.clone();
+        itemized.items[0].description = "Paper".to_owned();
+        assert!(desk_draft_dirty(&itemized, &base));
+        assert!(desk_guard_install_script().contains("beforeunload"));
+        assert_eq!(desk_guard_script(true), "window.__erpxDeskDirty=true;");
+        assert_eq!(desk_guard_script(false), "window.__erpxDeskDirty=false;");
+        assert!(desk_guard_remove_script().contains("removeEventListener('beforeunload'"));
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub use port::{
 };
 pub use screens::{
     CaseList, CaseRecord, CustomerPortalList, CustomerPortalRecord, DESK_REQUEST_CATEGORIES,
-    DESK_REQUEST_IMPACTS, DESK_REQUEST_KINDS, DeskList, DeskNew, DeskRecord,
+    DESK_REQUEST_IMPACTS, DESK_REQUEST_KINDS, DeskList, DeskNew, DeskNewGuard, DeskRecord,
     FieldSupportRecord,
     IncidentAction, IncidentList, IncidentRecord,
     PortalAction, PortalList, PortalRecord, QUEUE_LIMIT, QUEUE_PAGE_SIZE, QueueSlice,

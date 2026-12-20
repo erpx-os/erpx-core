@@ -386,14 +386,30 @@ fn main() {
     }
 }
 
+#[cfg(all(not(feature = "blitz"), target_arch = "wasm32"))]
+fn launch_web(app: fn() -> dioxus::prelude::Element) {
+    let history = std::rc::Rc::new(dioxus::web::WebHistory::new(
+        Some(String::new()),
+        true,
+    ));
+    dioxus::LaunchBuilder::web()
+        .with_cfg(dioxus::web::Config::default().history(history))
+        .launch(app);
+}
+
+#[cfg(all(not(feature = "blitz"), not(target_arch = "wasm32")))]
+fn launch_web(app: fn() -> dioxus::prelude::Element) {
+    dioxus::launch(app);
+}
+
 #[cfg(not(feature = "blitz"))]
 fn main() {
     #[cfg(not(target_arch = "wasm32"))]
     discover_local_client();
     match start() {
-        Some(app) => dioxus::launch(app),
-        None if DENIED.get().is_some() => dioxus::launch(DeniedRoot),
-        None => dioxus::launch(ShellRoot),
+        Some(app) => launch_web(app),
+        None if DENIED.get().is_some() => launch_web(DeniedRoot),
+        None => launch_web(ShellRoot),
     }
 }
 

@@ -148,6 +148,9 @@ pub fn selection() -> Selection {
             {
                 return Selection::Product(Product::Customer);
             }
+            if path.as_deref().is_some_and(crate::support::entry_path) {
+                return Selection::Product(Product::Support);
+            }
             if launcher_open_from_search(&search)
                 || path.as_deref().is_some_and(applications_entry_path)
             {
