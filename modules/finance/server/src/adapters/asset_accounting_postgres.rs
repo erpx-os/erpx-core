@@ -26,7 +26,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, PgConnection, PgPool, Row, pool::PoolConnection};
+use sqlx::{Connection, PgConnection, PgPool, Row, Transaction};
 
 use super::asset_accounting_backend::unavailable;
 use super::finance_owner_write_postgres::PgFinanceOwnerWriteRepository;
@@ -485,7 +485,7 @@ pub struct PgAssetAccountingPortsOptions {
 pub struct PgAssetAccountingPorts {
     pool: Option<PgPool>,
     options: PgAssetAccountingPortsOptions,
-    slot: Arc<tokio::sync::Mutex<Option<PoolConnection<sqlx::Postgres>>>>,
+    slot: Arc<tokio::sync::Mutex<Option<Transaction<'static, sqlx::Postgres>>>>,
     gate: Arc<tokio::sync::Mutex<()>>,
     id_counter: AtomicI64,
 }
@@ -654,29 +654,25 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 return Err(unavailable());
             };
             let _gate = self.gate.lock().await;
-            let mut connection = pool.acquire().await.map_err(|_| unavailable())?;
-            sqlx::query("BEGIN ISOLATION LEVEL SERIALIZABLE")
-                .execute(&mut *connection)
+            let transaction = pool
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
                 .await
                 .map_err(|_| unavailable())?;
             {
                 let mut slot = self.slot.lock().await;
-                *slot = Some(connection);
+                *slot = Some(transaction);
             }
             let outcome = INSIDE_ASSET_UNIT.scope((), work()).await;
             let mut slot = self.slot.lock().await;
-            if let Some(mut connection) = slot.take() {
+            if let Some(transaction) = slot.take() {
                 match &outcome {
                     Ok(_) => {
                         // A failed COMMIT (e.g. a serializable abort) must
                         // not report success for work that did not persist.
-                        sqlx::query("COMMIT")
-                            .execute(&mut *connection)
-                            .await
-                            .map_err(|_| unavailable())?;
+                        transaction.commit().await.map_err(|_| unavailable())?;
                     }
                     Err(_) => {
-                        let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                        let _ = transaction.rollback().await;
                     }
                 }
             }
