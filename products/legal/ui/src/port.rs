@@ -6085,6 +6085,7 @@ pub struct HttpLegalPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    context_user: Option<String>,
     transport: T,
 }
 
@@ -6100,12 +6101,24 @@ impl<T: Transport> HttpLegalPort<T> {
             slug: holding_slug.into(),
             headers,
             context: None,
+            context_user: None,
             transport,
         }
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
+        let user_id = user_id.into();
+        if !user_id.is_empty()
+            && user_id.len() <= 256
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+        {
+            self.context_user = Some(user_id);
+        }
         self
     }
 
@@ -6137,6 +6150,10 @@ impl<T: Transport> HttpLegalPort<T> {
             if let Some(department) = context.department() {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
             }
+        }
+        if let Some(user_id) = &self.context_user {
+            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
+            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
         }
         if !out
             .iter()
@@ -17399,6 +17416,75 @@ mod tests {
 
     fn port(rec: Rec) -> HttpLegalPort<Rec> {
         HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec)
+    }
+
+    fn stamp_context() -> Context {
+        Context::new("co1", "as-1", 4, 2, None, None).expect("context")
+    }
+
+    fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn http_context_user_stamp_reaches_list_and_headers_once() {
+        let echo = Echo::new(r#"{"data":{"records":[],"total":0,"page":1,"counts":[],"enabled":true,"can_edit":false,"can_hold":false,"can_release_hold":false,"can_share":false},"context":{}}"#);
+        let port = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            echo.clone(),
+        )
+        .with_context(stamp_context())
+        .with_context_user("u-1");
+        run(port.list_requests(1)).expect("request list");
+        let calls = echo.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            1
+        );
+        assert_eq!(header_value(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(header_value(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+        let port = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            Echo::new("{}"),
+        )
+        .with_context(stamp_context())
+        .with_context_user("u-1");
+        let headers = port.send_headers();
+        assert_eq!(
+            headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            1
+        );
+        assert_eq!(header_value(&headers, "x-erpx-context-user"), Some("u-1"));
+        let port = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            Echo::new("{}"),
+        )
+        .with_context(stamp_context())
+        .with_context_user("");
+        assert_eq!(
+            header_value(&port.send_headers(), "x-erpx-context-user"),
+            Some("stale-user")
+        );
     }
 
     #[test]
