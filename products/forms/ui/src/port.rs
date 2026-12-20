@@ -175,8 +175,25 @@ fn valid_ref(value: &str) -> bool {
     !value.is_empty() && scalars(value) <= 180 && valid_id(value)
 }
 
+fn is_loopback_http(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = if let Some(bracket) = authority.strip_prefix('[') {
+        bracket.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
 fn authority_of(origin: &str) -> Option<&str> {
-    let authority = origin.strip_prefix("https://")?;
+    let authority = origin.strip_prefix("https://").or_else(|| {
+        origin
+            .strip_prefix("http://")
+            .filter(|_| is_loopback_http(origin))
+    })?;
     let authority = authority.split('/').next()?;
     (!authority.is_empty()).then_some(authority)
 }
@@ -391,11 +408,26 @@ pub trait FormPort: Send + Sync {
 
 pub struct HttpFormPort<T: Transport> {
     transport: T,
+    context_user: Option<String>,
 }
 
 impl<T: Transport> HttpFormPort<T> {
     pub fn new(transport: T) -> Self {
-        Self { transport }
+        Self {
+            transport,
+            context_user: None,
+        }
+    }
+
+    pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
+        let user_id = user_id.into();
+        if !user_id.is_empty()
+            && user_id.len() <= 256
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+        {
+            self.context_user = Some(user_id);
+        }
+        self
     }
 
     fn url(&self, config: &Config) -> String {
@@ -414,6 +446,10 @@ impl<T: Transport> HttpFormPort<T> {
         ];
         if let Some(host) = config.host_header() {
             headers.push(("host".to_owned(), host));
+        }
+        if let Some(user_id) = &self.context_user {
+            headers.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
+            headers.push(("x-erpx-context-user".to_owned(), user_id.clone()));
         }
         headers
     }
@@ -666,7 +702,7 @@ mod tests {
 
     use super::{
         Config, FormError, FormPort, HttpFormPort, Submission, map_status, parse_presentation,
-        parse_receipt, tracking_from_query,
+        parse_receipt, tracking_from_query, valid_origin,
     };
 
     fn presentation_body(content: serde_json::Value) -> String {
@@ -1207,5 +1243,34 @@ mod tests {
             matches!(wrong_status, FormError::NotFound(_)),
             "{wrong_status:?}"
         );
+    }
+
+    #[test]
+    fn http_loopback_base_reaches_transport_and_remote_http_rejected() {
+        assert!(valid_origin("http://127.0.0.1:3100"));
+        assert!(valid_origin("http://127.0.0.1:3197"));
+        assert!(valid_origin("http://localhost:3100"));
+        assert!(valid_origin("http://[::1]:3100"));
+        assert!(valid_origin("https://acme.example.test"));
+        assert!(!valid_origin("http://acme.example.test"));
+        assert!(!valid_origin("http://127.0.0.1.evil.test"));
+        assert!(!valid_origin("http://user@127.0.0.1:3100"));
+        let calls = Arc::new(Mutex::new(0usize));
+        let stub = Stub {
+            reply: (
+                200,
+                presentation_body(json!({"id":"content-1","version":3,"headline":"Approved hi"})),
+            ),
+            calls: calls.clone(),
+        };
+        let port = HttpFormPort::new(stub);
+        let loopback = Config::new("http://127.0.0.1:3197", "acme", "form-1");
+        let loaded = port.load(&loopback).unwrap();
+        assert_eq!(loaded.id, "form-1");
+        assert_eq!(*calls.lock().unwrap(), 1);
+        let remote = Config::new("http://acme.example.test", "acme", "form-1");
+        let error = port.load(&remote).unwrap_err();
+        assert!(matches!(error, FormError::Invalid(_)), "{error:?}");
+        assert_eq!(*calls.lock().unwrap(), 1);
     }
 }
