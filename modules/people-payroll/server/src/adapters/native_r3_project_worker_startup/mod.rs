@@ -21,6 +21,7 @@ mod engine;
 mod http;
 mod postgres;
 
+pub use crate::adapters::native_r3_learning_worker_startup::SealedWorkAuthority;
 pub use application::{WorkerStartupEnginePort, WorkerStartupFuture, WorkerStartupStorePort};
 pub use domain::{
     MAX_BODY, MAX_ID, MAX_KEY, WorkerStartupActor, WorkerStartupSelection, WorkerStartupTarget,

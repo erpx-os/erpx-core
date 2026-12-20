@@ -40,6 +40,7 @@ pub use application::{
 };
 pub use domain::{
     LearningWorkerStartupActor, LearningWorkerStartupSelection, LearningWorkerStartupTarget,
+    SealedWorkAuthority,
     MAX_BODY, MAX_ID, MAX_KEY, configuration_invalid, conflict, context_changed, invalid,
     not_found, origin_forbidden, source_changed, unavailable, valid_cancel, valid_context_key,
     valid_id, valid_origin, valid_placement, valid_prepare, valid_profile, valid_slug,

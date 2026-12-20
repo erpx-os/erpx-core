@@ -30,11 +30,25 @@ pub struct LearningWorkerStartupTarget {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SealedWorkAuthority {
+    pub session_id: String,
+    pub revision: i64,
+    pub assignment_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct LearningWorkerStartupActor {
     pub company_id: String,
     pub user_id: String,
     pub assignment_id: String,
     pub permissions: Vec<String>,
+    pub role: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub authority: Option<SealedWorkAuthority>,
+    pub iam: Value,
+    pub assignment_scope_kind: String,
+    pub assignment_scope_node_id: Option<String>,
 }
 
 /// `learningWorkerSelectionSchema`: `{}`, `{accountId, personId?}` or

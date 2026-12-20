@@ -286,6 +286,8 @@ pub struct WsUnitIdentity {
     pub role: Value,
     pub authority: Value,
     pub iam: Value,
+    pub assignment_scope_kind: String,
+    pub assignment_scope_node_id: Option<String>,
 }
 
 fn optional_text(value: &Option<String>) -> Value {
@@ -1919,22 +1921,38 @@ pub struct PgWsPoolBackend {
     holding_id: String,
 }
 
-/// Synthetic unit identity from the bounded header actor (P-1 seam):
-/// holding scope, no branch/department, null role and authority, IAM
-/// carrying exactly the header permissions. The IAM person is absent
-/// (not explicit null), so the owned self-directory effect can never
-/// register through this seam.
+/// Unit identity from the composition-sealed actor: role, authority,
+/// scope and IAM thread from `AuthorizedWorkContext` unchanged; an
+/// unsealed actor (empty role, no authority) stays null there and its
+/// writes fail workflow actor validation closed.
 fn synthetic_identity(holding_id: &str, actor: &LearningWorkerStartupActor) -> WsUnitIdentity {
     WsUnitIdentity {
         holding_id: holding_id.to_owned(),
         company_id: actor.company_id.clone(),
-        branch_id: None,
-        department_id: None,
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
         user_id: actor.user_id.clone(),
         assignment_id: actor.assignment_id.clone(),
-        role: Value::Null,
-        authority: Value::Null,
-        iam: json!({"permissions": actor.permissions}),
+        role: if actor.role.is_empty() {
+            Value::Null
+        } else {
+            json!(actor.role)
+        },
+        authority: match &actor.authority {
+            Some(authority) => json!({
+                "sessionId": authority.session_id,
+                "revision": authority.revision,
+                "assignmentVersion": authority.assignment_version,
+            }),
+            None => Value::Null,
+        },
+        iam: if actor.iam.is_object() {
+            actor.iam.clone()
+        } else {
+            json!({"permissions": actor.permissions})
+        },
+        assignment_scope_kind: actor.assignment_scope_kind.clone(),
+        assignment_scope_node_id: actor.assignment_scope_node_id.clone(),
     }
 }
 
@@ -1953,8 +1971,8 @@ impl PgWsPoolBackend {
         }
     }
 
-    /// Owner-side unit identity from the bounded header actor (P-1
-    /// seam); see `synthetic_identity`.
+    /// Owner-side unit identity from the sealed actor; see
+    /// `synthetic_identity`.
     fn identity(&self, actor: &LearningWorkerStartupActor) -> WsUnitIdentity {
         synthetic_identity(&self.holding_id, actor)
     }
@@ -2528,6 +2546,21 @@ mod tests {
             user_id: "user-1".to_owned(),
             assignment_id: "asg-1".to_owned(),
             permissions: permissions.iter().map(|p| p.to_string()).collect(),
+            role: "hr_admin".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: None,
+            authority: Some(super::super::domain::SealedWorkAuthority {
+                session_id: "session-1".to_owned(),
+                revision: 4,
+                assignment_version: 2,
+            }),
+            iam: json!({
+                "permissions": permissions,
+                "personId": Value::Null,
+                "principalId": "principal-1",
+            }),
+            assignment_scope_kind: "branch".to_owned(),
+            assignment_scope_node_id: Some("branch-1".to_owned()),
         }
     }
 
@@ -2676,6 +2709,8 @@ mod tests {
             role: json!("hr"),
             authority: Value::Null,
             iam,
+            assignment_scope_kind: String::new(),
+            assignment_scope_node_id: None,
         }
     }
 
@@ -3008,28 +3043,43 @@ mod tests {
     }
 
     #[test]
-    fn synthetic_identity_carries_permissions_without_person() {
+    fn synthetic_identity_threads_the_sealed_actor() {
         let identity = synthetic_identity(
             "holding-1",
             &actor(&["people.manage", "organization.manage"]),
         );
         assert_eq!(identity.holding_id, "holding-1");
         assert_eq!(identity.company_id, "co-1");
-        assert_eq!(identity.branch_id, None);
+        assert_eq!(identity.branch_id.as_deref(), Some("branch-1"));
         assert_eq!(identity.department_id, None);
+        assert_eq!(identity.role, json!("hr_admin"));
+        assert_eq!(
+            identity.authority,
+            json!({"sessionId": "session-1", "revision": 4, "assignmentVersion": 2})
+        );
         assert_eq!(
             identity.iam["permissions"],
             json!(["people.manage", "organization.manage"])
         );
-        // Fail closed: absent personId is not explicit null, so the
-        // owned self-directory effect can never register here.
-        assert!(!identity.iam_person_is_null());
-        assert!(!ws_owned_eligible(
+        assert_eq!(identity.iam["principalId"], json!("principal-1"));
+        assert_eq!(identity.assignment_scope_kind, "branch");
+        assert_eq!(identity.assignment_scope_node_id.as_deref(), Some("branch-1"));
+        assert!(identity.iam_person_is_null());
+        assert!(ws_owned_eligible(
             &json!({"kind": "learning-worker-startup", "accountId": "user-1"}),
             "people.directory.create",
             "user-1",
             &identity.iam,
         ));
+        let mut unsealed = actor(&["people.manage"]);
+        unsealed.role = String::new();
+        unsealed.authority = None;
+        unsealed.iam = Value::Null;
+        let sealed = synthetic_identity("holding-1", &unsealed);
+        assert_eq!(sealed.role, Value::Null);
+        assert_eq!(sealed.authority, Value::Null);
+        assert_eq!(sealed.iam, json!({"permissions": ["people.manage"]}));
+        assert!(!sealed.iam_person_is_null());
     }
 
     #[test]

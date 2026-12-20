@@ -397,12 +397,22 @@ pub(crate) fn command_actor(identity: &WsUnitIdentity) -> Result<CommandActor, B
         }
         _ => return Err(unavailable()),
     };
-    let scope_kind = if identity.branch_id.is_some() {
-        "branch"
-    } else if identity.department_id.is_some() {
-        "department"
+    let (scope_kind, scope_node_id) = if identity.assignment_scope_kind.is_empty() {
+        if identity.branch_id.is_some() {
+            (
+                "branch".to_owned(),
+                identity.branch_id.clone().or_else(|| identity.department_id.clone()),
+            )
+        } else if identity.department_id.is_some() {
+            ("department".to_owned(), identity.department_id.clone())
+        } else {
+            ("holding".to_owned(), None)
+        }
     } else {
-        "holding"
+        (
+            identity.assignment_scope_kind.clone(),
+            identity.assignment_scope_node_id.clone(),
+        )
     };
     Ok(CommandActor {
         user_id: UserId::new(identity.user_id.clone()).map_err(|_| unavailable())?,
@@ -414,11 +424,8 @@ pub(crate) fn command_actor(identity: &WsUnitIdentity) -> Result<CommandActor, B
         department_id: field(&identity.department_id),
         authority,
         iam: CommandField::Value(CommandJson::from_serializable(&identity.iam)?),
-        assignment_scope_kind: scope_kind.to_owned(),
-        assignment_scope_node_id: identity
-            .branch_id
-            .clone()
-            .or_else(|| identity.department_id.clone()),
+        assignment_scope_kind: scope_kind,
+        assignment_scope_node_id: scope_node_id,
     })
 }
 
@@ -2310,6 +2317,8 @@ mod tests {
             role: json!("hr_admin"),
             authority: Value::Null,
             iam: json!({"permissions": ["people.manage", "organization.manage"], "personId": null}),
+            assignment_scope_kind: String::new(),
+            assignment_scope_node_id: None,
         }
     }
 
@@ -2533,12 +2542,37 @@ mod tests {
         assert_eq!(actor.assignment_scope_kind, "holding");
         assert_eq!(actor.branch_id, CommandField::Null);
         assert_eq!(actor.authority, CommandField::Null);
+        actor.validate().expect("derived holding actor validates");
         identity.branch_id = Some("branch-2".to_owned());
         let scoped = command_actor(&identity).expect("mint scoped");
         assert_eq!(scoped.assignment_scope_kind, "branch");
         assert_eq!(scoped.assignment_scope_node_id.as_deref(), Some("branch-2"));
         let again = command_actor(&identity).expect("mint again");
         assert_eq!(scoped, again);
+        let mut sealed = identity.clone();
+        sealed.branch_id = Some("branch-2".to_owned());
+        sealed.authority =
+            json!({"sessionId": "session-9", "revision": 7, "assignmentVersion": 3});
+        sealed.assignment_scope_kind = "holding".to_owned();
+        let minted = command_actor(&sealed).expect("mint sealed");
+        assert_eq!(minted.role, "hr_admin");
+        assert_eq!(minted.assignment_scope_kind, "holding");
+        assert_eq!(minted.assignment_scope_node_id, None);
+        assert_eq!(
+            minted.authority,
+            CommandField::Value(WorkAuthority {
+                session_id: "session-9".to_owned(),
+                revision: 7,
+                assignment_version: 3,
+            })
+        );
+        minted.validate().expect("sealed actor validates");
+        minted.receipt_authority().expect("sealed receipt authority");
+        let mut unsealed = identity.clone();
+        unsealed.role = Value::Null;
+        let rejected = command_actor(&unsealed).expect("mint unsealed");
+        assert_eq!(rejected.role, "");
+        assert_eq!(rejected.validate().unwrap_err().code, "COMMAND_ACTOR_INVALID");
     }
 
     #[test]

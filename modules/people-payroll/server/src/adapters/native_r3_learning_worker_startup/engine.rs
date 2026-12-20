@@ -1527,6 +1527,17 @@ mod tests {
             user_id: "user-1".into(),
             assignment_id: "asg-1".into(),
             permissions: vec!["people.manage".into(), "organization.manage".into()],
+            role: "hr_admin".into(),
+            branch_id: None,
+            department_id: None,
+            authority: Some(crate::adapters::native_r3_learning_worker_startup::domain::SealedWorkAuthority {
+                session_id: "session-1".into(),
+                revision: 1,
+                assignment_version: 1,
+            }),
+            iam: json!({"permissions": ["people.manage", "organization.manage"], "personId": null}),
+            assignment_scope_kind: "holding".into(),
+            assignment_scope_node_id: None,
         }
     }
 

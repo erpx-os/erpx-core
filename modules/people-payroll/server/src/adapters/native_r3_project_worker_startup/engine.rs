@@ -22,6 +22,13 @@ fn actor(actor: &WorkerStartupActor) -> LearningWorkerStartupActor {
         user_id: actor.user_id.clone(),
         assignment_id: actor.assignment_id.clone(),
         permissions: actor.permissions.clone(),
+        role: actor.role.clone(),
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
+        authority: actor.authority.clone(),
+        iam: actor.iam.clone(),
+        assignment_scope_kind: actor.assignment_scope_kind.clone(),
+        assignment_scope_node_id: actor.assignment_scope_node_id.clone(),
     }
 }
 
@@ -394,6 +401,17 @@ mod tests {
             user_id: "user-1".into(),
             assignment_id: "asg-1".into(),
             permissions: vec!["people.manage".into(), "organization.manage".into()],
+            role: "hr_admin".into(),
+            branch_id: None,
+            department_id: None,
+            authority: Some(crate::adapters::native_r3_learning_worker_startup::SealedWorkAuthority {
+                session_id: "session-1".into(),
+                revision: 1,
+                assignment_version: 1,
+            }),
+            iam: json!({"permissions": ["people.manage", "organization.manage"], "personId": null}),
+            assignment_scope_kind: "holding".into(),
+            assignment_scope_node_id: None,
         }
     }
 

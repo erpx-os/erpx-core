@@ -12,6 +12,7 @@
 //! the retained cross-owner engine behind composition ports; the four
 //! People-owned statements live in `postgres`.
 
+use crate::adapters::native_r3_learning_worker_startup::SealedWorkAuthority;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Map, Value};
 
@@ -27,12 +28,19 @@ pub struct WorkerStartupTarget {
     pub origin: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WorkerStartupActor {
     pub company_id: String,
     pub user_id: String,
     pub assignment_id: String,
     pub permissions: Vec<String>,
+    pub role: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub authority: Option<SealedWorkAuthority>,
+    pub iam: Value,
+    pub assignment_scope_kind: String,
+    pub assignment_scope_node_id: Option<String>,
 }
 
 /// `projectWorkerSelectionSchema`: `{}`, `{accountId, personId?}` or

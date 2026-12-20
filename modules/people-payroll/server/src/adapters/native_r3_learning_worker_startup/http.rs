@@ -707,7 +707,7 @@ mod tests {
         ) -> LearningWorkerStartupFuture<'a, LearningWorkerStartupActor> {
             let headers = request.headers.clone();
             Box::pin(async move {
-                let permissions = unique(
+                let permissions: Vec<String> = unique(
                     &headers,
                     HeaderName::from_static("x-erpx-context-permissions"),
                 )?
@@ -728,7 +728,14 @@ mod tests {
                     company_id: required("x-erpx-context-company")?,
                     user_id: required("x-erpx-context-user")?,
                     assignment_id: required("x-erpx-context-assignment")?,
+                    iam: json!({"permissions": permissions.clone()}),
                     permissions,
+                    role: String::new(),
+                    branch_id: None,
+                    department_id: None,
+                    authority: None,
+                    assignment_scope_kind: String::new(),
+                    assignment_scope_node_id: None,
                 })
             })
         }
@@ -769,6 +776,17 @@ mod tests {
             user_id: "verified-user".into(),
             assignment_id: "verified-assignment".into(),
             permissions: vec!["people.manage".into()],
+            role: "hr_admin".into(),
+            branch_id: None,
+            department_id: None,
+            authority: Some(super::super::domain::SealedWorkAuthority {
+                session_id: "verified-session".into(),
+                revision: 1,
+                assignment_version: 1,
+            }),
+            iam: json!({"permissions": ["people.manage"], "personId": null}),
+            assignment_scope_kind: "holding".into(),
+            assignment_scope_node_id: None,
         }
     }
 
