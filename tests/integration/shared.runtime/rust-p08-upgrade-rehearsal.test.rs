@@ -181,8 +181,12 @@ async fn pool_opts(options: PgConnectOptions) -> erpx_platform_runtime_server::p
     .expect("lane database unavailable")
 }
 
+fn lane_db_allowed(name: &str) -> bool {
+    name.starts_with("p08upg_") || name.starts_with("erpx_test_r441_")
+}
+
 async fn create_db(admin: &mut PgConnection, name: &str) {
-    assert!(name.starts_with("p08upg_"), "refusing non-lane database {name}");
+    assert!(lane_db_allowed(name), "refusing non-lane database {name}");
     sqlx::raw_sql(AssertSqlSafe(format!(
         "CREATE DATABASE \"{name}\" TEMPLATE template0"
     )))
@@ -192,7 +196,7 @@ async fn create_db(admin: &mut PgConnection, name: &str) {
 }
 
 async fn drop_db(admin: &mut PgConnection, name: &str) {
-    assert!(name.starts_with("p08upg_"), "refusing non-lane database {name}");
+    assert!(lane_db_allowed(name), "refusing non-lane database {name}");
     for attempt in 0..30 {
         match sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
             .execute(&mut *admin)
@@ -331,4 +335,243 @@ async fn p08_executable_upgrade_restore() {
         );
     }
     println!("P08_EXEC_DONE tracks=2");
+}
+
+fn pg_tool(name: &str) -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("P08_PG_BIN_DIR") {
+        let candidate = PathBuf::from(dir).join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let Ok(byte) = u8::from_str_radix(&value[index + 1..index + 3], 16) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn url_password(url: &str) -> Option<String> {
+    let after_scheme = url.split("://").nth(1)?;
+    let authority = after_scheme.split('/').next()?;
+    let userinfo = authority.split('@').next()?;
+    let (_, encoded) = userinfo.split_once(':')?;
+    Some(percent_decode(encoded))
+}
+
+fn pg_connection_args(options: &PgConnectOptions, database: &str) -> Vec<String> {
+    let host = options
+        .get_socket()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| options.get_host().to_owned());
+    vec![
+        format!("--host={host}"),
+        format!("--port={}", options.get_port()),
+        format!("--username={}", options.get_username()),
+        format!("--dbname={database}"),
+    ]
+}
+
+fn run_pg_tool(tool: &PathBuf, args: &[String], password: Option<&str>) -> std::process::Output {
+    let mut command = std::process::Command::new(tool);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(password) = password {
+        command.env("PGPASSWORD", password);
+    }
+    command.output().expect("pg tool spawn failed")
+}
+
+async fn rehearsal_snapshot(
+    pool: &erpx_platform_runtime_server::public::postgres::DatabasePool,
+) -> String {
+    sqlx::query_scalar::<_, String>(
+        "SELECT count(*)||'|'||coalesce(sum(amount),0)::text||'|'||count(*) FILTER (WHERE status='posted')||'|'||md5(coalesce(string_agg(id::text||':'||cmd_id||':'||status||':'||amount::text, ',' ORDER BY id),'empty')) FROM rehearsal_records",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .expect("rehearsal snapshot query")
+}
+
+#[tokio::test]
+async fn p08_executable_restore_data_reconcile() {
+    let Ok(admin_url) = std::env::var("P08_ADMIN_URL") else {
+        eprintln!("skipping executable P08 restore data: P08_ADMIN_URL absent");
+        return;
+    };
+    let Some(pg_dump) = pg_tool("pg_dump") else {
+        eprintln!("skipping executable P08 restore data: pg_dump not found");
+        return;
+    };
+    let Some(pg_restore) = pg_tool("pg_restore") else {
+        eprintln!("skipping executable P08 restore data: pg_restore not found");
+        return;
+    };
+    let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid P08_ADMIN_URL");
+    assert_eq!(
+        admin_options.get_database(),
+        Some("postgres"),
+        "lane admin must target the postgres database"
+    );
+    let password = url_password(&admin_url);
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let short = &token[..8];
+    let full = full_root();
+    let track = MigrationTrack::Control;
+    let primary_name = format!("erpx_test_r441_{short}_control");
+    let restored_name = format!("erpx_test_r441_{short}_controlr");
+    let mut admin = PgConnection::connect_with(&admin_options)
+        .await
+        .expect("lane admin unavailable");
+    create_db(&mut admin, &primary_name).await;
+    create_db(&mut admin, &restored_name).await;
+    let current = load_migrations(&full, track).await.expect("full load");
+    assert!(current.len() >= 2, "track inventory too small to rehearse");
+    let previous: Vec<_> = current[..current.len() - 1].to_vec();
+    assert!(
+        previous
+            .iter()
+            .zip(current.iter())
+            .all(|(p, c)| p.name() == c.name() && p.checksum() == c.checksum())
+    );
+    let primary = pool_opts(admin_options.clone().database(&primary_name)).await;
+    let first = migrate_database(&primary, track, &previous)
+        .await
+        .expect("N-1 migrate");
+    assert_eq!((first.applied, first.skipped), (previous.len(), 0));
+    let second = migrate_database(&primary, track, &current)
+        .await
+        .expect("N upgrade migrate");
+    assert_eq!((second.applied, second.skipped), (1, previous.len()));
+    let upgraded = validate_restore_migrations(&primary, track, &current)
+        .await
+        .expect("post-upgrade restore validation");
+    assert_eq!(upgraded.applied, current.len());
+    assert!(upgraded.pending.is_empty());
+    assert_eq!(upgraded.receipts, current.len());
+    let third = migrate_database(&primary, track, &current)
+        .await
+        .expect("idempotent re-migrate");
+    assert_eq!((third.applied, third.skipped), (0, current.len()));
+    println!(
+        "P08_DATA_UPGRADED track={} previous={} current={} nm1_applied={} delta_applied={} validated_applied={} receipts={}",
+        track.as_str(),
+        previous.len(),
+        current.len(),
+        first.applied,
+        second.applied,
+        upgraded.applied,
+        upgraded.receipts
+    );
+    sqlx::raw_sql(
+        "CREATE TABLE rehearsal_records(id int PRIMARY KEY, cmd_id text NOT NULL UNIQUE, status text NOT NULL, amount numeric NOT NULL); INSERT INTO rehearsal_records VALUES (1,'cmd-p08r441-001','posted',100.00),(2,'cmd-p08r441-002','posted',250.50),(3,'cmd-p08r441-003','draft',75.25); INSERT INTO rehearsal_records VALUES (4,'cmd-p08r441-revoked','revoked-marker',999.99); DELETE FROM rehearsal_records WHERE cmd_id='cmd-p08r441-revoked';",
+    )
+    .execute(primary.raw())
+    .await
+    .expect("rehearsal fixture seed");
+    let src_snapshot = rehearsal_snapshot(&primary).await;
+    println!("P08_DATA_SNAPSHOT_SRC snapshot={src_snapshot}");
+    let dump_file = tempfile::NamedTempFile::with_prefix(format!("p08r441_{short}_"))
+        .expect("restore dump temp file");
+    let mut dump_args = pg_connection_args(&admin_options, &primary_name);
+    dump_args.push("--format=custom".to_owned());
+    dump_args.push(format!("--file={}", dump_file.path().display()));
+    let dump_output = run_pg_tool(&pg_dump, &dump_args, password.as_deref());
+    assert!(
+        dump_output.status.success(),
+        "pg_dump failed status={} stderr={}",
+        dump_output.status,
+        String::from_utf8_lossy(&dump_output.stderr)
+    );
+    let dump_bytes = dump_file
+        .path()
+        .metadata()
+        .expect("restore dump metadata")
+        .len();
+    assert!(dump_bytes > 0, "restore dump must not be empty");
+    println!("P08_DATA_DUMP bytes={dump_bytes}");
+    let mut restore_args = pg_connection_args(&admin_options, &restored_name);
+    restore_args.push("--no-owner".to_owned());
+    restore_args.push("--no-privileges".to_owned());
+    restore_args.push("--exit-on-error".to_owned());
+    restore_args.push(dump_file.path().display().to_string());
+    let restore_output = run_pg_tool(&pg_restore, &restore_args, password.as_deref());
+    assert!(
+        restore_output.status.success(),
+        "pg_restore failed status={} stderr={}",
+        restore_output.status,
+        String::from_utf8_lossy(&restore_output.stderr)
+    );
+    println!("P08_DATA_RESTORED_INTO database={restored_name}");
+    let restored_pool = pool_opts(admin_options.clone().database(&restored_name)).await;
+    let boot_valid = validate_restore_migrations(&restored_pool, track, &current)
+        .await
+        .expect("restored boot validation");
+    assert_eq!(boot_valid.applied, current.len());
+    assert!(boot_valid.pending.is_empty());
+    assert_eq!(boot_valid.receipts, current.len());
+    println!(
+        "P08_DATA_RESTORED_BOOT track={} validated={} receipts={}",
+        track.as_str(),
+        boot_valid.applied,
+        boot_valid.receipts
+    );
+    let dst_snapshot = rehearsal_snapshot(&restored_pool).await;
+    println!("P08_DATA_SNAPSHOT_DST snapshot={dst_snapshot}");
+    assert_eq!(src_snapshot, dst_snapshot);
+    let revoked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM rehearsal_records WHERE cmd_id LIKE '%revoked%'",
+    )
+    .fetch_one(restored_pool.raw())
+    .await
+    .expect("revoked probe query");
+    assert_eq!(revoked, 0);
+    println!("P08_DATA_RECONCILE verdict=MATCH revoked_rows={revoked}");
+    sqlx::query("UPDATE rehearsal_records SET amount = amount + 1 WHERE id = 1")
+        .execute(restored_pool.raw())
+        .await
+        .expect("tamper rehearsal row");
+    let tampered_snapshot = rehearsal_snapshot(&restored_pool).await;
+    assert_ne!(src_snapshot, tampered_snapshot);
+    println!(
+        "P08_DATA_TAMPER_DETECTED src={src_snapshot} tampered={tampered_snapshot}"
+    );
+    primary.close().await;
+    restored_pool.close().await;
+    drop_db(&mut admin, &primary_name).await;
+    drop_db(&mut admin, &restored_name).await;
+    dump_file.close().expect("restore dump cleanup");
+    println!(
+        "P08_DATA_CLEANED primary={primary_name} restored={restored_name}"
+    );
+    println!(
+        "P08_DATA_DONE track={} previous={} current={}",
+        track.as_str(),
+        previous.len(),
+        current.len()
+    );
 }
