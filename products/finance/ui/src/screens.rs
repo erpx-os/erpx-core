@@ -475,6 +475,14 @@ pub fn create_perm_note(access: &Access) -> Option<String> {
     }
 }
 
+pub fn default_chart_id(charts: &[ChartRef]) -> String {
+    let pick = charts
+        .iter()
+        .find(|chart| chart.name == "Operations ledger")
+        .or_else(|| charts.first());
+    pick.map(|chart| chart.id.clone()).unwrap_or_default()
+}
+
 pub fn build_journal_draft(
     chart_id: &str,
     period_id: &str,
@@ -9723,10 +9731,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
     let effective_chart = if !chart_now.is_empty() {
         chart_now.clone()
     } else {
-        charts_now
-            .first()
-            .map(|chart| chart.id.clone())
-            .unwrap_or_default()
+        default_chart_id(&charts_now)
     };
     let base_now = charts_now
         .iter()
@@ -36291,6 +36296,31 @@ mod review_tests {
         assert_eq!(input.lines[0].debit_minor, 10_000);
         assert_eq!(input.lines[1].credit_minor, 10_000);
         assert_eq!(form_totals(&lines), Some((10_000, 10_000)));
+    }
+
+    fn chart_ref(id: &str, name: &str) -> ChartRef {
+        ChartRef {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            base_currency: "USD".to_owned(),
+            status: "active".to_owned(),
+        }
+    }
+
+    #[test]
+    fn default_chart_prefers_operations_ledger() {
+        let charts = vec![
+            chart_ref("chart-acme-co", "Acme Corporation IFRS"),
+            chart_ref("chart-99c", "Demo THB PMS trial"),
+            chart_ref("commerce-chart-acme-co", "Operations ledger"),
+        ];
+        assert_eq!(default_chart_id(&charts), "commerce-chart-acme-co");
+        let no_ops = vec![
+            chart_ref("chart-acme-co", "Acme Corporation IFRS"),
+            chart_ref("chart-99c", "Demo THB PMS trial"),
+        ];
+        assert_eq!(default_chart_id(&no_ops), "chart-acme-co");
+        assert_eq!(default_chart_id(&[]), "");
     }
 
     #[test]
