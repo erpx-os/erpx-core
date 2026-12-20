@@ -18,7 +18,10 @@ use erpx_files_server::public::business_evidence::{
 use erpx_finance_server::public::{
     FinanceActor, FinanceCollation, JournalAuthority, JournalDraft, JournalError, JournalStatus,
     PgJournalPreparation, PgJournalStore, embedded_currency_rules,
-    money_snapshot::{MoneySnapshotInput, PreparedMoneySnapshot, prepare_money_snapshot},
+    money_snapshot::{
+        MoneySnapshotInput, PreparedMoneySnapshot, lock_money_snapshot_sources,
+        prepare_money_snapshot,
+    },
     prepare_journal,
 };
 use erpx_identity_access_server::public::{
@@ -371,6 +374,7 @@ impl HoldingWorkSourcePreparation for OrderSources {
             .execute(&mut *c)
             .await?;
             lock_business_evidence_sources(c).await?;
+            lock_money_snapshot_sources(c).await?;
             Ok(())
         })
     }
