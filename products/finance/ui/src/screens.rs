@@ -36606,6 +36606,145 @@ fn focus_id(id: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn focus_id(_id: &str) {}
 
+#[derive(Clone)]
+struct AppPort(Arc<dyn FinancePort>);
+
+impl PartialEq for AppPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn HomeSectionView(port: AppPort, holding_slug: String) -> Element {
+    FinanceHome(port.0, holding_slug)
+}
+
+#[component]
+fn InvoicesSectionView(port: AppPort, holding_slug: String) -> Element {
+    InvoiceList(port.0, holding_slug)
+}
+
+#[component]
+fn JournalsSectionView(port: AppPort, holding_slug: String) -> Element {
+    JournalList(port.0, holding_slug)
+}
+
+#[component]
+fn NewJournalSectionView(port: AppPort, holding_slug: String) -> Element {
+    JournalCreate(port.0, holding_slug)
+}
+
+#[component]
+fn BankSectionView(port: AppPort, holding_slug: String) -> Element {
+    BankReconciliation(port.0, holding_slug)
+}
+
+#[component]
+fn PaymentsSectionView(port: AppPort, holding_slug: String) -> Element {
+    PaymentList(port.0, holding_slug)
+}
+
+#[component]
+fn RefundsSectionView(port: AppPort, holding_slug: String) -> Element {
+    RefundList(port.0, holding_slug)
+}
+
+#[component]
+fn BooksSectionView(port: AppPort, holding_slug: String) -> Element {
+    BookMappings(port.0, holding_slug)
+}
+
+#[component]
+fn DueDraftsSectionView(port: AppPort, holding_slug: String) -> Element {
+    DueDrafts(port.0, holding_slug)
+}
+
+#[component]
+fn BookAdjustmentsSectionView(port: AppPort, holding_slug: String) -> Element {
+    BookAdjustments(port.0, holding_slug)
+}
+
+#[component]
+fn AccrualsSectionView(port: AppPort, holding_slug: String) -> Element {
+    Accruals(port.0, holding_slug)
+}
+
+#[component]
+fn YearClosingsSectionView(port: AppPort, holding_slug: String) -> Element {
+    YearClosings(port.0, holding_slug)
+}
+
+#[component]
+fn PeriodsSectionView(port: AppPort, holding_slug: String) -> Element {
+    Periods(port.0, holding_slug)
+}
+
+#[component]
+fn EnginesSectionView(port: AppPort, holding_slug: String) -> Element {
+    Engines(port.0, holding_slug)
+}
+
+#[component]
+fn AssetPoliciesSectionView(port: AppPort, holding_slug: String) -> Element {
+    AssetPolicies(port.0, holding_slug)
+}
+
+#[component]
+fn AccountingProfilesSectionView(port: AppPort, holding_slug: String) -> Element {
+    AccountingProfiles(port.0, holding_slug)
+}
+
+#[component]
+fn FixedAssetsSectionView(port: AppPort, holding_slug: String) -> Element {
+    FixedAssets(port.0, holding_slug)
+}
+
+#[component]
+fn InstrumentsSectionView(port: AppPort, holding_slug: String) -> Element {
+    Instruments(port.0, holding_slug)
+}
+
+#[component]
+fn TaxRegisterSectionView(port: AppPort, holding_slug: String) -> Element {
+    TaxRegister(port.0, holding_slug)
+}
+
+#[component]
+fn CollectionsSectionView(port: AppPort, holding_slug: String) -> Element {
+    Collections(port.0, holding_slug)
+}
+
+#[component]
+fn ContractsSectionView(port: AppPort, holding_slug: String) -> Element {
+    Contracts(port.0, holding_slug)
+}
+
+#[component]
+fn SalesSectionView(port: AppPort, holding_slug: String) -> Element {
+    Sales(port.0, holding_slug)
+}
+
+#[component]
+fn ReportsSectionView(port: AppPort, holding_slug: String) -> Element {
+    Reports(port.0, holding_slug)
+}
+
+#[component]
+fn SetupSectionView(port: AppPort, holding_slug: String) -> Element {
+    Setup(port.0, holding_slug)
+}
+
+#[component]
+fn AccountsSectionView(port: AppPort, holding_slug: String) -> Element {
+    Accounts(port.0, holding_slug)
+}
+
+#[component]
+fn TodaySectionView(port: AppPort, holding_slug: String) -> Element {
+    Today(port.0, holding_slug)
+}
+
 #[allow(non_snake_case)]
 pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut tab = use_signal(|| FinanceTab::Home);
@@ -36637,32 +36776,32 @@ pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 }
             }
             match current {
-                FinanceTab::Home => rsx! { { FinanceHome(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Invoices => rsx! { { InvoiceList(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Journals => rsx! { { JournalList(port.clone(), holding_slug.clone()) } },
-                FinanceTab::NewJournal => rsx! { { JournalCreate(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Bank => rsx! { { BankReconciliation(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Payments => rsx! { { PaymentList(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Refunds => rsx! { { RefundList(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Books => rsx! { { BookMappings(port.clone(), holding_slug.clone()) } },
-                FinanceTab::DueDrafts => rsx! { { DueDrafts(port.clone(), holding_slug.clone()) } },
-                FinanceTab::BookAdjustments => rsx! { { BookAdjustments(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Accruals => rsx! { { Accruals(port.clone(), holding_slug.clone()) } },
-                FinanceTab::YearClosings => rsx! { { YearClosings(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Periods => rsx! { { Periods(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Engines => rsx! { { Engines(port.clone(), holding_slug.clone()) } },
-                FinanceTab::AssetPolicies => rsx! { { AssetPolicies(port.clone(), holding_slug.clone()) } },
-                FinanceTab::AccountingProfiles => rsx! { { AccountingProfiles(port.clone(), holding_slug.clone()) } },
-                FinanceTab::FixedAssets => rsx! { { FixedAssets(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Instruments => rsx! { { Instruments(port.clone(), holding_slug.clone()) } },
-                FinanceTab::TaxRegister => rsx! { { TaxRegister(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Collections => rsx! { { Collections(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Contracts => rsx! { { Contracts(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Sales => rsx! { { Sales(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Reports => rsx! { { Reports(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Setup => rsx! { { Setup(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Accounts => rsx! { { Accounts(port.clone(), holding_slug.clone()) } },
-                FinanceTab::Today => rsx! { { Today(port.clone(), holding_slug.clone()) } },
+                FinanceTab::Home => rsx! { HomeSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Invoices => rsx! { InvoicesSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Journals => rsx! { JournalsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::NewJournal => rsx! { NewJournalSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Bank => rsx! { BankSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Payments => rsx! { PaymentsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Refunds => rsx! { RefundsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Books => rsx! { BooksSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::DueDrafts => rsx! { DueDraftsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::BookAdjustments => rsx! { BookAdjustmentsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Accruals => rsx! { AccrualsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::YearClosings => rsx! { YearClosingsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Periods => rsx! { PeriodsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Engines => rsx! { EnginesSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::AssetPolicies => rsx! { AssetPoliciesSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::AccountingProfiles => rsx! { AccountingProfilesSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::FixedAssets => rsx! { FixedAssetsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Instruments => rsx! { InstrumentsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::TaxRegister => rsx! { TaxRegisterSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Collections => rsx! { CollectionsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Contracts => rsx! { ContractsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Sales => rsx! { SalesSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Reports => rsx! { ReportsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Setup => rsx! { SetupSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Accounts => rsx! { AccountsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Today => rsx! { TodaySectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
             }
         }
     }

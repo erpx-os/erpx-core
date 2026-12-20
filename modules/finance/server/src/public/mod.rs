@@ -221,6 +221,8 @@ pub mod finance_collection_command_http;
 
 pub mod finance_report_http;
 
+pub mod finance_today_http;
+
 pub mod finance_money_http;
 pub mod front_finance;
 

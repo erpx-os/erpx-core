@@ -78,6 +78,7 @@ pub(crate) mod finance_refund_command_http;
 pub(crate) mod finance_refund_workspace;
 pub(crate) mod finance_refund_workspace_http;
 pub(crate) mod finance_report_http;
+pub(crate) mod finance_today_http;
 pub(crate) mod finance_reports;
 pub(crate) mod finance_setup;
 pub(crate) mod finance_tax_identity_command;
