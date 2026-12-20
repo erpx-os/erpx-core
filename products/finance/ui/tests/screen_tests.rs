@@ -3678,7 +3678,7 @@ fn due_tab_round_trips() {
     assert_eq!(FinanceTab::DueDrafts.label(), "Due drafts");
     assert_eq!(finance_tab("due-drafts"), Some(FinanceTab::DueDrafts));
     assert_eq!(finance_tab("due_drafts"), None);
-    assert_eq!(FinanceTab::ALL.len(), 22);
+    assert_eq!(FinanceTab::ALL.len(), 26);
 }
 
 #[test]
@@ -4267,7 +4267,7 @@ fn adjustment_tab_round_trips() {
         Some(FinanceTab::BookAdjustments)
     );
     assert_eq!(finance_tab("book_adjustments"), None);
-    assert_eq!(FinanceTab::ALL.len(), 22);
+    assert_eq!(FinanceTab::ALL.len(), 26);
 }
 
 #[test]
