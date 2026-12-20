@@ -74,7 +74,7 @@ impl PostgresFirstAdmin {
 }
 async fn locks(connection: &mut PgConnection) -> TxResult<()> {
     lock_session_writes(connection).await?;
-    sqlx::query("LOCK TABLE account,platform_assignments,native_account_proofs,native_account_mail_outbox,native_account_credential_events,account_invitations,account_invitation_claims,holding_bindings IN SHARE ROW EXCLUSIVE MODE").execute(connection).await?;
+    sqlx::query("LOCK TABLE account,platform_assignments,iam_members,native_account_proofs,native_account_mail_outbox,native_account_credential_events,account_invitations,account_invitation_claims,holding_bindings IN SHARE ROW EXCLUSIVE MODE").execute(connection).await?;
     Ok(())
 }
 impl FirstAdminRepository for PostgresFirstAdmin {
@@ -141,6 +141,11 @@ impl FirstAdminRepository for PostgresFirstAdmin {
                         .bind(modules_json)
                         .bind(now)
                         .bind(valid_until)
+                        .execute(&mut *connection)
+                        .await?;
+                    sqlx::query("INSERT INTO iam_members(company_id,user_id,principal_id) VALUES('platform',$1,$2) ON CONFLICT(company_id,user_id) DO NOTHING")
+                        .bind(&user_id)
+                        .bind(&input.principal_id)
                         .execute(&mut *connection)
                         .await?;
                     sqlx::query("INSERT INTO native_account_credential_events(id,user_id,action,proof_id,created_at) VALUES($1,$2,'first_admin_created',NULL,$3)")

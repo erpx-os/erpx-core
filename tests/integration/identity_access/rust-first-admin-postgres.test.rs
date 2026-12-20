@@ -116,6 +116,24 @@ async fn fresh_database_creates_verified_platform_admin_who_can_sign_in() {
             .await
             .unwrap();
         assert!(active);
+        let members: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM iam_members WHERE company_id='platform' AND user_id=$1 AND principal_id=$2 AND status='active' AND login_policy='local'",
+        )
+        .bind(&created.user_id)
+        .bind(&created.principal_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(members, 1);
+        let readable: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM platform_assignments a LEFT JOIN iam_members m ON m.company_id='platform' AND m.user_id=a.user_id WHERE a.id=$1 AND a.user_id=$2 AND COALESCE(m.status,'active')='active')",
+        )
+        .bind(&created.assignment_id)
+        .bind(&created.user_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert!(readable);
         let signed = authentication
             .sign_in(
                 "first-admin@example.test",
@@ -168,6 +186,11 @@ async fn second_first_admin_is_refused_without_duplicate_rows() {
             .await
             .unwrap();
         assert_eq!(assignments, 1);
+        let members: i64 = sqlx::query_scalar("SELECT count(*) FROM iam_members")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(members, 1);
     })
     .await;
 }
