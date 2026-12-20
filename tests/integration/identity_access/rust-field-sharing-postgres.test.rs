@@ -578,7 +578,7 @@ fn field_sharing_persistence_pair_grants_register_and_projection() {
                  ('pair-1','crm','crm','customer','customer.phone','shareable','contact',\
                  'person-peer',150,$1,1,100,100,'normal',2000000),\
                  ('pair-1','crm','crm','customer','customer.secret','shareable','contact',\
-                 'person-peer',150,$1,1,100,100,NULL,NULL),\
+                 'person-peer',150,$1,1,100,100,NULL,2000000),\
                  ('pair-1','crm','crm','customer','customer.core','shareable','contact',\
                  'person-peer',150,$1,1,100,100,'core',2000000)",
             )
