@@ -96,6 +96,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_roster_keeps_owner_proof() {
+        let repo = Repo(vec![]);
+        let owner_scope = ProjectMemberScope::new("company", "project")
+            .unwrap()
+            .with_viewer("owner", true);
+        let reply = read_project_members(&owner_scope, &repo).await.unwrap();
+        assert!(reply.members.is_empty());
+        assert!(reply.is_owner);
+        assert!(reply.can_write);
+        let read_only_scope = ProjectMemberScope::new("company", "project")
+            .unwrap()
+            .with_viewer("owner", false);
+        let reply = read_project_members(&read_only_scope, &repo).await.unwrap();
+        assert!(reply.members.is_empty());
+        assert!(reply.is_owner);
+        assert!(!reply.can_write);
+        let member_scope = ProjectMemberScope::new("company", "project")
+            .unwrap()
+            .with_viewer("member", true);
+        let reply = read_project_members(&member_scope, &repo).await.unwrap();
+        assert!(reply.members.is_empty());
+        assert!(!reply.is_owner);
+        assert!(!reply.can_write);
+    }
+
+    #[tokio::test]
     async fn repository_failure_propagates() {
         struct Broken;
         impl ProjectMemberRepository for Broken {

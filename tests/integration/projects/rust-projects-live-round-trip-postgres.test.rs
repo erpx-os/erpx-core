@@ -540,3 +540,142 @@ async fn projects_live_create_edit_read_round_trip_and_denied_role() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn projects_zero_member_owner_members_envelope() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &["records.read", "records.write", "module.projects.read"],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let addr = serve(router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+
+        let create_body = r#"{"title":"Zero member delivery","description":"No members","memberUserIds":[],"expectedVersion":1}"#;
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/projects",
+            json_headers(hdrs(&p, "4", Some("projects-live-zero-create-1"))),
+            Some(create_body.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let id = created["data"]["id"].as_str().expect("project id").to_owned();
+        assert_eq!(id, "project-projects-live-zero-create-1", "{created}");
+
+        let member_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_project_members WHERE project_id=$1",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(member_count, 0);
+
+        let (status, detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["data"]["owner_user_id"], "fixture-a", "{detail}");
+        assert_eq!(detail["is_owner"], true, "{detail}");
+        assert_eq!(detail["can_write"], true, "{detail}");
+        assert_eq!(detail["data"]["can_write"], true, "{detail}");
+
+        let (status, milestones) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/milestones"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{milestones}");
+        assert_eq!(milestones["is_owner"], true, "{milestones}");
+        assert_eq!(milestones["can_write"], true, "{milestones}");
+
+        let (status, members) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/members"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{members}");
+        assert_eq!(members["is_owner"], true, "{members}");
+        assert_eq!(members["can_write"], true, "{members}");
+        assert_eq!(members["data"], serde_json::json!([]), "{members}");
+
+        let (status, member_detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}"),
+            hdrs_member(&p),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{member_detail}");
+
+        let (status, member_members) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/members"),
+            hdrs_member(&p),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{member_members}");
+
+        grant(&p, 3, &["records.read", "module.projects.read"], 5).await;
+
+        let (status, detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}"),
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["is_owner"], true, "{detail}");
+        assert_eq!(detail["can_write"], false, "{detail}");
+        assert_eq!(detail["data"]["can_write"], false, "{detail}");
+
+        let (status, milestones) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/milestones"),
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{milestones}");
+        assert_eq!(milestones["is_owner"], true, "{milestones}");
+        assert_eq!(milestones["can_write"], false, "{milestones}");
+
+        let (status, members) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/members"),
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{members}");
+        assert_eq!(members["is_owner"], true, "{members}");
+        assert_eq!(members["can_write"], false, "{members}");
+        assert_eq!(members["data"], serde_json::json!([]), "{members}");
+    })
+    .await;
+}
