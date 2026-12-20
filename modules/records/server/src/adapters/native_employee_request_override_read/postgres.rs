@@ -90,12 +90,7 @@ impl StaffOverrideCheck for PgStaffOverrideCheck {
             {
                 return Ok(false);
             }
-            let mut connection = self
-                .pool
-                .raw()
-                .acquire()
-                .await
-                .map_err(|_| unavailable())?;
+            let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
             can_override_staff_step(&mut *connection, &context, &actor_facts, (self.now)())
                 .await
                 .map_err(|error| match error {
@@ -116,8 +111,12 @@ pub struct PgEmployeeRequestOverrideRead {
 
 impl PgEmployeeRequestOverrideRead {
     pub fn new(pool: DatabasePool) -> Self {
-        let staff_check: Arc<dyn StaffOverrideCheck> = Arc::new(PgStaffOverrideCheck::new(pool.clone()));
-        Self { pool, staff_check: Some(staff_check) }
+        let staff_check: Arc<dyn StaffOverrideCheck> =
+            Arc::new(PgStaffOverrideCheck::new(pool.clone()));
+        Self {
+            pool,
+            staff_check: Some(staff_check),
+        }
     }
 
     pub fn with_staff_check(pool: DatabasePool, staff_check: Arc<dyn StaffOverrideCheck>) -> Self {
@@ -140,12 +139,7 @@ impl EmployeeRequestOverrideRead for PgEmployeeRequestOverrideRead {
                 return Err(invalid());
             }
             let sql = override_row_sql();
-            let mut connection = self
-                .pool
-                .raw()
-                .acquire()
-                .await
-                .map_err(|_| unavailable())?;
+            let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
             // The statement is owner-owned: the frozen projection scoped by
             // id and company. Only those two identities are bound.
             let row = sqlx::query(AssertSqlSafe(sql))
@@ -254,8 +248,7 @@ mod tests {
     fn staff_facts_without_a_step_user_name_no_assignee() {
         let (context, _) = staff_facts("company-1", &actor(), &request(), &json!({}));
         assert_eq!(context.assigned_user_id, "");
-        let (context, _) =
-            staff_facts("company-1", &actor(), &request(), &json!({"userId": 7}));
+        let (context, _) = staff_facts("company-1", &actor(), &request(), &json!({"userId": 7}));
         assert_eq!(context.assigned_user_id, "");
     }
 

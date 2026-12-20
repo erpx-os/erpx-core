@@ -119,7 +119,10 @@ fn read_body(body: &[u8]) -> Result<(String, Option<OverrideActorFacts>), Busine
 }
 
 fn configured(
-    targets: Vec<(EmployeeRequestOverrideTarget, EmployeeRequestOverrideHandler)>,
+    targets: Vec<(
+        EmployeeRequestOverrideTarget,
+        EmployeeRequestOverrideHandler,
+    )>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, handler) in targets {
@@ -180,12 +183,7 @@ pub fn router_with_reader(
     configured(
         targets
             .into_iter()
-            .map(|target| {
-                (
-                    target,
-                    EmployeeRequestOverrideHandler::new(reader.clone()),
-                )
-            })
+            .map(|target| (target, EmployeeRequestOverrideHandler::new(reader.clone())))
             .collect(),
     )
 }
@@ -443,7 +441,11 @@ mod tests {
         .await;
         let (status, body) = http(
             port,
-            request("attacker.example.test", "company", "{\"companyId\":\"company\"}"),
+            request(
+                "attacker.example.test",
+                "company",
+                "{\"companyId\":\"company\"}",
+            ),
         )
         .await;
         server.abort();
@@ -498,4 +500,3 @@ mod tests {
         assert!(router_with_reader(probe, vec![]).is_err());
     }
 }
-

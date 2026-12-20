@@ -59,7 +59,12 @@ impl Clock for MutableClock {
 }
 pub fn proof() -> DeviceProof {
     DeviceProof {
-        active: Some(SecretDigest::new("6d52e312a2f6d8cbaa8ab6209f32a7db4929e0e5ca57d2ba8ca91bf586283319".to_owned()).unwrap()),
+        active: Some(
+            SecretDigest::new(
+                "6d52e312a2f6d8cbaa8ab6209f32a7db4929e0e5ca57d2ba8ca91bf586283319".to_owned(),
+            )
+            .unwrap(),
+        ),
         ..Default::default()
     }
 }
@@ -114,7 +119,12 @@ pub async fn setup(
     control: &DatabasePool,
     holding: &DatabasePool,
 ) -> (Arc<HoldingWorkAuthorizer>, Arc<MutableClock>) {
-    setup_with_permissions(control, holding, &["finance.read", "finance.write", "module.finance.read"]).await
+    setup_with_permissions(
+        control,
+        holding,
+        &["finance.read", "finance.write", "module.finance.read"],
+    )
+    .await
 }
 
 pub async fn setup_with_permissions(
@@ -131,7 +141,16 @@ pub async fn setup_with_permissions(
         migrate_database(pool, track, &migrations).await.unwrap();
     }
     sqlx::query("INSERT INTO \"user\"(id,name,email,\"emailVerified\",\"createdAt\",\"updatedAt\") VALUES('user','Synthetic','user@example.test',1,$1,$1)").bind(NOW).execute(control.raw()).await.unwrap();
-    for (id, digest) in [("parent", "081c0ab7caa9ae727bdc66a867e4208c9cd88e95ebe515285f1c80d6b53fe773"), ("session", "6d52e312a2f6d8cbaa8ab6209f32a7db4929e0e5ca57d2ba8ca91bf586283319")] {
+    for (id, digest) in [
+        (
+            "parent",
+            "081c0ab7caa9ae727bdc66a867e4208c9cd88e95ebe515285f1c80d6b53fe773",
+        ),
+        (
+            "session",
+            "6d52e312a2f6d8cbaa8ab6209f32a7db4929e0e5ca57d2ba8ca91bf586283319",
+        ),
+    ] {
         sqlx::query("INSERT INTO session(id,\"userId\",token,\"expiresAt\",\"createdAt\",\"updatedAt\") VALUES($1,'user',$2,to_timestamp(($3::bigint+7200000)::double precision/1000)::text,to_timestamp($3::double precision/1000)::text,to_timestamp($3::double precision/1000)::text)").bind(id).bind(digest).bind(NOW).execute(control.raw()).await.unwrap();
     }
     sqlx::query("INSERT INTO sso_session_bindings(session_id,audience,environment,parent_session_id,authenticated_at,absolute_expires_at) VALUES('parent','account','development',NULL,$1,$2),('session','holding:development:h001:acme.example.test','development','parent',$1,$2)").bind(NOW).bind(NOW+7200000).execute(control.raw()).await.unwrap();

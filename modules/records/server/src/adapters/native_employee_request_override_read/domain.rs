@@ -58,7 +58,11 @@ pub fn missing() -> BusinessError {
 }
 
 pub fn not_found() -> BusinessError {
-    BusinessError::new(FailureKind::NotFound, "REQUEST_NOT_FOUND", "Request not found.")
+    BusinessError::new(
+        FailureKind::NotFound,
+        "REQUEST_NOT_FOUND",
+        "Request not found.",
+    )
 }
 
 pub fn invalid() -> BusinessError {
@@ -109,7 +113,12 @@ pub fn overridable_step(state: &str, approval_json: &str) -> Option<serde_json::
         .get("currentStep")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0) as usize;
-    let step = approval.get("route")?.get("steps")?.as_array()?.get(index)?.clone();
+    let step = approval
+        .get("route")?
+        .get("steps")?
+        .as_array()?
+        .get(index)?
+        .clone();
     if step.get("stage").and_then(serde_json::Value::as_str) != Some("department_approval") {
         return None;
     }
@@ -129,7 +138,13 @@ mod tests {
         assert!(sql.contains("r.\"id\"=$1"));
         assert!(sql.contains("r.\"company_id\"=$2"));
         assert_eq!(sql.matches('?').count(), 0);
-        for write in ["INSERT INTO", "DELETE FROM", "UPDATE ", "FOR UPDATE", "LOCK TABLE"] {
+        for write in [
+            "INSERT INTO",
+            "DELETE FROM",
+            "UPDATE ",
+            "FOR UPDATE",
+            "LOCK TABLE",
+        ] {
             assert!(!sql.contains(write));
         }
     }
@@ -152,8 +167,7 @@ mod tests {
 
     #[test]
     fn acceptance_follows_state_and_department_step() {
-        let department =
-            r#"{"currentStep":0,"route":{"steps":[{"stage":"department_approval","userId":"maker"}]}}"#;
+        let department = r#"{"currentStep":0,"route":{"steps":[{"stage":"department_approval","userId":"maker"}]}}"#;
         assert!(overridable_step("awaiting_approval", department).is_some());
         let wrong_stage = r#"{"currentStep":0,"route":{"steps":[{"stage":"accounts_approval"}]}}"#;
         assert!(overridable_step("awaiting_approval", wrong_stage).is_none());
