@@ -558,7 +558,13 @@ const server = createServer(async (req, res) => {
     }
     if (useLegacyMethods) return respondToSupplierBillPolicyMethod(res, req.method);
   }
-  if (cutover === "native-private-read") {
+  const priceListWorkspaceNativeRead = cutover === "native-private-read" && !!nativeBase
+    && req.headers.host !== new URL(accountDevelopmentOrigin(profile)).host
+    && !!holdingHostForProfile(req.headers.host, profile)
+    && !!scoped && !!holding
+    && scoped.url.split('?')[0] === `/api/v1/holdings/${holding.holdingSlug}/sales/price-list-workspace`
+    && nativeApiPath(environment, scoped.url, req.headers.host, req.method);
+  if (cutover === "native-private-read" && !priceListWorkspaceNativeRead) {
     nativeApiError(res, 404, "NOT_FOUND", "Not found.");
     return;
   }

@@ -193,6 +193,10 @@
     },
     {
       "method": "GET",
+      "path": "projects/{id}/handoffs"
+    },
+    {
+      "method": "GET",
       "path": "ecommerce/checkouts/{checkout_id}"
     },
     {
@@ -278,6 +282,14 @@
     {
       "method": "POST",
       "path": "talent/owner-read"
+    },
+    {
+      "method": "GET",
+      "path": "talent/requisitions"
+    },
+    {
+      "method": "GET",
+      "path": "talent/requisitions/{id}"
     },
     {
       "method": "GET",
@@ -1530,6 +1542,14 @@
     {
       "method": "GET",
       "path": "sales/today"
+    },
+    {
+      "method": "GET",
+      "path": "sales/price-list-workspace"
+    },
+    {
+      "method": "POST",
+      "path": "sales/orders/{id}/cancel"
     },
     {
       "method": "POST",
