@@ -19141,6 +19141,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut people_bound = use_signal(|| {
         people_held_context(state.read().0.context().cloned(), state.read().3.clone())
     });
+    let mut projects_bound = use_signal(|| {
+        people_held_context(state.read().0.context().cloned(), state.read().3.clone())
+    });
     let mut supply_port = use_signal(|| live_supply_port(state.read().3.clone()));
     let mut learn_port = use_signal(|| live_learn_port(state.read().3.clone()));
     let mut recruit_port = use_signal(|| live_recruit_port(state.read().3.clone()));
@@ -19413,7 +19416,12 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         let bound_people = people_bound.read().clone();
         if people_context_stale(bound_people.as_ref(), people_now.as_ref()) {
             people_bound.set(people_now.clone());
-            people_port.set(live_people_port(people_now));
+            people_port.set(live_people_port(people_now.clone()));
+        }
+        let bound_projects = projects_bound.read().clone();
+        if people_context_stale(bound_projects.as_ref(), people_now.as_ref()) {
+            projects_bound.set(people_now.clone());
+            projects_port.set(live_projects_port(people_now));
         }
     });
     let work = state.read().0.work_context().cloned();
@@ -24436,6 +24444,19 @@ mod tests {
         assert_eq!(dropped, None);
         assert!(people_context_stale(Some(&revised), dropped.as_ref()));
         assert!(live_people_port(Some(revised)) != live_people_port(None));
+    }
+
+    #[test]
+    fn projects_port_rebinds_on_context_change_not_only_company() {
+        let source = include_str!("foundation.rs");
+        let init = source.find("projects_bound = use_signal").expect("init");
+        let stale = source
+            .find("people_context_stale(bound_projects.as_ref(), people_now.as_ref())")
+            .expect("stale check");
+        let rebind = source
+            .find("projects_port.set(live_projects_port(people_now))")
+            .expect("rebind");
+        assert!(init < stale && stale < rebind);
     }
 
     #[test]
