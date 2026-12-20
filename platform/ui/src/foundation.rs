@@ -666,15 +666,11 @@ enum FinanceRecord {
 
 fn finance_record(row: &Row) -> Option<FinanceRecord> {
     let href = row.href.as_deref()?;
-    let path = href.split(['?', '#']).next().unwrap_or_default();
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let parts: Vec<&str> = href.split('/').filter(|part| !part.is_empty()).collect();
     if parts.len() != 3 || parts[0] != "finance" {
         return None;
     }
     let id = parts[2];
-    if !record_id_ok(id) {
-        return None;
-    }
     if row.source_id.as_deref().is_some_and(|source| source != id) {
         return None;
     }
@@ -1504,24 +1500,6 @@ fn complete_task<P: erpx_client::InboxPort + 'static>(
             error.set(Some(message));
             notice.set(None);
         }
-    }
-}
-
-fn sign_out_task(
-    mut session: Signal<erpx_client::HttpSession<Live>>,
-    mut signed_out: Signal<bool>,
-    mut error: Signal<Option<String>>,
-) {
-    match session.write().sign_out() {
-        Ok(()) => {
-            signed_out.set(true);
-            error.set(None);
-        }
-        Err(message) if message.is_session_expired() => {
-            signed_out.set(true);
-            error.set(None);
-        }
-        Err(message) => error.set(Some(message.to_string())),
     }
 }
 
@@ -3165,19 +3143,6 @@ fn live_inbox_shell() -> InboxState {
     }
 }
 
-fn live_session_port() -> erpx_client::HttpSession<Live> {
-    let origin = live_config()
-        .ok()
-        .and_then(|config| config.account_anchor)
-        .or_else(|| setting("ERPX_ACCOUNT_ORIGIN"))
-        .unwrap_or_default();
-    let headers = match setting("ERPX_INBOX_COOKIE") {
-        Some(cookie) => vec![("cookie".to_owned(), cookie)],
-        None => Vec::new(),
-    };
-    erpx_client::HttpSession::new(origin, headers, live_transport())
-}
-
 #[cfg(target_arch = "wasm32")]
 fn frame<F: FnMut(f64) + 'static>(callback: F) {
     use web_sys::wasm_bindgen::closure::Closure;
@@ -3315,14 +3280,6 @@ enum FinanceScreen {
     Engines,
     AssetPolicies,
     AccountingProfiles,
-    TaxRegister,
-    FixedAssets,
-    Instruments,
-    Sales,
-    Reports,
-    Setup,
-    Accounts,
-    Today,
     App,
 }
 
@@ -3464,56 +3421,14 @@ fn AccountingProfilesView(port: FinPort, slug: String) -> Element {
 }
 
 #[component]
-fn TaxRegisterView(port: FinPort, slug: String) -> Element {
-    erpx_finance_product_ui::TaxRegister(port.0, slug)
-}
-
-#[component]
-fn FixedAssetsView(port: FinPort, slug: String) -> Element {
-    erpx_finance_product_ui::FixedAssets(port.0, slug)
-}
-
-#[component]
-fn InstrumentsView(port: FinPort, slug: String) -> Element {
-    erpx_finance_product_ui::Instruments(port.0, slug)
-}
-
-#[component]
-fn SalesView(port: FinPort, slug: String) -> Element {
-    erpx_finance_product_ui::Sales(port.0, slug)
-}
-
-#[component]
-fn FinanceReportsView(port: FinPort, slug: String) -> Element {
-    erpx_finance_product_ui::Reports(port.0, slug)
-}
-
-#[component]
-fn SetupView(port: FinPort, slug: String) -> Element {
-    erpx_finance_product_ui::Setup(port.0, slug)
-}
-
-#[component]
-fn AccountsView(port: FinPort, slug: String) -> Element {
-    erpx_finance_product_ui::Accounts(port.0, slug)
-}
-
-#[component]
-fn FinanceTodayView(port: FinPort, slug: String) -> Element {
-    erpx_finance_product_ui::TodayScreen(port.0, slug)
-}
-
-#[component]
 fn FinanceAppView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::FinanceApp(port.0, slug)
 }
 
-const FIN_IDS: [&str; 29] = [
+const FIN_IDS: [&str; 21] = [
     "fx-fin-0", "fx-fin-1", "fx-fin-2", "fx-fin-3", "fx-fin-4", "fx-fin-5", "fx-fin-6",
     "fx-fin-7", "fx-fin-8", "fx-fin-9", "fx-fin-10", "fx-fin-11", "fx-fin-12", "fx-fin-13",
     "fx-fin-14", "fx-fin-15", "fx-fin-16", "fx-fin-17", "fx-fin-18", "fx-fin-19", "fx-fin-20",
-    "fx-fin-21", "fx-fin-22", "fx-fin-23", "fx-fin-24", "fx-fin-25", "fx-fin-26",
-    "fx-fin-27", "fx-fin-28",
 ];
 
 #[component]
@@ -3759,86 +3674,6 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     span { class: "fx-tile-label", "Finance app" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
-                button {
-                    class: if now == FinanceScreen::TaxRegister { "fx-tile fx-tile-active" } else { "fx-tile" },
-                    aria_pressed: if now == FinanceScreen::TaxRegister { "true" } else { "false" },
-                    id: FIN_IDS[21],
-                    aria_label: "Open VAT register",
-                    onfocus: move |_| fin_focus.set(21),
-                    onclick: move |_| screen.set(FinanceScreen::TaxRegister),
-                    span { class: "fx-tile-label", "VAT register" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
-                }
-                button {
-                    class: if now == FinanceScreen::FixedAssets { "fx-tile fx-tile-active" } else { "fx-tile" },
-                    aria_pressed: if now == FinanceScreen::FixedAssets { "true" } else { "false" },
-                    id: FIN_IDS[22],
-                    aria_label: "Open fixed assets",
-                    onfocus: move |_| fin_focus.set(22),
-                    onclick: move |_| screen.set(FinanceScreen::FixedAssets),
-                    span { class: "fx-tile-label", "Fixed assets" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
-                }
-                button {
-                    class: if now == FinanceScreen::Instruments { "fx-tile fx-tile-active" } else { "fx-tile" },
-                    aria_pressed: if now == FinanceScreen::Instruments { "true" } else { "false" },
-                    id: FIN_IDS[23],
-                    aria_label: "Open instruments",
-                    onfocus: move |_| fin_focus.set(23),
-                    onclick: move |_| screen.set(FinanceScreen::Instruments),
-                    span { class: "fx-tile-label", "Instruments" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
-                }
-                button {
-                    class: if now == FinanceScreen::Sales { "fx-tile fx-tile-active" } else { "fx-tile" },
-                    aria_pressed: if now == FinanceScreen::Sales { "true" } else { "false" },
-                    id: FIN_IDS[24],
-                    aria_label: "Open sales",
-                    onfocus: move |_| fin_focus.set(24),
-                    onclick: move |_| screen.set(FinanceScreen::Sales),
-                    span { class: "fx-tile-label", "Sales" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
-                }
-                button {
-                    class: if now == FinanceScreen::Reports { "fx-tile fx-tile-active" } else { "fx-tile" },
-                    aria_pressed: if now == FinanceScreen::Reports { "true" } else { "false" },
-                    id: FIN_IDS[25],
-                    aria_label: "Open reports",
-                    onfocus: move |_| fin_focus.set(25),
-                    onclick: move |_| screen.set(FinanceScreen::Reports),
-                    span { class: "fx-tile-label", "Reports" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
-                }
-                button {
-                    class: if now == FinanceScreen::Setup { "fx-tile fx-tile-active" } else { "fx-tile" },
-                    aria_pressed: if now == FinanceScreen::Setup { "true" } else { "false" },
-                    id: FIN_IDS[26],
-                    aria_label: "Open setup",
-                    onfocus: move |_| fin_focus.set(26),
-                    onclick: move |_| screen.set(FinanceScreen::Setup),
-                    span { class: "fx-tile-label", "Setup" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
-                }
-                button {
-                    class: if now == FinanceScreen::Accounts { "fx-tile fx-tile-active" } else { "fx-tile" },
-                    aria_pressed: if now == FinanceScreen::Accounts { "true" } else { "false" },
-                    id: FIN_IDS[27],
-                    aria_label: "Open accounts",
-                    onfocus: move |_| fin_focus.set(27),
-                    onclick: move |_| screen.set(FinanceScreen::Accounts),
-                    span { class: "fx-tile-label", "Accounts" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
-                }
-                button {
-                    class: if now == FinanceScreen::Today { "fx-tile fx-tile-active" } else { "fx-tile" },
-                    aria_pressed: if now == FinanceScreen::Today { "true" } else { "false" },
-                    id: FIN_IDS[28],
-                    aria_label: "Open today",
-                    onfocus: move |_| fin_focus.set(28),
-                    onclick: move |_| screen.set(FinanceScreen::Today),
-                    span { class: "fx-tile-label", "Today" }
-                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
-                }
             }
             match now {
                 FinanceScreen::Home => rsx! {
@@ -3992,30 +3827,6 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 },
                 FinanceScreen::AccountingProfiles => rsx! {
                     AccountingProfilesView { port: port.clone(), slug: slug.clone() }
-                },
-                FinanceScreen::TaxRegister => rsx! {
-                    TaxRegisterView { port: port.clone(), slug: slug.clone() }
-                },
-                FinanceScreen::FixedAssets => rsx! {
-                    FixedAssetsView { port: port.clone(), slug: slug.clone() }
-                },
-                FinanceScreen::Instruments => rsx! {
-                    InstrumentsView { port: port.clone(), slug: slug.clone() }
-                },
-                FinanceScreen::Sales => rsx! {
-                    SalesView { port: port.clone(), slug: slug.clone() }
-                },
-                FinanceScreen::Reports => rsx! {
-                    FinanceReportsView { port: port.clone(), slug: slug.clone() }
-                },
-                FinanceScreen::Setup => rsx! {
-                    SetupView { port: port.clone(), slug: slug.clone() }
-                },
-                FinanceScreen::Accounts => rsx! {
-                    AccountsView { port: port.clone(), slug: slug.clone() }
-                },
-                FinanceScreen::Today => rsx! {
-                    FinanceTodayView { port: port.clone(), slug: slug.clone() }
                 },
                 FinanceScreen::App => rsx! {
                     FinanceAppView { port: port.clone(), slug: slug.clone() }
@@ -5844,8 +5655,8 @@ fn ProjectAttachmentsView(port: ProjectsPort, slug: String, id: String) -> Eleme
 }
 
 #[component]
-fn ProjectWorkersView(port: ProjectsPort, slug: String, person: String) -> Element {
-    erpx_projects_product_ui::ProjectWorkers(port.0, slug, person)
+fn ProjectWorkersView(port: ProjectsPort, slug: String) -> Element {
+    erpx_projects_product_ui::ProjectWorkers(port.0, slug, String::new())
 }
 
 #[component]
@@ -5853,13 +5664,9 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
     let mut screen = use_signal(|| ProjectsScreen::Home);
     let mut text = use_signal(String::new);
     let mut picked = use_signal(|| None::<String>);
-    let mut worker_text = use_signal(String::new);
-    let mut worker_pick = use_signal(|| None::<String>);
     let now = *screen.read();
     let value = text.read().clone();
     let picked_id = picked.read().clone();
-    let worker_value = worker_text.read().clone();
-    let worker_picked = worker_pick.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Projects",
             nav { class: "fx-tiles", aria_label: "Projects screens",
@@ -6236,32 +6043,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     }
                 },
                 ProjectsScreen::Workers => rsx! {
-                    div {
-                        input {
-                            class: "fx-input",
-                            r#type: "text",
-                            value: "{worker_value}",
-                            placeholder: "Person ID",
-                            aria_label: "Person ID",
-                            oninput: move |evt| worker_text.set(evt.value()),
-                        }
-                        button {
-                            class: "fx-btn",
-                            r#type: "button",
-                            disabled: projects_id(&worker_value).is_none(),
-                            onclick: move |_| worker_pick.set(projects_id(&worker_text.read())),
-                            "Open worker detail"
-                        }
-                    }
-                    if let Some(person) = &worker_picked {
-                        div { key: "{person}",
-                            ProjectWorkersView { port: port.clone(), slug: slug.clone(), person: person.clone() }
-                        }
-                    } else {
-                        div { key: "worker-startup-{slug}",
-                            ProjectWorkersView { port: port.clone(), slug: slug.clone(), person: String::new() }
-                        }
-                    }
+                    ProjectWorkersView { port: port.clone(), slug: slug.clone() }
                 },
             }
         }
@@ -14638,6 +14420,13 @@ fn LrnLearnerView(port: LearnPort, slug: String, id: String) -> Element {
     erpx_learn_product_ui::LearnerRecordPaneSection(port.0, slug, id, None)
 }
 
+#[derive(Clone)]
+struct LearnGuard {
+    dirty: Signal<bool>,
+    pending: Signal<bool>,
+    release: Signal<u64>,
+}
+
 #[component]
 fn LearnPanel(port: LearnPort, slug: String) -> Element {
     let entry = learn_entry(&slug, learn_raw_route(&slug));
@@ -14677,14 +14466,14 @@ fn LearnView(port: LearnPort, slug: String, entry: LearnEntry) -> Element {
     let learn_dirty = use_signal(|| false);
     let learn_pending = use_signal(|| false);
     let learn_release = use_signal(|| 0u64);
-    let mut learn_guard = use_context_provider(|| erpx_learn_product_ui::LearnGuard {
+    let mut learn_guard = use_context_provider(|| LearnGuard {
         dirty: learn_dirty,
         pending: learn_pending,
         release: learn_release,
     });
     let mut pending_screen = use_signal(|| None::<LearnScreen>);
     let go = Callback::new(move |target: LearnScreen| {
-        if target != *screen.peek() && *learn_guard.dirty.peek() {
+        if *learn_guard.dirty.peek() {
             pending_screen.set(Some(target));
             learn_guard.pending.set(true);
         } else {
@@ -19618,8 +19407,6 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         }
     });
     let choice_message = use_signal(|| None::<String>);
-    let session_port = use_signal(live_session_port);
-    let signed_out = use_signal(|| false);
     let mut finance_port = use_signal(|| live_finance_port(state.read().3.clone()));
     let mut sales_port = use_signal(|| live_sales_port(state.read().3.clone()));
     let mut assets_port = use_signal(|| live_assets_port(state.read().3.clone()));
@@ -19826,7 +19613,6 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let checked_line = last_checked_line(state.read().0.last_checked());
     let probe_text = probe_line(state.read().0.probe());
     let expired = state.read().0.session_expired()
-        || *signed_out.read()
         || load_error.as_deref().is_some_and(is_expiry_message)
         || state.read().0.work_error().is_some_and(is_expiry_message)
         || error
@@ -20149,14 +19935,6 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         span { class: "fx-user", "{user}" }
                         if let Some(workspace) = &workspace {
                             span { class: "fx-user", "{workspace}" }
-                        }
-                        if !expired && !*signed_out.read() {
-                            button {
-                                id: "fx-sign-out",
-                                class: "fx-btn fx-btn-ghost",
-                                onclick: move |_| sign_out_task(session_port, signed_out, error),
-                                "Sign out"
-                            }
                         }
                     }
                     p { class: "fx-eyebrow", "Shell workspace" }
@@ -20930,17 +20708,6 @@ mod tests {
         let shell_end = shell_rest.find("fn frame<").expect("frame");
         let shell_body = &shell_rest[..shell_end];
         assert!(shell_body.contains(".with_origin(config.anchor.clone())"));
-    }
-
-    #[test]
-    fn shell_sign_out_control_wires_the_session_port() {
-        let source = include_str!("foundation.rs");
-        assert!(source.contains("fn live_session_port()"));
-        assert!(source.contains("fn sign_out_task("));
-        assert!(source.contains("id: \"fx-sign-out\""));
-        assert!(source.contains("\"Sign out\""));
-        assert!(source.contains("sign_out_task(session_port, signed_out, error)"));
-        assert!(source.contains("let session_port = use_signal(live_session_port);"));
     }
 
     fn counts(rows: &[Row]) -> (usize, usize, usize) {
@@ -22498,46 +22265,6 @@ mod tests {
             Some(FinanceRecord::Refund("ref-1".to_owned()))
         );
         assert_eq!(finance_record(&cash[2]), None);
-        let sectioned = snapshot(&[
-            fin_item(
-                12,
-                "Invoice section",
-                "finance · invoice",
-                Some("/finance/invoices/inv-1?recordSection=lines"),
-                Some("inv-1"),
-            ),
-            fin_item(
-                13,
-                "Journal hash",
-                "finance · journal",
-                Some("/finance/journals/jv-1#history"),
-                Some("jv-1"),
-            ),
-            fin_item(
-                14,
-                "Dot id",
-                "finance · invoice",
-                Some("/finance/invoices/.."),
-                Some(".."),
-            ),
-            fin_item(
-                15,
-                "Space id",
-                "finance · invoice",
-                Some("/finance/invoices/has space"),
-                Some("has space"),
-            ),
-        ]);
-        assert_eq!(
-            finance_record(&sectioned[0]),
-            Some(FinanceRecord::Invoice("inv-1".to_owned()))
-        );
-        assert_eq!(
-            finance_record(&sectioned[1]),
-            Some(FinanceRecord::Journal("jv-1".to_owned()))
-        );
-        assert_eq!(finance_record(&sectioned[2]), None);
-        assert_eq!(finance_record(&sectioned[3]), None);
     }
 
     #[test]
@@ -23612,7 +23339,7 @@ mod tests {
 
     #[test]
     fn finance_tab_ids_are_unique_for_every_screen() {
-        assert_eq!(FIN_IDS.len(), 29);
+        assert_eq!(FIN_IDS.len(), 21);
         let mut seen = std::collections::HashSet::new();
         for id in FIN_IDS {
             assert!(seen.insert(id), "duplicate finance tab id {id}");
@@ -26976,119 +26703,6 @@ mod tests {
         }
     }
 
-    struct GuardLearn;
-
-    fn guard_controls() -> erpx_learn_product_ui::PurchaseControls {
-        let control = erpx_learn_product_ui::PurchaseControl {
-            new_work: true,
-            settle_existing: true,
-            history: true,
-            revision: "rev-1".to_owned(),
-        };
-        [
-            erpx_learn_product_ui::CAP_ASSIGNMENTS,
-            erpx_learn_product_ui::CAP_CERTIFICATES,
-            erpx_learn_product_ui::CAP_COURSES,
-            erpx_learn_product_ui::CAP_LEARNER_REF,
-            erpx_learn_product_ui::CAP_RESULTS,
-        ]
-        .into_iter()
-        .map(|cap| (cap.to_owned(), control.clone()))
-        .collect()
-    }
-
-    impl erpx_learn_product_ui::LearnPort for GuardLearn {
-        fn list_courses<'a>(
-            &'a self,
-        ) -> erpx_learn_product_ui::port::Fut<'a, erpx_learn_product_ui::CoursePage> {
-            Box::pin(async move {
-                Ok(erpx_learn_product_ui::CoursePage { items: Vec::new() })
-            })
-        }
-
-        fn get_course<'a>(
-            &'a self,
-            _id: &'a str,
-        ) -> erpx_learn_product_ui::port::Fut<'a, Option<erpx_learn_product_ui::Course>> {
-            Box::pin(async move {
-                Ok(Some(erpx_learn_product_ui::Course {
-                    id: "c1".to_owned(),
-                    title: "Safety basics".to_owned(),
-                    description: "Work safely".to_owned(),
-                    provider: "Internal".to_owned(),
-                    duration_min: 60,
-                    required_for: String::new(),
-                    state: "published".to_owned(),
-                    version: 2,
-                    created_by: "u2".to_owned(),
-                    can_read_documents: false,
-                    can_manage_documents: false,
-                }))
-            })
-        }
-
-        fn list_assignments<'a>(
-            &'a self,
-        ) -> erpx_learn_product_ui::port::Fut<'a, erpx_learn_product_ui::AssignmentPage> {
-            Box::pin(async move {
-                Ok(erpx_learn_product_ui::AssignmentPage {
-                    items: Vec::new(),
-                })
-            })
-        }
-
-        fn get_assignment<'a>(
-            &'a self,
-            _id: &'a str,
-        ) -> erpx_learn_product_ui::port::Fut<'a, Option<erpx_learn_product_ui::Assignment>> {
-            Box::pin(async move { Ok(None) })
-        }
-
-        fn get_workspace_access<'a>(
-            &'a self,
-        ) -> erpx_learn_product_ui::port::Fut<'a, erpx_learn_product_ui::WorkspaceAccess> {
-            Box::pin(async move {
-                Ok(erpx_learn_product_ui::WorkspaceAccess {
-                    can_write: true,
-                    can_review: true,
-                    actor_id: "u1".to_owned(),
-                    people: vec![erpx_learn_product_ui::Person {
-                        id: "p1".to_owned(),
-                        name: "Niran".to_owned(),
-                    }],
-                })
-            })
-        }
-
-        fn get_purchase_controls<'a>(
-            &'a self,
-        ) -> erpx_learn_product_ui::port::Fut<
-            'a,
-            Option<erpx_learn_product_ui::PurchaseControls>,
-        > {
-            Box::pin(async move { Ok(Some(guard_controls())) })
-        }
-
-        fn create_assignment<'a>(
-            &'a self,
-            request: &'a erpx_learn_product_ui::AssignmentRequest,
-            _key: &'a str,
-        ) -> erpx_learn_product_ui::port::Fut<'a, erpx_learn_product_ui::Assignment> {
-            let due_date = request.due_date.clone();
-            Box::pin(async move {
-                Ok(erpx_learn_product_ui::Assignment {
-                    id: "a1".to_owned(),
-                    course_id: "c1".to_owned(),
-                    course_title: "Safety basics".to_owned(),
-                    learner_name: "Niran".to_owned(),
-                    due_date,
-                    state: "assigned".to_owned(),
-                    score_bps: None,
-                })
-            })
-        }
-    }
-
     struct FailTransport;
 
     impl erpx_client::Transport for FailTransport {
@@ -27098,44 +26712,6 @@ mod tests {
             _headers: &[(String, String)],
         ) -> Result<erpx_client::TransportResponse, String> {
             Err("transport down".into())
-        }
-
-        fn post(
-            &self,
-            _url: &str,
-            _headers: &[(String, String)],
-            _body: &str,
-        ) -> Result<erpx_client::TransportResponse, String> {
-            Err("transport down".into())
-        }
-
-        fn patch(
-            &self,
-            _url: &str,
-            _headers: &[(String, String)],
-            _body: &str,
-        ) -> Result<erpx_client::TransportResponse, String> {
-            Err("transport down".into())
-        }
-    }
-
-    struct WorkerStartupTransport(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-
-    impl erpx_client::Transport for WorkerStartupTransport {
-        fn get(
-            &self,
-            url: &str,
-            _headers: &[(String, String)],
-        ) -> Result<erpx_client::TransportResponse, String> {
-            self.0.lock().expect("urls").push(url.to_owned());
-            let key = "a".repeat(64);
-            let body = format!(
-                r#"{{"data":{{"companyId":"company-1","available":true,"schemaAvailable":true,"contextKey":"{key}","account":{{"id":"account-1","name":"Ada Lovelace","email":"ada@example.com"}},"person":{{"id":"person-1","legalName":"Ada Lovelace","version":2}},"engagement":{{"id":"engagement-1","version":3,"status":"active","branchId":"branch-1","departmentId":null,"positionId":null,"levelId":null,"managerPersonId":null,"startDate":"2026-01-05","currency":"THB","jobTitle":"Builder"}},"placement":null,"readiness":"link-required","canPrepare":false,"canLink":true,"canPreviewPlacement":false,"canSubmitPlacement":false,"canCancelPlacement":false,"branches":[{{"id":"branch-1","name":"Bangkok"}}],"departments":[],"levels":[{{"id":"level-1","name":"Level 1"}}],"positions":[{{"id":"position-1","title":"Builder","branchId":"branch-1","departmentId":null,"levelId":"level-1","isCeo":false}}],"managers":[{{"id":"manager-1","name":"Grace Hopper"}}]}}}}"#
-            );
-            Ok(erpx_client::TransportResponse {
-                status: 200,
-                body,
-            })
         }
 
         fn post(
@@ -27582,42 +27158,6 @@ mod tests {
                 .expect("button not found");
             self.id_of(at).expect("button element id")
         }
-
-        fn text_button_id(&self, label: &str) -> dioxus::dioxus_vdom::ElementId {
-            fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
-                out.push(idx);
-                for kid in tree.els[idx].kids.clone() {
-                    walk(tree, kid, out);
-                }
-            }
-            let mut idxs = Vec::new();
-            walk(self, 0, &mut idxs);
-            let at = idxs
-                .iter()
-                .copied()
-                .find(|idx| {
-                    self.els[*idx].tag == "button" && self.text_of(*idx).trim() == label
-                })
-                .expect("text button not found");
-            self.id_of(at).expect("text button element id")
-        }
-
-        fn field_id(&self, id: &str) -> dioxus::dioxus_vdom::ElementId {
-            fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
-                out.push(idx);
-                for kid in tree.els[idx].kids.clone() {
-                    walk(tree, kid, out);
-                }
-            }
-            let mut idxs = Vec::new();
-            walk(self, 0, &mut idxs);
-            let at = idxs
-                .iter()
-                .copied()
-                .find(|idx| self.attr(*idx, "id") == Some(id) || self.attr(*idx, "aria-label") == Some(id))
-                .expect("field not found");
-            self.id_of(at).expect("field element id")
-        }
     }
 
     struct ClickData;
@@ -27664,37 +27204,6 @@ mod tests {
         }
     }
 
-    struct FormText {
-        value: String,
-    }
-
-    impl dioxus::html::HasFileData for FormText {
-        fn files(&self) -> Vec<dioxus::html::FileData> {
-            Vec::new()
-        }
-    }
-
-    impl dioxus::html::HasFormData for FormText {
-        fn value(&self) -> String {
-            self.value.clone()
-        }
-
-        fn valid(&self) -> bool {
-            true
-        }
-
-        fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
-            vec![(
-                "value".to_owned(),
-                dioxus::html::FormValue::Text(self.value.clone()),
-            )]
-        }
-
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-    }
-
     struct TestConverter;
 
     impl dioxus::html::HtmlEventConverter for TestConverter {
@@ -27705,12 +27214,7 @@ mod tests {
         fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
         fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
         fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
-        fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
-            let data = e.downcast::<FormText>().expect("form text events carry text");
-            dioxus::html::FormData::new(FormText {
-                value: data.value.clone(),
-            })
-        }
+        fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
         fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
         fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
         fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
@@ -27777,39 +27281,6 @@ mod tests {
             self.dom
                 .runtime()
                 .handle_event_for_target(dioxus::dioxus_vdom::RenderTargetId::ROOT, "click", event, id);
-            self.settle();
-        }
-
-        fn click_text(&mut self, label: &str) {
-            use std::rc::Rc;
-            let id = self.tree.text_button_id(label);
-            let event = dioxus::dioxus_vdom::Event::new(
-                Rc::new(dioxus::html::PlatformEventData::new(Box::new(
-                    dioxus::html::MouseData::new(ClickData),
-                ))) as Rc<dyn std::any::Any>,
-                true,
-            );
-            self.dom
-                .runtime()
-                .handle_event_for_target(dioxus::dioxus_vdom::RenderTargetId::ROOT, "click", event, id);
-            self.settle();
-        }
-
-        fn send_form(&mut self, field: &str, event_name: &str, value: &str) {
-            use std::rc::Rc;
-            let id = self.tree.field_id(field);
-            let event = dioxus::dioxus_vdom::Event::new(
-                Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
-                    value: value.to_owned(),
-                }))) as Rc<dyn std::any::Any>,
-                true,
-            );
-            self.dom.runtime().handle_event_for_target(
-                dioxus::dioxus_vdom::RenderTargetId::ROOT,
-                event_name,
-                event,
-                id,
-            );
             self.settle();
         }
 
@@ -27894,7 +27365,7 @@ mod tests {
     fn learn_panel_guard_and_pane_mounts_are_wired() {
         let source = include_str!("foundation.rs");
         let provider = source
-            .find("use_context_provider(|| erpx_learn_product_ui::LearnGuard {")
+            .find("use_context_provider(|| LearnGuard {")
             .expect("learn guard provider");
         let go = source
             .find("let go = Callback::new(move |target: LearnScreen|")
@@ -27914,58 +27385,6 @@ mod tests {
         assert!(source
             .find("LearnerRecordPaneSection(port.0, slug, id, None)")
             .is_some());
-    }
-
-    #[test]
-    fn learn_panel_dirty_course_form_guards_tile_switch_until_discard() {
-        let mut live = PanelLive::start(
-            learn_seeded_root,
-            LearnSeededRootProps {
-                port: LearnPort(Arc::new(GuardLearn)),
-                slug: "local".to_owned(),
-                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
-            },
-        );
-        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
-        assert!(!live.text().contains("Discard changes?"));
-        live.click("Open learn home");
-        assert!(live.text().contains("Learn home"), "{}", live.text());
-        assert!(!live.text().contains("Discard changes?"));
-        live.click("Open course record");
-        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
-        live.send_form("lrn-enroll-due", "input", "2026-02-01");
-        live.click("Open learn home");
-        assert!(live.text().contains("Discard changes?"), "{}", live.text());
-        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
-        live.click_text("Keep editing");
-        assert!(!live.text().contains("Discard changes?"), "{}", live.text());
-        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
-        live.click("Open learn home");
-        assert!(live.text().contains("Discard changes?"), "{}", live.text());
-        live.click_text("Discard draft");
-        assert!(live.text().contains("Learn home"), "{}", live.text());
-        assert!(!live.text().contains("Discard changes?"));
-    }
-
-    #[test]
-    fn learn_panel_saved_course_form_clears_guard_and_navigates_directly() {
-        let mut live = PanelLive::start(
-            learn_seeded_root,
-            LearnSeededRootProps {
-                port: LearnPort(Arc::new(GuardLearn)),
-                slug: "local".to_owned(),
-                entry: LearnEntry::Link(LearnLink::Course("c1".to_owned())),
-            },
-        );
-        assert!(live.text().contains("Enroll a learner"), "{}", live.text());
-        live.send_form("lrn-enroll-learner", "change", "p1");
-        live.send_form("lrn-enroll-due", "input", "2026-02-01");
-        live.send_form("lrn-enroll-reason", "input", "Safety training");
-        live.click_text("Enroll learner");
-        assert!(live.text().contains("Enrollment created"), "{}", live.text());
-        live.click("Open learn home");
-        assert!(live.text().contains("Learn home"), "{}", live.text());
-        assert!(!live.text().contains("Discard changes?"));
     }
 
     #[test]
@@ -28067,64 +27486,6 @@ mod tests {
     }
 
     #[test]
-    fn projects_panel_workers_and_tasks_screens_render_their_surfaces() {
-        let http = erpx_projects_product_ui::HttpProjectsPort::new(
-            "https://localhost:57325",
-            "local",
-            Vec::new(),
-            FailTransport,
-        );
-        let mut live = PanelLive::start(
-            projects_root,
-            ProjectsRootProps {
-                port: ProjectsPort(Arc::new(http)),
-                slug: "local".to_owned(),
-            },
-        );
-        live.click("Open project tasks");
-        assert!(
-            live.text()
-                .contains("Enter a project ID to open the project tasks."),
-            "{}",
-            live.text()
-        );
-        live.click("Open project workers");
-        assert!(live.text().contains("Open worker detail"), "{}", live.text());
-        assert!(
-            live.text().contains("Prepare a Project worker"),
-            "{}",
-            live.text()
-        );
-        assert!(live.text().contains("Worker status"), "{}", live.text());
-    }
-
-    #[test]
-    fn projects_panel_worker_detail_opens_picked_person_startup() {
-        let urls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let http = erpx_projects_product_ui::HttpProjectsPort::new(
-            "https://localhost:57325",
-            "local",
-            Vec::new(),
-            WorkerStartupTransport(urls.clone()),
-        );
-        let mut live = PanelLive::start(
-            projects_root,
-            ProjectsRootProps {
-                port: ProjectsPort(Arc::new(http)),
-                slug: "local".to_owned(),
-            },
-        );
-        live.click("Open project workers");
-        live.send_form("Person ID", "input", "person-9");
-        live.click_text("Open worker detail");
-        let got = urls.lock().expect("urls").clone();
-        assert!(
-            got.iter().any(|url| url.contains("personId=person-9")),
-            "{got:?}"
-        );
-    }
-
-    #[test]
     fn finance_panel_tile_switches_render_year_closings() {
         let http = erpx_finance_product_ui::HttpFinancePort::new(
             "https://localhost:57325",
@@ -28147,76 +27508,6 @@ mod tests {
         live.click("Open finance home");
         assert!(live.text().contains("Finance home"));
         assert!(!live.text().contains("Fiscal year closings"));
-    }
-
-    #[test]
-    fn finance_panel_tile_switches_render_reports() {
-        let http = erpx_finance_product_ui::HttpFinancePort::new(
-            "https://localhost:57325",
-            "local",
-            Vec::new(),
-            FailTransport,
-        );
-        let mut live = PanelLive::start(
-            finance_root,
-            FinanceRootProps {
-                port: FinPort(Arc::new(http)),
-                slug: "local".to_owned(),
-            },
-        );
-        assert!(live.text().contains("Finance home"));
-        live.click("Open reports");
-        assert!(live.text().contains("Financial statements"));
-        assert!(!live.text().contains("Finance home"));
-        live.click("Open finance home");
-        assert!(live.text().contains("Finance home"));
-    }
-
-    #[test]
-    fn finance_panel_tile_switches_render_accounts() {
-        let http = erpx_finance_product_ui::HttpFinancePort::new(
-            "https://localhost:57325",
-            "local",
-            Vec::new(),
-            FailTransport,
-        );
-        let mut live = PanelLive::start(
-            finance_root,
-            FinanceRootProps {
-                port: FinPort(Arc::new(http)),
-                slug: "local".to_owned(),
-            },
-        );
-        assert!(live.text().contains("Finance home"));
-        live.click("Open accounts");
-        assert!(live.text().contains("Chart of accounts"));
-        assert!(!live.text().contains("Finance home"));
-        live.click("Open finance home");
-        assert!(live.text().contains("Finance home"));
-    }
-
-    #[test]
-    fn finance_panel_tile_switches_render_today() {
-        let http = erpx_finance_product_ui::HttpFinancePort::new(
-            "https://localhost:57325",
-            "local",
-            Vec::new(),
-            FailTransport,
-        );
-        let mut live = PanelLive::start(
-            finance_root,
-            FinanceRootProps {
-                port: FinPort(Arc::new(http)),
-                slug: "local".to_owned(),
-            },
-        );
-        assert!(live.text().contains("Finance home"));
-        live.click("Open today");
-        assert!(live.text().contains("Finance today"));
-        assert!(live.text().contains("Invoice-to-bank workflow"));
-        assert!(!live.text().contains("Finance home"));
-        live.click("Open finance home");
-        assert!(live.text().contains("Finance home"));
     }
 
     #[cfg(all(unix, not(target_arch = "wasm32")))]
