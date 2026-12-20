@@ -3492,25 +3492,27 @@ pub fn mount(
     }
 
     // Inventory: POS initial physical stock detail read.
-    router = router.merge(
-        erpx_inventory_server::public::native_r3_initial_stock_detail::router_for_holdings(
-            config
-                .holdings
-                .iter()
-                .enumerate()
-                .map(|(i, holding)| {
-                    (
-                erpx_inventory_server::public::native_r3_initial_stock_detail::DetailTarget {
-                    host: holding.host.clone(),
-                    holding_slug: holding.registration.slug.clone(),
-                },
-                pools[i + 1].clone(),
+    if !config.inventory_availability_enabled() {
+        router = router.merge(
+            erpx_inventory_server::public::native_r3_initial_stock_detail::router_for_holdings(
+                config
+                    .holdings
+                    .iter()
+                    .enumerate()
+                    .map(|(i, holding)| {
+                        (
+                    erpx_inventory_server::public::native_r3_initial_stock_detail::DetailTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                    },
+                    pools[i + 1].clone(),
+                )
+                    })
+                    .collect(),
             )
-                })
-                .collect(),
-        )
-        .map_err(|_| "PRIVATE_API_INVENTORY_INITIAL_STOCK_DETAIL_INVALID")?,
-    );
+            .map_err(|_| "PRIVATE_API_INVENTORY_INITIAL_STOCK_DETAIL_INVALID")?,
+        );
+    }
 
     // These Operations lanes require a Company scope. Session-only deployments
     // have no targets, so their routes stay absent.

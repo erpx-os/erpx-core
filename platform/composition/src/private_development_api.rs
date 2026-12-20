@@ -1349,6 +1349,10 @@ impl DevelopmentApiConfiguration {
             .unwrap_or_default()
     }
 
+    pub(crate) fn inventory_availability_enabled(&self) -> bool {
+        !self.inventory_availability_reads.is_empty()
+    }
+
     pub(crate) fn supplementary_menu_approved(
         &self,
     ) -> crate::agent_supplementary_menu::ApprovedByScope {
@@ -4003,7 +4007,11 @@ impl LocalApiConfiguration {
                 BTreeSet::from([CompanyId::new("local-co")
                     .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
             )]),
-            inventory_availability_reads: BTreeMap::new(),
+            inventory_availability_reads: BTreeMap::from([(
+                holding_id.clone(),
+                BTreeSet::from([CompanyId::new("local-co")
+                    .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
+            )]),
             field_service_workspace_reads: BTreeSet::from([holding_id.clone()]),
             field_service_parts_posting_setups: BTreeSet::new(),
             field_service_parts_prerequisites: BTreeSet::new(),
@@ -32458,6 +32466,20 @@ mod local_configuration_tests {
         assert!(converted.control_read.is_none());
         assert!(converted.holdings[0].read_database.is_none());
         assert!(converted.holdings[0].projection_database.is_none());
+    }
+
+    #[test]
+    fn local_document_seeds_inventory_availability_reads() {
+        let parsed =
+            LocalApiConfiguration::parse(&document().to_string()).expect("valid local document");
+        let converted = parsed
+            .into_development_configuration()
+            .expect("local conversion");
+        let reads = &converted.holdings[0].inventory_availability_reads;
+        assert_eq!(reads.len(), 1);
+        assert!(reads.values().next().is_some_and(|companies| {
+            companies.contains(&CompanyId::new("local-co").expect("local company"))
+        }));
     }
 
     #[test]
