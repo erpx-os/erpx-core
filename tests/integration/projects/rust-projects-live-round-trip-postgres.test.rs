@@ -4,11 +4,16 @@ mod review;
 use erpx_commercial_server::public::purchases::{PackageEnforcementMode, current_package_catalogue};
 use erpx_platform_composition::business_http::BusinessScopeSlugs;
 use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
+use erpx_platform_composition::project_members::ProjectMemberBackend;
 use erpx_platform_composition::project_read::ProjectReadBackend;
 use erpx_platform_composition::projects::{ProjectsBackend, ProjectsConfiguration, ProjectsService};
 use erpx_platform_shared_server::public::{Clock, CompanyId, HoldingId};
+use erpx_projects_server::public::project_members_http::{
+    ProjectMemberHttpTarget, project_members_router,
+};
 use erpx_projects_server::public::project_read_http::{ProjectReadHttpTarget, projects_read_router};
 use erpx_projects_server::public::project_save_http::{ProjectSaveHttpTarget, project_save_router};
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -40,6 +45,26 @@ fn hdrs(
         headers.push(("idempotency-key".to_owned(), key.to_owned()));
     }
     headers
+}
+
+fn hdrs_member(p: &review::Prepared) -> Vec<(String, String)> {
+    vec![
+        ("origin".to_owned(), "https://acme.example.test".to_owned()),
+        (
+            "cookie".to_owned(),
+            format!("__Host-erpx-product={}", p.reviewer_token.expose()),
+        ),
+        ("x-erpx-context-company".to_owned(), "company".to_owned()),
+        (
+            "x-erpx-context-assignment".to_owned(),
+            "finance-fixture-b".to_owned(),
+        ),
+        ("x-erpx-context-revision".to_owned(), "7".to_owned()),
+        (
+            "x-erpx-context-assignment-version".to_owned(),
+            "3".to_owned(),
+        ),
+    ]
 }
 
 fn exchange(
@@ -129,11 +154,26 @@ fn router(p: &review::Prepared) -> axum::Router {
         HoldingId::new("h001").unwrap(),
         Arc::new(current_package_catalogue().unwrap()),
         PackageEnforcementMode::Enforced,
-        policy,
-        scopes,
+        policy.clone(),
+        scopes.clone(),
         p.authorizer.clone(),
         CompanyId::new("company").unwrap(),
     ));
+    let member_backend = Arc::new(
+        ProjectMemberBackend::new(
+            p.system.holdings[0].clone(),
+            policy,
+            scopes,
+            p.authorizer.clone(),
+            HoldingId::new("h001").unwrap(),
+            Arc::new(BTreeSet::from([CompanyId::new("company").unwrap()])),
+        )
+        .with_purchase_gate(
+            Arc::new(current_package_catalogue().unwrap()),
+            PackageEnforcementMode::Enforced,
+            p.system.scenario.clock.clone(),
+        ),
+    );
     project_save_router(vec![ProjectSaveHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
@@ -147,6 +187,15 @@ fn router(p: &review::Prepared) -> axum::Router {
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
             backend: read_backend,
+        }])
+        .unwrap(),
+    )
+    .merge(
+        project_members_router(vec![ProjectMemberHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: member_backend,
         }])
         .unwrap(),
     )
@@ -310,6 +359,8 @@ async fn projects_live_create_edit_read_round_trip_and_denied_role() {
         assert_eq!(read["data"]["owner_user_id"], "fixture-a", "{read}");
         assert_eq!(read["data"]["company_id"], "company", "{read}");
         assert_eq!(read["is_owner"], true, "{read}");
+        assert_eq!(read["can_write"], true, "{read}");
+        assert_eq!(read["data"]["can_write"], true, "{read}");
 
         let (status, list) = call(
             addr,
@@ -327,6 +378,82 @@ async fn projects_live_create_edit_read_round_trip_and_denied_role() {
             .filter_map(|row| row["id"].as_str())
             .collect();
         assert_eq!(listed, vec![id.as_str()], "{list}");
+        let listed_row = list["data"]
+            .as_array()
+            .expect("project list rows")
+            .iter()
+            .find(|row| row["id"] == id.as_str())
+            .expect("listed project row");
+        assert_eq!(listed_row["is_owner"], true, "{list}");
+        assert_eq!(listed_row["can_write"], true, "{list}");
+
+        let (status, milestones) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/milestones"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{milestones}");
+        assert_eq!(milestones["is_owner"], true, "{milestones}");
+        assert_eq!(milestones["can_write"], true, "{milestones}");
+
+        let (status, members) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/members"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{members}");
+        assert_eq!(members["is_owner"], true, "{members}");
+        assert_eq!(members["can_write"], true, "{members}");
+        let member_rows: Vec<&str> = members["data"]
+            .as_array()
+            .expect("member rows")
+            .iter()
+            .filter_map(|row| row["user_id"].as_str())
+            .collect();
+        assert_eq!(member_rows, vec!["fixture-b"], "{members}");
+
+        let (status, member_detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}"),
+            hdrs_member(&p),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{member_detail}");
+        assert_eq!(member_detail["is_owner"], false, "{member_detail}");
+        assert_eq!(member_detail["can_write"], false, "{member_detail}");
+        assert_eq!(member_detail["data"]["can_write"], false, "{member_detail}");
+
+        let (status, member_milestones) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/milestones"),
+            hdrs_member(&p),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{member_milestones}");
+        assert_eq!(member_milestones["is_owner"], false, "{member_milestones}");
+        assert_eq!(member_milestones["can_write"], false, "{member_milestones}");
+
+        let (status, member_members) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/members"),
+            hdrs_member(&p),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{member_members}");
+        assert_eq!(member_members["is_owner"], false, "{member_members}");
+        assert_eq!(member_members["can_write"], false, "{member_members}");
 
         let row: (String, String, i64, String) = sqlx::query_as(
             "SELECT title,owner_user_id,version::bigint,lifecycle_status FROM staff_projects WHERE id=$1 AND company_id='company'",
@@ -407,6 +534,9 @@ async fn projects_live_create_edit_read_round_trip_and_denied_role() {
         assert_eq!(status, 200, "{read}");
         assert_eq!(read["data"]["title"], "Live delivery revised", "{read}");
         assert_eq!(read["data"]["version"], 2, "{read}");
+        assert_eq!(read["is_owner"], true, "{read}");
+        assert_eq!(read["can_write"], false, "{read}");
+        assert_eq!(read["data"]["can_write"], false, "{read}");
     })
     .await;
 }

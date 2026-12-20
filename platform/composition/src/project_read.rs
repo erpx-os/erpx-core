@@ -78,7 +78,7 @@ pub(crate) async fn verified_project_actor(
     company: &CompanyId,
     host: &str,
     headers: &HeaderMap,
-) -> Result<(String, String), BusinessError> {
+) -> Result<(String, String, bool), BusinessError> {
     let inbound = parse_inbound_account_request(policy, headers)?;
     if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
         return Err(not_found_error());
@@ -135,6 +135,7 @@ pub(crate) async fn verified_project_actor(
                     Ok((
                         company_check.as_str().to_owned(),
                         current.user_id().as_str().to_owned(),
+                        current.has_permission("records.write"),
                     ))
                 })
             },
@@ -232,14 +233,18 @@ impl ProjectReadBackend {
         company: &str,
         user: &str,
         project_id: &str,
+        can_write_records: bool,
     ) -> Result<ProjectReadScope, BusinessError> {
-        ProjectReadScope::new(company, user, project_id)
+        Ok(
+            ProjectReadScope::new(company, user, project_id)?
+                .with_can_write_records(can_write_records),
+        )
     }
 
     async fn verified_actor(
         &self,
         request: &ProjectReadHttpRequest<'_>,
-    ) -> Result<(String, String), BusinessError> {
+    ) -> Result<(String, String, bool), BusinessError> {
         verified_project_actor(
             &self.policy,
             &*self.scopes,
@@ -271,7 +276,7 @@ impl ProjectReadBackend {
         user: &str,
     ) -> Result<(), BusinessError> {
         self.require_wbs_history(company).await?;
-        let (current_company, current_user) = self.verified_actor(request).await?;
+        let (current_company, current_user, _) = self.verified_actor(request).await?;
         if current_company != company || current_user != user {
             return Err(scope_required());
         }
@@ -285,12 +290,14 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
         request: ProjectReadHttpRequest<'a>,
     ) -> ProjectReadHttpFuture<'a, Vec<ProjectRow>> {
         Box::pin(async move {
-            let (company, user) = self.verified_actor(&request).await?;
+            let (company, user, can_write_records) = self.verified_actor(&request).await?;
             self.require_wbs_history(&company).await?;
             let repository = PgProjectRead::new(self.pool.clone());
-            let _first = read_visible_projects(&company, &user, false, &repository).await?;
+            let _first =
+                read_visible_projects(&company, &user, can_write_records, &repository).await?;
             self.recheck(&request, &company, &user).await?;
-            let rows = read_visible_projects(&company, &user, false, &repository).await?;
+            let rows =
+                read_visible_projects(&company, &user, can_write_records, &repository).await?;
             Ok(rows)
         })
     }
@@ -300,9 +307,14 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
         request: ProjectReadHttpRequest<'a>,
     ) -> ProjectReadHttpFuture<'a, ProjectRow> {
         Box::pin(async move {
-            let (company, user) = self.verified_actor(&request).await?;
+            let (company, user, can_write_records) = self.verified_actor(&request).await?;
             self.require_wbs_history(&company).await?;
-            let scope = Self::scope(&company, &user, request.project_id.unwrap_or_default())?;
+            let scope = Self::scope(
+                &company,
+                &user,
+                request.project_id.unwrap_or_default(),
+                can_write_records,
+            )?;
             let repository = PgProjectRead::new(self.pool.clone());
             let row = read_visible_project(&scope, &repository)
                 .await?
@@ -320,9 +332,14 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
         request: ProjectReadHttpRequest<'a>,
     ) -> ProjectReadHttpFuture<'a, ProjectMilestones> {
         Box::pin(async move {
-            let (company, user) = self.verified_actor(&request).await?;
+            let (company, user, can_write_records) = self.verified_actor(&request).await?;
             self.require_wbs_history(&company).await?;
-            let scope = Self::scope(&company, &user, request.project_id.unwrap_or_default())?;
+            let scope = Self::scope(
+                &company,
+                &user,
+                request.project_id.unwrap_or_default(),
+                can_write_records,
+            )?;
             let repository = PgProjectRead::new(self.pool.clone());
             let milestones = read_project_milestones(&scope, &repository, self.clock.now()).await?;
             self.recheck(&request, &company, &user).await?;

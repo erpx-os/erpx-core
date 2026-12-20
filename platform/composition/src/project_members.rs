@@ -98,7 +98,7 @@ impl ProjectMemberBackend {
         user: &str,
     ) -> Result<(), BusinessError> {
         self.require_purchase(company.as_str()).await?;
-        let (current_company, current_user) = verified_project_actor(
+        let (current_company, current_user, _) = verified_project_actor(
             &self.policy,
             &*self.scopes,
             &self.authorizer,
@@ -125,7 +125,7 @@ impl ProjectMemberHttpBackend for ProjectMemberBackend {
             if !self.companies.contains(&company) {
                 return Err(scope_required());
             }
-            let (derived_company, user) = verified_project_actor(
+            let (derived_company, user, can_write_records) = verified_project_actor(
                 &self.policy,
                 &*self.scopes,
                 &self.authorizer,
@@ -136,12 +136,14 @@ impl ProjectMemberHttpBackend for ProjectMemberBackend {
             )
             .await?;
             self.require_purchase(&derived_company).await?;
-            let visible = ProjectReadScope::new(&derived_company, &user, request.project_id)?;
+            let visible = ProjectReadScope::new(&derived_company, &user, request.project_id)?
+                .with_can_write_records(can_write_records);
             let repository = PgProjectRead::new(self.pool.clone());
             if read_visible_project(&visible, &repository).await?.is_none() {
                 return Err(not_found());
             }
-            let scope = ProjectMemberScope::new(&derived_company, request.project_id)?;
+            let scope = ProjectMemberScope::new(&derived_company, request.project_id)?
+                .with_viewer(&user, can_write_records);
             let members = PgProjectMembers::new(self.pool.clone());
             let roster = read_project_members(&scope, &members).await?;
             self.recheck(&request, &company, &user).await?;
