@@ -3,11 +3,10 @@
 //! The lead mounts [`account_switcher_router`] with one exact
 //! `(Host, audience, origin)` target per registered product Host plus an
 //! [`AccountSwitcherBackend`] that resolves the current Account session,
-//! launcher choices, role choices/selections and product handoffs. Only
-//! `GET /api/v1/account/switcher-context` and
-//! `POST /api/v1/account/role-selection` are shipped; the TS
-//! `accountContinueRequest` redirect layer stays blocked (see the adapter
-//! module docs) and its entry files remain until a successor slice lands.
+//! launcher choices, role choices/selections and product handoffs. Shipped
+//! routes: `GET /api/v1/account/switcher-context`,
+//! `POST /api/v1/account/role-selection` and the TS `accountContinueRequest`
+//! successor `GET /account/continue` (see the adapter module docs).
 pub const CONTRACT_VERSION: &str = "work-projection.account-switcher.v1";
 
 pub use crate::adapters::account_switcher_backend::{
@@ -18,8 +17,9 @@ pub use crate::adapters::account_switcher_backend::{
 pub use crate::adapters::account_switcher_http::{
     AccountSwitcherBackend, AccountSwitcherFuture, AccountSwitcherHttpState, AccountSwitcherTarget,
     FrontRoleScope, MAX_ROLE_SELECTION_BYTES, ProviderChoice, ProviderContext, RoleSelectionInput,
-    SwitcherRole, SwitcherRoleVersion, SwitcherRoles, SwitcherUser, SwitcherWorkspace,
-    SwitcherWorkspaceKind, account_switcher_router, front_parts, parse_role_selection, query_param,
+    SwitcherPageAccess, SwitcherRole, SwitcherRoleVersion, SwitcherRoles, SwitcherUser,
+    SwitcherWorkspace, SwitcherWorkspaceKind, account_switcher_router, front_parts,
+    parse_role_selection, query_param,
 };
 pub use crate::adapters::account_switcher_launcher::{
     EmptySwitcherLauncherProductsPort, LauncherAccessFacts, LauncherAdminContext,
@@ -38,7 +38,8 @@ pub use crate::adapters::account_switcher_launcher::{
 pub use crate::adapters::account_switcher_launcher_ports::{
     CatalogueSwitcherLauncherProductsPort, PgSwitcherAdminAvailabilityPort,
     PgSwitcherModuleAccessPort, PgSwitcherPurchaseFactsPort, PgSwitcherReadinessPort,
-    PgSwitcherStartupEntriesPort, holding_routing_enabled,
+    PgSwitcherStartupEntriesPort, company_address_routing, holding_front_ui_url,
+    holding_routing_enabled, holding_slug_for_host, holding_ui_url, parse_holding_route_internal,
 };
 pub use crate::adapters::account_switcher_postgres::{
     PgAccountSwitcherHolding, PgAccountSwitcherPorts, PolicySwitcherOrigins,
