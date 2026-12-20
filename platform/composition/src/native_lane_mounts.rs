@@ -6,8 +6,9 @@
 
 use crate::private_development_api::DevelopmentApiConfiguration;
 use axum::Router;
-use axum::extract::{Path, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use erpx_identity_access_server::public::{
@@ -794,6 +795,181 @@ impl erpx_people_payroll_server::public::native_r3_learning_worker_startup::Lear
                 .await
                 .map_err(learning_worker_startup_business)
         })
+    }
+}
+
+struct PushGetEdgeState {
+    targets: BTreeMap<
+        (String, String),
+        Arc<dyn erpx_collaboration_server::public::push_session_backend::PushIdentityPort>,
+    >,
+}
+
+fn push_get_unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "UNAUTHENTICATED",
+        "Sign in to continue.",
+    )
+}
+
+fn push_get_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "NATIVE_PUSH_SESSION_UNAVAILABLE",
+        "A native push session operation is not available.",
+    )
+}
+
+fn push_get_status(kind: FailureKind) -> StatusCode {
+    match kind {
+        FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
+        FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
+        FailureKind::Forbidden => StatusCode::FORBIDDEN,
+        FailureKind::NotFound => StatusCode::NOT_FOUND,
+        FailureKind::Conflict => StatusCode::CONFLICT,
+        FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+fn push_get_error_response(error: BusinessError) -> Response {
+    (
+        push_get_status(error.kind),
+        Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
+    )
+        .into_response()
+}
+
+fn push_get_slug(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() != 6
+        || parts[0] != ""
+        || parts[1] != "api"
+        || parts[2] != "v1"
+        || parts[3] != "holdings"
+        || parts[5] != "push"
+        || parts[4].is_empty()
+    {
+        return None;
+    }
+    Some(parts[4].to_owned())
+}
+
+fn push_get_unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    first.to_str().ok()
+}
+
+fn push_get_identifier<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+    push_get_unique_header(headers, name).filter(|value| {
+        erpx_collaboration_server::public::native_lane_16::valid_identifier(value)
+    })
+}
+
+fn push_get_host(headers: &HeaderMap) -> Option<String> {
+    push_get_unique_header(headers, HeaderName::from_static("host"))
+        .filter(|host| !host.is_empty())
+        .map(str::to_owned)
+}
+
+fn push_get_stamp(
+    headers: &mut HeaderMap,
+    name: HeaderName,
+    value: &str,
+) -> Result<(), BusinessError> {
+    let value = HeaderValue::from_str(value).map_err(|_| push_get_unavailable())?;
+    headers.insert(name, value);
+    Ok(())
+}
+
+async fn push_get_edge(
+    State(state): State<Arc<PushGetEdgeState>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    if request.method() != axum::http::Method::GET {
+        return next.run(request).await;
+    }
+    let Some(slug) = push_get_slug(request.uri().path()) else {
+        return next.run(request).await;
+    };
+    let Some(host) = push_get_host(request.headers()) else {
+        return next.run(request).await;
+    };
+    let Some(port) = state.targets.get(&(host.clone(), slug)).cloned() else {
+        return next.run(request).await;
+    };
+    let headers = request.headers().clone();
+    let company_name = HeaderName::from_static("x-erpx-context-company");
+    let user_name = HeaderName::from_static("x-erpx-context-user");
+    let session_name = HeaderName::from_static("x-erpx-context-session");
+    let resolved = async {
+        let cookie = push_get_unique_header(&headers, header::COOKIE)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 8192)
+            .ok_or_else(push_get_unauthenticated)?;
+        let company_id = push_get_identifier(&headers, company_name.clone())
+            .ok_or_else(push_get_unauthenticated)?
+            .to_owned();
+        let facts = port
+            .resolve_facts(
+                erpx_collaboration_server::public::push_session_backend::PushIdentityRequest {
+                    host: &host,
+                    company_id: &company_id,
+                    cookie,
+                },
+            )
+            .await
+            .map_err(|error| {
+                if matches!(error.kind, FailureKind::Unauthenticated) {
+                    push_get_unauthenticated()
+                } else {
+                    error
+                }
+            })?;
+        if facts.user_id.is_empty()
+            || facts.assignment_id.is_empty()
+            || facts.role.is_empty()
+            || facts.company_id.is_empty()
+            || facts.session_id.is_empty()
+            || facts.revision < 1
+            || facts.assignment_version < 1
+        {
+            return Err(push_get_unavailable());
+        }
+        if facts.company_id != company_id
+            || push_get_identifier(&headers, user_name.clone())
+                .is_some_and(|claim| claim != facts.user_id)
+            || push_get_identifier(&headers, session_name.clone())
+                .is_some_and(|claim| claim != facts.session_id)
+        {
+            return Err(push_get_unauthenticated());
+        }
+        Ok(facts)
+    }
+    .await;
+    let facts = match resolved {
+        Ok(facts) => facts,
+        Err(error) => return push_get_error_response(error),
+    };
+    let stamped = (|| {
+        for name in [
+            company_name.clone(),
+            user_name.clone(),
+            session_name.clone(),
+        ] {
+            request.headers_mut().remove(name);
+        }
+        push_get_stamp(request.headers_mut(), company_name, &facts.company_id)?;
+        push_get_stamp(request.headers_mut(), user_name, &facts.user_id)?;
+        push_get_stamp(request.headers_mut(), session_name, &facts.session_id)
+    })();
+    match stamped {
+        Ok(()) => next.run(request).await,
+        Err(error) => push_get_error_response(error),
     }
 }
 
@@ -2080,10 +2256,46 @@ pub fn mount(
         })
         .collect();
     if !lane16_targets.is_empty() {
-        router = router.merge(
-            erpx_collaboration_server::public::native_lane_16::router_for_holdings(lane16_targets)
+        let mut push_get_targets = BTreeMap::new();
+        for (i, holding) in config.holdings.iter().enumerate() {
+            if config
+                .holding_company(&holding.registration.holding_id)
+                .is_none()
+            {
+                continue;
+            }
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.account_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
                 .map_err(|_| "PRIVATE_API_COLLABORATION_LANE16_INVALID")?,
-        );
+            );
+            push_get_targets.insert(
+                (holding.host.clone(), holding.registration.slug.clone()),
+                Arc::new(
+                    erpx_collaboration_server::public::push_session_backend::HoldingPushIdentityPort::new(
+                        authorizer,
+                        (*config.account_policy()).clone(),
+                    ),
+                ) as Arc<
+                    dyn erpx_collaboration_server::public::push_session_backend::PushIdentityPort,
+                >,
+            );
+        }
+        let lane16_router =
+            erpx_collaboration_server::public::native_lane_16::router_for_holdings(lane16_targets)
+                .map_err(|_| "PRIVATE_API_COLLABORATION_LANE16_INVALID")?;
+        router = router.merge(lane16_router.layer(middleware::from_fn_with_state(
+            Arc::new(PushGetEdgeState {
+                targets: push_get_targets,
+            }),
+            push_get_edge,
+        )));
     }
 
     // Work projection lane 29: calendar owner reads.
