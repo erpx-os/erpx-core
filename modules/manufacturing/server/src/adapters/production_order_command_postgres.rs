@@ -11,8 +11,8 @@
 //! report, posting) stay with the owner-write registry and composition; this
 //! adapter never opens a transaction and never writes.
 use crate::application::production_order_command::{
-    AttachmentSetRow, ProductionOrderFuture, ProductionOrderRepository, RoutingOperation,
-    ScopedOrder, SpecificationLine,
+    AttachmentSetRow, ProductionOrderFuture, ProductionOrderRepository, ReservationRow,
+    RoutingOperation, ScopedOrder, SpecificationLine,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId};
@@ -26,6 +26,8 @@ pub const SCOPED_ORDER_SQL: &str = "SELECT o.id,o.status,o.version,o.specificati
 
 /// `RD_ORDER_SPECIFICATION_LINES` with `$n` binds.
 pub const SPECIFICATION_LINES_SQL: &str = "SELECT l.product_id,l.quantity_milli FROM manufacturing_specification_lines l JOIN commerce_products p ON p.id=l.product_id WHERE l.specification_id=$1 ORDER BY l.ordinal";
+
+pub const ORDER_RESERVATIONS_SQL: &str = "SELECT expires_at,consumed_milli,released_milli FROM manufacturing_material_reservations WHERE order_id=$1";
 
 /// `RD_REPORT_ACTOR_VERSION` with `$n` binds.
 pub const REPORT_ACTOR_SQL: &str = "SELECT actor_id FROM manufacturing_order_events WHERE order_id=$1 AND action='report' AND version=$2";
@@ -87,6 +89,22 @@ impl<'a> PgProductionOrderRead<'a> {
                 Ok(SpecificationLine {
                     product_id: row.try_get("product_id")?,
                     quantity_milli: row.try_get("quantity_milli")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn reservations(&mut self, order_id: &str) -> Result<Vec<ReservationRow>, Error> {
+        let rows = sqlx::query(ORDER_RESERVATIONS_SQL)
+            .bind(order_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(ReservationRow {
+                    expires_at: row.try_get("expires_at")?,
+                    consumed_milli: row.try_get("consumed_milli")?,
+                    released_milli: row.try_get("released_milli")?,
                 })
             })
             .collect()
@@ -167,6 +185,13 @@ impl ProductionOrderRepository for PgProductionOrderRead<'_> {
         specification_id: Option<&'a str>,
     ) -> ProductionOrderFuture<'a, Vec<SpecificationLine>, Error> {
         Box::pin(async move { PgProductionOrderRead::spec_lines(self, specification_id).await })
+    }
+
+    fn order_reservations<'a>(
+        &'a mut self,
+        order_id: &'a str,
+    ) -> ProductionOrderFuture<'a, Vec<ReservationRow>, Error> {
+        Box::pin(async move { PgProductionOrderRead::reservations(self, order_id).await })
     }
 
     fn current_report_actor<'a>(

@@ -48,6 +48,13 @@ pub struct SpecificationLine {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReservationRow {
+    pub expires_at: i64,
+    pub consumed_milli: i64,
+    pub released_milli: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RoutingOperation {
     pub id: String,
     pub ordinal: i64,
@@ -75,6 +82,10 @@ pub trait ProductionOrderRepository: Send {
         &'a mut self,
         specification_id: Option<&'a str>,
     ) -> ProductionOrderFuture<'a, Vec<SpecificationLine>, Self::Error>;
+    fn order_reservations<'a>(
+        &'a mut self,
+        order_id: &'a str,
+    ) -> ProductionOrderFuture<'a, Vec<ReservationRow>, Self::Error>;
     fn current_report_actor<'a>(
         &'a mut self,
         order_id: &'a str,
@@ -151,6 +162,7 @@ pub struct OrderCommandPlan {
     pub purpose: &'static str,
     pub capabilities: Vec<&'static str>,
     pub reservations: Vec<MaterialRequirement>,
+    pub refresh_reservations: bool,
     pub output_report: Option<OutputReportPlan>,
     pub posting: Option<PostingPlan>,
     pub operation_event: Option<OperationEventPlan>,
@@ -201,12 +213,26 @@ pub async fn change_manufacturing_order<R: ProductionOrderRepository>(
     }
     let next = command.expected_version + 1;
     let mut reservations = Vec::new();
+    let mut refresh_reservations = false;
     let mut output_report = None;
     let mut posting = None;
     let mut operation_event = None;
     let status = match command.action {
         OrderAction::Reserve => {
-            if row.status != "planned" || command.expires_at.unwrap_or(0) <= now.get() {
+            if command.expires_at.unwrap_or(0) <= now.get() {
+                return Err(invalid_transition("Reserve a planned order with a future expiry.").into());
+            }
+            if row.status == "reserved" {
+                let existing = repository.order_reservations(order_id).await?;
+                if existing.is_empty()
+                    || existing.iter().any(|r| {
+                        r.expires_at > now.get() || r.consumed_milli != 0 || r.released_milli != 0
+                    })
+                {
+                    return Err(invalid_transition("Reserve a planned order with a future expiry.").into());
+                }
+                refresh_reservations = true;
+            } else if row.status != "planned" {
                 return Err(invalid_transition("Reserve a planned order with a future expiry.").into());
             }
             let lines = repository
@@ -343,6 +369,7 @@ pub async fn change_manufacturing_order<R: ProductionOrderRepository>(
         purpose: command.purpose(),
         capabilities: command.capabilities(),
         reservations,
+        refresh_reservations,
         output_report,
         posting,
         operation_event,
@@ -388,6 +415,7 @@ mod tests {
     struct Repo {
         order: Option<ScopedOrder>,
         lines: Vec<SpecificationLine>,
+        reservations: Vec<ReservationRow>,
         reporter: Option<String>,
         operation_row: Option<RoutingOperation>,
         sets: Vec<AttachmentSetRow>,
@@ -405,6 +433,10 @@ mod tests {
         fn order_specification_lines<'a>(&'a mut self, _: Option<&'a str>) -> ProductionOrderFuture<'a, Vec<SpecificationLine>, BusinessError> {
             let lines = self.lines.clone();
             Box::pin(async move { Ok(lines) })
+        }
+        fn order_reservations<'a>(&'a mut self, _: &'a str) -> ProductionOrderFuture<'a, Vec<ReservationRow>, BusinessError> {
+            let reservations = self.reservations.clone();
+            Box::pin(async move { Ok(reservations) })
         }
         fn current_report_actor<'a>(&'a mut self, _: &'a str, _: i64) -> ProductionOrderFuture<'a, Option<String>, BusinessError> {
             let reporter = self.reporter.clone();
@@ -446,6 +478,7 @@ mod tests {
         assert_eq!(plan.reservations[1].required_milli, 1_000);
         assert_eq!(plan.result_value(), json!({"id": "order-1", "status": "reserved", "version": 3, "journalId": null}));
         assert_eq!(plan.purpose, "new-work");
+        assert!(!plan.refresh_reservations);
     }
 
     #[tokio::test]
@@ -458,6 +491,61 @@ mod tests {
         let error = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW).await.unwrap_err();
         assert_eq!(error.code, "INVALID_MANUFACTURING_TRANSITION");
         assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[tokio::test]
+    async fn reserve_refreshes_reserved_order_with_lapsed_reservation() {
+        let mut repo = Repo {
+            order: Some(order("reserved")),
+            lines: vec![SpecificationLine { product_id: "p-1".into(), quantity_milli: 1_001 }],
+            reservations: vec![ReservationRow { expires_at: NOW.get() - 1, consumed_milli: 0, released_milli: 0 }],
+            ..Repo::default()
+        };
+        let command = parsed(json!({
+            "action": "reserve", "expectedVersion": 2, "expiresAt": 1_800_000_060_000_i64,
+            "reason": "refresh the lapsed material reservation"
+        }));
+        let plan = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW).await.unwrap();
+        assert_eq!(plan.status, "reserved");
+        assert_eq!(plan.version, 3);
+        assert!(plan.refresh_reservations);
+        assert_eq!(plan.reservations[0].required_milli, 2_503);
+    }
+
+    #[tokio::test]
+    async fn reserve_rejects_reserved_order_with_current_or_consumed_reservation() {
+        for reservation in [
+            ReservationRow { expires_at: NOW.get() + 60_000, consumed_milli: 0, released_milli: 0 },
+            ReservationRow { expires_at: NOW.get() - 1, consumed_milli: 1, released_milli: 0 },
+            ReservationRow { expires_at: NOW.get() - 1, consumed_milli: 0, released_milli: 1 },
+        ] {
+            let mut repo = Repo {
+                order: Some(order("reserved")),
+                lines: vec![SpecificationLine { product_id: "p-1".into(), quantity_milli: 1_001 }],
+                reservations: vec![reservation],
+                ..Repo::default()
+            };
+            let command = parsed(json!({
+                "action": "reserve", "expectedVersion": 2, "expiresAt": 1_800_000_060_000_i64,
+                "reason": "refresh the lapsed material reservation"
+            }));
+            let error = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW).await.unwrap_err();
+            assert_eq!(error.code, "INVALID_MANUFACTURING_TRANSITION");
+            assert_eq!(error.message, "Reserve a planned order with a future expiry.");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+    }
+
+    #[tokio::test]
+    async fn reserve_planned_with_past_expiry_still_rejected() {
+        let mut repo = Repo { order: Some(order("planned")), ..Repo::default() };
+        let command = parsed(json!({
+            "action": "reserve", "expectedVersion": 2, "expiresAt": 1_799_999_999_999_i64,
+            "reason": "reserve materials for the run"
+        }));
+        let error = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW).await.unwrap_err();
+        assert_eq!(error.code, "INVALID_MANUFACTURING_TRANSITION");
+        assert_eq!(error.message, "Reserve a planned order with a future expiry.");
     }
 
     #[tokio::test]

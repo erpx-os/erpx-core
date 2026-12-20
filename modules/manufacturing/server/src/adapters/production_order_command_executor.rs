@@ -92,6 +92,8 @@ pub const GUARD_ROUTING_SEQUENCE_SQL: &str = "SELECT NOT EXISTS(SELECT 1 FROM ma
 pub const STOCK_LOCK_SQL: &str =
     "SELECT warehouse_id,product_id FROM commerce_stock WHERE warehouse_id=$1 AND product_id=$2 FOR UPDATE";
 
+pub const REFRESH_RESERVATION_SQL: &str = "UPDATE manufacturing_material_reservations SET quantity_milli=$1,expires_at=$2 WHERE order_id=$3 AND product_id=$4 AND consumed_milli=0 AND released_milli=0 AND expires_at<=$5";
+
 /// Commerce-owned reserve-availability guard expression, verbatim `?` form
 /// (`commerce_rd_guard_stock_reserve_availability`).
 pub const STOCK_AVAILABILITY_GUARD_RAW: &str = "COALESCE((SELECT quantity_milli FROM (SELECT \"warehouse_id\",\"product_id\",\"quantity_milli\",\"value_minor\",\"version\" FROM commerce_stock) commerce_stock WHERE warehouse_id=? AND product_id=?),0)-COALESCE((SELECT sum(quantity_milli) FROM inventory_active_reservations WHERE warehouse_id=? AND product_id=?),0)>=?";
@@ -690,17 +692,31 @@ impl ProductionOrderEffects {
                 if !available {
                     return Err(version_conflict().into());
                 }
-                sqlx::query(kind_sql("order_reservation"))
-                    .bind(format!("mfg-reservation-{}-{n}", self.key))
-                    .bind(&self.order_id)
-                    .bind(&warehouse)
-                    .bind(&requirement.product_id)
-                    .bind(requirement.required_milli)
-                    .bind(self.command.expires_at.unwrap_or(0))
-                    .bind(&self.actor.user_id)
-                    .bind(self.now.get())
-                    .execute(&mut *connection)
-                    .await?;
+                if plan.refresh_reservations {
+                    let refreshed = sqlx::query(REFRESH_RESERVATION_SQL)
+                        .bind(requirement.required_milli)
+                        .bind(self.command.expires_at.unwrap_or(0))
+                        .bind(&self.order_id)
+                        .bind(&requirement.product_id)
+                        .bind(self.now.get())
+                        .execute(&mut *connection)
+                        .await?;
+                    if refreshed.rows_affected() != 1 {
+                        return Err(version_conflict().into());
+                    }
+                } else {
+                    sqlx::query(kind_sql("order_reservation"))
+                        .bind(format!("mfg-reservation-{}-{n}", self.key))
+                        .bind(&self.order_id)
+                        .bind(&warehouse)
+                        .bind(&requirement.product_id)
+                        .bind(requirement.required_milli)
+                        .bind(self.command.expires_at.unwrap_or(0))
+                        .bind(&self.actor.user_id)
+                        .bind(self.now.get())
+                        .execute(&mut *connection)
+                        .await?;
+                }
             }
         }
         if plan.action == OrderAction::FailQc {
@@ -1744,6 +1760,134 @@ mod tests {
             .await
             .unwrap();
         lock_sources(&mut tx).await.unwrap();
+        tx.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pg_reserve_refresh_lapsed_rejects_current_and_plans_fresh() {
+        let Ok(url) = std::env::var("ERPX_MANUFACTURING_TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        let database: String = sqlx::query_scalar("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            database.contains("fleet756"),
+            "refusing stub schema on non-disposable database {database}"
+        );
+        sqlx::raw_sql(
+            "DROP VIEW IF EXISTS inventory_active_reservations; \
+             DROP TABLE IF EXISTS manufacturing_order_events,manufacturing_operation_events,manufacturing_material_reservations,manufacturing_orders,manufacturing_specifications,manufacturing_specification_lines,manufacturing_specification_operations,commerce_products,commerce_stock CASCADE; \
+             CREATE TABLE commerce_products(id TEXT PRIMARY KEY,tracking_mode TEXT NOT NULL); \
+             CREATE TABLE manufacturing_specifications(id TEXT PRIMARY KEY,output_product_id TEXT NOT NULL,batch_quantity_milli BIGINT NOT NULL); \
+             CREATE TABLE commerce_stock(warehouse_id TEXT NOT NULL,product_id TEXT NOT NULL,quantity_milli BIGINT NOT NULL,value_minor BIGINT NOT NULL,version BIGINT NOT NULL,PRIMARY KEY(warehouse_id,product_id)); \
+             CREATE TABLE manufacturing_orders(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,branch_id TEXT,warehouse_id TEXT,specification_id TEXT,planned_quantity_milli BIGINT NOT NULL,labor_cost_minor BIGINT NOT NULL DEFAULT 0,overhead_cost_minor BIGINT NOT NULL DEFAULT 0,status TEXT NOT NULL,version BIGINT NOT NULL,updated_at BIGINT NOT NULL DEFAULT 0); \
+             CREATE TABLE manufacturing_specification_lines(specification_id TEXT NOT NULL,product_id TEXT NOT NULL,quantity_milli BIGINT NOT NULL,ordinal BIGINT NOT NULL); \
+             CREATE TABLE manufacturing_specification_operations(id TEXT PRIMARY KEY,specification_id TEXT,ordinal BIGINT); \
+             CREATE TABLE manufacturing_material_reservations(id TEXT PRIMARY KEY,order_id TEXT NOT NULL,warehouse_id TEXT NOT NULL,product_id TEXT NOT NULL,quantity_milli BIGINT NOT NULL,consumed_milli BIGINT NOT NULL DEFAULT 0,released_milli BIGINT NOT NULL DEFAULT 0,expires_at BIGINT NOT NULL,created_by TEXT NOT NULL,created_at BIGINT NOT NULL,UNIQUE(order_id,product_id)); \
+             CREATE TABLE manufacturing_order_events(id TEXT PRIMARY KEY,order_id TEXT NOT NULL,version BIGINT NOT NULL,action TEXT NOT NULL,actor_id TEXT NOT NULL,reason TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL,created_at BIGINT NOT NULL); \
+             CREATE TABLE manufacturing_operation_events(id TEXT PRIMARY KEY); \
+             CREATE VIEW inventory_active_reservations AS SELECT warehouse_id,product_id,quantity_milli-consumed_milli-released_milli AS quantity_milli FROM manufacturing_material_reservations WHERE quantity_milli>consumed_milli+released_milli AND expires_at>floor(extract(epoch FROM statement_timestamp())*1000)::bigint",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO commerce_products VALUES('out-1','batch'),('p-1','batch'); \
+             INSERT INTO manufacturing_specifications VALUES('spec-1','out-1',4000); \
+             INSERT INTO manufacturing_specification_lines VALUES('spec-1','p-1',1001,1); \
+             INSERT INTO commerce_stock VALUES('wh-1','p-1',10000,5000,1); \
+             INSERT INTO manufacturing_orders(id,company_id,branch_id,warehouse_id,specification_id,planned_quantity_milli,status,version) VALUES('order-lapsed','company-1','branch-1','wh-1','spec-1',10000,'reserved',2),('order-current','company-1','branch-1','wh-1','spec-1',10000,'reserved',2),('order-consumed','company-1','branch-1','wh-1','spec-1',10000,'reserved',2),('order-planned','company-1','branch-1','wh-1','spec-1',10000,'planned',1); \
+             INSERT INTO manufacturing_material_reservations VALUES('res-lapsed','order-lapsed','wh-1','p-1',2000,0,0,1700000000000,'actor-1',1000),('res-current','order-current','wh-1','p-1',2000,0,0,1800000060000,'actor-1',1000),('res-consumed','order-consumed','wh-1','p-1',2000,100,0,1700000000000,'actor-1',1000)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let now = TimestampMillis::new(1_800_000_000_000);
+        let reserve = |expected: i64| {
+            parse_order_command(&json!({
+                "action": "reserve", "expectedVersion": expected, "expiresAt": 1_800_000_060_000_i64,
+                "reason": "refresh the lapsed material reservation"
+            }))
+            .unwrap()
+        };
+        let mut connection = pool.acquire().await.unwrap();
+        let mut tx = connection
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        let mut refreshed = ProductionOrderEffects::new(
+            resolved().production,
+            reserve(2),
+            "order-lapsed",
+            "fleet756-refresh-key",
+            now,
+        );
+        refreshed.prepare(&mut tx).await.unwrap();
+        assert!(refreshed.plan().unwrap().refresh_reservations);
+        refreshed.apply(&mut tx).await.unwrap();
+        refreshed.retain(&mut tx).await.unwrap();
+        let state: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM manufacturing_orders WHERE id='order-lapsed'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(state, ("reserved".into(), 3));
+        let reservation: (i64, i64, i64) = sqlx::query_as(
+            "SELECT quantity_milli,expires_at,(SELECT count(*) FROM manufacturing_material_reservations WHERE order_id='order-lapsed') FROM manufacturing_material_reservations WHERE order_id='order-lapsed'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(reservation, (2_503, 1_800_000_060_000, 1));
+        for (order_id, expected) in [("order-current", 2), ("order-consumed", 2)] {
+            let mut rejected = ProductionOrderEffects::new(
+                resolved().production,
+                reserve(expected),
+                order_id,
+                "fleet756-reject-key",
+                now,
+            );
+            match rejected.prepare(&mut tx).await.unwrap_err() {
+                PgTransactionError::Business(error) => {
+                    assert_eq!(error.code, "INVALID_MANUFACTURING_TRANSITION");
+                    assert_eq!(error.message, "Reserve a planned order with a future expiry.");
+                    assert_eq!(error.kind, FailureKind::Conflict);
+                }
+                other => panic!("expected business 409, got {other:?}"),
+            }
+        }
+        let current_expiry: i64 = sqlx::query_scalar(
+            "SELECT expires_at FROM manufacturing_material_reservations WHERE order_id='order-current'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(current_expiry, 1_800_000_060_000);
+        let mut planned = ProductionOrderEffects::new(
+            resolved().production,
+            reserve(1),
+            "order-planned",
+            "fleet756-planned-key",
+            now,
+        );
+        planned.prepare(&mut tx).await.unwrap();
+        assert!(!planned.plan().unwrap().refresh_reservations);
+        planned.apply(&mut tx).await.unwrap();
+        planned.retain(&mut tx).await.unwrap();
+        let inserted: (String, i64, i64) = sqlx::query_as(
+            "SELECT id,quantity_milli,expires_at FROM manufacturing_material_reservations WHERE order_id='order-planned'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            inserted,
+            ("mfg-reservation-fleet756-planned-key-0".into(), 2_503, 1_800_000_060_000)
+        );
         tx.rollback().await.unwrap();
     }
 
