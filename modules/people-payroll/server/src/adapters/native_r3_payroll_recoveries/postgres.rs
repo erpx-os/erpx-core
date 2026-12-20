@@ -461,6 +461,19 @@ impl RecoveryReads for PgRecoveries {
     }
 }
 
+async fn pg_date(
+    connection: &mut sqlx::PgConnection,
+    text: &str,
+) -> Result<sqlx::types::time::Date, BusinessError> {
+    let row = sqlx::query("SELECT $1::date AS d")
+        .bind(text)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    row.try_get::<sqlx::types::time::Date, _>("d")
+        .map_err(|_| unavailable())
+}
+
 type TxError = PgTransactionError<BusinessError>;
 
 fn biz(error: BusinessError) -> TxError {
@@ -797,16 +810,29 @@ impl RecoveryUnit for PgRecoveries {
                         .execute(&mut *connection)
                         .await
                         .map_err(|_| biz(unavailable()))?;
+                    let money_date = pg_date(connection, &super::domain::date_of_ms(now_ms))
+                        .await
+                        .map_err(biz)?;
+                    let amount_units: i64 = plan
+                        .money
+                        .amount_units
+                        .parse()
+                        .map_err(|_| biz(unavailable()))?;
+                    let usd_units: i64 = plan
+                        .money
+                        .usd_units
+                        .parse()
+                        .map_err(|_| biz(unavailable()))?;
                     sqlx::query(sqlx::AssertSqlSafe(SQL_MONEY_INSERT))
                         .bind(&actor.company_id)
                         .bind("payroll_recovery")
                         .bind(&id)
                         .bind("requested_net_recovery")
-                        .bind(super::domain::date_of_ms(now_ms))
+                        .bind(money_date)
                         .bind("THB")
                         .bind(plan.money.currency_scale)
-                        .bind(&plan.money.amount_units)
-                        .bind(&plan.money.usd_units)
+                        .bind(amount_units)
+                        .bind(usd_units)
                         .bind(&plan.money.rate_id)
                         .bind(plan.money.used_latest_fallback)
                         .bind(plan.money.captured_at)

@@ -1066,20 +1066,6 @@ pub async fn transition_compensation<S: CoreWriteStore>(
     store
         .update_compensation(&input.status, &actor.user_id, now, compensation_id)
         .await?;
-    let digest = sha256_hex(&input.json_image());
-    store
-        .insert_decision_evidence(
-            evidence_id,
-            key,
-            compensation_id,
-            &format!("people.compensation.{}", input.status),
-            &actor.user_id,
-            &actor.assignment_id,
-            input.expected_version,
-            &digest,
-            now,
-        )
-        .await?;
     let result = TransitionResult {
         id: compensation_id.to_owned(),
         status: input.status.clone(),
@@ -1099,6 +1085,20 @@ pub async fn transition_compensation<S: CoreWriteStore>(
             version: result.version,
             now,
         }))
+        .await?;
+    let digest = sha256_hex(&input.json_image());
+    store
+        .insert_decision_evidence(
+            evidence_id,
+            key,
+            compensation_id,
+            &format!("people.compensation.{}", input.status),
+            &actor.user_id,
+            &actor.assignment_id,
+            input.expected_version,
+            &digest,
+            now,
+        )
         .await?;
     Ok(result_value)
 }

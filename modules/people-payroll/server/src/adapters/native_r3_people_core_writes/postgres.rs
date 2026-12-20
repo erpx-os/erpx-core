@@ -285,6 +285,19 @@ fn resolve_rate(
         .map(|rate| (rate.id.clone(), rate.currency_per_usd.clone(), true))
 }
 
+async fn pg_date(
+    connection: &mut PgConnection,
+    text: &str,
+) -> Result<sqlx::types::time::Date, BusinessError> {
+    let row = sqlx::query("SELECT $1::date AS d")
+        .bind(text)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| db_error())?;
+    row.try_get::<sqlx::types::time::Date, _>("d")
+        .map_err(|_| db_error())
+}
+
 fn scale_mismatch(currency: &str, configured: i64) -> BusinessError {
     unprocessable(
         "CURRENCY_SCALE_MISMATCH",
@@ -433,7 +446,7 @@ impl<'c> PgCoreWriteStore<'c> {
             .bind("hr_compensation_revision")
             .bind(source_id)
             .bind(amount_kind)
-            .bind(transaction_date)
+            .bind(pg_date(&mut *self.connection, transaction_date).await?)
             .bind(currency)
             .bind(configured as i32)
             .bind(amount_units)
@@ -1589,7 +1602,7 @@ mod tests {
                 .unwrap();
             sqlx::raw_sql(
                 "INSERT INTO staff_levels(id,company_id,code,name,rank,active,version,created_at,updated_at,level_number) VALUES('lvl-1','company','staff','Staff',5,1,1,0,0,5),('lvl-2','company','mgr','Manager',2,1,1,0,0,2);\
-                 INSERT INTO organization_positions(id,company_id,title,level_id,is_ceo,roster_required,active,version,created_at,updated_at) VALUES('pos-1','company','Clerk','lvl-1',0,0,1,1,0,0),('pos-2','company','Manager','lvl-2',0,0,1,1,0,0);\
+                 INSERT INTO organization_positions(id,company_id,title,level_id,is_ceo,roster_required,active,version,created_by,created_at,updated_at) VALUES('pos-1','company','Clerk','lvl-1',0,0,1,1,'user',0,0),('pos-2','company','Manager','lvl-2',0,0,1,1,'user',0,0);\
                  INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,created_by,created_at,updated_at) VALUES('boss-person','boss-user','company','Boss','TH','user',0,0);\
                  INSERT INTO hr_engagements(id,person_id,company_id,position_id,level_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at) VALUES('boss-eng','boss-person','company','pos-2','lvl-2','employee','salaried','active','2026-01-01','Manager','USD','user',0,0);",
             )
