@@ -7,14 +7,16 @@ use axum::{
 };
 use erpx_identity_access_server::public::field_sharing::{
     CommandEnvelope, CommandIntent, CommandReceipt, CommandStatus, CommandTarget,
-    CommandTransportOutcome, DetachApproval, DetachSuccessorProof, DetachWithClearanceOutcome,
-    DetachWorkDisposition, DetachWorkItem, DetachWorkKind, FieldClass, FieldPublication,
-    FieldSharingError, FieldSharingKey, InstallationPair, InstallationPairRepository,
-    PairCommandRepository, PairCommandTransport, PairDirection, PairFuture, PairState,
-    PgFieldSharing, ProjectedField, ReceiptOutcome, TransportReply, admit_field_write, admits,
-    command_payload_hash_targeted, cross_company_forbidden, decide_field_sharing,
+    CommandTransportOutcome, DecidePair, DetachApproval, DetachSuccessorProof,
+    DetachWithClearanceOutcome, DetachWorkDisposition, DetachWorkItem, DetachWorkKind, FieldClass,
+    FieldPublication, FieldSharingError, FieldSharingKey, InstallationId, InstallationPair,
+    InstallationPairRepository, PairCommandRepository, PairCommandTransport, PairDirection,
+    PairFuture, PairState, PgFieldSharing, ProjectedField, ProposePair, ReceiptOutcome,
+    TransportReply, admit_field_write, admits, command_payload_hash_targeted,
+    cross_company_forbidden, decide_field_sharing, decide_installation_pair,
     detach_installation_pair_with_clearance, field_not_registered, field_write_denied,
-    fingerprint_mismatch, project_publication, transport_command_not_found, transport_invalid,
+    fingerprint_mismatch, pair_expired, pair_state_invalid, project_publication,
+    propose_installation_pair, propose_pair, transport_command_not_found, transport_invalid,
     validate_field_publications,
 };
 use erpx_identity_access_server::public::field_sharing_replay::{
@@ -25,7 +27,9 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_catalog::{SealKey, VerifyingKey};
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, RecordId, UserId};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
+};
 use rustls::client::danger::ServerCertVerifier;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -37,6 +41,7 @@ use std::{
 };
 
 pub mod detach_auth;
+pub mod handshake_auth;
 
 pub const INSTALLATION_ID_HEADER: &str = "x-erpx-installation-id";
 pub const INSTALLATION_FINGERPRINT_HEADER: &str = "x-erpx-installation-fingerprint";
@@ -546,6 +551,73 @@ pub fn envelope_from_wire(
             .collect(),
         target: wire.target.as_ref().map(charge_target_domain),
     })
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PairHandshakeProposeWire {
+    pub pair_id: String,
+    pub initiator_installation_id: String,
+    pub initiator_public_key: String,
+    pub initiator_fingerprint: String,
+    pub initiator_person_id: String,
+    pub initiator_user_id: String,
+    pub peer_installation_id: String,
+    pub peer_fingerprint: String,
+    pub holding_id: String,
+    pub company_id: String,
+    pub agreement_ref: String,
+    pub grant_revision: String,
+    pub proposed_at: i64,
+    pub expires_at: i64,
+    pub signed_at_ms: i64,
+    pub signature: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PairHandshakeConfirmWire {
+    pub pair_id: String,
+    pub approver_person_id: String,
+    pub approver_user_id: String,
+    pub peer_installation_id: String,
+    pub peer_public_key: String,
+    pub peer_fingerprint: String,
+    pub holding_id: String,
+    pub company_id: String,
+    pub agreement_ref: String,
+    pub grant_revision: String,
+    pub pair_version: i64,
+    pub signed_at_ms: i64,
+    pub signature: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PairHandshakeDenyWire {
+    pub pair_id: String,
+    pub reason_code: String,
+    pub peer_installation_id: String,
+    pub peer_public_key: String,
+    pub peer_fingerprint: String,
+    pub signed_at_ms: i64,
+    pub signature: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PairHandshakeReceiptWire {
+    pub pair_id: String,
+    pub state: String,
+    pub version: i64,
+}
+
+pub fn handshake_receipt_wire(pair: &InstallationPair) -> PairHandshakeReceiptWire {
+    PairHandshakeReceiptWire {
+        pair_id: pair.id.as_str().to_owned(),
+        state: pair.state.as_str().to_owned(),
+        version: pair.version,
+    }
 }
 
 pub fn receipt_wire(receipt: &CommandReceipt) -> PairCommandReceiptWire {
@@ -1901,6 +1973,7 @@ pub struct PairCommandBackend {
     detach_pins: detach_auth::DetachPins,
     sealant: Option<PairEnvelopeSealant>,
     charge_verifier: Option<VerifyingKey>,
+    handshake_signer: Option<handshake_auth::HandshakeSigner>,
 }
 
 impl PairCommandBackend {
@@ -1918,12 +1991,22 @@ impl PairCommandBackend {
             detach_pins: detach_auth::DetachPins::empty(),
             sealant: None,
             charge_verifier: None,
+            handshake_signer: None,
         }
     }
 
     pub fn with_detach_pins(mut self, pins: detach_auth::DetachPins) -> Self {
         self.detach_pins = pins;
         self
+    }
+
+    pub fn with_handshake_signer(mut self, signer: handshake_auth::HandshakeSigner) -> Self {
+        self.handshake_signer = Some(signer);
+        self
+    }
+
+    pub fn handshake_signer(&self) -> Option<&handshake_auth::HandshakeSigner> {
+        self.handshake_signer.as_ref()
     }
 
     pub fn with_charge_sealant(mut self, sealant: PairEnvelopeSealant) -> Self {
@@ -2066,6 +2149,65 @@ impl PairCommandBackend {
                         now,
                     )
                     .await
+                })
+            })
+            .await
+            .map_err(business)
+    }
+
+    fn bootstrap_pool(&self) -> Result<DatabasePool, BusinessError> {
+        if self.holdings.len() != 1 {
+            return Err(destination_unavailable());
+        }
+        Ok(self.holdings.values().next().unwrap().clone())
+    }
+
+    pub async fn propose_pair_pinned(
+        &self,
+        sender: &PairSenderIdentity,
+        wire: &PairHandshakeProposeWire,
+        now: i64,
+    ) -> Result<InstallationPair, BusinessError> {
+        let signer = self.handshake_signer.as_ref().ok_or_else(sender_unauthenticated)?;
+        if let Some(local) = &self.local {
+            if signer.installation_id() != local.installation_id
+                || signer.fingerprint() != local.fingerprint
+            {
+                return Err(sender_unauthenticated());
+            }
+        }
+        let pool = self.bootstrap_pool()?;
+        let signer = signer.clone();
+        let sender = sender.clone();
+        let wire = wire.clone();
+        PgUnitOfWork::new(pool)
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let signer = signer.clone();
+                let sender = sender.clone();
+                let wire = wire.clone();
+                Box::pin(async move {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    propose_pair_handshake_destination(&mut repo, &signer, &sender, &wire, now)
+                        .await
+                })
+            })
+            .await
+            .map_err(business)
+    }
+
+    pub async fn confirm_pair_activation(
+        &self,
+        wire: &PairHandshakeConfirmWire,
+        now: i64,
+    ) -> Result<InstallationPair, BusinessError> {
+        let pool = self.pool_for_pair(&wire.pair_id).await?;
+        let wire = wire.clone();
+        PgUnitOfWork::new(pool)
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let wire = wire.clone();
+                Box::pin(async move {
+                    let mut repo = PgFieldSharing::new(&mut *connection);
+                    confirm_pair_handshake_destination(&mut repo, &wire, now).await
                 })
             })
             .await
@@ -2985,17 +3127,21 @@ impl PairCommandTransport for HttpPairCommandTransport {
     }
 }
 
+fn error_status(kind: FailureKind) -> StatusCode {
+    StatusCode::from_u16(match kind {
+        FailureKind::InvalidInput => 422,
+        FailureKind::Unauthenticated => 401,
+        FailureKind::Forbidden => 403,
+        FailureKind::NotFound => 404,
+        FailureKind::Conflict => 409,
+        FailureKind::Unavailable => 503,
+    })
+    .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+}
+
 fn error_response(error: BusinessError) -> Response {
     (
-        StatusCode::from_u16(match error.kind {
-            FailureKind::InvalidInput => 422,
-            FailureKind::Unauthenticated => 401,
-            FailureKind::Forbidden => 403,
-            FailureKind::NotFound => 404,
-            FailureKind::Conflict => 409,
-            FailureKind::Unavailable => 503,
-        })
-        .unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+        error_status(error.kind),
         Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
     )
         .into_response()
@@ -3069,6 +3215,252 @@ async fn lookup_pair_command(
         Ok(None) => error_response(transport_command_not_found()),
         Err(error) => error_response(error),
     }
+}
+
+fn handshake_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "INSTALLATION_PAIR_HANDSHAKE_CONFLICT",
+        "This installation pair handshake conflicts with the existing proposal.",
+    )
+}
+
+pub async fn propose_pair_handshake_destination<R>(
+    repo: &mut R,
+    signer: &handshake_auth::HandshakeSigner,
+    sender: &PairSenderIdentity,
+    wire: &PairHandshakeProposeWire,
+    now: i64,
+) -> Result<InstallationPair, R::Error>
+where
+    R: InstallationPairRepository,
+{
+    if let Err(error) = handshake_auth::require_fresh(wire.signed_at_ms, now) {
+        return Err(error.into());
+    }
+    if !hex64(&wire.initiator_fingerprint)
+        || !hex64(&wire.peer_fingerprint)
+        || !hex64(&wire.grant_revision)
+    {
+        return Err(sender_unauthenticated().into());
+    }
+    if let Err(error) = handshake_auth::verify_propose(wire) {
+        return Err(error.into());
+    }
+    if sender.installation_id != wire.initiator_installation_id
+        || sender.fingerprint != wire.initiator_fingerprint
+        || sender.public_key.as_deref() != Some(wire.initiator_public_key.as_str())
+    {
+        return Err(sender_unauthenticated().into());
+    }
+    if wire.peer_installation_id != signer.installation_id()
+        || wire.peer_fingerprint != signer.fingerprint()
+    {
+        return Err(sender_unauthenticated().into());
+    }
+    let company_id = match CompanyId::new(wire.company_id.clone()) {
+        Ok(company_id) => company_id,
+        Err(_) => return Err(transport_invalid().into()),
+    };
+    let holding_id = match HoldingId::new(wire.holding_id.clone()) {
+        Ok(holding_id) => holding_id,
+        Err(_) => return Err(transport_invalid().into()),
+    };
+    if company_id != *signer.company_id() || holding_id != *signer.holding_id() {
+        return Err(cross_company_forbidden().into());
+    }
+    if wire.expires_at <= now {
+        return Err(pair_expired().into());
+    }
+    let input = ProposePair {
+        id: match RecordId::new(wire.pair_id.clone()) {
+            Ok(id) => id,
+            Err(_) => return Err(transport_invalid().into()),
+        },
+        holding_id: holding_id.clone(),
+        company_id: company_id.clone(),
+        initiator_company_id: company_id.clone(),
+        peer_company_id: signer.company_id().clone(),
+        initiator_installation_id: match InstallationId::new(
+            wire.initiator_installation_id.clone(),
+        ) {
+            Ok(id) => id,
+            Err(_) => return Err(transport_invalid().into()),
+        },
+        peer_installation_id: match InstallationId::new(signer.installation_id().to_owned()) {
+            Ok(id) => id,
+            Err(_) => return Err(transport_invalid().into()),
+        },
+        peer_fingerprint: wire.initiator_fingerprint.clone(),
+        confirmed_fingerprint: wire.initiator_fingerprint.clone(),
+        agreement_ref: wire.agreement_ref.clone(),
+        grant_revision: wire.grant_revision.clone(),
+        initiator_person_id: wire.initiator_person_id.clone(),
+        initiator_user_id: match UserId::new(wire.initiator_user_id.clone()) {
+            Ok(id) => id,
+            Err(_) => return Err(transport_invalid().into()),
+        },
+        proposed_at: wire.proposed_at,
+        effective_at: None,
+        expires_at: Some(wire.expires_at),
+    };
+    let candidate = match propose_pair(input.clone()) {
+        Ok(pair) => pair,
+        Err(error) => return Err(error.into()),
+    };
+    match repo.load_pair(wire.pair_id.as_str()).await? {
+        Some(existing) => {
+            if existing.holding_id == candidate.holding_id
+                && existing.company_id == candidate.company_id
+                && existing.initiator_company_id == candidate.initiator_company_id
+                && existing.peer_company_id == candidate.peer_company_id
+                && existing.initiator_installation_id == candidate.initiator_installation_id
+                && existing.peer_installation_id == candidate.peer_installation_id
+                && existing.peer_fingerprint == candidate.peer_fingerprint
+                && existing.agreement_ref == candidate.agreement_ref
+                && existing.grant_revision == candidate.grant_revision
+                && existing.initiator_person_id == candidate.initiator_person_id
+                && existing.initiator_user_id == candidate.initiator_user_id
+                && existing.expires_at == candidate.expires_at
+            {
+                Ok(existing)
+            } else {
+                Err(handshake_conflict().into())
+            }
+        }
+        None => propose_installation_pair(repo, input).await,
+    }
+}
+
+pub async fn confirm_pair_handshake_destination<R>(
+    repo: &mut R,
+    wire: &PairHandshakeConfirmWire,
+    now: i64,
+) -> Result<InstallationPair, R::Error>
+where
+    R: InstallationPairRepository,
+{
+    if let Err(error) = handshake_auth::require_fresh(wire.signed_at_ms, now) {
+        return Err(error.into());
+    }
+    let pair = match repo.load_pair(wire.pair_id.as_str()).await? {
+        Some(pair) => pair,
+        None => return Err(pair_not_found().into()),
+    };
+    if wire.peer_fingerprint != pair.peer_fingerprint
+        || wire.peer_installation_id != pair.peer_installation_id.as_str()
+    {
+        return Err(fingerprint_mismatch().into());
+    }
+    if let Err(error) = handshake_auth::verify_confirm(wire) {
+        return Err(error.into());
+    }
+    let company_id = match CompanyId::new(wire.company_id.clone()) {
+        Ok(company_id) => company_id,
+        Err(_) => return Err(transport_invalid().into()),
+    };
+    let holding_id = match HoldingId::new(wire.holding_id.clone()) {
+        Ok(holding_id) => holding_id,
+        Err(_) => return Err(transport_invalid().into()),
+    };
+    if company_id != pair.company_id || holding_id != pair.holding_id {
+        return Err(cross_company_forbidden().into());
+    }
+    if wire.agreement_ref != pair.agreement_ref {
+        return Err(pair_state_invalid().into());
+    }
+    if pair.state == PairState::Active {
+        let approver_matches =
+            pair.peer_approver_person_id.as_deref() == Some(wire.approver_person_id.as_str())
+                && pair
+                    .peer_approver_user_id
+                    .as_ref()
+                    .is_some_and(|user| user.as_str() == wire.approver_user_id.as_str());
+        if approver_matches && wire.grant_revision == pair.grant_revision {
+            return Ok(pair);
+        }
+        return Err(pair_state_invalid().into());
+    }
+    let approver_user_id = match UserId::new(wire.approver_user_id.clone()) {
+        Ok(id) => id,
+        Err(_) => return Err(transport_invalid().into()),
+    };
+    let decide = DecidePair {
+        approver_person_id: wire.approver_person_id.clone(),
+        approver_user_id,
+        peer_fingerprint: pair.peer_fingerprint.clone(),
+        peer_grant_revision: wire.grant_revision.clone(),
+        expected_version: pair.version,
+    };
+    decide_installation_pair(repo, wire.pair_id.as_str(), &decide, now).await
+}
+
+pub(crate) fn handshake_peer_url(base: &str, suffix: &str) -> Result<String, BusinessError> {
+    if suffix != "propose" && suffix != "confirm" {
+        return Err(peer_config_invalid());
+    }
+    let mut parsed = peer_base(base).map_err(|_| peer_config_invalid())?;
+    let prefix = parsed.path().trim_end_matches('/').to_owned();
+    let path = format!("{prefix}/internal/installation-pairs/handshake/{suffix}");
+    parsed.set_path(&path);
+    if parsed.cannot_be_a_base() || parsed.path() != path {
+        return Err(peer_config_invalid());
+    }
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Ok(parsed.to_string())
+}
+
+pub(crate) async fn peer_post_json<T>(
+    url: &str,
+    identity: Option<&PairInstallationIdentity>,
+    body: &T,
+    tls_fingerprint: Option<&str>,
+) -> Result<(u16, Vec<u8>), BusinessError>
+where
+    T: Serialize,
+{
+    let parsed = url::Url::parse(url).map_err(|_| unavailable())?;
+    if !request_allowed(&parsed) {
+        return Err(unavailable());
+    }
+    let config = if parsed.scheme() == "https" {
+        pinned_tls_config(tls_fingerprint.ok_or_else(unavailable)?).map_err(business)?
+    } else {
+        tls_config().map_err(business)?
+    };
+    let mut builder = reqwest::Client::builder()
+        .tls_backend_preconfigured(config)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .referer(false)
+        .connect_timeout(Duration::from_secs(5))
+        .pool_max_idle_per_host(1);
+    if parsed.scheme() == "https" {
+        builder = builder.https_only(true);
+    }
+    let client = builder.build().map_err(|_| unavailable())?;
+    let mut request = client.post(url).timeout(Duration::from_secs(10));
+    if let Some(identity) = identity {
+        for (name, value) in identity.headers() {
+            request = request.header(name, value);
+        }
+    }
+    let mut response = request
+        .json(body)
+        .send()
+        .await
+        .map_err(|_| unavailable())?;
+    let status = response.status().as_u16();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+        if bytes.len() + chunk.len() > BODY_LIMIT {
+            return Err(unavailable());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok((status, bytes))
 }
 
 pub fn pair_command_router(backend: Arc<dyn PairCommandDestination>) -> Router {
@@ -3163,6 +3555,53 @@ pub fn pair_detach_router(backend: Arc<PairCommandBackend>) -> Router {
         .route(
             "/internal/installation-pairs/{pair_id}/detach",
             post(detach_pair_with_clearance_handler),
+        )
+        .with_state(backend)
+}
+
+async fn handshake_propose_handler(
+    State(backend): State<Arc<PairCommandBackend>>,
+    headers: HeaderMap,
+    Json(body): Json<PairHandshakeProposeWire>,
+) -> Response {
+    let sender = match PairSenderIdentity::from_headers(&headers) {
+        Ok(sender) => sender,
+        Err(error) => return error_response(error),
+    };
+    match backend
+        .propose_pair_pinned(&sender, &body, now_millis())
+        .await
+    {
+        Ok(pair) => Json(handshake_receipt_wire(&pair)).into_response(),
+        Err(error) => match backend.handshake_signer() {
+            Some(signer) => match signer.deny_wire(&body.pair_id, error.code, now_millis()) {
+                Ok(deny) => (error_status(error.kind), Json(deny)).into_response(),
+                Err(_) => error_response(error),
+            },
+            None => error_response(error),
+        },
+    }
+}
+
+async fn handshake_confirm_handler(
+    State(backend): State<Arc<PairCommandBackend>>,
+    Json(body): Json<PairHandshakeConfirmWire>,
+) -> Response {
+    match backend.confirm_pair_activation(&body, now_millis()).await {
+        Ok(pair) => Json(handshake_receipt_wire(&pair)).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+pub fn pair_handshake_router(backend: Arc<PairCommandBackend>) -> Router {
+    Router::new()
+        .route(
+            "/internal/installation-pairs/handshake/propose",
+            post(handshake_propose_handler),
+        )
+        .route(
+            "/internal/installation-pairs/handshake/confirm",
+            post(handshake_confirm_handler),
         )
         .with_state(backend)
 }
@@ -6644,5 +7083,398 @@ mod tests {
         assert_eq!(fake.receipts.len(), 2);
         assert_eq!(report.remaining_queued, 1);
         assert!(!report.budget_exhausted);
+    }
+
+    const HANDSHAKE_NOW: i64 = 2_000_000;
+
+    fn handshake_initiator_signer() -> handshake_auth::HandshakeSigner {
+        handshake_auth::HandshakeSigner::from_seed(
+            [3u8; 32],
+            "install-a",
+            HoldingId::new("holding-1").unwrap(),
+            CompanyId::new("company-1").unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn handshake_peer_signer() -> handshake_auth::HandshakeSigner {
+        handshake_auth::HandshakeSigner::from_seed(
+            [7u8; 32],
+            "install-b",
+            HoldingId::new("holding-1").unwrap(),
+            CompanyId::new("company-1").unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn handshake_propose_wire(
+        initiator: &handshake_auth::HandshakeSigner,
+        peer: &handshake_auth::HandshakeSigner,
+    ) -> PairHandshakeProposeWire {
+        let mut wire = PairHandshakeProposeWire {
+            pair_id: "pair-1".to_owned(),
+            initiator_installation_id: initiator.installation_id().to_owned(),
+            initiator_public_key: initiator.public_key_hex(),
+            initiator_fingerprint: initiator.fingerprint(),
+            initiator_person_id: "person-initiator".to_owned(),
+            initiator_user_id: "user-initiator".to_owned(),
+            peer_installation_id: peer.installation_id().to_owned(),
+            peer_fingerprint: peer.fingerprint(),
+            holding_id: "holding-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            agreement_ref: "agreement-1".to_owned(),
+            grant_revision: revision(),
+            proposed_at: HANDSHAKE_NOW - 1000,
+            expires_at: HANDSHAKE_NOW + 100_000,
+            signed_at_ms: HANDSHAKE_NOW,
+            signature: String::new(),
+        };
+        wire.signature = initiator.sign_propose(&wire).unwrap();
+        wire
+    }
+
+    fn handshake_sender(
+        initiator: &handshake_auth::HandshakeSigner,
+    ) -> PairSenderIdentity {
+        PairSenderIdentity {
+            installation_id: initiator.installation_id().to_owned(),
+            fingerprint: initiator.fingerprint(),
+            public_key: Some(initiator.public_key_hex()),
+        }
+    }
+
+    fn handshake_initiator_pair(peer_fingerprint: String) -> InstallationPair {
+        InstallationPair {
+            id: RecordId::new("pair-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            initiator_company_id: CompanyId::new("company-1").unwrap(),
+            peer_company_id: CompanyId::new("company-1").unwrap(),
+            initiator_installation_id: InstallationId::new("install-a").unwrap(),
+            peer_installation_id: InstallationId::new("install-b").unwrap(),
+            peer_fingerprint,
+            agreement_ref: "agreement-1".to_owned(),
+            grant_revision: revision(),
+            state: PairState::Proposed,
+            version: 1,
+            initiator_person_id: "person-initiator".to_owned(),
+            initiator_user_id: UserId::new("user-initiator").unwrap(),
+            peer_approver_person_id: None,
+            peer_approver_user_id: None,
+            proposed_at: HANDSHAKE_NOW - 1000,
+            effective_at: None,
+            expires_at: Some(HANDSHAKE_NOW + 100_000),
+            decided_at: None,
+            terminal_at: None,
+        }
+    }
+
+    fn handshake_confirm_wire(
+        peer: &handshake_auth::HandshakeSigner,
+    ) -> PairHandshakeConfirmWire {
+        let mut wire = PairHandshakeConfirmWire {
+            pair_id: "pair-1".to_owned(),
+            approver_person_id: "person-peer".to_owned(),
+            approver_user_id: "user-peer".to_owned(),
+            peer_installation_id: peer.installation_id().to_owned(),
+            peer_public_key: peer.public_key_hex(),
+            peer_fingerprint: peer.fingerprint(),
+            holding_id: "holding-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            agreement_ref: "agreement-1".to_owned(),
+            grant_revision: revision(),
+            pair_version: 2,
+            signed_at_ms: HANDSHAKE_NOW,
+            signature: String::new(),
+        };
+        wire.signature = peer.sign_confirm(&wire).unwrap();
+        wire
+    }
+
+    #[tokio::test]
+    async fn handshake_propose_inserts_peer_proposed_from_local_facts() {
+        let initiator = handshake_initiator_signer();
+        let peer = handshake_peer_signer();
+        let wire = handshake_propose_wire(&initiator, &peer);
+        let sender = handshake_sender(&initiator);
+        let mut repo = FakeRepo::default();
+        let inserted = propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &wire,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(inserted.state, PairState::Proposed);
+        assert_eq!(inserted.version, 1);
+        assert_eq!(inserted.initiator_installation_id.as_str(), "install-a");
+        assert_eq!(inserted.peer_installation_id.as_str(), "install-b");
+        assert_eq!(inserted.peer_fingerprint, initiator.fingerprint());
+        assert_eq!(inserted.company_id.as_str(), "company-1");
+        assert_eq!(repo.pair_saves, 1);
+    }
+
+    #[tokio::test]
+    async fn handshake_propose_tampered_and_wrong_key_denied_zero_rows() {
+        let initiator = handshake_initiator_signer();
+        let peer = handshake_peer_signer();
+        let sender = handshake_sender(&initiator);
+
+        let mut tampered = handshake_propose_wire(&initiator, &peer);
+        tampered.agreement_ref = "agreement-2".to_owned();
+        let mut repo = FakeRepo::default();
+        let error = propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &tampered,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(ref e) if e.code == "PAIR_SENDER_UNAUTHENTICATED"
+        ));
+        assert!(repo.pair.is_none());
+        assert_eq!(repo.pair_saves, 0);
+
+        let wrong_key_signer = handshake_auth::HandshakeSigner::from_seed(
+            [9u8; 32],
+            "install-a",
+            HoldingId::new("holding-1").unwrap(),
+            CompanyId::new("company-1").unwrap(),
+        )
+        .unwrap();
+        let mut wrong_key = handshake_propose_wire(&initiator, &peer);
+        wrong_key.signature = wrong_key_signer.sign_propose(&wrong_key).unwrap();
+        let mut repo = FakeRepo::default();
+        assert!(propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &wrong_key,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .is_err());
+        assert!(repo.pair.is_none());
+        assert_eq!(repo.pair_saves, 0);
+    }
+
+    #[tokio::test]
+    async fn handshake_propose_bound_header_scope_expiry_stale_denied_zero_rows() {
+        let initiator = handshake_initiator_signer();
+        let peer = handshake_peer_signer();
+        let sender = handshake_sender(&initiator);
+
+        let mut bound = handshake_propose_wire(&initiator, &peer);
+        bound.initiator_fingerprint = "c".repeat(64);
+        bound.signature = initiator.sign_propose(&bound).unwrap();
+        let mut repo = FakeRepo::default();
+        assert!(propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &bound,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .is_err());
+        assert!(repo.pair.is_none());
+
+        let mut header_repo = FakeRepo::default();
+        let bad_header = PairSenderIdentity {
+            installation_id: "install-z".to_owned(),
+            ..sender.clone()
+        };
+        let wire = handshake_propose_wire(&initiator, &peer);
+        assert!(propose_pair_handshake_destination(
+            &mut header_repo,
+            &peer,
+            &bad_header,
+            &wire,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .is_err());
+        assert!(header_repo.pair.is_none());
+
+        let mut cross = handshake_propose_wire(&initiator, &peer);
+        cross.company_id = "company-2".to_owned();
+        cross.signature = initiator.sign_propose(&cross).unwrap();
+        let mut repo = FakeRepo::default();
+        let error = propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &cross,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(ref e) if e.code == "CROSS_COMPANY_PAIRING_FORBIDDEN"
+        ));
+        assert!(repo.pair.is_none());
+
+        let mut expired = handshake_propose_wire(&initiator, &peer);
+        expired.expires_at = HANDSHAKE_NOW - 1;
+        expired.signature = initiator.sign_propose(&expired).unwrap();
+        let mut repo = FakeRepo::default();
+        let error = propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &expired,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(ref e) if e.code == "INSTALLATION_PAIR_EXPIRED"
+        ));
+        assert!(repo.pair.is_none());
+
+        let mut stale = handshake_propose_wire(&initiator, &peer);
+        stale.signed_at_ms = HANDSHAKE_NOW - handshake_auth::HANDSHAKE_MAX_SKEW_MS - 1;
+        stale.signature = initiator.sign_propose(&stale).unwrap();
+        let mut repo = FakeRepo::default();
+        assert!(propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &stale,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .is_err());
+        assert!(repo.pair.is_none());
+        assert_eq!(repo.pair_saves, 0);
+    }
+
+    #[tokio::test]
+    async fn handshake_propose_replay_returns_existing_and_conflict_refused() {
+        let initiator = handshake_initiator_signer();
+        let peer = handshake_peer_signer();
+        let sender = handshake_sender(&initiator);
+        let wire = handshake_propose_wire(&initiator, &peer);
+        let mut repo = FakeRepo::default();
+        let first = propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &wire,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .unwrap();
+        let replay = propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &wire,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay.version, first.version);
+        assert_eq!(repo.pair_saves, 1);
+
+        let mut conflict = wire.clone();
+        conflict.agreement_ref = "agreement-2".to_owned();
+        conflict.signature = initiator.sign_propose(&conflict).unwrap();
+        let error = propose_pair_handshake_destination(
+            &mut repo,
+            &peer,
+            &sender,
+            &conflict,
+            HANDSHAKE_NOW,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(ref e) if e.code == "INSTALLATION_PAIR_HANDSHAKE_CONFLICT"
+        ));
+        assert_eq!(repo.pair.as_ref().unwrap().agreement_ref, "agreement-1");
+        assert_eq!(repo.pair_saves, 1);
+    }
+
+    #[tokio::test]
+    async fn handshake_confirm_activates_initiator_row() {
+        let peer = handshake_peer_signer();
+        let wire = handshake_confirm_wire(&peer);
+        let mut repo = FakeRepo {
+            pair: Some(handshake_initiator_pair(peer.fingerprint())),
+            ..FakeRepo::default()
+        };
+        let active =
+            confirm_pair_handshake_destination(&mut repo, &wire, HANDSHAKE_NOW)
+                .await
+                .unwrap();
+        assert_eq!(active.state, PairState::Active);
+        assert_eq!(active.version, 2);
+        assert_eq!(
+            active.peer_approver_person_id.as_deref(),
+            Some("person-peer")
+        );
+        assert_eq!(repo.pair_saves, 1);
+    }
+
+    #[tokio::test]
+    async fn handshake_confirm_bad_signature_denied_state_unchanged() {
+        let peer = handshake_peer_signer();
+        let mut wire = handshake_confirm_wire(&peer);
+        wire.approver_person_id = "person-other".to_owned();
+        let mut repo = FakeRepo {
+            pair: Some(handshake_initiator_pair(peer.fingerprint())),
+            ..FakeRepo::default()
+        };
+        assert!(confirm_pair_handshake_destination(&mut repo, &wire, HANDSHAKE_NOW)
+            .await
+            .is_err());
+        assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Proposed);
+        assert_eq!(repo.pair_saves, 0);
+    }
+
+    #[tokio::test]
+    async fn handshake_confirm_replay_idempotent_and_mismatch_refused() {
+        let peer = handshake_peer_signer();
+        let wire = handshake_confirm_wire(&peer);
+        let mut repo = FakeRepo {
+            pair: Some(handshake_initiator_pair(peer.fingerprint())),
+            ..FakeRepo::default()
+        };
+        let active =
+            confirm_pair_handshake_destination(&mut repo, &wire, HANDSHAKE_NOW)
+                .await
+                .unwrap();
+        let replay =
+            confirm_pair_handshake_destination(&mut repo, &wire, HANDSHAKE_NOW)
+                .await
+                .unwrap();
+        assert_eq!(replay.state, PairState::Active);
+        assert_eq!(replay.version, active.version);
+        assert_eq!(repo.pair_saves, 1);
+
+        let mut mismatch = wire.clone();
+        mismatch.approver_person_id = "person-other".to_owned();
+        mismatch.approver_user_id = "user-other".to_owned();
+        mismatch.signature = peer.sign_confirm(&mismatch).unwrap();
+        let error =
+            confirm_pair_handshake_destination(&mut repo, &mismatch, HANDSHAKE_NOW)
+                .await
+                .unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(ref e) if e.code == "INSTALLATION_PAIR_STATE_INVALID"
+        ));
+        assert_eq!(repo.pair.as_ref().unwrap().state, PairState::Active);
+        assert_eq!(repo.pair_saves, 1);
     }
 }
