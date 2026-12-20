@@ -597,6 +597,11 @@ path = "../../tests/integration/people_payroll/rust-people-lifecycle-worker-post
 required-features = ["existing-business"]
 
 [[test]]
+name = "people_lifecycle_worker_enforced_postgres"
+path = "../../tests/integration/people_payroll/rust-people-lifecycle-worker-enforced-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "sales_invoice_list_postgres"
 path = "../../tests/integration/finance/rust-sales-invoice-list-postgres.test.rs"
 required-features = ["private-field-api"]
