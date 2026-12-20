@@ -31,7 +31,7 @@ use crate::{
     inventory_availability_http::{
         InventoryAvailabilityHttpTarget, inventory_availability_http_router,
     },
-    inventory_availability_read::InventoryAvailabilityReadService,
+    inventory_availability_read::{InventoryAvailabilityReadService, InventoryDetailReadBackend},
     inventory_count_commands::InventoryCountCommand,
     inventory_count_http::{
         InventoryCountHttpTarget, inventory_count_http_router,
@@ -24371,6 +24371,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                     .map_err(|_| "PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID")?,
             );
             let mut targets = Vec::new();
+            let mut detail_targets = Vec::new();
             let mut stock_targets = Vec::new();
             let mut transit_targets = Vec::new();
             let mut count_targets = Vec::new();
@@ -24419,6 +24420,21 @@ if !finance_payment_export_stub_targets.is_empty() {
                             clock: Arc::new(SharedClock(clock.clone())),
                         }),
                     });
+                    detail_targets.push(
+                        erpx_inventory_server::public::native_inventory_detail_reads::InventoryDetailReadTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            backend: Arc::new(InventoryDetailReadBackend {
+                                policy: config.policy.clone(),
+                                scopes: Arc::new(FieldServiceReadScopeHeaders),
+                                authorizer: authorizer.clone(),
+                                holding: holding_id.clone(),
+                                company: company.clone(),
+                                catalogue: catalogue.clone(),
+                                clock: Arc::new(SharedClock(clock.clone())),
+                            }),
+                        },
+                    );
                     stock_targets.push(crate::inventory_stock_http::InventoryStockHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
@@ -24658,6 +24674,14 @@ if !finance_payment_export_stub_targets.is_empty() {
                 )
                 .map_err(|_| "PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID")?,
             );
+            if !detail_targets.is_empty() {
+                router = router.merge(
+                    erpx_inventory_server::public::native_inventory_detail_reads::router(
+                        detail_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID")?,
+                );
+            }
             if !stock_targets.is_empty() {
                 router = router.merge(
                     crate::inventory_stock_http::inventory_stock_http_router(

@@ -942,6 +942,11 @@ path = "../../tests/integration/apps/rust-apps-live-round-trip-postgres.test.rs"
 required-features = ["existing-business"]
 
 [[test]]
+name = "apps_live_posts_postgres"
+path = "../../tests/integration/apps/rust-apps-live-posts-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "booking_live_round_trip_postgres"
 path = "../../tests/integration/pms/rust-booking-live-round-trip-postgres.test.rs"
 required-features = ["existing-business"]
