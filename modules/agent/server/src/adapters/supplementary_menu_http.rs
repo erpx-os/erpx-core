@@ -377,7 +377,7 @@ fn menu_not_visible() -> BusinessError {
 }
 
 fn menu_visible(visible_menu_ids: &BTreeSet<String>, menu_id: &str) -> bool {
-    visible_menu_ids.contains(menu_id)
+    visible_menu_ids.contains("*") || visible_menu_ids.contains(menu_id)
 }
 
 fn initial_denied_error(reason: MenuPublishGateReason) -> BusinessError {
@@ -3749,6 +3749,117 @@ mod tests {
             .await
             .unwrap();
         assert!(found.is_none());
+    }
+
+    #[tokio::test]
+    async fn wildcard_visible_grant_admits_concrete_menu_id() {
+        let mut fake = seeded_store();
+        let mut wildcard = context();
+        wildcard.visible_menu_ids = ["*".to_owned()].into_iter().collect();
+        let found = published_http(&mut fake, &wildcard, "menu-shift-record")
+            .await
+            .unwrap();
+        assert_eq!(found.unwrap().version, 1);
+        let next_draft = parse_menu_definition(
+            &draft(2, "Shift record", true, "ext_shift_records"),
+            &wildcard.approved_extension_fields,
+        )
+        .unwrap();
+        let impact =
+            permission_impact_http(&mut fake, &wildcard, "menu-shift-record", &next_draft)
+                .await
+                .unwrap();
+        assert_eq!(impact.menu_id, "menu-shift-record");
+        let mut list_fake = Fake {
+            published_list: vec![
+                list_definition("menu-a", "A record", 1),
+                list_definition("menu-b", "B record", 2),
+                list_definition("menu-c", "C record", 3),
+            ],
+            ..Default::default()
+        };
+        let definitions = list_published_http(&mut list_fake, &wildcard, None, 100)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = definitions.iter().map(|value| value.id.as_str()).collect();
+        assert_eq!(ids, vec!["menu-a", "menu-b", "menu-c"]);
+        let mut read_fake = read_store();
+        let mut reader = read_context(&["auditors"], true, true);
+        reader.visible_menu_ids = ["*".to_owned()].into_iter().collect();
+        let rows = read_menu_submissions_http(&mut read_fake, &reader, "menu-shift-record", 1)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, 7);
+    }
+
+    #[tokio::test]
+    async fn non_holder_denied_visibility_and_publish_denial_records_audit() {
+        let mut fake = seeded_store();
+        let mut denied = context();
+        denied.visible_menu_ids = ["menu-other".to_owned()].into_iter().collect();
+        let found = published_http(&mut fake, &denied, "menu-shift-record")
+            .await
+            .unwrap();
+        assert!(found.is_none());
+        let next_draft = parse_menu_definition(
+            &draft(2, "Shift record", true, "ext_shift_records"),
+            &denied.approved_extension_fields,
+        )
+        .unwrap();
+        let error = permission_impact_http(&mut fake, &denied, "menu-shift-record", &next_draft)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_NOT_VISIBLE");
+        assert_eq!(error.kind, FailureKind::NotFound);
+        let mut reader = read_context(&["auditors"], true, true);
+        reader.visible_menu_ids.clear();
+        let mut read_fake = read_store();
+        let error = read_menu_submissions_http(&mut read_fake, &reader, "menu-shift-record", 1)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_NOT_VISIBLE");
+        let mut publisher = Fake::default();
+        let mut wildcard = context();
+        wildcard.visible_menu_ids = ["*".to_owned()].into_iter().collect();
+        wildcard.has_publish_permission = false;
+        let gate = publish_initial_http(
+            &mut publisher,
+            &wildcard,
+            &publish_input_for(draft(1, "Shift record", true, "ext_shift_records"), 0),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+        assert_eq!(gate.reason, MenuPublishGateReason::MissingPermission);
+        assert_eq!(publisher.denied_gates.len(), 1);
+        assert_eq!(
+            publisher.denied_gates[0].reason,
+            MenuPublishGateReason::MissingPermission
+        );
+        assert!(publisher.published.is_none());
+    }
+
+    #[tokio::test]
+    async fn wildcard_visible_grant_leaves_core_binding_and_company_fence_intact() {
+        let mut fake = seeded_store();
+        fake.published.as_mut().unwrap().company_id = "other-company".to_owned();
+        let mut wildcard = context();
+        wildcard.visible_menu_ids = ["*".to_owned()].into_iter().collect();
+        let found = published_http(&mut fake, &wildcard, "menu-shift-record")
+            .await
+            .unwrap();
+        assert!(found.is_none());
+        let mut core = seeded_definition(1, "Shift record", true);
+        core.storage.collection = "core_shift_records".to_owned();
+        let error = validate_menu_definition(&core, &wildcard.approved_extension_fields)
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_CORE_BINDING");
+        let mut core_field = seeded_definition(1, "Shift record", true);
+        core_field.fields[0].extension_field = "core.shift.note".to_owned();
+        let error = validate_menu_definition(&core_field, &wildcard.approved_extension_fields)
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_CORE_BINDING");
     }
 
     #[tokio::test]

@@ -256,7 +256,7 @@ fn read_context(
     if let Some(definition) = definition {
         if definition.id == menu_id && definition.company_id == base.company_id {
             let authorized = read_fields(definition, roles, export);
-            if !authorized.is_empty() {
+            if !authorized.is_empty() || visible_menu_ids.contains("*") {
                 visible_menu_ids.insert(menu_id.to_owned());
             }
             if export {
@@ -353,7 +353,9 @@ fn visible_for_read(
     roles: &BTreeSet<String>,
     visible_menu_ids: &BTreeSet<String>,
 ) -> bool {
-    visible_menu_ids.contains(&definition.id) || !read_fields(definition, roles, false).is_empty()
+    visible_menu_ids.contains("*")
+        || visible_menu_ids.contains(&definition.id)
+        || !read_fields(definition, roles, false).is_empty()
 }
 
 fn redact_published(
@@ -1708,6 +1710,86 @@ mod submission_context_tests {
             .map(|index| format!("agent.menu.visible:menu-{index}"))
             .collect();
         assert_eq!(visible_grants(&at_limit).len(), 512);
+    }
+
+    #[test]
+    fn visible_grants_keeps_wildcard_only_stamp() {
+        let permissions =
+            parse_permissions(Some("agent.menu.visible:*,agent.menu.publish".to_owned()));
+        assert_eq!(visible_grants(&permissions), set(&["*"]));
+    }
+
+    #[test]
+    fn wildcard_stamp_admits_concrete_menu_without_readable_fields() {
+        let mut restricted = definition();
+        for field in &mut restricted.fields {
+            field.read_audience = vec!["managers".to_owned()];
+        }
+        let granted = redact_published(
+            restricted.clone(),
+            "menu-1",
+            "co-1",
+            &set(&["auditors"]),
+            &set(&["*"]),
+        )
+        .unwrap();
+        assert!(granted.fields.is_empty());
+        assert!(redact_published(
+            restricted.clone(),
+            "menu-1",
+            "co-1",
+            &set(&["auditors"]),
+            &BTreeSet::new(),
+        )
+        .is_none());
+        let base = MenuPublishContext {
+            visible_menu_ids: set(&["*"]),
+            ..list_context()
+        };
+        let read = read_context(
+            &base,
+            &BTreeSet::new(),
+            &set(&["auditors"]),
+            Some(&restricted),
+            "menu-1",
+            false,
+            None,
+            None,
+        );
+        assert_eq!(read.visible_menu_ids, set(&["*", "menu-1"]));
+        assert_eq!(read.read_authorized_fields, BTreeSet::new());
+        let closed = read_context(
+            &list_context(),
+            &BTreeSet::new(),
+            &set(&["auditors"]),
+            Some(&restricted),
+            "menu-1",
+            false,
+            None,
+            None,
+        );
+        assert_eq!(closed.visible_menu_ids, BTreeSet::new());
+    }
+
+    #[tokio::test]
+    async fn collect_published_page_admits_restricted_menus_for_wildcard_holder() {
+        let mut fake = ListFake {
+            published: vec![
+                named_definition("menu-a-locked", "Locked A", true),
+                named_definition("menu-b-locked", "Locked B", true),
+            ],
+        };
+        let mut context = list_context();
+        context.visible_menu_ids = set(&["*"]);
+        let page = collect_published_page(&mut fake, &context, &set(&["auditors"]), None)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["menu-a-locked", "menu-b-locked"]);
+        let closed = collect_published_page(&mut fake, &list_context(), &set(&["auditors"]), None)
+            .await
+            .unwrap();
+        assert!(closed.items.is_empty());
     }
 
     #[test]
