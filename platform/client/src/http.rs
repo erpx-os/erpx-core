@@ -2,8 +2,8 @@ use std::fmt;
 
 use crate::wire::{error_fields, escape};
 use crate::{
-    ApiMatch, Context, Counts, HEADER_NAMES, InboxPort, Item, Preference, Section, WorkContext,
-    negotiate_server_api,
+    ApiMatch, Context, Counts, HEADER_NAMES, InboxPort, Item, Preference, Section, SessionPort,
+    WorkContext, negotiate_server_api,
 };
 
 pub struct TransportResponse {
@@ -1084,6 +1084,104 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
     }
 }
 
+pub struct HttpSession<T: Transport> {
+    account_origin: Option<String>,
+    headers: Vec<(String, String)>,
+    transport: T,
+    revoked: bool,
+}
+
+impl<T: Transport> HttpSession<T> {
+    pub fn new(
+        account_origin: impl Into<String>,
+        headers: Vec<(String, String)>,
+        transport: T,
+    ) -> Self {
+        let raw = account_origin.into();
+        Self {
+            account_origin: origin_of(raw.trim_end_matches('/')),
+            headers,
+            transport,
+            revoked: false,
+        }
+    }
+
+    pub fn account_origin(&self) -> Option<&str> {
+        self.account_origin.as_deref()
+    }
+
+    pub fn signed_out(&self) -> bool {
+        self.revoked
+    }
+
+    fn url(&self) -> String {
+        match &self.account_origin {
+            Some(origin) => format!("{origin}/api/auth/sign-out"),
+            None => "/api/auth/sign-out".to_owned(),
+        }
+    }
+
+    fn send_headers(&self) -> Vec<(String, String)> {
+        let mut headers = self.headers.clone();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("origin")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        if let Some(origin) = &self.account_origin {
+            headers.push(("origin".to_owned(), origin.clone()));
+        }
+        if let Some(key) = crate::new_intent_nonce() {
+            headers.push(("idempotency-key".to_owned(), key));
+        }
+        headers
+    }
+
+    pub fn sign_out(&mut self) -> Result<(), HttpError> {
+        if self.revoked {
+            return Ok(());
+        }
+        let response = self
+            .transport
+            .post(&self.url(), &self.send_headers(), "{}")
+            .map_err(HttpError::Transport)?;
+        match ensure_ok(&response) {
+            Ok(()) => {
+                let root = parse_json(&response.body)?;
+                let accepted = root.get("status").and_then(Json::as_bool) == Some(true)
+                    || root
+                        .get("data")
+                        .and_then(|data| data.get("status"))
+                        .and_then(Json::as_bool)
+                        == Some(true);
+                if !accepted {
+                    return Err(HttpError::Malformed(
+                        "malformed sign-out in Account response".into(),
+                    ));
+                }
+                self.revoked = true;
+                Ok(())
+            }
+            Err(error @ HttpError::SessionExpired { .. }) => {
+                self.revoked = true;
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl<T: Transport> SessionPort for HttpSession<T> {
+    fn sign_out(&mut self) -> Result<(), HttpError> {
+        HttpSession::sign_out(self)
+    }
+
+    fn signed_out(&self) -> bool {
+        HttpSession::signed_out(self)
+    }
+}
+
 fn ensure_ok(response: &TransportResponse) -> Result<(), HttpError> {
     if (200..300).contains(&response.status) {
         return Ok(());
@@ -1745,8 +1843,8 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientProbe, Context, HttpError, HttpInbox, Transport, TransportResponse, WorkContext,
-        ensure_ok, evaluate_probe, origin_of, parse_error, parse_work_context,
+        ClientProbe, Context, HttpError, HttpInbox, HttpSession, Transport, TransportResponse,
+        WorkContext, ensure_ok, evaluate_probe, origin_of, parse_error, parse_work_context,
         with_requested_company,
     };
     use crate::InboxPort;
@@ -1931,6 +2029,151 @@ mod tests {
             status: 200,
             body: body.to_owned(),
         }
+    }
+
+    struct Rec {
+        reply: Rc<RefCell<VecDeque<Result<TransportResponse, String>>>>,
+        calls: Rc<RefCell<Vec<(String, Vec<(String, String)>, String)>>>,
+    }
+
+    impl Rec {
+        fn new(reply: Result<TransportResponse, String>) -> Self {
+            Self {
+                reply: Rc::new(RefCell::new(VecDeque::from([reply]))),
+                calls: Rc::new(RefCell::new(Vec::new())),
+            }
+        }
+
+        fn record(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls
+                .borrow_mut()
+                .push((url.to_owned(), headers.to_vec(), body.to_owned()));
+            self.reply
+                .borrow_mut()
+                .pop_front()
+                .expect("scripted response")
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.record(url, headers, "")
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.record(url, headers, body)
+        }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.record(url, headers, body)
+        }
+    }
+
+    fn sent<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn sign_out_posts_exact_route_body_and_headers() {
+        let rec = Rec::new(Ok(ok(r#"{"status":true}"#)));
+        let calls = rec.calls.clone();
+        let mut session =
+            HttpSession::new("https://account.example.test", Vec::new(), rec);
+
+        assert_eq!(session.sign_out(), Ok(()));
+        assert!(session.signed_out());
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "https://account.example.test/api/auth/sign-out");
+        assert_eq!(calls[0].2, "{}");
+        assert_eq!(sent(&calls[0].1, "content-type"), Some("application/json"));
+        assert_eq!(sent(&calls[0].1, "origin"), Some("https://account.example.test"));
+        let key = sent(&calls[0].1, "idempotency-key").expect("key");
+        assert_eq!(key.len(), 32);
+        assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn sign_out_without_account_origin_posts_relative_and_repeats_locally() {
+        let rec = Rec::new(Ok(ok(r#"{"status":true}"#)));
+        let calls = rec.calls.clone();
+        let mut session = HttpSession::new("", Vec::new(), rec);
+
+        assert_eq!(session.account_origin(), None);
+        assert_eq!(session.sign_out(), Ok(()));
+        assert_eq!(session.sign_out(), Ok(()));
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "/api/auth/sign-out");
+        assert_eq!(sent(&calls[0].1, "origin"), None);
+    }
+
+    #[test]
+    fn sign_out_invalid_account_origin_falls_back_to_relative() {
+        let session = HttpSession::new("not an origin", Vec::new(), Rec::new(Ok(ok("{}"))));
+
+        assert_eq!(session.account_origin(), None);
+    }
+
+    #[test]
+    fn sign_out_malformed_success_keeps_session_live() {
+        let rec = Rec::new(Ok(ok(r#"{"status":false}"#)));
+        let mut session = HttpSession::new("https://account.example.test", Vec::new(), rec);
+
+        assert_eq!(
+            session.sign_out(),
+            Err(HttpError::Malformed(
+                "malformed sign-out in Account response".into()
+            ))
+        );
+        assert!(!session.signed_out());
+    }
+
+    #[test]
+    fn sign_out_401_revokes_but_surfaces_session_expired() {
+        let rec = Rec::new(Ok(TransportResponse {
+            status: 401,
+            body: r#"{"error":{"code":"SESSION_REVOKED","message":"revoked"}}"#.to_owned(),
+        }));
+        let mut session = HttpSession::new("https://account.example.test", Vec::new(), rec);
+
+        let error = session.sign_out().expect_err("401");
+        assert!(error.is_session_expired());
+        assert!(session.signed_out());
+    }
+
+    #[test]
+    fn sign_out_transport_failure_keeps_session_live() {
+        let rec = Rec::new(Err("connection refused".to_owned()));
+        let mut session = HttpSession::new("https://account.example.test", Vec::new(), rec);
+
+        assert_eq!(
+            session.sign_out(),
+            Err(HttpError::Transport("connection refused".to_owned()))
+        );
+        assert!(!session.signed_out());
     }
 
     const HEALTH: &str = r#"{"client":{"apiMin":1,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":true}}"#;

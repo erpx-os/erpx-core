@@ -1507,6 +1507,24 @@ fn complete_task<P: erpx_client::InboxPort + 'static>(
     }
 }
 
+fn sign_out_task(
+    mut session: Signal<erpx_client::HttpSession<Live>>,
+    mut signed_out: Signal<bool>,
+    mut error: Signal<Option<String>>,
+) {
+    match session.write().sign_out() {
+        Ok(()) => {
+            signed_out.set(true);
+            error.set(None);
+        }
+        Err(message) if message.is_session_expired() => {
+            signed_out.set(true);
+            error.set(None);
+        }
+        Err(message) => error.set(Some(message.to_string())),
+    }
+}
+
 fn save_choice<P: erpx_client::InboxPort + 'static>(
     mut state: Signal<(
         erpx_client::Inbox<P>,
@@ -3145,6 +3163,19 @@ fn live_inbox_shell() -> InboxState {
             (erpx_client::Inbox::new(http), None, String::new(), None)
         }
     }
+}
+
+fn live_session_port() -> erpx_client::HttpSession<Live> {
+    let origin = live_config()
+        .ok()
+        .and_then(|config| config.account_anchor)
+        .or_else(|| setting("ERPX_ACCOUNT_ORIGIN"))
+        .unwrap_or_default();
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    erpx_client::HttpSession::new(origin, headers, live_transport())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -19587,6 +19618,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         }
     });
     let choice_message = use_signal(|| None::<String>);
+    let session_port = use_signal(live_session_port);
+    let signed_out = use_signal(|| false);
     let mut finance_port = use_signal(|| live_finance_port(state.read().3.clone()));
     let mut sales_port = use_signal(|| live_sales_port(state.read().3.clone()));
     let mut assets_port = use_signal(|| live_assets_port(state.read().3.clone()));
@@ -19793,6 +19826,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let checked_line = last_checked_line(state.read().0.last_checked());
     let probe_text = probe_line(state.read().0.probe());
     let expired = state.read().0.session_expired()
+        || *signed_out.read()
         || load_error.as_deref().is_some_and(is_expiry_message)
         || state.read().0.work_error().is_some_and(is_expiry_message)
         || error
@@ -20115,6 +20149,14 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         span { class: "fx-user", "{user}" }
                         if let Some(workspace) = &workspace {
                             span { class: "fx-user", "{workspace}" }
+                        }
+                        if !expired && !*signed_out.read() {
+                            button {
+                                id: "fx-sign-out",
+                                class: "fx-btn fx-btn-ghost",
+                                onclick: move |_| sign_out_task(session_port, signed_out, error),
+                                "Sign out"
+                            }
                         }
                     }
                     p { class: "fx-eyebrow", "Shell workspace" }
@@ -20888,6 +20930,17 @@ mod tests {
         let shell_end = shell_rest.find("fn frame<").expect("frame");
         let shell_body = &shell_rest[..shell_end];
         assert!(shell_body.contains(".with_origin(config.anchor.clone())"));
+    }
+
+    #[test]
+    fn shell_sign_out_control_wires_the_session_port() {
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("fn live_session_port()"));
+        assert!(source.contains("fn sign_out_task("));
+        assert!(source.contains("id: \"fx-sign-out\""));
+        assert!(source.contains("\"Sign out\""));
+        assert!(source.contains("sign_out_task(session_port, signed_out, error)"));
+        assert!(source.contains("let session_port = use_signal(live_session_port);"));
     }
 
     fn counts(rows: &[Row]) -> (usize, usize, usize) {

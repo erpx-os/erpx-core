@@ -3,8 +3,8 @@ pub mod outbox;
 pub mod wire;
 
 pub use http::{
-    CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, HttpError, HttpInbox, Transport,
-    TransportResponse,
+    CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, HttpError, HttpInbox, HttpSession,
+    Transport, TransportResponse,
 };
 pub use outbox::{Draft, Entry, Fact, MemStore, Outbox, Plan, Queued, State, Store};
 
@@ -610,6 +610,16 @@ pub trait InboxPort {
     }
 }
 
+pub trait SessionPort {
+    fn sign_out(&mut self) -> Result<(), HttpError> {
+        Err(HttpError::Invalid("sign-out is not available".to_owned()))
+    }
+
+    fn signed_out(&self) -> bool {
+        false
+    }
+}
+
 pub struct MemoryInbox {
     items: Vec<Item>,
 }
@@ -895,9 +905,20 @@ mod tests {
     use super::{
         ApiMatch, CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, Context,
         DESTINATION_HEADER, Inbox, InboxPort, Item, MODULE_HEADER, MemoryInbox, PROOF_HEADER,
-        Preference, Section, WorkContext, fingerprint_matches, negotiate_api, negotiate_server_api,
-        new_intent_nonce, normalize_fingerprint, slug_for_host, slug_from,
+        Preference, Section, SessionPort, WorkContext, fingerprint_matches, negotiate_api,
+        negotiate_server_api, new_intent_nonce, normalize_fingerprint, slug_for_host, slug_from,
     };
+
+    #[test]
+    fn session_port_default_is_unavailable_and_not_revoked() {
+        struct Stub;
+
+        impl SessionPort for Stub {}
+
+        let mut stub = Stub;
+        assert!(!stub.signed_out());
+        assert!(stub.sign_out().is_err());
+    }
 
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
