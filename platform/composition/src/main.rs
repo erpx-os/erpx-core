@@ -195,7 +195,6 @@ pub async fn run_cli(arguments: impl IntoIterator<Item = String>) -> Result<(), 
                 shutdown(),
             )
             .await
-            .map_err(str::to_owned)
         }
         #[cfg(feature = "private-field-api")]
         [command, option, path] if command == "private-api" && option == "--test-config" => {
