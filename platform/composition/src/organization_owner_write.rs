@@ -9,7 +9,8 @@
 //! live here.
 use erpx_organization_server::public::organization_owner_write::{
     OrganizationOwnerWriteBackend, OrganizationOwnerWriteTarget, OwnerWriteActor, OwnerWriteFuture,
-    OwnerWriteRequest, OwnerWriteResult, execute_owner_write, organization_owner_write_company_router_with_default,
+    OwnerWriteRequest, OwnerWriteResult, execute_owner_write,
+    organization_owner_write_company_router_with_default_statement_only,
     organization_owner_write_router, owner_statement,
 };
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
@@ -202,11 +203,16 @@ pub fn organization_owner_write_company_backend_router(
     backend: Arc<dyn OrganizationOwnerWriteBackend>,
     companies: Vec<String>,
     allow_default: bool,
+    default_statement_only: bool,
 ) -> Result<Router, BusinessError> {
     let pairs = companies
         .into_iter()
         .map(|company| (company, backend.clone()))
         .collect();
     let default_company = allow_default.then(|| backend.clone());
-    organization_owner_write_company_router_with_default(pairs, default_company)
+    organization_owner_write_company_router_with_default_statement_only(
+        pairs,
+        default_company,
+        default_statement_only,
+    )
 }

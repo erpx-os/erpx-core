@@ -21609,7 +21609,8 @@ if !finance_payment_export_stub_targets.is_empty() {
                         .keys()
                         .cloned()
                         .collect(),
-                    matches!(config.profile, Profile::Test),
+                    matches!(config.profile, Profile::Test | Profile::Development),
+                    matches!(config.profile, Profile::Development),
                 )
                 .map_err(|_| "PRIVATE_API_ORGANIZATION_OWNER_WRITE_CONFIGURATION_INVALID")?,
             );

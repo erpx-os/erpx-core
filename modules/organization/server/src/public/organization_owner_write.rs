@@ -11,6 +11,7 @@ pub use crate::adapters::organization_owner_write::{
 pub use crate::adapters::organization_owner_write_http::{
     organization_owner_write_company_router,
     organization_owner_write_company_router_with_default,
+    organization_owner_write_company_router_with_default_statement_only,
     organization_owner_write_company_router_with_plan_executor, organization_owner_write_router,
     organization_owner_write_router_with_plan_executor, OrganizationOwnerWriteBackend,
     OrganizationOwnerWriteTarget, OrganizationPlanExecuteFuture, OrganizationPlanExecutePort,

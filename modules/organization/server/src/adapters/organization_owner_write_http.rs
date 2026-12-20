@@ -130,6 +130,7 @@ struct AppState {
     /// Test/worker fallback for a Company created after server start. The
     /// owner SQL still checks the Company and authority facts.
     default_company: Option<Arc<dyn OrganizationOwnerWriteBackend>>,
+    default_statement_only: bool,
     plan_executor: Option<Arc<dyn OrganizationPlanExecutePort>>,
 }
 
@@ -361,6 +362,7 @@ pub fn organization_owner_write_router_with_plan_executor(
             targets: configured,
             company_targets: BTreeMap::new(),
             default_company: None,
+            default_statement_only: false,
             plan_executor,
         })))
 }
@@ -380,9 +382,26 @@ pub fn organization_owner_write_company_router_with_default(
     organization_owner_write_company_router_with_plan_executor(pairs, default_company, None)
 }
 
+pub fn organization_owner_write_company_router_with_default_statement_only(
+    pairs: Vec<(String, Arc<dyn OrganizationOwnerWriteBackend>)>,
+    default_company: Option<Arc<dyn OrganizationOwnerWriteBackend>>,
+    default_statement_only: bool,
+) -> Result<Router, BusinessError> {
+    company_router(pairs, default_company, default_statement_only, None)
+}
+
 pub fn organization_owner_write_company_router_with_plan_executor(
     pairs: Vec<(String, Arc<dyn OrganizationOwnerWriteBackend>)>,
     default_company: Option<Arc<dyn OrganizationOwnerWriteBackend>>,
+    plan_executor: Option<Arc<dyn OrganizationPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
+    company_router(pairs, default_company, false, plan_executor)
+}
+
+fn company_router(
+    pairs: Vec<(String, Arc<dyn OrganizationOwnerWriteBackend>)>,
+    default_company: Option<Arc<dyn OrganizationOwnerWriteBackend>>,
+    default_statement_only: bool,
     plan_executor: Option<Arc<dyn OrganizationPlanExecutePort>>,
 ) -> Result<Router, BusinessError> {
     let mut company_targets = BTreeMap::new();
@@ -407,6 +426,7 @@ pub fn organization_owner_write_company_router_with_plan_executor(
             targets: BTreeMap::new(),
             company_targets,
             default_company,
+            default_statement_only,
             plan_executor,
         })))
 }
@@ -431,19 +451,30 @@ async fn write_company(
     request: Request,
 ) -> Response {
     let result = async {
-        let backend = state
-            .company_targets
-            .get(&company)
-            .or(state.default_company.as_ref())
-            .ok_or_else(missing)?;
         let mut headers = request.headers().clone();
         headers.insert(
             HeaderName::from_static("x-erpx-context-company"),
             HeaderValue::from_str(&company).map_err(|_| malformed())?,
         );
         let headers = headers;
+        let raw = bounded_body(request).await;
+        let statement = matches!(
+            raw.as_ref(),
+            Ok(value) if value.get("mode").and_then(serde_json::Value::as_str) == Some("statement")
+        );
+        let backend = state
+            .company_targets
+            .get(&company)
+            .or_else(|| {
+                if state.default_statement_only && !statement {
+                    None
+                } else {
+                    state.default_company.as_ref()
+                }
+            })
+            .ok_or_else(missing)?;
         let key = mutation_key(&headers)?;
-        let command = decode(bounded_body(request).await?)?;
+        let command = decode(raw?)?;
         if command.assertion_mode() {
             Ok(assertion_plan(&command)?)
         } else {
@@ -1230,6 +1261,130 @@ mod tests {
         .await;
         assert_eq!(status, 404);
         assert!(seen.lock().unwrap().is_empty());
+        let _ = server.abort();
+    }
+
+    #[tokio::test]
+    async fn statement_only_default_admits_unregistered_plans_and_denies_execute() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: seen.clone(),
+            sql: Some("SELECT id,slug FROM organization_nodes WHERE id IN (?)".to_owned()),
+            values: vec![serde_json::json!("unknown-co")],
+        });
+        let router = organization_owner_write_company_router_with_default_statement_only(
+            vec![("acme".to_owned(), backend.clone())],
+            Some(backend),
+            true,
+        )
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let statement = r#"{"kind":"front_active_companies","values":["unknown-co"],"mode":"statement","now":1}"#;
+        let (status, payload) = http(
+            addr,
+            post(
+                "/api/v1/companies/unknown-co/organization/owner-write",
+                "acme.example.test",
+                statement,
+                "Idempotency-Key: stmt-only-1\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(payload["data"]["sql"].is_string());
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &["stmt-only-1:front_active_companies".to_owned()]
+        );
+        let execute = r#"{"kind":"node_archive","values":["node-1","unknown-co"],"now":1}"#;
+        let (status, payload) = http(
+            addr,
+            post(
+                "/api/v1/companies/unknown-co/organization/owner-write",
+                "acme.example.test",
+                execute,
+                "Idempotency-Key: stmt-only-2\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(payload["error"]["code"], "NOT_FOUND");
+        assert_eq!(payload["error"]["message"], "Not found.");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let (status, _) = http(
+            addr,
+            post(
+                "/api/v1/companies/acme/organization/owner-write",
+                "acme.example.test",
+                execute,
+                "Idempotency-Key: stmt-only-3\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &[
+                "stmt-only-1:front_active_companies".to_owned(),
+                "stmt-only-3:node_archive".to_owned()
+            ]
+        );
+        let _ = server.abort();
+
+        let legacy_seen = Arc::new(Mutex::new(Vec::new()));
+        let legacy: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: legacy_seen.clone(),
+            sql: None,
+            values: Vec::new(),
+        });
+        let router = organization_owner_write_company_router_with_default(
+            vec![("acme".to_owned(), legacy.clone())],
+            Some(legacy),
+        )
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let (status, _) = http(
+            addr,
+            post(
+                "/api/v1/companies/unknown-co/organization/owner-write",
+                "acme.example.test",
+                execute,
+                "Idempotency-Key: legacy-1\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            legacy_seen.lock().unwrap().as_slice(),
+            &["legacy-1:node_archive".to_owned()]
+        );
+        let _ = server.abort();
+
+        let none_seen = Arc::new(Mutex::new(Vec::new()));
+        let none_backend: Arc<dyn OrganizationOwnerWriteBackend> = Arc::new(Probe {
+            seen: none_seen.clone(),
+            sql: None,
+            values: Vec::new(),
+        });
+        let router = organization_owner_write_company_router_with_default(
+            vec![("acme".to_owned(), none_backend)],
+            None,
+        )
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        let (status, payload) = http(
+            addr,
+            post(
+                "/api/v1/companies/unknown-co/organization/owner-write",
+                "acme.example.test",
+                statement,
+                "Idempotency-Key: none-1\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(payload["error"]["code"], "NOT_FOUND");
+        assert!(none_seen.lock().unwrap().is_empty());
         let _ = server.abort();
     }
 }
