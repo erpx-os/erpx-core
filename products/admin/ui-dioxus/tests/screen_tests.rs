@@ -501,6 +501,77 @@ fn http_context_headers_are_forwarded_and_stale_headers_replaced() {
 }
 
 #[test]
+fn http_context_user_stamp_reaches_invocation_get_and_session_post_once() {
+    fn user_headers(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    fn company_header(headers: &[(String, String)]) -> Option<&str> {
+        headers
+            .iter()
+            .find(|(name, _)| name == "x-erpx-context-company")
+            .map(|(_, value)| value.as_str())
+    }
+    let rec = Rec::new(200, INVOCATION_BODY);
+    let port = HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    let _ = run(port.get_invocation("ai-1")).expect("invocation read");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), vec!["u-1"]);
+    assert_eq!(company_header(&calls[0].2), Some("co1"));
+    let rec = Rec::posting(200, CHANGE_BODY);
+    let port = HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    let _ = run(port.change_session(
+        "s-1",
+        SessionAction::Hold,
+        3,
+        "legal review",
+        "session-key-1",
+    ))
+    .expect("session change");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert_eq!(user_headers(&calls[0].2), vec!["u-1"]);
+    assert_eq!(company_header(&calls[0].2), Some("co1"));
+    let rec = Rec::new(200, INVOCATION_BODY);
+    let port = HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("");
+    let _ = run(port.get_invocation("ai-1")).expect("invocation read");
+    let calls = rec.calls();
+    assert_eq!(user_headers(&calls[0].2), vec!["stale-user"]);
+}
+
+#[test]
 fn mock_record_reads_fail_closed_not_fabricated() {
     let err = run(Mock.get_invocation("ai-1")).expect_err("mock invocation must fail closed");
     assert_eq!(
