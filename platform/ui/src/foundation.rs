@@ -19144,6 +19144,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut projects_bound = use_signal(|| {
         people_held_context(state.read().0.context().cloned(), state.read().3.clone())
     });
+    let mut crm_bound = use_signal(|| {
+        people_held_context(state.read().0.context().cloned(), state.read().3.clone())
+    });
     let mut supply_port = use_signal(|| live_supply_port(state.read().3.clone()));
     let mut learn_port = use_signal(|| live_learn_port(state.read().3.clone()));
     let mut recruit_port = use_signal(|| live_recruit_port(state.read().3.clone()));
@@ -19417,6 +19420,11 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         if people_context_stale(bound_people.as_ref(), people_now.as_ref()) {
             people_bound.set(people_now.clone());
             people_port.set(live_people_port(people_now.clone()));
+        }
+        let bound_crm = crm_bound.read().clone();
+        if people_context_stale(bound_crm.as_ref(), people_now.as_ref()) {
+            crm_bound.set(people_now.clone());
+            crm_port.set(live_crm_port(people_now.clone()));
         }
         let bound_projects = projects_bound.read().clone();
         if people_context_stale(bound_projects.as_ref(), people_now.as_ref()) {
@@ -24457,6 +24465,25 @@ mod tests {
             .find("projects_port.set(live_projects_port(people_now))")
             .expect("rebind");
         assert!(init < stale && stale < rebind);
+    }
+
+    #[test]
+    fn crm_port_rebinds_on_context_change_not_only_company() {
+        let source = include_str!("foundation.rs");
+        let init = source.find("crm_bound = use_signal").expect("init");
+        let stale = source
+            .find("people_context_stale(bound_crm.as_ref(), people_now.as_ref())")
+            .expect("stale check");
+        let rebind = source
+            .find("crm_port.set(live_crm_port(people_now.clone()))")
+            .expect("rebind");
+        assert!(init < stale && stale < rebind);
+        let first =
+            erpx_client::Context::new("co-acme", "as-7", 42, 3, None, None).expect("held");
+        let second =
+            erpx_client::Context::new("co-acme", "as-9", 42, 3, None, None).expect("held");
+        assert!(people_context_stale(Some(&first), Some(&second)));
+        assert!(live_crm_port(Some(first)) != live_crm_port(None));
     }
 
     #[test]
