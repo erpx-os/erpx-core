@@ -303,14 +303,6 @@ fn lock_plan_invalid() -> BusinessError {
     BusinessError::invalid("QUALITY_LOCK_PLAN_INVALID", "Review the Quality owner lock plan.")
 }
 
-fn plan_source_invalid() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "QUALITY_PLAN_SOURCE_INVALID",
-        "Review the Quality owner plan source.",
-    )
-}
-
 fn plan_origin(headers: &HeaderMap, target: &QualityHttpTarget) -> Result<(), BusinessError> {
     if unique_header(headers, header::ORIGIN)?.is_some_and(|value| value != target.origin) {
         return Err(BusinessError::new(
@@ -539,21 +531,7 @@ async fn read_plan(
             return Err(read_plan_invalid());
         }
         let values = values.clone();
-        let executed = target
-            .backend
-            .execute_read_plan(QualityHttpPlanRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &parts.headers,
-                kind: &kind,
-                values: &values,
-            })
-            .await?;
-        let rows = executed.ok_or_else(plan_source_invalid)?;
-        if rows.len() > 500 || !rows.iter().all(Value::is_object) {
-            return Err(plan_source_invalid());
-        }
-        Ok(json!({"rows": rows}))
+        Ok(json!({"statements": [{"sql": plan.sql, "values": values}]}))
     }
     .await;
     match result {
@@ -601,22 +579,9 @@ async fn lock_plan(
         if !values.is_empty() {
             return Err(lock_plan_invalid());
         }
-        crate::adapters::native_quality_lock_sql::lock_plan(&kind)
+        let sql = crate::adapters::native_quality_lock_sql::lock_plan(&kind)
             .ok_or_else(lock_plan_invalid)?;
-        let executed = target
-            .backend
-            .execute_lock_plan(QualityHttpPlanRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &parts.headers,
-                kind: &kind,
-                values,
-            })
-            .await?;
-        if executed.is_some() {
-            return Ok(json!({"kind": kind, "executed": true}));
-        }
-        Err(plan_source_invalid())
+        Ok(json!({"statements": [{"sql": sql, "values": []}]}))
     }
     .await;
     match result {
@@ -806,7 +771,6 @@ fn inspection_attachment_ids_count_unicode_scalars() {
 #[cfg(test)]
 struct PlanProbe {
     seen: Arc<std::sync::Mutex<Vec<String>>>,
-    execute: bool,
 }
 
 #[cfg(test)]
@@ -835,9 +799,7 @@ impl QualityHttpBackend for PlanProbe {
                 request.kind,
                 serde_json::to_string(request.values).unwrap()
             ));
-            Ok(self
-                .execute
-                .then(|| vec![json!({"id": "hold-1", "version": 2})]))
+            Ok(Some(vec![json!({"id": "hold-1", "version": 2})]))
         })
     }
     fn execute_lock_plan<'a>(
@@ -851,7 +813,7 @@ impl QualityHttpBackend for PlanProbe {
                 request.holding_slug,
                 request.kind
             ));
-            Ok(self.execute.then_some(()))
+            Ok(Some(()))
         })
     }
 }
@@ -881,9 +843,7 @@ async fn plan_http(
 }
 
 #[cfg(test)]
-fn plan_target(
-    execute: bool,
-) -> (Router, Arc<std::sync::Mutex<Vec<String>>>) {
+fn plan_target() -> (Router, Arc<std::sync::Mutex<Vec<String>>>) {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let router = quality_router(vec![QualityHttpTarget {
         host: "acme.example.test".into(),
@@ -891,7 +851,6 @@ fn plan_target(
         origin: "https://acme.example.test".into(),
         backend: Arc::new(PlanProbe {
             seen: seen.clone(),
-            execute,
         }),
     }])
     .unwrap();
@@ -900,8 +859,8 @@ fn plan_target(
 
 #[cfg(test)]
 #[tokio::test]
-async fn read_and_lock_plan_routes_execute_with_full_payload() {
-    let (router, seen) = plan_target(true);
+async fn read_and_lock_plan_routes_return_planned_statements() {
+    let (router, seen) = plan_target();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -918,12 +877,19 @@ async fn read_and_lock_plan_routes_execute_with_full_payload() {
     )
     .await;
     assert_eq!(read.0, 200);
-    assert_eq!(read.1["data"]["rows"][0]["id"], "hold-1");
-    assert_eq!(read.1["data"]["rows"][0]["version"], 2);
+    let expected_sql = crate::adapters::native_quality_read_sql::read_plan_statement(
+        "quality_rd_legacy_attachment_scope",
+    )
+    .unwrap()
+    .sql;
     assert_eq!(
-        seen.lock().unwrap().as_slice(),
-        ["read:acme.example.test:acme:quality_rd_legacy_attachment_scope:[\"hold-1\"]"]
+        read.1["data"]["statements"].as_array().map(Vec::len),
+        Some(1)
     );
+    assert_eq!(read.1["data"]["statements"][0]["sql"], expected_sql);
+    assert_eq!(read.1["data"]["statements"][0]["values"], json!(["hold-1"]));
+    assert!(read.1["data"].get("rows").is_none());
+    assert!(seen.lock().unwrap().is_empty());
     let lock_body = r#"{"kind":"quality_lock_supply_obligations","values":[]}"#;
     let lock = plan_http(
         addr,
@@ -934,8 +900,20 @@ async fn read_and_lock_plan_routes_execute_with_full_payload() {
     )
     .await;
     assert_eq!(lock.0, 200);
-    assert_eq!(lock.1["data"]["executed"], true);
-    assert_eq!(lock.1["data"]["kind"], "quality_lock_supply_obligations");
+    let lock_sql = crate::adapters::native_quality_lock_sql::lock_plan(
+        "quality_lock_supply_obligations",
+    )
+    .unwrap();
+    assert_eq!(
+        lock.1["data"]["statements"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(lock.1["data"]["statements"][0]["sql"], lock_sql);
+    assert!(lock_sql.contains("LOCK TABLE"));
+    assert_eq!(
+        lock.1["data"]["statements"][0]["values"],
+        serde_json::Value::Array(Vec::new())
+    );
     let missing_target = plan_http(
         addr,
         format!(
@@ -955,7 +933,7 @@ async fn read_and_lock_plan_routes_execute_with_full_payload() {
     )
     .await;
     assert_eq!(unknown.0, 422);
-    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert!(seen.lock().unwrap().is_empty());
     let bad_origin = plan_http(
         addr,
         format!(
@@ -975,32 +953,7 @@ async fn read_and_lock_plan_routes_execute_with_full_payload() {
     )
     .await;
     assert_eq!(write_kind.0, 422);
-    assert_eq!(seen.lock().unwrap().len(), 2);
-    let _ = server.abort();
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn read_plan_route_fails_closed_when_backend_defers() {
-    let (router, seen) = plan_target(false);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ =
-            erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
-    });
-    let body = r#"{"kind":"quality_rd_legacy_attachment_scope","values":["hold-9"]}"#;
-    let response = plan_http(
-        addr,
-        format!(
-            "POST /api/v1/holdings/acme/quality/read-plan HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        ),
-    )
-    .await;
-    assert_eq!(response.0, 503);
-    assert!(response.1.get("data").is_none());
-    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(seen.lock().unwrap().is_empty());
     let _ = server.abort();
 }
 
