@@ -1479,6 +1479,11 @@ fn parse_work_context(body: &str) -> Result<(WorkContext, Option<Context>), Http
             .and_then(|value| value.get("sections"))
             .or_else(|| data.get("sections")),
     );
+    let user_id = data
+        .get("userId")
+        .and_then(Json::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     let work = WorkContext::new(
         valid,
         permissions,
@@ -1488,6 +1493,7 @@ fn parse_work_context(body: &str) -> Result<(WorkContext, Option<Context>), Http
         department_slug,
         expires_at,
     )
+    .with_user_id(user_id)
     .with_company(company_id, company_slug, company_name)
     .with_sections(sections);
     Ok((work, context))
@@ -1909,6 +1915,18 @@ mod tests {
             context.as_ref().map(|context| context.company()),
             Some("co-acme")
         );
+    }
+
+    #[test]
+    fn user_id_parses_from_context_payload() {
+        let present = work(r#"{"data":{"valid":true,"userId":"us-1"}}"#);
+        assert_eq!(present.user_id(), Some("us-1"));
+        let absent = work(r#"{"data":{"valid":true}}"#);
+        assert_eq!(absent.user_id(), None);
+        let empty = work(r#"{"data":{"valid":true,"userId":""}}"#);
+        assert_eq!(empty.user_id(), None);
+        let typed = work(r#"{"data":{"valid":true,"userId":7}}"#);
+        assert_eq!(typed.user_id(), None);
     }
 
     #[test]

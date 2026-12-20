@@ -1117,11 +1117,8 @@ fn fetch_valid_context_parses_presentation_and_stamps_following_reads() {
             Section::new("finance", "Finance", Some("finance.read".to_owned())),
             Section::new("plain", "plain", None),
         ])
-        .with_company(
-            Some("co-acme".to_owned()),
-            Some("acme".to_owned()),
-            None,
-        )
+        .with_company(Some("co-acme".to_owned()), Some("acme".to_owned()), None,)
+        .with_user_id(Some("us-1".to_owned()))
     );
     assert_eq!(inbox.work_context(), Some(&work));
     assert_eq!(inbox.work_error(), None);

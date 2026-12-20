@@ -1414,6 +1414,64 @@ fn http_get_leave_summary_parse_and_setup() {
 }
 
 #[test]
+fn http_context_user_stamp_reaches_leave_and_roster_once() {
+    let leave_body = r#"{"data":{"asOf":1,"setupRequired":true,"setupMessage":"Finish setup.","policy":null,"balances":[],"upcoming":[],"pending":[],"history":[],"holidays":[]}}"#;
+    let rec = Rec::new(200, leave_body);
+    let port = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    run(port.get_leave_summary()).expect("leave summary");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        1
+    );
+    assert_eq!(header_on(&calls[0], "x-erpx-context-user"), Some("u-1"));
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co1"));
+    let rec = Rec::new(200, &roster_body());
+    let port = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    run(port.get_roster("dept-1", "2026-11-23")).expect("roster");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header_on(&calls[0], "x-erpx-context-user"), Some("u-1"));
+    let rec = Rec::new(200, leave_body);
+    let port = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("");
+    run(port.get_leave_summary()).expect("leave summary passthrough");
+    let calls = rec.calls();
+    assert_eq!(
+        header_on(&calls[0], "x-erpx-context-user"),
+        Some("stale-user")
+    );
+}
+
+#[test]
 fn http_get_leave_summary_errors() {
     for body in [
         r#"{"data":{"balances":[]}}"#,

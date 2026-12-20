@@ -405,6 +405,7 @@ pub struct WorkContext {
     valid: bool,
     permissions: Vec<String>,
     modules: Vec<String>,
+    user_id: Option<String>,
     company_id: Option<String>,
     company_slug: Option<String>,
     company_name: Option<String>,
@@ -429,6 +430,7 @@ impl WorkContext {
             valid,
             permissions,
             modules,
+            user_id: None,
             company_id: None,
             company_slug: None,
             company_name: None,
@@ -442,6 +444,11 @@ impl WorkContext {
 
     pub fn with_sections(mut self, sections: Vec<Section>) -> Self {
         self.sections = sections;
+        self
+    }
+
+    pub fn with_user_id(mut self, user_id: Option<String>) -> Self {
+        self.user_id = user_id;
         self
     }
 
@@ -467,6 +474,10 @@ impl WorkContext {
 
     pub fn modules(&self) -> &[String] {
         &self.modules
+    }
+
+    pub fn user_id(&self) -> Option<&str> {
+        self.user_id.as_deref()
     }
 
     pub fn company_id(&self) -> Option<&str> {
