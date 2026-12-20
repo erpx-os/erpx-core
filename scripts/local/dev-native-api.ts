@@ -116,6 +116,14 @@ let accountSso = false;
     config = derived;
     accountSso = true;
   }
+  if (!env.ERPX_NATIVE_LEGAL_PORTAL_CONFIG && env.BETTER_AUTH_SECRET && Array.isArray(fields.holdings) && typeof fields.listen === "string" && /^127\.0\.0\.1:\d+$/.test(fields.listen)) {
+    const holdings = (fields.holdings as Record<string, unknown>[]).flatMap((holding) =>
+      typeof holding.slug === "string" && typeof holding.host === "string" && typeof holding.holdingId === "string"
+        ? [{ origin: `https://${holding.host}`, holdingSlug: holding.slug, holdingId: holding.holdingId }]
+        : []);
+    if (holdings.length)
+      env.ERPX_NATIVE_LEGAL_PORTAL_CONFIG = JSON.stringify({ privateBaseUrl: `http://${fields.listen}`, timeoutMs: 10000, holdings });
+  }
 }
 const pidPath = resolve(directory, "pda.pid");
 if (existsSync(pidPath)) {
