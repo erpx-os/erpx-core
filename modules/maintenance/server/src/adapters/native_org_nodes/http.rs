@@ -404,8 +404,8 @@ mod tests {
         let mut headers = headers();
         headers.insert(WORKSPACE_BRANCH, HeaderValue::from_static("branch-2"));
         assert_eq!(state().read(&headers, "acme").await.status(), StatusCode::FORBIDDEN);
-        assert_eq!(scoped_state().read(&headers(), "acme").await.status(), StatusCode::FORBIDDEN);
-        let mut foreign = headers();
+        assert_eq!(scoped_state().read(&headers, "acme").await.status(), StatusCode::FORBIDDEN);
+        let mut foreign = headers.clone();
         foreign.insert(WORKSPACE_BRANCH, HeaderValue::from_static("branch-2"));
         foreign.insert(WORKSPACE_DEPARTMENT, HeaderValue::from_static("dept-foreign"));
         assert_eq!(
@@ -420,7 +420,7 @@ mod tests {
             Arc::new(DenyActorResolver),
         )
         .unwrap();
-        assert_eq!(denied.read(&headers(), "acme").await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(denied.read(&headers, "acme").await.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[test]

@@ -1938,7 +1938,7 @@ mod tests {
         );
         assert_eq!(
             company_bind_indexes("SELECT company_id FROM attachment_sets WHERE id=$1"),
-            vec![]
+            Vec::<usize>::new()
         );
         assert_eq!(
             company_bind_indexes(

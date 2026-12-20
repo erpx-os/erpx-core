@@ -16,7 +16,8 @@ use erpx_agent_server::public::guided_intake_ports::{
     ai_usage_statement, record_assistant_invocation,
 };
 use erpx_operations_server::public::guided_intake::{
-    GuidedIntakeAction, GuidedIntakeAi, GuidedIntakeAiFuture, GuidedIntakeAiRequest,
+    CompleteGuidedIntake, GuidedIntakeAction, GuidedIntakeAi, GuidedIntakeAiFuture,
+    GuidedIntakeAiRequest,
     GuidedIntakeAiResponse, GuidedIntakeRequest, GuidedIntakeResult, GuidedIntakeRuntime,
     IntakeGovernance, IntakeIntent, IntakeProvider, IntakeSource, InvocationOutcome,
     PrepareInput, PreviousIntake, fail_turn, guided_intake_options,
@@ -133,15 +134,17 @@ impl GuidedIntakeRuntime for Runtime<'_> {
 
     async fn complete(
         &self,
-        request: &GuidedIntakeRequest,
-        _: &str,
-        _: &IntakeGovernance,
-        provider: &IntakeProvider,
-        result: &GuidedIntakeResult,
-        sources_json: &str,
-        input_tokens: i64,
-        output_tokens: i64,
+        completion: CompleteGuidedIntake<'_>,
     ) -> Result<(), BusinessError> {
+        let CompleteGuidedIntake {
+            request,
+            provider,
+            result,
+            sources_json,
+            input_tokens,
+            output_tokens,
+            ..
+        } = completion;
         self.events.lock().await.push("complete");
         let mut connection = self.connection.lock().await;
         let snapshot: erpx_agent_server::public::guided_intake_ports::AiProviderSnapshot =
