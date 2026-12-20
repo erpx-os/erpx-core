@@ -677,6 +677,11 @@ path = "../../tests/integration/pos/rust-pos-command-composed-http-postgres.test
 required-features = ["existing-business"]
 
 [[test]]
+name = "pos_initial_stock_bridge_postgres"
+path = "../../tests/integration/pos/rust-pos-initial-stock-bridge-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "pos_stripe_composed_http_postgres"
 path = "../../tests/integration/pos/rust-pos-stripe-composed-http-postgres.test.rs"
 required-features = ["existing-business"]

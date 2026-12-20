@@ -510,6 +510,161 @@ fn people_list_business(error: PgTransactionError<BusinessError>) -> BusinessErr
     }
 }
 
+pub struct PosInitialStockDetailAuthority {
+    policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding_id: HoldingId,
+}
+
+impl PosInitialStockDetailAuthority {
+    pub fn new(
+        policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        holding_id: HoldingId,
+    ) -> Self {
+        Self {
+            policy,
+            authorizer,
+            holding_id,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PosInitialStockDetailSources;
+
+impl erpx_identity_access_server::public::effective_authority::HoldingWorkSourcePreparation
+    for PosInitialStockDetailSources
+{
+    fn prepare<'c>(
+        &'c self,
+        _connection: &'c mut sqlx::PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+fn pos_initial_stock_detail_scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "POS_INITIAL_STOCK_DETAIL_SCOPE_REQUIRED",
+        "Choose the current authorized Company workspace.",
+    )
+}
+
+fn pos_initial_stock_detail_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_INITIAL_STOCK_DETAIL_UNAVAILABLE",
+        "The native POS Initial Physical Stock reader is unavailable.",
+    )
+}
+
+fn pos_initial_stock_detail_business(
+    error: PgTransactionError<BusinessError>,
+) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => pos_initial_stock_detail_unavailable(),
+    }
+}
+
+impl erpx_inventory_server::public::native_r3_initial_stock_detail::InitialStockDetailAuthority
+    for PosInitialStockDetailAuthority
+{
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
+    ) -> erpx_inventory_server::public::native_r3_initial_stock_detail::DetailAuthorityFuture<'a>
+    {
+        Box::pin(async move {
+            use crate::http_scope::BusinessScopeSlugs;
+            let inbound =
+                erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                    &self.policy,
+                    headers,
+                )?;
+            if !matches!(
+                inbound.audience(),
+                erpx_identity_access_server::public::RequestAudience::Holding { .. }
+            ) {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ));
+            }
+            if erpx_identity_access_server::public::account_inbound_http::unique_request_header(
+                headers, "origin",
+            )?
+            .is_some_and(|value| value != inbound.expected_origin())
+            {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "ORIGIN_FORBIDDEN",
+                    "Use the application origin.",
+                ));
+            }
+            let (branch, department) =
+                crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders
+                    .slugs(headers)?;
+            let captured =
+                erpx_identity_access_server::public::account_inbound_http::CapturedHoldingMutation::capture(
+                    headers,
+                    branch,
+                    department,
+                );
+            let holding_id = self.holding_id.clone();
+            let actor = self
+                .authorizer
+                .execute_with_sources_deferred(
+                    host,
+                    inbound.into_proof(),
+                    move || captured.resolve_rendered_read(),
+                    erpx_identity_access_server::public::effective_authority::WorkAuthorizationRequest {
+                        permission: erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement::Exact(
+                            "inventory.read".into(),
+                        ),
+                        module: Some("inventory".into()),
+                        destination: "pos/initial-physical-stock".into(),
+                        api: true,
+                    },
+                    PosInitialStockDetailSources,
+                    move |_connection, current| {
+                        let holding_id = holding_id.clone();
+                        Box::pin(async move {
+                            if current.holding_id() != &holding_id {
+                                return Err(pos_initial_stock_detail_scope().into());
+                            }
+                            let selection = current.selection();
+                            let workspace = selection.workspace();
+                            let assignment = selection.assignment();
+                            let actor =
+                                erpx_inventory_server::public::native_command::ActorScope::from_session(
+                                    current.user_id().as_str().to_owned(),
+                                    workspace.company_id.as_str().to_owned(),
+                                    workspace
+                                        .branch_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                    assignment.id.as_str().to_owned(),
+                                    selection.revision(),
+                                    assignment.version,
+                                    current.command_iam_metadata().permissions.clone(),
+                                    current.modules().to_vec(),
+                                )?;
+                            Ok(actor)
+                        })
+                    },
+                )
+                .await
+                .map_err(pos_initial_stock_detail_business)?;
+            Ok(actor)
+        })
+    }
+}
+
 struct PeopleListPurchase {
     holding: HoldingId,
     company: CompanyId,
@@ -3705,25 +3860,43 @@ pub fn mount(
 
     // Inventory: POS initial physical stock detail read.
     if !config.inventory_availability_enabled() {
-        router = router.merge(
-            erpx_inventory_server::public::native_r3_initial_stock_detail::router_for_holdings(
-                config
-                    .holdings
-                    .iter()
-                    .enumerate()
-                    .map(|(i, holding)| {
-                        (
-                    erpx_inventory_server::public::native_r3_initial_stock_detail::DetailTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                    },
+        let mut pos_initial_stock_detail_targets = Vec::new();
+        for (i, holding) in config.holdings.iter().enumerate() {
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
                     pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.account_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
                 )
-                    })
-                    .collect(),
-            )
-            .map_err(|_| "PRIVATE_API_INVENTORY_INITIAL_STOCK_DETAIL_INVALID")?,
-        );
+                .map_err(|_| "PRIVATE_API_INVENTORY_INITIAL_STOCK_DETAIL_INVALID")?,
+            );
+            let authority: Arc<
+                dyn erpx_inventory_server::public::native_r3_initial_stock_detail::InitialStockDetailAuthority,
+            > = Arc::new(PosInitialStockDetailAuthority::new(
+                config.account_policy(),
+                authorizer,
+                holding.registration.holding_id.clone(),
+            ));
+            pos_initial_stock_detail_targets.push((
+                erpx_inventory_server::public::native_r3_initial_stock_detail::DetailTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                },
+                pools[i + 1].clone(),
+                authority,
+            ));
+        }
+        if !pos_initial_stock_detail_targets.is_empty() {
+            router = router.merge(
+                erpx_inventory_server::public::native_r3_initial_stock_detail::router_for_holdings(
+                    pos_initial_stock_detail_targets,
+                )
+                .map_err(|_| "PRIVATE_API_INVENTORY_INITIAL_STOCK_DETAIL_INVALID")?,
+            );
+        }
     }
 
     // These Operations lanes require a Company scope. Session-only deployments

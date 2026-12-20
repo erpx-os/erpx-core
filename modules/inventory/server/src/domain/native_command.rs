@@ -194,6 +194,30 @@ impl ActorScope {
         Ok(actor)
     }
 
+    pub fn from_session(
+        user: String,
+        company: String,
+        branch: Option<String>,
+        assignment: String,
+        revision: i64,
+        assignment_version: i64,
+        permissions: Vec<String>,
+        modules: Vec<String>,
+    ) -> Result<Self, BusinessError> {
+        let actor = Self {
+            user,
+            company,
+            branch,
+            assignment,
+            revision,
+            assignment_version,
+            permissions,
+            modules,
+        };
+        actor.validate()?;
+        Ok(actor)
+    }
+
     pub fn validate(&self) -> Result<(), BusinessError> {
         if !valid_actor_id(&self.user)
             || !valid_actor_id(&self.company)
@@ -380,6 +404,103 @@ mod tests {
         );
         assert!(actor().check_company("company-1").is_ok());
         assert!(actor().check_company("company-2").is_err());
+    }
+
+    #[test]
+    fn session_actor_validates_like_header_actor() {
+        let built = ActorScope::from_session(
+            "user-1".into(),
+            "company-1".into(),
+            Some("branch-1".into()),
+            "assignment-1".into(),
+            2,
+            3,
+            vec!["inventory.read".into()],
+            vec!["inventory".into(), "pos".into()],
+        )
+        .unwrap();
+        assert_eq!(built.user, "user-1");
+        assert_eq!(built.company, "company-1");
+        assert_eq!(built.branch.as_deref(), Some("branch-1"));
+        assert_eq!(built.assignment, "assignment-1");
+        assert!(built.has("inventory.read"));
+        assert_eq!(
+            ActorScope::from_session(
+                "system".into(),
+                "company-1".into(),
+                None,
+                "assignment-1".into(),
+                2,
+                3,
+                vec!["inventory.read".into()],
+                vec!["inventory".into()],
+            )
+            .unwrap_err()
+            .kind,
+            FailureKind::Unauthenticated
+        );
+        assert_eq!(
+            ActorScope::from_session(
+                "user-1".into(),
+                "company-1".into(),
+                None,
+                "assignment-1".into(),
+                0,
+                3,
+                vec!["inventory.read".into()],
+                vec!["inventory".into()],
+            )
+            .unwrap_err()
+            .kind,
+            FailureKind::Unauthenticated
+        );
+        assert_eq!(
+            ActorScope::from_session(
+                "user-1".into(),
+                "company-1".into(),
+                None,
+                "assignment-1".into(),
+                2,
+                3,
+                vec![],
+                vec!["inventory".into()],
+            )
+            .unwrap_err()
+            .kind,
+            FailureKind::Forbidden
+        );
+        assert_eq!(
+            ActorScope::from_session(
+                "user-1".into(),
+                "company-1".into(),
+                None,
+                "assignment-1".into(),
+                2,
+                3,
+                vec!["pos.read".into()],
+                vec!["pos".into()],
+            )
+            .unwrap_err()
+            .kind,
+            FailureKind::Forbidden
+        );
+        assert_eq!(
+            ActorScope::from_session(
+                "user-1".into(),
+                "company-1".into(),
+                None,
+                "assignment-1".into(),
+                2,
+                3,
+                vec!["inventory.read".into()],
+                vec!["inventory".into()],
+            )
+            .unwrap()
+            .require("inventory.write")
+            .unwrap_err()
+            .kind,
+            FailureKind::Forbidden
+        );
     }
 
     #[test]
