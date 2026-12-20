@@ -121,3 +121,7 @@ path = "../../../tests/unit/commerce/rust-commerce-employee-request-order.test.r
 [[test]]
 name = "sales_service_products"
 path = "../../../tests/unit/commerce/rust-sales-service-products.test.rs"
+
+[[test]]
+name = "sales_service_products_postgres"
+path = "../../../tests/integration/sales/rust-sales-service-products-postgres.test.rs"
