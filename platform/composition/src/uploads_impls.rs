@@ -106,7 +106,7 @@ impl UploadsSessionResolverImpl {
     fn write_access() -> WorkAuthorizationRequest {
         WorkAuthorizationRequest {
             permission: "records.write".into(),
-            module: Some("files".into()),
+            module: None,
             destination: "files".into(),
             api: true,
         }

@@ -980,7 +980,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
     fn access() -> WorkAuthorizationRequest {
         WorkAuthorizationRequest {
             permission: "records.read".into(),
-            module: Some("files".into()),
+            module: None,
             destination: "files".into(),
             api: true,
         }
@@ -989,7 +989,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
     fn write_access() -> WorkAuthorizationRequest {
         WorkAuthorizationRequest {
             permission: "records.write".into(),
-            module: Some("files".into()),
+            module: None,
             destination: "files".into(),
             api: true,
         }
