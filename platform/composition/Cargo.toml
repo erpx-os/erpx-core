@@ -937,6 +937,11 @@ path = "../../tests/integration/learning/rust-learn-live-round-trip-postgres.tes
 required-features = ["existing-business"]
 
 [[test]]
+name = "learn_purchase_enforced_postgres"
+path = "../../tests/integration/learning/rust-learn-purchase-enforced-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "assets_live_round_trip_postgres"
 path = "../../tests/integration/assets/rust-assets-live-round-trip-postgres.test.rs"
 required-features = ["existing-business"]
