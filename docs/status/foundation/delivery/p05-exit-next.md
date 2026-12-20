@@ -205,6 +205,8 @@ Layer counts for `next` (71): `apps/*` 21 of 21, root 1, `modules/*` 32, `platfo
 
 Every app manifest declares the full trio: all 21 `apps/*/package.json` files (`account`, `admin`, `assets`, `booking`, `finance`, `forms`, `launcher` as `@erpx/app-apps`, `learn`, `legal`, `legal-portal`, `manufacturing`, `people`, `pms`, `portal`, `pos`, `projects`, `recruit`, `sales`, `service`, `supply`, `support`) declare `next 16.4.3`, `react 19.3.1` and `react-dom 19.3.1`. Root `package.json` (`erpx`, `packageManager bun@1.4.3`, `engines node 26.11.1 / bun 1.4.3`) declares `next 16.4.6` — the sole version skew in the tree (§5, gap G8). Removing the runtime therefore touches 71 `next` declarations and 69 `react` declarations, not 21; the 18 `next`-only and 16 `react`-only manifests must be cleared by the same `P05-EXIT-NEXT-RUNTIME` task or the runtime stays installed.
 
+Recounted identical at HEAD `d1b2d664200454257a21e6b6a05dfcaa5269ab5f` (MAP-1 lane `maprecount2`, HEAD-tree manifest walk): 121 manifests, `next` 71 (`16.4.3` ×70, root `16.4.6`), `react` 69, `react-dom` 25 (both `19.3.1`); splits 53/18/16/34 and layer counts unchanged; zero per-manifest declaration drift vs `c0a5b0f8…`.
+
 ### 3.2 TypeScript business-runtime entry points
 
 The jobs runtime has one registered chain, counted by file read:

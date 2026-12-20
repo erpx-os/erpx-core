@@ -106,6 +106,8 @@ two inventories, and no new Next build requirement was added. All movement
 visible at this HEAD is additive Rust/Dioxus packaging (§8) beside the
 unchanged Next surface.
 
+Recount addendum (HEAD `d1b2d664200454257a21e6b6a05dfcaa5269ab5f`, MAP-1 lane `maprecount2`): every §3 row recounts identical except tracked `ops/` files — 89 (22 Markdown), +6 (+1) since `0307efa8…`, all added under `ops/containers/`: `mac-development-init.sh`, `mac-development-minio.Dockerfile`, `mac-development-proof.py`, `mac-development.compose.yaml`, `mac-development.md`, `mac-development.sh`. The §3.1 M4/R2 census (121 manifests; `next` 71, `react` 69, `react-dom` 25) is likewise identical at this HEAD.
+
 ## 4. Package scripts
 
 Query: Python `json` load of the root manifest plus the 120 workspace
