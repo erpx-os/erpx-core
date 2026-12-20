@@ -9909,7 +9909,10 @@ impl PartialEq for LegalPortalPort {
     }
 }
 
-fn live_legal_portal_port(held: Option<erpx_client::Context>) -> LegalPortalPort {
+fn live_legal_portal_port(
+    held: Option<erpx_client::Context>,
+    user_id: Option<String>,
+) -> LegalPortalPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
@@ -9944,6 +9947,9 @@ fn live_legal_portal_port(held: Option<erpx_client::Context>) -> LegalPortalPort
         erpx_legal_portal_product_ui::HttpLegalPortalPort::new(base, slug, headers, transport);
     if let Some(context) = context {
         http = http.with_context(context);
+    }
+    if let Some(user_id) = user_id {
+        http = http.with_context_user(user_id);
     }
     LegalPortalPort(Arc::new(http))
 }
@@ -19639,7 +19645,16 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut customer_port = use_signal(|| live_customer_port(state.read().3.clone()));
     let mut legal_port = use_signal(|| live_legal_port(state.read().3.clone()));
     let mut portal_port = use_signal(|| live_portal_port(state.read().3.clone()));
-    let mut legal_portal_port = use_signal(|| live_legal_portal_port(state.read().3.clone()));
+    let mut legal_portal_port = use_signal(|| {
+        live_legal_portal_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
     let mut it_port = use_signal(|| live_it_port(state.read().3.clone()));
     let mut people_port = use_signal(|| {
         live_people_port(people_held_context(
@@ -19899,6 +19914,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             state.read().0.context().cloned(),
             confirmed_now.as_deref(),
         );
+        let legal_user_now = work_now
+            .as_ref()
+            .and_then(|work| work.user_id().map(str::to_owned));
         let ports_key = people_key(&held_now);
         let bound_now = ports_bound.read().clone();
         if ports_stale(bound_now.as_deref(), Some(&ports_key)) {
@@ -19915,7 +19933,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             customer_port.set(live_customer_port(held_now.clone()));
             legal_port.set(live_legal_port(held_now.clone()));
             portal_port.set(live_portal_port(held_now.clone()));
-            legal_portal_port.set(live_legal_portal_port(held_now.clone()));
+            legal_portal_port.set(live_legal_portal_port(held_now.clone(), legal_user_now));
             it_port.set(live_it_port(held_now.clone()));
             supply_port.set(live_supply_port(held_now.clone()));
             learn_port.set(live_learn_port(held_now.clone()));
@@ -21985,6 +22003,29 @@ mod tests {
         assert!(!legal_portal_active(Some("legal"), &sections, &tiles));
         assert!(!legal_portal_active(Some("portal"), &sections, &tiles));
         assert!(!legal_portal_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn legal_portal_live_port_wires_the_retained_context_user() {
+        let source = include_str!("foundation.rs");
+        let start = source
+            .find("fn live_legal_portal_port(")
+            .expect("legal portal port");
+        let rest = &source[start..];
+        let end = rest
+            .find("impl erpx_legal_portal_product_ui::UploadTransport")
+            .expect("upload transport");
+        let body = &rest[..end];
+        assert!(body.contains(".with_context_user(user_id)"));
+        assert!(source.contains("live_legal_portal_port(held_now.clone(), legal_user_now)"));
+        let init_start = source
+            .find("let mut legal_portal_port = use_signal")
+            .expect("legal portal init");
+        let init_rest = &source[init_start..];
+        let init_end = init_rest.find("let mut it_port").expect("next port init");
+        let init_body = &init_rest[..init_end];
+        assert!(init_body.contains(".work_context()"));
+        assert!(init_body.contains("work.user_id()"));
     }
 
     #[test]

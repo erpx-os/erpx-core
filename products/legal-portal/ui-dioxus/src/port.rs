@@ -346,6 +346,7 @@ pub struct HttpLegalPortalPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    context_user: Option<String>,
     transport: T,
     held: Mutex<Option<HeldAttempt>>,
     pin_key: Mutex<Option<(String, String)>>,
@@ -366,6 +367,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             slug: holding_slug.into(),
             headers,
             context: None,
+            context_user: None,
             transport,
             held: Mutex::new(None),
             pin_key: Mutex::new(None),
@@ -377,6 +379,17 @@ impl<T: Transport> HttpLegalPortalPort<T> {
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
+        let user_id = user_id.into();
+        if !user_id.is_empty()
+            && user_id.len() <= 256
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+        {
+            self.context_user = Some(user_id);
+        }
         self
     }
 
@@ -405,6 +418,10 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             if let Some(department) = context.department() {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
             }
+        }
+        if let Some(user_id) = &self.context_user {
+            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
+            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
         }
         if !out
             .iter()
@@ -581,7 +598,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             }
         };
         drop(retained);
-        let headers = self.write_headers(&key, "application/json", None);
+        let headers = self.enroll_headers(&key, "application/json");
         let url = format!("{}/api/legal-portal/enroll", self.base);
         let reply = match self.transport.post(&url, &headers, &body) {
             Ok(reply) => reply,
@@ -720,6 +737,12 @@ impl<T: Transport> HttpLegalPortalPort<T> {
                 "status-v1".to_owned(),
             ));
         }
+        out
+    }
+
+    fn enroll_headers(&self, key: &str, content_type: &str) -> Vec<(String, String)> {
+        let mut out = self.write_headers(key, content_type, None);
+        out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
         out
     }
 

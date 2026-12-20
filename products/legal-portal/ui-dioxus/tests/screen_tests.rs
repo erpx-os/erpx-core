@@ -619,6 +619,74 @@ fn http_list_hits_only_the_list_route() {
 }
 
 #[test]
+fn http_context_user_stamp_reaches_list_get_and_save_post_once() {
+    let stale = vec![
+        ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+        ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+    ];
+    let user_values = |headers: &[(String, String)]| -> Vec<String> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.clone())
+            .collect()
+    };
+    let list_url = BASE.to_owned();
+    let list_body_text = list_body();
+    let list_map = Map::new(&[(&list_url, 200, &list_body_text)]);
+    let list_port = HttpLegalPortalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale.clone(),
+        list_map.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    run(list_port.list_shares()).expect("share list");
+    let get_headers = &list_map.calls()[0].2;
+    assert_eq!(user_values(get_headers), vec!["u-1".to_owned()]);
+    assert_eq!(
+        header_value(get_headers, "x-erpx-context-company"),
+        Some("company-1")
+    );
+
+    let save_url = format!("{BASE}/quick-access");
+    let save_map = Map::posting(
+        &[(
+            &save_url,
+            200,
+            r#"{"data":{"pinnedIds":["share:s2"],"version":5}}"#,
+        )],
+        false,
+    );
+    let save_port = HttpLegalPortalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale.clone(),
+        save_map.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    run(save_port.save_preferences(&pin_input(Some(vec!["share:s2".to_owned()]), 4)))
+        .expect("save preferences");
+    let post_headers = &save_map.post_calls()[0].1;
+    assert_eq!(user_values(post_headers), vec!["u-1".to_owned()]);
+    assert_eq!(
+        header_value(post_headers, "x-erpx-context-company"),
+        Some("company-1")
+    );
+
+    let empty_map = Map::new(&[(&list_url, 200, &list_body_text)]);
+    let empty_port =
+        HttpLegalPortalPort::new("http://127.0.0.1:4100", "acme", stale, empty_map.clone())
+            .with_context(ctx())
+            .with_context_user("");
+    run(empty_port.list_shares()).expect("share list");
+    let empty_headers = &empty_map.calls()[0].2;
+    assert_eq!(user_values(empty_headers), vec!["stale-user".to_owned()]);
+}
+
+#[test]
 fn http_detail_uses_by_id_route_and_never_the_list() {
     let url = format!("{BASE}/s1");
     let body = detail_body("s1", "counsel");
@@ -1905,6 +1973,41 @@ fn http_enroll_posts_trimmed_body_to_unscoped_route() {
     );
     let key = header_value(&posts[0].1, "idempotency-key").expect("enroll idempotency key");
     assert!(valid_uuid(key), "{key}");
+}
+
+#[test]
+fn http_enroll_never_sends_context_user() {
+    let map = Map::posting(&[(ENROLL_URL, 200, r#"{"data":{"enrolled":true}}"#)], false);
+    let port = HttpLegalPortalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+        ],
+        map.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    run(port.enroll(&enroll_input(
+        "tok-1",
+        "Ada Lovelace",
+        "correct horse battery",
+    )))
+    .expect("enroll");
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 1);
+    assert!(
+        !posts[0]
+            .1
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+    );
+    assert_eq!(
+        header_value(&posts[0].1, "x-erpx-context-company"),
+        Some("company-1")
+    );
+    assert!(header_value(&posts[0].1, "idempotency-key").is_some());
 }
 
 #[test]
