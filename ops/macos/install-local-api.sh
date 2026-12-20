@@ -1015,7 +1015,15 @@ if [ "$VER" = 1 ]; then
       else
         vbad "jobs manifest mode is ${jm:-unknown}, expected 0600"
       fi
-      if grep -q '"version": 1' "$JMAN"; then
+      jm_ver=0
+      if command -v python3 >/dev/null 2>&1; then
+        if python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if type(d.get("version")) is int and d.get("version") == 1 else 1)' "$JMAN" 2>/dev/null; then
+          jm_ver=1
+        fi
+      elif grep -Eq '"version"[[:space:]]*:[[:space:]]*1([^0-9.]|$)' "$JMAN"; then
+        jm_ver=1
+      fi
+      if [ "$jm_ver" = 1 ]; then
         vok "jobs manifest version 1"
       else
         vbad "jobs manifest has no version 1: $JMAN"
@@ -1289,7 +1297,8 @@ if [ "$DRY" = 1 ]; then
     fi
     if [ "$have_cli" = 1 ]; then
       printf 'DRY-RUN: SKIPPED client config write; %s exists and is never overwritten\n' "$CLI"
-      if [ -n "$cfg_listen" ] && ! grep -qF "\"baseUrl\": \"http://$(je "$cfg_listen")\"" "$CLI" 2>/dev/null; then
+      dry_cli_base="$(sed -n 's/.*"baseUrl": *"\([^"]*\)".*/\1/p' "$CLI" 2>/dev/null | head -n 1)"
+      if [ -n "$cfg_listen" ] && [ "$dry_cli_base" != "http://$cfg_listen" ]; then
         printf 'DRY-RUN: WARN existing client config baseUrl differs from config listen (http://%s); preserved unchanged\n' "$cfg_listen"
       fi
     elif [ -n "$cfg_listen" ]; then
