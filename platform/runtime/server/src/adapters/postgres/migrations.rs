@@ -132,6 +132,7 @@ const CONTROL_MIGRATIONS: &[(&str, &str)] = &[
     ("0043_native_device_group_keys.sql", include_str!("../../../../../../migrations/postgres/control/0043_native_device_group_keys.sql")),
     ("0044_configured_account_environments.sql", include_str!("../../../../../../migrations/postgres/control/0044_configured_account_environments.sql")),
     ("0045_first_admin_credential_event.sql", include_str!("../../../../../../migrations/postgres/control/0045_first_admin_credential_event.sql")),
+    ("0046_portal_credential_event.sql", include_str!("../../../../../../migrations/postgres/control/0046_portal_credential_event.sql")),
 ];
 const CONTROL_READ_MIGRATIONS: &[(&str, &str)] = &[
     ("0001_baseline.sql", include_str!("../../../../../../migrations/postgres/control-read/0001_baseline.sql")),
