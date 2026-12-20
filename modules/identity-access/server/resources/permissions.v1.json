@@ -1619,6 +1619,20 @@
     "namespace": "customer"
   },
   {
+    "id": "module.talent.read",
+    "label": "Open talent",
+    "module": "talent",
+    "roles": [
+      "holding_owner",
+      "hr_admin",
+      "people_manager"
+    ],
+    "conditions": [],
+    "risk": "normal",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
     "id": "records.read",
     "label": "Read live module records",
     "module": "collaboration",

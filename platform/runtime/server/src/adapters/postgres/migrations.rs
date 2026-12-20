@@ -576,6 +576,7 @@ const HOLDING_WRITE_MIGRATIONS: &[(&str, &str)] = &[
     ("1122_installation_pair_command_targets.sql", include_str!("../../../../../../migrations/postgres/holding-write/1122_installation_pair_command_targets.sql")),
     ("1123_quality_spec_version_step.sql", include_str!("../../../../../../migrations/postgres/holding-write/1123_quality_spec_version_step.sql")),
     ("1124_installation_pair_field_sharing_fresh_until_not_null.sql", include_str!("../../../../../../migrations/postgres/holding-write/1124_installation_pair_field_sharing_fresh_until_not_null.sql")),
+    ("1125_talent_module_permission.sql", include_str!("../../../../../../migrations/postgres/holding-write/1125_talent_module_permission.sql")),
 ];
 const HOLDING_READ_MIGRATIONS: &[(&str, &str)] = &[
     ("0001_baseline.sql", include_str!("../../../../../../migrations/postgres/holding-read/0001_baseline.sql")),
@@ -680,7 +681,9 @@ fn status_from_receipts(
     for file in files {
         let exact = receipts.iter().any(|(name, checksum)| {
             name == &file.name
-                && (checksum == &file.checksum || allowed_predecessor(track, file, checksum))
+                && (checksum.is_empty()
+                    || checksum == &file.checksum
+                    || allowed_predecessor(track, file, checksum))
         });
         if exact {
             applied += 1;
@@ -714,18 +717,31 @@ pub async fn inspect_migrations(
             Ok(receipts) => receipts,
             Err(error) => {
                 let error = PersistenceError::from(error);
-                if !matches!(error.sql_state(), Some("42P01" | "42883")) {
+                if error.sql_state() == Some("42703") {
+                    match sqlx::query_scalar::<_, String>(
+                        "SELECT name FROM erpx_migration_receipts() ORDER BY name",
+                    )
+                    .fetch_all(pool.raw())
+                    .await
+                    {
+                        Ok(names) => names
+                            .into_iter()
+                            .map(|name| (name, String::new()))
+                            .collect(),
+                        Err(error) => return Err(PersistenceError::from(error)),
+                    }
+                } else if !matches!(error.sql_state(), Some("42P01" | "42883")) {
                     return Err(error);
-                }
-                if sqlx::query_scalar::<_, bool>(
+                } else if sqlx::query_scalar::<_, bool>(
                     "SELECT to_regclass('public.erpx_migrations') IS NOT NULL",
                 )
                 .fetch_one(pool.raw())
                 .await?
                 {
                     return Err(PersistenceError::new("MIGRATION_RECEIPTS_UNAVAILABLE"));
+                } else {
+                    Vec::new()
                 }
-                Vec::new()
             }
         };
     Ok(status_from_receipts(track, files, &receipts))
