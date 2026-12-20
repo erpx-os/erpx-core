@@ -25006,6 +25006,7 @@ if !finance_payment_export_stub_targets.is_empty() {
             let mut reorder_read_targets = Vec::new();
             let mut reorder_targets = Vec::new();
             let mut transit_read_targets = Vec::new();
+            let mut transfer_list_targets = Vec::new();
             for (holding_id, companies) in &config.inventory_availability_reads {
                 let index = config
                     .holdings
@@ -25180,6 +25181,33 @@ if !finance_payment_export_stub_targets.is_empty() {
                         holding_slug: holding.registration.slug.clone(),
                     },
                     pools[index + 1].clone(),
+                    Arc::new(InventoryReadAuthority::new(
+                        config.policy.clone(),
+                        authorizer.clone(),
+                        holding_id.clone(),
+                        Arc::new(FieldServiceReadScopeHeaders),
+                        "inventory/transit",
+                        "INVENTORY_TRANSIT_SCOPE_REQUIRED",
+                        "INVENTORY_TRANSIT_READ_UNAVAILABLE",
+                        "The native Inventory transit reader is unavailable.",
+                    )) as Arc<dyn erpx_inventory_server::public::native_transit_reads::TransitAuthority>,
+                ));
+                transfer_list_targets.push((
+                    erpx_inventory_server::public::native_transfer_list::TransferTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                    },
+                    pools[index + 1].clone(),
+                    Arc::new(InventoryReadAuthority::new(
+                        config.policy.clone(),
+                        authorizer.clone(),
+                        holding_id.clone(),
+                        Arc::new(FieldServiceReadScopeHeaders),
+                        "inventory/transfer",
+                        "INVENTORY_TRANSFER_LIST_SCOPE_REQUIRED",
+                        "INVENTORY_TRANSFER_LIST_READ_UNAVAILABLE",
+                        "The native Inventory transfer list reader is unavailable.",
+                    )) as Arc<dyn erpx_inventory_server::public::native_transfer_list::TransferListAuthority>,
                 ));
                 transfer_options_targets.push(
                     erpx_inventory_server::public::native_transfer_options::TransferOptionsTarget {
@@ -25314,10 +25342,18 @@ if !finance_payment_export_stub_targets.is_empty() {
             }
             if !transit_read_targets.is_empty() {
                 router = router.merge(
-                    erpx_inventory_server::public::native_transit_reads::router_for_holdings(
+                    erpx_inventory_server::public::native_transit_reads::router_for_holdings_with_authority(
                         transit_read_targets,
                     )
                     .map_err(|_| "PRIVATE_API_INVENTORY_TRANSIT_CONFIGURATION_INVALID")?,
+                );
+            }
+            if !transfer_list_targets.is_empty() {
+                router = router.merge(
+                    erpx_inventory_server::public::native_transfer_list::router_for_holdings_with_authority(
+                        transfer_list_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_INVENTORY_TRANSFER_LIST_CONFIGURATION_INVALID")?,
                 );
             }
             if !transit_targets.is_empty() {
@@ -32638,6 +32674,187 @@ async fn boundary(State(state): State<Arc<Boundary>>, request: Request, next: Ne
         )
     }))
 }
+struct InventoryReadAuthority {
+    policy: Arc<AccountPolicy>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding_id: HoldingId,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    destination: &'static str,
+    scope_code: &'static str,
+    unavailable_code: &'static str,
+    unavailable_message: &'static str,
+}
+
+#[derive(Clone, Copy)]
+struct InventoryReadSources;
+
+impl erpx_identity_access_server::public::effective_authority::HoldingWorkSourcePreparation
+    for InventoryReadSources
+{
+    fn prepare<'c>(
+        &'c self,
+        _connection: &'c mut sqlx::PgConnection,
+    ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+fn inventory_read_scope(code: &'static str) -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        code,
+        "Choose the current authorized Company workspace.",
+    )
+}
+
+fn inventory_read_business(
+    code: &'static str,
+    message: &'static str,
+    error: PgTransactionError<BusinessError>,
+) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => {
+            BusinessError::new(FailureKind::Unavailable, code, message)
+        }
+    }
+}
+
+impl InventoryReadAuthority {
+    fn new(
+        policy: Arc<AccountPolicy>,
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        holding_id: HoldingId,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        destination: &'static str,
+        scope_code: &'static str,
+        unavailable_code: &'static str,
+        unavailable_message: &'static str,
+    ) -> Self {
+        Self {
+            policy,
+            authorizer,
+            holding_id,
+            scopes,
+            destination,
+            scope_code,
+            unavailable_code,
+            unavailable_message,
+        }
+    }
+
+    async fn resolve_actor(
+        &self,
+        host: &str,
+        headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+    ) -> Result<erpx_inventory_server::public::native_command::ActorScope, BusinessError> {
+        let inbound =
+            erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                &self.policy,
+                headers,
+            )?;
+        if !matches!(
+            inbound.audience(),
+            erpx_identity_access_server::public::RequestAudience::Holding { .. }
+        ) {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "NOT_FOUND",
+                "Not found.",
+            ));
+        }
+        if erpx_identity_access_server::public::account_inbound_http::unique_request_header(
+            headers, "origin",
+        )?
+        .is_some_and(|value| value != inbound.expected_origin())
+        {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the application origin.",
+            ));
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        let captured =
+            erpx_identity_access_server::public::account_inbound_http::CapturedHoldingMutation::capture(
+                headers,
+                branch,
+                department,
+            );
+        let holding_id = self.holding_id.clone();
+        let scope_code = self.scope_code;
+        let actor = self
+            .authorizer
+            .execute_with_sources_deferred(
+                host,
+                inbound.into_proof(),
+                move || captured.resolve_rendered_read(),
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::Exact("inventory.read".into()),
+                    module: Some("inventory".into()),
+                    destination: self.destination.to_owned(),
+                    api: true,
+                },
+                InventoryReadSources,
+                move |_connection, current| {
+                    let holding_id = holding_id.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding_id {
+                            return Err(inventory_read_scope(scope_code).into());
+                        }
+                        let selection = current.selection();
+                        let workspace = selection.workspace();
+                        let assignment = selection.assignment();
+                        let actor =
+                            erpx_inventory_server::public::native_command::ActorScope::from_session(
+                                current.user_id().as_str().to_owned(),
+                                workspace.company_id.as_str().to_owned(),
+                                workspace
+                                    .branch_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                assignment.id.as_str().to_owned(),
+                                selection.revision(),
+                                assignment.version,
+                                current.command_iam_metadata().permissions.clone(),
+                                current.modules().to_vec(),
+                            )?;
+                        Ok(actor)
+                    })
+                },
+            )
+            .await
+            .map_err(|error| {
+                inventory_read_business(self.unavailable_code, self.unavailable_message, error)
+            })?;
+        Ok(actor)
+    }
+}
+
+impl erpx_inventory_server::public::native_transit_reads::TransitAuthority
+    for InventoryReadAuthority
+{
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a erpx_platform_runtime_server::public::http_support::HeaderMap,
+    ) -> erpx_inventory_server::public::native_transit_reads::TransitAuthorityFuture<'a> {
+        Box::pin(async move { self.resolve_actor(host, headers).await })
+    }
+}
+
+impl erpx_inventory_server::public::native_transfer_list::TransferListAuthority
+    for InventoryReadAuthority
+{
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a erpx_platform_runtime_server::public::http_support::HeaderMap,
+    ) -> erpx_inventory_server::public::native_transfer_list::TransferListAuthorityFuture<'a> {
+        Box::pin(async move { self.resolve_actor(host, headers).await })
+    }
+}
+
 fn rejected(status: StatusCode, code: &'static str) -> Response {
     (status,axum::Json(serde_json::json!({"error":{"code":code,"message":"The private API request is unavailable."}}))).into_response()
 }
