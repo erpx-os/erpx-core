@@ -8160,6 +8160,7 @@ fn supplementary_menu_gate_slug(path: &str) -> Option<String> {
         || match tail.as_slice() {
             [menu_id, "pending-review"] | [menu_id, "published"]
             | [menu_id, "assessments"] | [menu_id, "submissions"]
+            | [menu_id, "disable"] | [menu_id, "uninstall"]
             | [menu_id, "submissions", "export"] => {
                 !menu_id.is_empty()
             }
@@ -27194,6 +27195,34 @@ fn supplementary_menu_admits(method: &str, path: &str, audience: bool) -> bool {
                 "generate",
             ],
         ) => !slug.is_empty(),
+        (
+            "POST",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "agent",
+                "supplementary-menus",
+                menu_id,
+                "disable",
+            ],
+        ) => !slug.is_empty() && !menu_id.is_empty(),
+        (
+            "POST",
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "agent",
+                "supplementary-menus",
+                menu_id,
+                "uninstall",
+            ],
+        ) => !slug.is_empty() && !menu_id.is_empty(),
         _ => false,
     }
 }

@@ -8,16 +8,15 @@ use erpx_agent_server::public::supplementary_menu_http::{
     MenuPermissionImpactHttpInput, MenuPublishContext, MenuPublishedListPage, MenuReadContext,
     MenuSubmissionContext, SupplementaryMenuHttpBackend, SupplementaryMenuHttpFuture,
     SupplementaryMenuAssessmentsHttpRequest, SupplementaryMenuHttpTarget,
-    SupplementaryMenuPendingReviewHttpRequest,
+    SupplementaryMenuLifecycleHttpRequest, SupplementaryMenuPendingReviewHttpRequest,
     SupplementaryMenuPermissionImpactHttpRequest, SupplementaryMenuPublishHttpRequest,
     SupplementaryMenuPublishedHttpRequest, SupplementaryMenuPublishedListHttpRequest,
     SupplementaryMenuReviewDecisionHttpRequest, SupplementaryMenuSubmissionEditHttpRequest,
     SupplementaryMenuSubmissionHttpRequest, SupplementaryMenuSubmissionReadHttpRequest,
-    edit_menu_submission_http, export_menu_submissions_http, list_assessments_http,
-    list_published_http,
-    pending_review_http, permission_impact_http, publish_http, publish_initial_http,
-    published_http, read_menu_submissions_http, review_decision_http, submit_menu_http,
-    supplementary_menu_http_router,
+    disable_http, edit_menu_submission_http, export_menu_submissions_http,
+    list_assessments_http, list_published_http, pending_review_http, permission_impact_http,
+    publish_http, publish_initial_http, published_http, read_menu_submissions_http,
+    review_decision_http, submit_menu_http, supplementary_menu_http_router, uninstall_http,
 };
 use erpx_agent_server::public::supplementary_menu::{
     MenuDefinition, validate_menu_definition,
@@ -811,6 +810,58 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
                     Box::pin(async move {
                         let mut ports = PgSupplementaryMenu::new(&mut *connection);
                         run_permission_impact(&mut ports, &context, &menu_id, &input).await
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn disable<'a>(
+        &'a self,
+        request: SupplementaryMenuLifecycleHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, MenuDefinition> {
+        Box::pin(async move {
+            let pool = self
+                .holdings
+                .get(request.holding_slug)
+                .ok_or_else(unavailable)?
+                .clone();
+            let context = self.context(request.headers, request.holding_slug)?;
+            let menu_id = request.menu_id.to_owned();
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let context = context.clone();
+                    let menu_id = menu_id.clone();
+                    Box::pin(async move {
+                        let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                        disable_http(&mut ports, &context, &menu_id).await
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn uninstall<'a>(
+        &'a self,
+        request: SupplementaryMenuLifecycleHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, bool> {
+        Box::pin(async move {
+            let pool = self
+                .holdings
+                .get(request.holding_slug)
+                .ok_or_else(unavailable)?
+                .clone();
+            let context = self.context(request.headers, request.holding_slug)?;
+            let menu_id = request.menu_id.to_owned();
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let context = context.clone();
+                    let menu_id = menu_id.clone();
+                    Box::pin(async move {
+                        let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                        uninstall_http(&mut ports, &context, &menu_id).await
                     })
                 })
                 .await
