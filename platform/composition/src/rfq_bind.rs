@@ -80,6 +80,14 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
 }
 
 fn header(headers: &HeaderMap, name: HeaderName) -> Result<&str, BusinessError> {
+    bounded_header(headers, name, 200)
+}
+
+fn bounded_header(
+    headers: &HeaderMap,
+    name: HeaderName,
+    max: usize,
+) -> Result<&str, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -87,7 +95,7 @@ fn header(headers: &HeaderMap, name: HeaderName) -> Result<&str, BusinessError> 
     }
     first
         .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.len() <= max)
         .ok_or_else(unauthenticated)
 }
 
@@ -115,7 +123,7 @@ pub fn rfq_actor_of(request: &RfqHttpRequest<'_>) -> Result<RfqActor, BusinessEr
     if revision < 0 || assignment_version < 1 {
         return Err(request_invalid());
     }
-    let permissions = header(headers, CONTEXT_PERMISSIONS)?
+    let permissions = bounded_header(headers, CONTEXT_PERMISSIONS, 8192)?
         .split(',')
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
@@ -450,6 +458,40 @@ mod tests {
         assert_eq!(actor.assignment_version, 3);
         assert_eq!(actor.permissions.len(), 2);
         assert_eq!(actor.expires_at, 9_999_999_999_999);
+    }
+
+    #[test]
+    fn rfq_actor_of_reads_long_permissions() {
+        let mut joined = String::from("commerce.read,commerce.purchase,commerce.approve");
+        for i in 0..135 {
+            joined.push_str(&format!(",perm{i:03}.read.write"));
+        }
+        assert!(joined.len() > 200);
+        let mut map = stamped();
+        map.insert(
+            HeaderName::from_static("x-erpx-context-permissions"),
+            HeaderValue::from_str(&joined).unwrap(),
+        );
+        let actor = rfq_actor_of(&request(&map)).unwrap();
+        assert_eq!(actor.permissions.len(), 138);
+        assert!(actor.permissions.iter().any(|value| value == "commerce.read"));
+    }
+
+    #[test]
+    fn rfq_actor_of_oversized_permissions_stays_unauthenticated() {
+        let joined = "commerce.read,"
+            .repeat(600)
+            .trim_end_matches(',')
+            .to_owned();
+        assert!(joined.len() > 8192);
+        let mut map = stamped();
+        map.insert(
+            HeaderName::from_static("x-erpx-context-permissions"),
+            HeaderValue::from_str(&joined).unwrap(),
+        );
+        let error = rfq_actor_of(&request(&map)).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+        assert_eq!(error.code, "PROCUREMENT_RFQ_UNAUTHENTICATED");
     }
 
     #[test]
