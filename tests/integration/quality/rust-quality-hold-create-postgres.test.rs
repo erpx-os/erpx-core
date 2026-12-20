@@ -4,12 +4,14 @@ mod facts;
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 use erpx_quality_server::public::quality_commands::{
-    QualityHoldCommand, lock_quality_command_sources, lock_quality_hold_create_sources,
-    prepare_quality_hold,
+    InspectionResult, QualityHoldCommand, QualityInspectionCommand, QualityReleaseCommand,
+    lock_quality_command_sources, lock_quality_hold_create_sources, prepare_quality_hold,
+    prepare_quality_inspection, prepare_quality_release, read_quality_hold_for_command,
 };
 use erpx_quality_server::public::quality_http::{
     lock_quality_read_sources, read_quality_detail, read_quality_workspace,
 };
+use erpx_quality_server::public::quality_read::MeasurementInput;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId, RecordId, UserId};
 
@@ -507,4 +509,228 @@ fn hold_refusal_codes_remain_the_retained_owner_codes() {
     ];
     assert_eq!(errors[0].code, "STOCK_NOT_FOUND");
     assert_eq!(errors[1].code, "QUALITY_LOT_CHANGED");
+}
+
+fn inspection(key: &str, version: i64) -> QualityInspectionCommand {
+    QualityInspectionCommand {
+        key: CommandKey::new(key).unwrap(),
+        hold_id: RecordId::new("quality-round-trip").unwrap(),
+        expected_version: version,
+        result: None,
+        evidence: "Independent inspection evidence".into(),
+        measurements: vec![
+            MeasurementInput {
+                metric_id: "metric-weight".into(),
+                value: "10.0".into(),
+            },
+            MeasurementInput {
+                metric_id: "metric-temperature".into(),
+                value: "25".into(),
+            },
+        ],
+        attachment_ids: Vec::new(),
+        attachment_set_ids: Vec::new(),
+    }
+}
+
+fn release(version: i64) -> QualityReleaseCommand {
+    QualityReleaseCommand {
+        key: CommandKey::new("release-1").unwrap(),
+        hold_id: RecordId::new("quality-round-trip").unwrap(),
+        expected_version: version,
+        reason: "Passing inspection verified".into(),
+    }
+}
+
+async fn counts(pool: &erpx_platform_runtime_server::public::postgres::DatabasePool) -> (i64, i64) {
+    let holds: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM inventory_quality_holds WHERE id='quality-round-trip'")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+    let inspections: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM inventory_quality_inspections WHERE hold_id='quality-round-trip'")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+    (holds, inspections)
+}
+
+#[tokio::test]
+async fn quality_hold_create_read_replay_conflict_and_denied_actor() {
+    fixture::with_database(2, |pool| async move {
+        facts::setup(&pool).await;
+        facts::specification(&pool, "spec").await;
+        let maker = UserId::new("maker").unwrap();
+        let inspector = UserId::new("inspector").unwrap();
+        let reviewer = UserId::new("reviewer").unwrap();
+
+        let mut create = serializable(&pool).await;
+        lock_quality_hold_create_sources(&mut create, &command("round-trip"), &company(), Some(&branch()))
+            .await
+            .unwrap();
+        let prepared = prepare_quality_hold(
+            &mut create,
+            &command("round-trip"),
+            &company(),
+            Some(&branch()),
+            &maker,
+            1_800_000_000_000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(prepared.receipt().id, "quality-round-trip");
+        assert_eq!(prepared.receipt().version, 1);
+        let created = prepared.hold().clone();
+        prepared.apply(&mut create).await.unwrap();
+        prepared.require_after(&mut create).await.unwrap();
+        let saved: (String, String, i64, i64, Option<String>, Option<i64>, String) = sqlx::query_as(
+            "SELECT status,branch_id,version,held_quantity_milli,spec_id,spec_version,quantity_scope \
+             FROM inventory_quality_holds WHERE id='quality-round-trip'",
+        )
+        .fetch_one(&mut *create)
+        .await
+        .unwrap();
+        assert_eq!(
+            saved,
+            (
+                "held".into(),
+                "branch".into(),
+                1,
+                5000,
+                Some("spec".into()),
+                Some(2),
+                "whole".into()
+            )
+        );
+        create.commit().await.unwrap();
+        assert_eq!(counts(&pool).await, (1, 0));
+
+        let mut read = serializable(&pool).await;
+        lock_quality_command_sources(&mut read).await.unwrap();
+        let held = read_quality_hold_for_command(&mut read, &company(), Some(&branch()), "quality-round-trip")
+            .await
+            .unwrap()
+            .expect("created hold");
+        assert_eq!(held, created);
+        assert_eq!(held.created_by, "maker");
+        assert_eq!(held.held_quantity_milli, Some(5000));
+        assert_eq!(held.spec_id.as_deref(), Some("spec"));
+        assert_eq!(held.spec_version, Some(2));
+        read.rollback().await.unwrap();
+
+        let mut detail_tx = serializable(&pool).await;
+        lock_quality_read_sources(&mut detail_tx).await.unwrap();
+        let detail = read_quality_detail(&mut detail_tx, &company(), Some(&branch()), "quality-round-trip")
+            .await
+            .unwrap()
+            .expect("detail");
+        assert_eq!(detail.data().hold.held_quantity_milli, Some(5000));
+        assert_eq!(detail.data().hold.status, erpx_quality_server::public::quality_read::HoldStatus::Held);
+        detail_tx.rollback().await.unwrap();
+
+        let mut replay = serializable(&pool).await;
+        match prepare_quality_hold(&mut replay, &command("round-trip"), &company(), Some(&branch()), &maker, 1_800_000_001_000).await {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "CONFLICT");
+                assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Conflict);
+            }
+            _ => panic!("post-commit exact replay was accepted"),
+        }
+        replay.rollback().await.unwrap();
+        assert_eq!(counts(&pool).await, (1, 0));
+
+        let mut changed = command("round-trip");
+        changed.expected_stock_version = 2;
+        changed.reason = "Changed reason after commit".into();
+        let mut conflict_tx = serializable(&pool).await;
+        match prepare_quality_hold(&mut conflict_tx, &changed, &company(), Some(&branch()), &maker, 1_800_000_002_000).await {
+            Err(PgTransactionError::Business(error)) => assert_eq!(error.code, "CONFLICT"),
+            _ => panic!("changed-payload replay was accepted"),
+        }
+        conflict_tx.rollback().await.unwrap();
+        assert_eq!(counts(&pool).await, (1, 0));
+
+        let mut denied_inspect = serializable(&pool).await;
+        lock_quality_command_sources(&mut denied_inspect).await.unwrap();
+        match prepare_quality_inspection(&mut denied_inspect, &inspection("inspect-denied", 1), &company(), Some(&branch()), &maker, 1_800_000_003_000).await {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "INDEPENDENT_INSPECTOR_REQUIRED");
+                assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Forbidden);
+            }
+            _ => panic!("maker inspected its own hold"),
+        }
+        denied_inspect.rollback().await.unwrap();
+        assert_eq!(counts(&pool).await, (1, 0));
+
+        let mut denied_release = serializable(&pool).await;
+        lock_quality_command_sources(&mut denied_release).await.unwrap();
+        match prepare_quality_release(&mut denied_release, &release(1), &company(), Some(&branch()), &maker, 1_800_000_004_000).await {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "INDEPENDENT_RELEASE_REQUIRED");
+                assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Forbidden);
+            }
+            _ => panic!("maker released its own hold"),
+        }
+        denied_release.rollback().await.unwrap();
+        assert_eq!(counts(&pool).await, (1, 0));
+
+        let mut inspect = serializable(&pool).await;
+        lock_quality_command_sources(&mut inspect).await.unwrap();
+        let inspected = prepare_quality_inspection(&mut inspect, &inspection("inspect-1", 1), &company(), Some(&branch()), &inspector, 1_800_000_005_000)
+            .await
+            .unwrap();
+        assert_eq!(inspected.receipt().id, "quality-round-trip");
+        assert_eq!(inspected.receipt().inspection_id, "inspection-inspect-1");
+        assert_eq!(inspected.receipt().version, 2);
+        inspected.apply(&mut inspect).await.unwrap();
+        inspected.require_after(&mut inspect).await.unwrap();
+        inspect.commit().await.unwrap();
+        assert_eq!(counts(&pool).await, (1, 1));
+
+        let mut reread = serializable(&pool).await;
+        lock_quality_command_sources(&mut reread).await.unwrap();
+        let awaiting = read_quality_hold_for_command(&mut reread, &company(), Some(&branch()), "quality-round-trip")
+            .await
+            .unwrap()
+            .expect("inspected hold");
+        assert_eq!(awaiting.version, 2);
+        assert_eq!(awaiting.status, erpx_quality_server::public::quality_read::HoldStatus::AwaitingRelease);
+        assert_eq!(awaiting.last_inspector.as_deref(), Some("inspector"));
+        assert_eq!(awaiting.last_result, Some(InspectionResult::Pass));
+        reread.rollback().await.unwrap();
+
+        let mut denied_second = serializable(&pool).await;
+        lock_quality_command_sources(&mut denied_second).await.unwrap();
+        match prepare_quality_release(&mut denied_second, &release(2), &company(), Some(&branch()), &inspector, 1_800_000_006_000).await {
+            Err(PgTransactionError::Business(error)) => assert_eq!(error.code, "INDEPENDENT_RELEASE_REQUIRED"),
+            _ => panic!("inspector released its own inspection"),
+        }
+        denied_second.rollback().await.unwrap();
+        assert_eq!(counts(&pool).await, (1, 1));
+
+        let mut release_tx = serializable(&pool).await;
+        lock_quality_command_sources(&mut release_tx).await.unwrap();
+        let released = prepare_quality_release(&mut release_tx, &release(2), &company(), Some(&branch()), &reviewer, 1_800_000_007_000)
+            .await
+            .unwrap();
+        assert_eq!(released.receipt().id, "quality-round-trip");
+        assert_eq!(released.receipt().version, 3);
+        released.apply(&mut release_tx).await.unwrap();
+        released.require_after(&mut release_tx).await.unwrap();
+        release_tx.commit().await.unwrap();
+        assert_eq!(counts(&pool).await, (1, 1));
+
+        let mut final_read = serializable(&pool).await;
+        lock_quality_command_sources(&mut final_read).await.unwrap();
+        let done = read_quality_hold_for_command(&mut final_read, &company(), Some(&branch()), "quality-round-trip")
+            .await
+            .unwrap()
+            .expect("released hold");
+        assert_eq!(done.version, 3);
+        assert_eq!(done.status, erpx_quality_server::public::quality_read::HoldStatus::Released);
+        assert_eq!(done.released_by.as_deref(), Some("reviewer"));
+        final_read.rollback().await.unwrap();
+    })
+    .await;
 }
