@@ -103,6 +103,14 @@ pub fn unauthenticated() -> BusinessError {
     )
 }
 
+fn changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_CONTEXT_CHANGED",
+        "Your work role changed. Reload and review before submitting.",
+    )
+}
+
 pub fn forbidden() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -215,6 +223,39 @@ impl ActorScope {
             modules,
         };
         actor.validate()?;
+        Ok(actor)
+    }
+
+    pub fn from_headers_or_session(
+        headers: &HeaderMap,
+        branch_header: HeaderName,
+        session: Option<ActorScope>,
+    ) -> Result<Self, BusinessError> {
+        if unique(headers, HDR_USER)?.is_some() {
+            return Self::from_headers(headers, branch_header);
+        }
+        let Some(actor) = session else {
+            return Err(unauthenticated());
+        };
+        actor.validate()?;
+        let revision = unique(headers, HDR_REVISION)?;
+        let assignment = unique(headers, HDR_ASSIGNMENT)?;
+        let version = unique(headers, HDR_ASSIGNMENT_VERSION)?;
+        let company = unique(headers, HDR_COMPANY)?;
+        if revision.is_some() || assignment.is_some() || version.is_some() || company.is_some() {
+            let number = |value: Option<&str>| -> Result<Option<i64>, BusinessError> {
+                value
+                    .map(|value| value.parse::<i64>().map_err(|_| changed()))
+                    .transpose()
+            };
+            if number(revision)? != Some(actor.revision)
+                || number(version)? != Some(actor.assignment_version)
+                || assignment != Some(actor.assignment.as_str())
+                || company != Some(actor.company.as_str())
+            {
+                return Err(changed());
+            }
+        }
         Ok(actor)
     }
 
@@ -526,6 +567,105 @@ mod tests {
             company.scope_branch(Some("branch-9")).unwrap(),
             Some("branch-9".to_owned())
         );
+    }
+
+    fn header_map(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        use erpx_platform_runtime_server::public::http_support::HeaderValue;
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn stamped_headers() -> HeaderMap {
+        header_map(&[
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-revision", "2"),
+            ("x-erpx-context-assignment-version", "3"),
+            ("x-erpx-context-permissions", "inventory.read"),
+            ("x-erpx-context-modules", "inventory"),
+        ])
+    }
+
+    #[test]
+    fn headers_or_session_keeps_header_validation_when_stamped() {
+        let branch = HeaderName::from_static("x-erpx-workspace-branch");
+        let built = ActorScope::from_headers_or_session(
+            &stamped_headers(),
+            branch.clone(),
+            Some(actor()),
+        )
+        .unwrap();
+        assert_eq!(built.user, "user-1");
+        let mut missing_modules = stamped_headers();
+        missing_modules.remove("x-erpx-context-modules");
+        let error = ActorScope::from_headers_or_session(
+            &missing_modules,
+            branch.clone(),
+            Some(actor()),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "INVENTORY_ACTOR_INVALID");
+        let mut duplicated = stamped_headers();
+        duplicated.append(
+            HeaderName::from_static("x-erpx-context-user"),
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "user-2",
+            ),
+        );
+        let error =
+            ActorScope::from_headers_or_session(&duplicated, branch, Some(actor())).unwrap_err();
+        assert_eq!(error.code, "INVENTORY_ACTOR_INVALID");
+    }
+
+    #[test]
+    fn headers_or_session_derives_actor_from_session_without_owner_headers() {
+        let branch = HeaderName::from_static("x-erpx-workspace-branch");
+        let built =
+            ActorScope::from_headers_or_session(&HeaderMap::new(), branch.clone(), Some(actor()))
+                .unwrap();
+        assert_eq!(built.assignment, "assignment-1");
+        assert_eq!(built.revision, 2);
+        let cas_headers = header_map(&[
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-revision", "2"),
+            ("x-erpx-context-assignment-version", "3"),
+        ]);
+        let built =
+            ActorScope::from_headers_or_session(&cas_headers, branch.clone(), Some(actor()))
+                .unwrap();
+        assert_eq!(built.company, "company-1");
+        let stale = header_map(&[
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-revision", "99"),
+            ("x-erpx-context-assignment-version", "3"),
+        ]);
+        let error =
+            ActorScope::from_headers_or_session(&stale, branch.clone(), Some(actor()))
+                .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        let partial = header_map(&[("x-erpx-context-revision", "2")]);
+        let error =
+            ActorScope::from_headers_or_session(&partial, branch, Some(actor())).unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn headers_or_session_without_session_stays_unauthenticated() {
+        let branch = HeaderName::from_static("x-erpx-workspace-branch");
+        let error =
+            ActorScope::from_headers_or_session(&HeaderMap::new(), branch, None).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+        assert_eq!(error.code, "INVENTORY_ACTOR_INVALID");
     }
 
     #[test]

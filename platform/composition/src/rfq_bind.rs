@@ -13,9 +13,18 @@ use erpx_commercial_server::public::asset_package_mode::{
 };
 use erpx_commercial_server::public::purchases::PackageEnforcementMode;
 use erpx_commerce_server::public::order_flow::CommerceEnforcementMode;
+use crate::http_scope::BusinessScopeSlugs;
+use erpx_identity_access_server::public::{
+    AccountPolicy, RequestAudience,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
+    effective_authority::{
+        AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
+        WorkAuthorizationRequest, WorkPermissionRequirement,
+    },
+};
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName};
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId};
 use erpx_procurement_server::public::native_r3_rfq::{
     RfqActor, RfqFuture, RfqHttpRequest, RfqNoticePort,
 };
@@ -48,6 +57,26 @@ fn request_invalid() -> BusinessError {
         "PROCUREMENT_RFQ_REQUEST_INVALID",
         "Use one bounded Procurement quotation request.",
     )
+}
+
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PROCUREMENT_RFQ_UNAVAILABLE",
+        "The Procurement quotation service is unavailable.",
+    )
+}
+
+fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error)
+            if error.kind == FailureKind::Unauthenticated =>
+        {
+            unauthenticated()
+        }
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
 }
 
 fn header(headers: &HeaderMap, name: HeaderName) -> Result<&str, BusinessError> {
@@ -102,6 +131,103 @@ pub fn rfq_actor_of(request: &RfqHttpRequest<'_>) -> Result<RfqActor, BusinessEr
         permissions,
         expires_at: number(headers, CONTEXT_EXPIRES_AT)?,
     })
+}
+
+pub fn rfq_actor_from(current: &AuthorizedWorkContext) -> RfqActor {
+    let selected = current.selection();
+    let workspace = selected.workspace();
+    let assignment = selected.assignment();
+    RfqActor {
+        user_id: current.user_id().as_str().to_owned(),
+        assignment_id: assignment.id.as_str().to_owned(),
+        company_id: workspace.company_id.clone(),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
+        revision: selected.revision(),
+        assignment_version: assignment.version,
+        permissions: current.command_iam_metadata().permissions.clone(),
+        expires_at: current.expires_at(),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RfqSources;
+
+impl HoldingWorkSourcePreparation for RfqSources {
+    fn prepare<'c>(&'c self, _: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+pub struct RfqSessionActorResolver {
+    policy: Arc<AccountPolicy>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding_id: HoldingId,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+}
+
+impl RfqSessionActorResolver {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        holding_id: HoldingId,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+    ) -> Self {
+        Self {
+            policy,
+            authorizer,
+            holding_id,
+            scopes,
+        }
+    }
+
+    pub async fn resolve(&self, request: &RfqHttpRequest<'_>) -> Result<RfqActor, BusinessError> {
+        if request.headers.get_all(CONTEXT_USER).iter().count() > 0 {
+            return rfq_actor_of(request);
+        }
+        let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "NOT_FOUND",
+                "Not found.",
+            ));
+        }
+        let (branch, department) = self.scopes.slugs(request.headers)?;
+        let captured =
+            CapturedHoldingMutation::capture(request.headers, branch, department);
+        let holding_id = self.holding_id.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                request.host,
+                inbound.into_proof(),
+                move || captured.resolve_rendered_read(),
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::Exact("commerce.read".into()),
+                    module: Some("procurement".into()),
+                    destination: "procurement/rfq".into(),
+                    api: true,
+                },
+                RfqSources,
+                move |_connection, current| {
+                    let holding_id = holding_id.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding_id {
+                            return Err(unauthenticated().into());
+                        }
+                        Ok(rfq_actor_from(current))
+                    })
+                },
+            )
+            .await
+            .map_err(business)
+    }
 }
 
 /// `ERPX_COMMERCE_PACKAGE_ENFORCEMENT` resolution, mirroring the retained
@@ -271,4 +397,74 @@ pub fn rfq_evidence_port(
             },
         ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::HeaderValue;
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        map
+    }
+
+    fn request(headers: &HeaderMap) -> RfqHttpRequest<'_> {
+        RfqHttpRequest {
+            host: "acme.example.com",
+            holding_slug: "acme",
+            headers,
+        }
+    }
+
+    fn stamped() -> HeaderMap {
+        headers(&[
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-assignment-version", "3"),
+            ("x-erpx-context-revision", "2"),
+            ("x-erpx-context-permissions", "commerce.read,commerce.purchase"),
+            ("x-erpx-context-expires-at", "9999999999999"),
+            ("x-erpx-context-branch-id", "-"),
+            ("x-erpx-context-department-id", "dept-1"),
+        ])
+    }
+
+    #[test]
+    fn rfq_actor_of_reads_full_owner_set() {
+        let map = stamped();
+        let actor = rfq_actor_of(&request(&map)).unwrap();
+        assert_eq!(actor.user_id, "user-1");
+        assert_eq!(actor.assignment_id, "assignment-1");
+        assert_eq!(actor.company_id.as_str(), "company-1");
+        assert_eq!(actor.branch_id, None);
+        assert_eq!(actor.department_id.as_deref(), Some("dept-1"));
+        assert_eq!(actor.revision, 2);
+        assert_eq!(actor.assignment_version, 3);
+        assert_eq!(actor.permissions.len(), 2);
+        assert_eq!(actor.expires_at, 9_999_999_999_999);
+    }
+
+    #[test]
+    fn rfq_actor_of_without_user_stays_unauthenticated() {
+        let mut map = stamped();
+        map.remove("x-erpx-context-user");
+        let error = rfq_actor_of(&request(&map)).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+        assert_eq!(error.code, "PROCUREMENT_RFQ_UNAUTHENTICATED");
+        let mut duplicated = stamped();
+        duplicated.append(
+            HeaderName::from_static("x-erpx-context-user"),
+            HeaderValue::from_static("user-2"),
+        );
+        let error = rfq_actor_of(&request(&duplicated)).unwrap_err();
+        assert_eq!(error.code, "PROCUREMENT_RFQ_UNAUTHENTICATED");
+    }
 }
