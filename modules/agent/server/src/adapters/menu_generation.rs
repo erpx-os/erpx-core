@@ -9,6 +9,7 @@ use crate::application::supplementary_menu::{
 };
 use crate::application::transport::GeneratedJson;
 use crate::domain::quota::FundingSource;
+use crate::domain::schema_projection::ProjectedSchema;
 use crate::domain::transport::{AiEndpoint, AiGatewayScope, AiMessage, AiMessageContent, host_of};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -233,18 +234,18 @@ fn simulation_draft(
         .and_then(Value::as_i64)
         .filter(|value| *value >= 1)
         .ok_or_else(|| simulation_invalid(invalid_request))?;
-    let fields = request
+    let projected_schema = request
         .get("projectedSchema")
-        .and_then(|schema| schema.get("fields"))
-        .and_then(Value::as_array)
-        .filter(|fields| !fields.is_empty())
         .ok_or_else(|| simulation_invalid(invalid_request))?;
-    let title = fields
+    let projected: ProjectedSchema = serde_json::from_value(projected_schema.clone())
+        .map_err(|_| simulation_invalid(invalid_request))?;
+    let title = projected
+        .fields
         .first()
-        .and_then(|field| field.get("label"))
-        .and_then(Value::as_str)
-        .filter(|value| bounded(value, 200))
+        .and_then(|field| bounded(&field.label, 200).then_some(field.label.as_str()))
         .ok_or_else(|| simulation_invalid(invalid_request))?;
+    let fields =
+        serde_json::to_value(&projected.fields).map_err(|_| simulation_invalid(invalid_request))?;
     Ok(GeneratedJson {
         result: json!({
             "id": menu_id,
@@ -253,7 +254,7 @@ fn simulation_draft(
             "version": version,
             "state": "draft",
             "storage": {"collection": simulation_collection(menu_id)},
-            "fields": fields.clone(),
+            "fields": fields,
         }),
         input_tokens: 0,
         output_tokens: 0,
@@ -773,6 +774,34 @@ mod tests {
             .generate(&endpoint, &[AiMessage::system("design a menu")])
             .await
             .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_SIMULATION_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn generate_simulation_rejects_unprojected_schema_without_transport() {
+        let (mut value, seen) = simulation_generation("company");
+        let endpoint = AiEndpoint::new("simulation://thai-hotel-v1", "fixture-model");
+        let messages = vec![
+            AiMessage::system("design a menu"),
+            AiMessage::user(
+                json!({
+                    "instruction": "design a shift record menu",
+                    "menuId": "menu-shift-record",
+                    "companyId": "company",
+                    "sourceVersion": 1,
+                    "projectedSchema": {
+                        "fields": [
+                            {"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.note", "default": "copied production value"}
+                        ]
+                    },
+                    "syntheticRows": []
+                })
+                .to_string(),
+            ),
+        ];
+        let error = value.generate(&endpoint, &messages).await.unwrap_err();
         assert_eq!(error.code, "MENU_GENERATION_SIMULATION_INVALID");
         assert_eq!(error.kind, FailureKind::InvalidInput);
         assert!(seen.lock().unwrap().is_empty());
