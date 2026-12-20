@@ -3271,8 +3271,15 @@ fn bootstrapped_finance_port<I: erpx_client::Transport, F: erpx_client::Transpor
     fallback: Option<erpx_client::Context>,
 ) -> erpx_finance_product_ui::HttpFinancePort<F> {
     let _ = inbox.bootstrap();
+    let user_id = inbox
+        .work_context()
+        .and_then(|work| work.user_id().map(str::to_owned));
     let held = inbox.context().cloned().or(fallback);
-    finance.with_shared_context(Arc::new(std::sync::Mutex::new(held)))
+    let finance = finance.with_shared_context(Arc::new(std::sync::Mutex::new(held)));
+    match user_id {
+        Some(user_id) => finance.with_context_user(user_id),
+        None => finance,
+    }
 }
 
 pub fn standalone_finance_port(
@@ -23944,6 +23951,7 @@ mod tests {
         assert_eq!(stamp("x-erpx-context-assignment"), Some("as-7"));
         assert_eq!(stamp("x-erpx-context-revision"), Some("42"));
         assert_eq!(stamp("x-erpx-context-assignment-version"), Some("3"));
+        assert_eq!(stamp("x-erpx-context-user"), Some("us-1"));
     }
 
     #[test]

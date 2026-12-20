@@ -4299,6 +4299,7 @@ pub struct HttpFinancePort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: std::sync::Arc<std::sync::Mutex<Option<Context>>>,
+    context_user: Option<String>,
     transport: T,
     seen: std::sync::Mutex<Access>,
 }
@@ -4315,6 +4316,7 @@ impl<T: Transport> HttpFinancePort<T> {
             slug: holding_slug.into(),
             headers,
             context: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            context_user: None,
             transport,
             seen: std::sync::Mutex::new(Access::none()),
         }
@@ -4322,6 +4324,17 @@ impl<T: Transport> HttpFinancePort<T> {
 
     pub fn with_context(self, context: Context) -> Self {
         self.set_context(Some(context));
+        self
+    }
+
+    pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
+        let user_id = user_id.into();
+        if !user_id.is_empty()
+            && user_id.len() <= 256
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+        {
+            self.context_user = Some(user_id);
+        }
         self
     }
 
@@ -4399,6 +4412,10 @@ impl<T: Transport> HttpFinancePort<T> {
             if let Some(proof) = context.proof() {
                 out.push((CTX_HEADERS[8].to_owned(), proof.to_owned()));
             }
+        }
+        if let Some(user_id) = &self.context_user {
+            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
+            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
         }
         if !out
             .iter()
@@ -19519,6 +19536,68 @@ mod detail_tests {
         for name in CTX_HEADERS {
             assert_eq!(head_count(&port.send_headers(), name), 0, "{name}");
         }
+    }
+
+    #[test]
+    fn http_context_user_stamp_reaches_void_and_headers_once() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            FakeH {
+                seen: seen.clone(),
+            },
+        )
+        .with_context(
+            erpx_client::Context::new("co-a", "asg-a", 7, 3, Some("bkk".to_owned()), None)
+                .expect("context")
+                .with_module("finance")
+                .with_destination("finance")
+                .with_proof("proof-1"),
+        )
+        .with_context_user("u-1");
+        run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void");
+        let sent = seen.lock().expect("lock");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(head_count(&sent[0], "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent[0], "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(head(&sent[0], "x-erpx-context-company"), Some("co-a"));
+        assert_eq!(head(&sent[0], "x-erpx-context-module"), Some("finance"));
+        assert_eq!(head(&sent[0], "x-erpx-context-proof"), Some("proof-1"));
+        drop(sent);
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            FakeH {
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        )
+        .with_context(
+            erpx_client::Context::new("co-a", "asg-a", 7, 3, None, None).expect("context"),
+        )
+        .with_context_user("u-1");
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("u-1"));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            FakeH {
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        )
+        .with_context(
+            erpx_client::Context::new("co-a", "asg-a", 7, 3, None, None).expect("context"),
+        )
+        .with_context_user("");
+        let sent = port.send_headers();
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("stale-user"));
     }
 
     #[test]
