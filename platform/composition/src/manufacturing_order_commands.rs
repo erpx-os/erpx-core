@@ -504,6 +504,14 @@ struct IssueLinePlan {
     value_minor: i64,
 }
 
+fn issue_stock_version(prepared: i64, current: i64) -> Option<i64> {
+    if current == prepared || prepared.checked_add(1) == Some(current) {
+        Some(current)
+    } else {
+        None
+    }
+}
+
 async fn read_order(
     c: &mut PgConnection,
     company: &str,
@@ -1383,6 +1391,22 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                         )
                         .into());
                     }
+                    let current_version: Option<i64> = sqlx::query_scalar(
+                        "SELECT version FROM commerce_stock \
+                         WHERE warehouse_id=$1 AND product_id=$2 FOR UPDATE",
+                    )
+                    .bind(&order.warehouse_id)
+                    .bind(&line.product_id)
+                    .fetch_optional(&mut *c)
+                    .await?;
+                    let stock_version = current_version
+                        .and_then(|version| issue_stock_version(line.stock_version, version))
+                        .ok_or_else(|| {
+                            conflict(
+                                "MATERIAL_RESERVATION_REQUIRED",
+                                "Material stock changed. Reload and retry.",
+                            )
+                        })?;
                     let stock = sqlx::query(
                         "UPDATE commerce_stock SET quantity_milli=quantity_milli-$1,\
                          value_minor=value_minor-$2,version=version+1 \
@@ -1393,7 +1417,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                     .bind(line.value_minor)
                     .bind(&order.warehouse_id)
                     .bind(&line.product_id)
-                    .bind(line.stock_version)
+                    .bind(stock_version)
                     .execute(&mut *c)
                     .await?;
                     if stock.rows_affected() != 1 {
@@ -2028,7 +2052,7 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingOrderCommand<C> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ManufacturingOrderAction, utc_date, valid_date};
+    use super::{ManufacturingOrderAction, issue_stock_version, utc_date, valid_date};
 
     #[test]
     fn cancel_action_uses_the_native_owner_contract() {
@@ -2049,6 +2073,16 @@ mod tests {
     fn utc_date_derives_the_retained_iso_day() {
         assert_eq!(utc_date(0), "1970-01-01");
         assert_eq!(utc_date(1_700_000_000_000), "2023-11-14");
+    }
+
+    #[test]
+    fn issue_stock_version_allows_only_the_consume_trigger_bump() {
+        assert_eq!(issue_stock_version(2, 2), Some(2));
+        assert_eq!(issue_stock_version(2, 3), Some(3));
+        assert_eq!(issue_stock_version(2, 4), None);
+        assert_eq!(issue_stock_version(2, 1), None);
+        assert_eq!(issue_stock_version(i64::MAX, i64::MAX), Some(i64::MAX));
+        assert_eq!(issue_stock_version(i64::MAX, i64::MIN), None);
     }
 
     #[test]
