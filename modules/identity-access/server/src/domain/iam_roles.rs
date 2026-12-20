@@ -762,6 +762,19 @@ pub struct ProposerAuthority {
     pub grantable_permissions: Vec<String>,
 }
 
+impl ProposerAuthority {
+    pub fn owns_grantable(&self, permission: &str) -> bool {
+        self.grantable_permissions
+            .iter()
+            .any(|value| value == permission)
+            || (concrete_menu_visible_id(permission).is_some()
+                && self
+                    .grantable_permissions
+                    .iter()
+                    .any(|value| value == MENU_VISIBLE_WILDCARD))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ReviewAssignment {
     pub id: String,
@@ -1518,12 +1531,7 @@ pub fn ensure_publication_delegation(
         .permissions
         .iter()
         .chain(payload.grantable_permissions.iter())
-        .any(|permission| {
-            !proposer
-                .grantable_permissions
-                .iter()
-                .any(|value| value == permission)
-        })
+        .any(|permission| !proposer.owns_grantable(permission))
     {
         return Err(delegation_exceeded());
     }
