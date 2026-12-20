@@ -1055,3 +1055,15 @@ Supporting crate evidence already recorded in §7.8 (not re-run in this lane, co
 **GO to release review. NO-GO for release of the People product, for route retirement, and for any certification claim.**
 
 Grounds, strictly from the records above: `-02` and `-03` are integrated, `-04` reads and the sanctioned write round-trip passed live in lane 274, and both blocking wiring defects have landed fixes (gate `2259fa68aa`, control pool `3a6a6ab39c`) — enough to submit the slice for release review. The pending lane 335 snapshot-read-back re-drive, the open browser 422 contract, tier-2 acceptance held at the P08 gate, and the pending executions in residual 4 keep People itself out of release and keep every legacy People route retained (§4). Reviewer next action: complete the lane 335 re-drive (snapshot read-back + People home legs on the fixed wiring), settle the 422 contract, and confirm residuals 2–4 before any readiness status changes.
+
+### -02 lane 460 live re-drive (2026-12-21, brackets `77001`→`99987`)
+
+Live PDA + gateway drive, sign-in/company-select/assignment-select redone on both pids with identical verdicts (HEAD `6f05a247fe`→`64220a78eb`, people paths unchanged).
+
+Assignment select: `hr_admin` select PASS (`revision=2 assignmentVersion=3`) but every hr_admin leg then failed the module gate (`403 MODULE_UNAVAILABLE`); the follow-on `holding_owner` select (labeled deviation) is the passing actor. Synthetic persisted selection now sits at `holding_owner`.
+
+PASS (holding_owner, PDA stamped): people-list `200` (133 rows), payroll-runs `200` (3), payslips `200` (0), snapshot `200` — lane 274 residual 1 DISCHARGED (zero `503` in any log; PDA + gateway `200`). Leave PDA `200`; roster derived-dept `200 len=316`, bare `503 PEOPLE_PAYROLL_ROSTER_UNAVAILABLE`, wrong-dept `403 ROSTER_SCOPE`. Signed-out deny `401`/`422`/`409` only, cross-holding `404` — no leak. Browser signed-out gate card exact (lane 455 live-gate leg discharged); browser signed-in `holding_owner`: People home + full tab strip mount, payroll-runs card PASS (`3`).
+
+BLOCKED: people-list gateway `404` (unproxied) blocks the browser directory card (`That record was not found.`); leave-summary gateway `502`; benefits `403 PACKAGE_REQUIRED` both paths (needs package fixture); browser port never sends `x-erpx-context-user` (leave/roster screens cannot pass by construction). Payroll writes NOT RUN (lane 335 disposable slice owns them).
+
+`-02` remains NOT Done-ready until (1) the gateway people-list proxy + leave `502` diagnosis, (2) the port context-user fix, and (3) a benefits package fixture land; tier-2 acceptance still held at the P08 gate. Evidence: `.scratch/dev/ember-native/lane460/REPORT.md`.

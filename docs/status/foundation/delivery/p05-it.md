@@ -217,3 +217,13 @@ Supporting evidence already recorded (not re-run in this lane, counts bound to t
 **GO to release review. NO-GO for release of the IT (Technology) product, for route retirement, and for any certification claim.**
 
 Grounds, strictly from the records above: `-02` and `-03` are integrated and were live-driven for navigation in lane 259, the standalone fail-closed gate landed in lane 300, and the entries 403 mislabel was fixed client-side in lane 307 — enough to submit the slice for release review. The assignments 409 and push `UnavailablePushPreferenceAuthority` residuals, the still-blocked entries data leg, tier-2 acceptance held at the P08 gate, the pending executions in residual 3, and the owed live re-drive in residual 4 keep IT itself out of release and keep every legacy Technology route retained. Reviewer next action: re-drive the blocked data legs live on the candidate, run the pending executions, and confirm residuals 1–4 before any readiness status changes.
+
+### -04 lane 463 live re-drive (2026-12-21, HEAD `64220a78eb` bracket)
+
+Live PDA-direct + gateway drive on the running instance (bracketed pids `77001` then `99987` after a concurrent restart; sign-in redone, verdicts reproduced). Running binaries predate HEAD but IT paths are byte-identical `cf97c4e098..HEAD` (only POS `inboxSync` delta); a byte-clean HEAD rerun is still owed.
+
+PASS: health/sign-in/SSO/company-select; entries `200` PDA+GW (lane 259 `403 MODULE_UNAVAILABLE` not reproduced); assignments `200` PDA+GW (lane 259 `409 IAM_ACCESS_CHANGED` not reproduced); people-access stamped PDA `200`; overview (managed-services) `200` PDA+GW; push read stamped `200` `{available,deviceCount,preferences,publicKey}` (lane 259 `422` not reproduced); signed-out `401` and cross-holding `404` deny with no leak. Unit: `cargo test -p erpx-it-product-ui` 327 passed, 0 failed.
+
+BLOCKED: people-access gateway `404` (unproxied); directory-operations PDA `503 IDENTITY_ACCESS_UNAVAILABLE` + gateway `404`; push write NOT RUN — `UnavailablePushPreferenceAuthority` still wired (`private_development_api.rs:23732`), no sanctioned live producer; browser leg blocked (no HEAD bundle/session); `it_admin` lacks `identity_access` so narrower-actor legs remain unproven.
+
+Lane 449's IT `MISSING` verdict is superseded for entries/assignments/push-read/overview. `-04` stays Verification: tier-2 acceptance still requires the directory-operations fix, the two gateway proxies, a push-write authority decision, a browser drive, and a byte-clean rerun. Evidence: `.scratch/dev/ember-native/lane463/REPORT.md`.
