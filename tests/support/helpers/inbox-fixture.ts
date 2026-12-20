@@ -81,6 +81,33 @@ export async function publishInboxEventNative(db: SqlDatabase, input: InboxEvent
   return event.id;
 }
 
+export type NativeNoticePublishInput = {
+  noticeId: string;
+  companyId: string;
+  senderUserId: string;
+  title: string;
+  body: string;
+  recipientIds: string[];
+  createdAt?: number;
+};
+
+export async function publishNoticeNative(db: SqlDatabase, input: NativeNoticePublishInput): Promise<string> {
+  const now = input.createdAt ?? Date.now();
+  const recipients = [...new Set(input.recipientIds.filter((userId) => userId !== input.senderUserId))];
+  await db.prepare("INSERT INTO inbox_notices(id,company_id,sender_user_id,title,body,audience_json,recipient_count,created_at) VALUES(?,?,?,?,?,?::jsonb,?,?)")
+    .bind(input.noticeId, input.companyId, input.senderUserId, input.title, input.body, JSON.stringify({ kind: "named", ids: recipients }), recipients.length, now).run();
+  const key = `notice:${input.noticeId}`;
+  await db.prepare("INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,event_key) DO NOTHING")
+    .bind(crypto.randomUUID(), input.companyId, key, "notice", input.noticeId, 1, input.senderUserId, "notice", `${input.title} \u2014 ${input.body}`, now).run();
+  const event = await db.prepare("SELECT id FROM inbox_events WHERE company_id=? AND event_key=?").bind(input.companyId, key).first<{ id: string }>();
+  if (!event) throw new Error("INBOX_EVENT_MISSING");
+  for (const userId of recipients) {
+    await db.prepare("INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES(?,?,?,?,?) ON CONFLICT(event_id,user_id) DO NOTHING")
+      .bind(crypto.randomUUID(), event.id, input.companyId, userId, now).run();
+  }
+  return event.id;
+}
+
 async function nativeInboxPost<T>(actor: WorkContext, path: string, body: unknown, key: string): Promise<T> {
   const raw = process.env.ERPX_NATIVE_ACCOUNT_SESSION_CONFIG;
   const base = raw ? String((JSON.parse(raw) as { privateBaseUrl?: unknown }).privateBaseUrl ?? "") : "";
