@@ -3014,6 +3014,11 @@ impl DevelopmentApiConfiguration {
             field_service_reads.keys().cloned().collect();
         let field_service_stock_reads: BTreeSet<HoldingId> =
             field_service_reads.keys().cloned().collect();
+        for holding in field_service_reads.keys() {
+            field_service_source_record_reads
+                .entry(holding.clone())
+                .or_insert(crate::field_service_source_record::SourceRecordMode::Enforced);
+        }
         Ok(Self {
             profile,
             environment,
