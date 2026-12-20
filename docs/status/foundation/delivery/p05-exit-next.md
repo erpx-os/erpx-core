@@ -1484,3 +1484,49 @@ Verification, verbatim in the Foundation container (`erpx-foundation-checkout-ar
 ## §34 Lead rulings on §33 next actions (2026-12-19, coordinator session peach-puppis)
 
 (1) Re-export copy rule: the §32 per-copy standard stands. A case copy carries `test_id` only when a test body reads, imports, or executes that exact copy, or its generated case runs under an exact-source inventory entry for that copy. Execution of a re-export target (workplace launch/layout/login/enroll, finance-ui `@record` files) does not transfer to app copies. §31 Batch A front fills already rest on exact-source inventory association and remain flagged association-only; this ruling does not upgrade them to executed evidence. (2) `buildPath` front collapse and lane 240's 112-case exclusion are ruled together: no new fills for templates the generated spec never requests as written (every `/front/` template beyond `/holding`); existing fills are unchanged and stay association-only until the spec/inventory is extended to request the real paths and those cases execute — lane 240's exclusion reason remains unrecoverable from its commit, so no retroactive execution claim is made for the 112. (3) §17–§20 adapter-list wiring remains lead-reserved and proceeds only in owner batches with per-case body proof under the same standard. Counts unchanged by these rulings: routes 962/1513, background 49/168, cases 1011/1681; verification/signoff untouched (`not_verified`/`pending_owner_review` on 1681/1681).
+
+## 35. EXIT map refresh at HEAD (lane fleet533exitmap, docs-only): denominator expanded, proof still 0, TS jobs still sole executor
+
+This is a census-only append in the §27–§34 pattern: no register, code, queue or board write, no Cargo run, and no case classification is changed by it. Method: committed-tree census at HEAD `38a938350232fa0a7a582db83adedce27a2c7bcd` (`git ls-tree -r HEAD` paths + `git show HEAD:…` contents for registers, manifests and TS trees; witness `.scratch/dev/codex-resume/native/fleet533exitmap/census.py`/`census2.py`). The intended pin `9e6c39493f` was already superseded at census time; the working tree (sibling-lane dirt outside the registers) is not counted, and the register/`apps` paths were clean against HEAD. [queue.json](../queue.json) at HEAD still shows `P05-EXIT-NEXT-MAP` in_progress and `RUNTIME`/`DEPS`/`BUILD`/`VERIFY` planned; the live board was not re-read by this lane. The audit basis (`exitnextaudit` at `45a1ecdf3a…`, census `1d8c5f8eba…`) is superseded by two landed changes: `f6c55b643e` registered the mirror trees in the route denominator, and `af008e6c22`/`ca27f5ce85`/`0a4a78f93a` wired 7 pilot `test_id` values (§35.2).
+
+### 35.1 Counts at HEAD vs audit vintage
+
+| Measure | Audit vintage (`45a1ecdf3a`) | HEAD `38a9383502` | Delta / note |
+| --- | ---: | ---: | --- |
+| Cases ([cases.csv](../trace/cases.csv)) | 1,682 | 2,951 | +1,269 mirror-tree rows (`f6c55b643e`) |
+| Route rows ([routes.csv](../inventory/routes.csv)) | 1,514 | 2,783 (page 2,672 / route.ts 63 / layout 48) | Canon apps subset unchanged below |
+| Canonical apps files on disk at HEAD | 1,514 (1,423/50/41) | 1,514 (1,423/50/41) | 0; all 1,514 in register, incl. SSO `sso/start/route.ts` |
+| Workplace canonical routes | 168 (152/9/7) | 168 (152/9/7) | 0; now registered, not absent |
+| All `route.ts` handlers | 62 (apps 50, workplace 9, products 3) | 63 (apps 50, workplace 9, products 4) | +1: `products/supply/ui/src/routes/api/v1/holdings/[holdingSlug]/stock-transit/[[...path]]/route.ts` |
+| Background candidates | 168 | 168 | 0 |
+| `verification_status=verified` / `signoff_status=signed_off` | 0 / 0 | 0 / 0 of 2,951 | proof still zero (M5) |
+| `rust_crates_proposed=unassigned_pending_review` | 0 | 30 | Reopened only by denominator expansion: 28 workplace routes + 2 `products/admin/ui` administration pages; lanes core-review 27, account 2, it 1 (no old canon row regressed) |
+| `verified_owner` filled (routes) | 101/1,514 | 101/2,783 | 2,682 empty (2,584 page / 58 route.ts / 40 layout) |
+| `test_id` filled | routes 962, bg 49, cases 1,011 | routes 969, bg 49, cases 1,018 | +7 pilot wires (§35.2); 1,814 routes still empty |
+| Background dispositions | 74 reviewed / 68 needs-review / 14 false-positive / 12 contract | 74 / 68 / 14 / 12 | unchanged; §28.2 and audit M3 rulings still owed |
+| `permission`/`business_outcome`/`target_path`/`evidence`/`reason_if_retired` filled | 0 | 0 of 2,783 each | M6 unchanged |
+| Manifests (of 121) | next 71, react 69, react-dom 25 | next 71, react 69, react-dom 25, either 87 | delta 0 |
+| Module server `.ts` / platform-runtime server `.ts` / workplace `.tsx` | 4,424 / 175 / 604 | 4,424 / 175 / 604 | delta 0; zero-`.ts` owners now ai-platform, field-service, sessions |
+| `executeCommand(` call lines in module + runtime server TS at HEAD | 0 call sites (audit grep) | 0 | D2 holds under direct HEAD-content scan |
+| `next.config.*` / `apps/*/src/proxy.ts` | 22 / 21 | 22 / 21 | delta 0 |
+
+One register/disk mismatch, recorded not resolved: `modules/crm/ui/src/routes/holdings/[holdingSlug]/crm/leads/page.tsx` is a registered route row (and carries a pilot `test_id`, §35.2) but is absent at HEAD — adjudicate the copy before citing that pilot row (OPEN, not a retirement).
+
+### 35.2 Classification (task terms; register definitions govern)
+
+- **REPLACED-tested, per case: 0.** No case is verified/signed-off, so no surface is replaced-tested at case granularity and none may be deleted on this map. Family-level evidence pointers exist and are not upgraded here: the §9–§26 step-4 adapter proofs and their lane receipts (APPS `appslive` 4/4, ASSETS `assetlive` 4/4, CUSTOMER `exitnext2` 3/3, IT `exitnext3` 3/3, LEARN `learnlive` 2/2, each dirty-vintage caveated in audit M5); the 7 pilot `test_id` wires (`L-452bfa2fdd3fb2`/`L-1aec927fce5066` finance, `L-f6571225edc381`/`L-888abe8d21f79c` legal, `L-265019fcac622f`/`L-110f6e31f79652` supply, `L-112f6c34b0fb39` crm — the crm row subject to the mismatch above); and the people-lifecycle native drain proofs in `ppwire478` (drain 3/3 + composition worker 1/1, §35.3). Wiring any of these to per-case verified remains the G11 lead step.
+- **RETIRE-documented: 0.** `reason_if_retired` is empty on 2,783/2,783 routes; audit M6 and §29/§30 stand (0 of 14 + 0 of 154 candidate files deletable, all live with importers).
+- **OPEN: every remaining surface.** Routes 2,783 minus 101 `verified_owner`; 30 unassigned rows need the §28-style shell-owner ruling extended to workplace/products-admin rows; 1,814 routes (incl. all 48 layouts, 46 of 63 handlers) lack `test_id`; background 68 `still_needs_review` (54 startup / 9 sync / 5 billing retry, §28.2) plus the 24 composition + 1 runtime-bridge owner rulings; 87 `next`/`react` manifests; 4,424 module + 175 runtime `.ts` files; workplace presenters. The §31–§34 per-copy/gateway rulings are unchanged.
+
+### 35.3 Jobs: TS remains the sole executor (ppwire478 confirmed at HEAD)
+
+`platform/composition/src/people_lifecycle_worker.rs` and the `people-lifecycle-worker` subcommand arm (`platform/composition/src/main.rs:319`) are committed at HEAD, and `ppwire478` proved the native drain on PostgreSQL — but nothing spawns it (no supervisor/jobs-cycle entry in `platform/composition/src`), and the TS leg is untouched: [jobs.ts](../../../../platform/runtime/server/src/adapters/runtime/jobs.ts) line 5 imports and line 107 calls `drainPeopleLifecycle` (47/120/307-line chain unchanged). TS is therefore still the sole people-lifecycle executor; the `ppwire478` §6 cutover order (delete TS leg, then start native worker — never overlap) and §7 gaps (project-worker `prepare` and org-drafts drain fail-closed with no Rust twin, enforced-mode proof owed) gate any DEPS deletion. All other retained drains in the §3.2 chain are likewise still TS-executed.
+
+### 35.4 Feed to the backlog cards (not started here) and MAP closability
+
+- `P05-EXIT-NEXT-RUNTIME`: first the 30 unassigned workplace/products-admin owner rulings and §34's copy rules, then the smallest-host slice (forms canon 4 files; audit RUNTIME-1 unchanged). Builder/consumer counts are otherwise delta-0.
+- `P05-EXIT-NEXT-DEPS`: `executeCommand` 0 holds (D2 evidence only); the binding constraint is now the §35.3 cutover sequence plus project/org-drafts ports. No TS file is deletable on this census.
+- `P05-EXIT-NEXT-BUILD`: recount delta vs build2 is the +1 products handler only; configs (22), proxy (21) and manifests (71/69/25) are delta-0 — freeze leg holds, deletions still blocked on RUNTIME+DEPS.
+- `P05-EXIT-NEXT-VERIFY`: the 7 pilot wires close the audit's test_id-level "no live pilot" gap for FINANCE/SUPPLY/LEGAL/CRM (crm subject to the missing-copy mismatch); clean-tree Web/macOS verification remains blocked by construction until BUILD lands.
+
+Closability, per `exitnextaudit` ("MAP closable as evidence only"): at audit vintage M1/M2 mapping was proven (disk = register 1,514, 50/50 handlers). At this HEAD the mapping claim is re-based, not improved: canon disk = register subset (1,514) and all 63 handlers are registered, but the expanded denominator leaves 30 rows unassigned and 1 row pointing at a missing file, and M5/M6 remain fully open (verified 0, `reason_if_retired` 0). The map is therefore closable as refreshed evidence for the lead's mapping-complete/proof-pending decision; a Done move remains unjustified, and that call stays the lead's owner-decision.
