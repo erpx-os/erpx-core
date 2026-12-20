@@ -10,8 +10,7 @@
 //! per command instead of re-deriving operation, record, purpose,
 //! capabilities, permissions, receipt and replay identity at the mount.
 //!
-//! Every builder takes an already-validated plan, so the canonical replay
-//! input is the trimmed plan in retained TypeScript property order. The
+//! Every builder takes an already-validated plan. The
 //! receipt id is the Workflow record id for every command here, including
 //! `link-guest`, whose retained receipt id is the contact id (the created
 //! guest-link row id stays `guest-link-{key}`).
@@ -21,8 +20,8 @@ use crate::domain::accounts::{
     LINK_FINANCE_OPERATION, LINK_GUEST_OPERATION, contact_record_id_for_key, record_id_for_key,
 };
 use crate::domain::leads_native::{
-    LeadChangePlan, LeadChangeReceipt, LeadCreatePlan, canonical_lead_qualify_input,
-    lead_operation, lead_record_id,
+    LeadChangeInput, LeadChangePlan, LeadChangeReceipt, LeadCreatePlan,
+    canonical_lead_qualify_input, lead_operation, lead_record_id,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Serialize;
@@ -68,7 +67,8 @@ impl CrmTargetKind {
 
 /// One owner-complete command, identified for Workflow replay and purchase
 /// admission. `canonical_input` is the exact JSON text the retained writer
-/// fingerprints: validated plan fields in TypeScript property order.
+/// fingerprints: validated plan fields in TypeScript property order;
+/// qualify fingerprints the raw lead-change input, as mounted does.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IntakeDescriptor {
     pub operation: String,
@@ -161,8 +161,9 @@ impl IntakeDescriptor {
         key: &str,
         lead_id: &str,
         plan: &LeadChangePlan,
+        input: &LeadChangeInput,
     ) -> Result<Self, BusinessError> {
-        let canonical = canonical_lead_qualify_input(plan)?;
+        let _ = canonical_lead_qualify_input(plan)?;
         Ok(Self {
             operation: lead_operation("qualify"),
             record_id: lead_id.into(),
@@ -175,7 +176,7 @@ impl IntakeDescriptor {
                 BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Lead version is too large.")
             })?,
             opportunity_id: Some(format!("opportunity-{key}")),
-            canonical_input: canonical_text(&canonical)?,
+            canonical_input: canonical_text(input)?,
         })
     }
 
@@ -558,15 +559,12 @@ mod tests {
 
     #[test]
     fn qualify_descriptor_matches_mounted_command() {
-        let plan = validate_lead_change(
-            &actor(),
-            &parse(serde_json::json!({
-                "action":"qualify","expectedVersion":3,"customerId":"customer-1",
-                "expectedValue":"100.00","closeDate":"2026-12-01","reason":"Reviewed customer"
-            })),
-        )
-        .unwrap();
-        let d = IntakeDescriptor::lead_qualify("key-q", "lead-1", &plan).unwrap();
+        let input: LeadChangeInput = parse(serde_json::json!({
+            "action":"qualify","expectedVersion":3,"customerId":"customer-1",
+            "expectedValue":"100.00","closeDate":"2026-12-01","reason":"Reviewed customer"
+        }));
+        let plan = validate_lead_change(&actor(), &input).unwrap();
+        let d = IntakeDescriptor::lead_qualify("key-q", "lead-1", &plan, &input).unwrap();
         assert_eq!(d.operation, "crm.lead.qualify");
         assert_eq!(d.record_id, "lead-1");
         assert!(d.existing);
@@ -577,50 +575,38 @@ mod tests {
         );
         assert_eq!(
             d.canonical_input,
-            r#"{"action":"qualify","expectedVersion":3,"customerId":"customer-1","expectedValue":"100.00","closeDate":"2026-12-01","reason":"Reviewed customer"}"#
+            r#"{"action":"qualify","expectedVersion":3,"ownerId":null,"dueDate":null,"reason":"Reviewed customer","customerId":"customer-1","expectedValue":"100.00","closeDate":"2026-12-01"}"#
         );
         let mut other = plan.clone();
         other.action = "disqualify".into();
-        assert!(IntakeDescriptor::lead_qualify("key-q", "lead-1", &other).is_err());
+        assert!(IntakeDescriptor::lead_qualify("key-q", "lead-1", &other, &input).is_err());
     }
 
-    // D1 pin: the mounted qualify ledger fingerprints the raw
-    // `LeadChangeInput` (null optionals kept, `reason` third), while the
-    // intake descriptor fingerprints the trimmed canonical qualify input.
-    // Same key/operation/record on both routes therefore conflicts until
-    // the lead picks one identity; the intake route has never executed.
     #[test]
-    fn qualify_canonical_input_diverges_from_mounted_raw_input() {
+    fn qualify_canonical_input_matches_mounted_raw_input() {
         let value = serde_json::json!({
             "action":"qualify","expectedVersion":3,"customerId":"customer-1",
-            "expectedValue":"100.00","closeDate":"2026-12-01","reason":"Reviewed customer"
+            "expectedValue":"100.00","closeDate":"2026-12-01","reason":"  Reviewed customer  "
         });
-        let plan = validate_lead_change(&actor(), &parse(value.clone())).unwrap();
-        let d = IntakeDescriptor::lead_qualify("key-q", "lead-1", &plan).unwrap();
         let raw: LeadChangeInput = parse(value);
+        let plan = validate_lead_change(&actor(), &raw).unwrap();
+        let d = IntakeDescriptor::lead_qualify("key-q", "lead-1", &plan, &raw).unwrap();
         let mounted = serde_json::to_string(&raw).unwrap();
         assert_eq!(
             mounted,
-            r#"{"action":"qualify","expectedVersion":3,"ownerId":null,"dueDate":null,"reason":"Reviewed customer","customerId":"customer-1","expectedValue":"100.00","closeDate":"2026-12-01"}"#
+            r#"{"action":"qualify","expectedVersion":3,"ownerId":null,"dueDate":null,"reason":"  Reviewed customer  ","customerId":"customer-1","expectedValue":"100.00","closeDate":"2026-12-01"}"#
         );
-        assert_ne!(mounted, d.canonical_input);
+        assert_eq!(mounted, d.canonical_input);
     }
 
-    // D2 pin: `receipt_text()` bytes equal the mounted
-    // `LeadChangeReceipt` bytes for qualify (the plain `receipt()` map
-    // sorts keys), so the reply envelope needs no new shape once D1
-    // picks the canonical input.
     #[test]
     fn qualify_receipt_matches_mounted_receipt_bytes() {
-        let plan = validate_lead_change(
-            &actor(),
-            &parse(serde_json::json!({
-                "action":"qualify","expectedVersion":3,"customerId":"customer-1",
-                "expectedValue":"100.00","closeDate":"2026-12-01","reason":"Reviewed customer"
-            })),
-        )
-        .unwrap();
-        let d = IntakeDescriptor::lead_qualify("key-q", "lead-1", &plan).unwrap();
+        let input: LeadChangeInput = parse(serde_json::json!({
+            "action":"qualify","expectedVersion":3,"customerId":"customer-1",
+            "expectedValue":"100.00","closeDate":"2026-12-01","reason":"Reviewed customer"
+        }));
+        let plan = validate_lead_change(&actor(), &input).unwrap();
+        let d = IntakeDescriptor::lead_qualify("key-q", "lead-1", &plan, &input).unwrap();
         let mounted = LeadChangeReceipt {
             id: "lead-1".into(),
             version: 4,

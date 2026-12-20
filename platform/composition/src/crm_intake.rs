@@ -6,12 +6,11 @@
 //! file owns Account session/scope resolution, authority, purchase
 //! admission, the retained owner transaction and the ledger call, exactly
 //! like the mounted lead/activity commands in `crm.rs`.
-//!
-//! Lead qualify on the intake route is intentionally NOT implemented here:
-//! it is lead decisions D1/D2 (canonical-input identity and reply
-//! envelope). The backend's `qualify_lead` fails closed until they land;
-//! the mounted `crm.lead.qualify` command in `crm.rs` is untouched.
 use crate::business_http::BusinessScopeSlugs;
+use erpx_collaboration_server::public::crm_activity_notification::{
+    CrmLeadNotificationFacts, PgCrmLeadNotificationSource, RetainedCrmLeadNotification,
+    lock_crm_activity_notifications, prepare_crm_lead_notification,
+};
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
     PurchaseRequest, PurchaseWitness, current_package_catalogue, lock_commercial_authority_sources,
@@ -23,6 +22,11 @@ use erpx_crm_server::public::accounts::{
     contact_record_id_for_key, guest_link_record_id_for_key, record_id_for_key,
     sharing_event_id_for_key, validate_account_create, validate_account_link_finance,
     validate_contact_create, validate_guest_link, validate_guest_sharing,
+};
+use erpx_crm_server::public::activity_source::{
+    CrmReviewedAccountLinkRequest, CurrentCrmReviewedAccountLink,
+    inspect_crm_reviewed_account_link, lock_crm_activity_sources,
+    lock_crm_reviewed_account_link_sources,
 };
 use erpx_crm_server::public::accounts_http::{
     CrmAccountCommandHttpBackend, CrmAccountCommandHttpRequest, CrmAccountCommandHttpTarget,
@@ -36,10 +40,14 @@ use erpx_crm_server::public::leads_intake_http::{
     CrmLeadIntakeHttpBackend, CrmLeadIntakeHttpRequest, CrmLeadIntakeHttpTarget,
 };
 use erpx_crm_server::public::leads_native::{
-    LeadActor, LeadCreateInput, LeadCreatePlan, PgCrmLeadCommands, RetainedCrmLeadCreate,
-    lead_record_id, validate_lead_create,
+    CrmQualificationArgs, LeadActor, LeadChangeInput, LeadCreateInput, LeadCreatePlan,
+    OwnedCrmQualificationRetention, PgCrmLeadCommands, QualifiedCrmLeadFacts,
+    RetainedCrmLeadCreate, apply_crm_qualification_retained, lead_record_id,
+    validate_lead_change, validate_lead_create,
 };
-use erpx_finance_server::public::field_service_customer::read_current_field_service_customer;
+use erpx_finance_server::public::field_service_customer::{
+    lock_field_service_customer_sources, read_current_field_service_customer,
+};
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
     account_inbound_http::parse_inbound_account_request,
@@ -51,6 +59,10 @@ use erpx_identity_access_server::public::{
 };
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, Router};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_sales_server::public::sales_recipient::{
+    CurrentSalesRecipient, SalesRecipientRequest, SalesRecipientSourceLocks,
+    inspect_sales_recipient, prepare_sales_recipient_sources,
+};
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
     IdentifierSource, RecordId,
@@ -123,14 +135,76 @@ fn command_request_invalid() -> BusinessError {
     )
 }
 
-/// D1/D2 are lead decisions; the intake qualify route fails closed rather
-/// than guessing a ledger identity or reply envelope.
-fn qualify_pending() -> BusinessError {
+fn currency_required() -> BusinessError {
     BusinessError::new(
-        FailureKind::Unavailable,
-        "CRM_LEAD_QUALIFY_NOT_NATIVE",
-        "The CRM lead qualification command is not native yet.",
+        FailureKind::Conflict,
+        "CRM_CURRENCY_REQUIRED",
+        "Configure Company currency before forecasting opportunities.",
     )
+}
+
+fn recipient_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "CRM_RECIPIENT_REQUIRED",
+        "The selected salesperson is not an eligible Sales recipient.",
+    )
+}
+
+const CRM_LEAD_NOTICE: &str = "CRM handoff changed: review the source and next action";
+
+struct LeadNotificationSource {
+    facts: CrmLeadNotificationFacts,
+}
+
+impl PgCrmLeadNotificationSource for LeadNotificationSource {
+    fn facts(&self) -> &CrmLeadNotificationFacts {
+        &self.facts
+    }
+    async fn require_before(&self, c: &mut PgConnection) -> Result<(), Error> {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM staff_notifications WHERE id=$1 OR (user_id=$2 AND record_type='crm_lead' AND record_id=$3 AND record_version=$4 AND message=$5))",
+        )
+        .bind(format!("crm-notice-{}", self.facts.command_key))
+        .bind(&self.facts.recipient)
+        .bind(&self.facts.lead_id)
+        .bind(self.facts.version)
+        .bind(CRM_LEAD_NOTICE)
+        .fetch_one(&mut *c)
+        .await?;
+        if exists {
+            return Err(command_changed().into());
+        }
+        Ok(())
+    }
+    async fn require_after(&self, c: &mut PgConnection) -> Result<(), Error> {
+        let row: Option<(String, String, i64, i64)> = sqlx::query_as(
+            "SELECT owner_id,status,version,updated_at FROM crm_leads WHERE id=$1 AND company_id=$2",
+        )
+        .bind(&self.facts.lead_id)
+        .bind(&self.facts.company_id)
+        .fetch_optional(&mut *c)
+        .await?;
+        if row.as_ref().is_none_or(|(owner, _, version, updated_at)| {
+            owner != &self.facts.recipient
+                || *version != self.facts.version
+                || *updated_at != self.facts.updated_at
+        }) {
+            return Err(command_changed().into());
+        }
+        Ok(())
+    }
+}
+
+fn qualified_lead_notification_facts(facts: &QualifiedCrmLeadFacts) -> CrmLeadNotificationFacts {
+    CrmLeadNotificationFacts {
+        command_key: facts.command_key.clone(),
+        company_id: facts.company_id.clone(),
+        recipient: facts.owner_id.clone(),
+        lead_id: facts.lead_id.clone(),
+        version: facts.version,
+        updated_at: facts.updated_at,
+    }
 }
 
 #[derive(Clone)]
@@ -258,7 +332,7 @@ fn sharing_state(plan: &GuestLinkPlan) -> &'static str {
 }
 
 fn receipt_output(descriptor: &IntakeDescriptor) -> Result<WorkflowOutput, BusinessError> {
-    let text = serde_json::to_string(&descriptor.receipt()).map_err(|_| command_changed())?;
+    let text = descriptor.receipt_text();
     Ok(WorkflowOutput {
         version: descriptor.receipt_version,
         result: CommandJson::parse(&text)?,
@@ -271,6 +345,11 @@ pub enum CrmIntakeCommand {
     CreateLead {
         key: CommandKey,
         input: LeadCreateInput,
+    },
+    QualifyLead {
+        key: CommandKey,
+        lead_id: String,
+        input: LeadChangeInput,
     },
     CreateAccount {
         key: CommandKey,
@@ -298,6 +377,7 @@ impl CrmIntakeCommand {
     fn key(&self) -> &CommandKey {
         match self {
             Self::CreateLead { key, .. }
+            | Self::QualifyLead { key, .. }
             | Self::CreateAccount { key, .. }
             | Self::LinkFinance { key, .. }
             | Self::CreateContact { key, .. }
@@ -315,6 +395,12 @@ impl CrmIntakeCommand {
                 key.as_str(),
                 &validate_lead_create(&actor_for(current)?, input)?,
             ),
+            Self::QualifyLead { key, lead_id, input } => IntakeDescriptor::lead_qualify(
+                key.as_str(),
+                lead_id,
+                &validate_lead_change(&actor_for(current)?, input)?,
+                input,
+            )?,
             Self::CreateAccount { key, input } => {
                 IntakeDescriptor::create_account(key.as_str(), &validate_account_create(input)?)
             }
@@ -446,6 +532,11 @@ enum Prepared {
         input: Box<LeadCreateInput>,
         plan: Box<LeadCreatePlan>,
     },
+    Qualification {
+        input: LeadChangeInput,
+        currency: String,
+        link: CurrentCrmReviewedAccountLink,
+    },
     CreateAccount {
         plan: AccountCreatePlan,
     },
@@ -467,6 +558,11 @@ enum Prepared {
 enum Written {
     LeadCreate {
         retained: RetainedCrmLeadCreate,
+    },
+    Qualification {
+        retained: OwnedCrmQualificationRetention,
+        link: CurrentCrmReviewedAccountLink,
+        notification: RetainedCrmLeadNotification,
     },
     CreateAccount {
         plan: AccountCreatePlan,
@@ -490,8 +586,41 @@ struct Effects<'a, W> {
     current: &'a AuthorizedWorkContext,
     command: &'a CrmIntakeCommand,
     write_clock: &'a W,
+    recipient_locks: Option<SalesRecipientSourceLocks>,
+    recipient: Option<CurrentSalesRecipient>,
     prepared: Option<Prepared>,
     written: Option<Written>,
+}
+
+impl<W: Clock + Sync> Effects<'_, W> {
+    async fn inspect_recipient(
+        &mut self,
+        c: &mut PgConnection,
+        user_id: &str,
+        branch_id: &str,
+        department_id: Option<&str>,
+    ) -> Result<(), Error> {
+        let locks = self
+            .recipient_locks
+            .as_ref()
+            .ok_or_else(command_changed)?;
+        let recipient = inspect_sales_recipient(
+            c,
+            locks,
+            SalesRecipientRequest {
+                company_id: self.current.selection().workspace().company_id.clone(),
+                user_id: user_id.to_owned(),
+                branch_id: branch_id.to_owned(),
+                department_id: department_id.map(str::to_owned),
+            },
+        )
+        .await?;
+        if !recipient.is_eligible() {
+            return Err(recipient_required().into());
+        }
+        self.recipient = Some(recipient);
+        Ok(())
+    }
 }
 
 impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
@@ -501,7 +630,21 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
         _: &WorkflowRequest,
     ) -> Result<(), Error> {
         lock_commercial_authority_sources(c).await?;
-        sqlx::query(INTAKE_LOCK_SQL).execute(&mut *c).await?;
+        let mut preparation = prepare_sales_recipient_sources(c).await?;
+        lock_field_service_customer_sources(preparation.connection()).await?;
+        sqlx::query("LOCK TABLE public.commerce_settings IN SHARE MODE")
+            .execute(&mut *preparation.connection())
+            .await?;
+        sqlx::query("LOCK TABLE public.pms_properties,public.pms_records IN SHARE MODE")
+            .execute(&mut *preparation.connection())
+            .await?;
+        lock_crm_activity_sources(preparation.connection()).await?;
+        lock_crm_activity_notifications(preparation.connection()).await?;
+        lock_crm_reviewed_account_link_sources(preparation.connection()).await?;
+        sqlx::query(INTAKE_LOCK_SQL)
+            .execute(&mut *preparation.connection())
+            .await?;
+        self.recipient_locks = Some(preparation.bind().await?);
         Ok(())
     }
 
@@ -529,6 +672,67 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                 self.prepared = Some(Prepared::LeadCreate {
                     input: Box::new(input.clone()),
                     plan: Box::new(plan),
+                });
+                Ok(receipt_output(&descriptor)?)
+            }
+            CrmIntakeCommand::QualifyLead { lead_id, input, .. } => {
+                let actor = actor_for(self.current)?;
+                let prepared = PgCrmLeadCommands::new(c)
+                    .prepare_crm_qualification(&actor, lead_id, input)
+                    .await?;
+                if branch
+                    .as_deref()
+                    .is_some_and(|value| value != prepared.record.branch_id.as_str())
+                    || department
+                        .as_deref()
+                        .is_some_and(|value| Some(value) != prepared.record.department_id.as_deref())
+                {
+                    return Err(source_not_found().into());
+                }
+                self.inspect_recipient(
+                    c,
+                    &prepared.record.owner_id,
+                    &prepared.record.branch_id,
+                    prepared.record.department_id.as_deref(),
+                )
+                .await?;
+                let party = prepared.plan.customer_id.as_deref().ok_or_else(|| {
+                    BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Use a customer.")
+                })?;
+                let link = inspect_crm_reviewed_account_link(
+                    c,
+                    CrmReviewedAccountLinkRequest {
+                        company_id: company.clone(),
+                        branch_id: Some(prepared.record.branch_id.clone()),
+                        department_id: prepared.record.department_id.clone(),
+                        lead_id: lead_id.clone(),
+                        finance_party_id: party.to_owned(),
+                    },
+                )
+                .await?;
+                link.require_current(c).await?;
+                let customer = read_current_field_service_customer(
+                    c,
+                    &company,
+                    &RecordId::new(party.to_owned())?,
+                )
+                .await?
+                .ok_or_else(customer_changed)?;
+                if customer.facts().status != "active" {
+                    return Err(customer_changed().into());
+                }
+                let currency: Option<String> = sqlx::query_scalar(
+                    "SELECT currency FROM public.commerce_settings WHERE company_id=$1 FOR SHARE",
+                )
+                .bind(company.as_str())
+                .fetch_optional(&mut *c)
+                .await?;
+                let currency = currency.ok_or_else(currency_required)?;
+                let descriptor = self.command.descriptor(self.current)?;
+                self.prepared = Some(Prepared::Qualification {
+                    input: input.clone(),
+                    currency,
+                    link,
                 });
                 Ok(receipt_output(&descriptor)?)
             }
@@ -658,6 +862,41 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                     .await?;
                 self.written = Some(Written::LeadCreate { retained });
             }
+            Prepared::Qualification {
+                input,
+                currency,
+                link,
+            } => {
+                let CrmIntakeCommand::QualifyLead { lead_id, .. } = self.command else {
+                    return Err(command_changed().into());
+                };
+                let actor = actor_for(self.current)?;
+                let retained = apply_crm_qualification_retained(
+                    c,
+                    CrmQualificationArgs {
+                        actor: &actor,
+                        lead_id: lead_id.as_str(),
+                        command_key: &key,
+                        input: &input,
+                        currency: &currency,
+                        link: &link,
+                        now,
+                    },
+                )
+                .await?;
+                let facts = qualified_lead_notification_facts(retained.facts());
+                let source = LeadNotificationSource { facts };
+                let notification = prepare_crm_lead_notification(c, &source)
+                    .await?
+                    .persist(c)
+                    .await?;
+                let retained = retained.retain_owned();
+                self.written = Some(Written::Qualification {
+                    retained,
+                    link,
+                    notification,
+                });
+            }
             Prepared::CreateAccount { plan } => {
                 PgCrmAccountCreate::new(c)
                     .insert(
@@ -732,6 +971,17 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
         match self.written.as_ref().ok_or_else(command_changed)? {
             Written::LeadCreate { retained } => {
                 retained.require_current(c).await?;
+            }
+            Written::Qualification {
+                retained,
+                link,
+                notification,
+            } => {
+                retained.require_current(c, link).await?;
+                let source = LeadNotificationSource {
+                    facts: qualified_lead_notification_facts(retained.facts()),
+                };
+                notification.require_current(c, &source).await?;
             }
             Written::CreateAccount { plan } => {
                 let loaded = PgCrmAccountCreate::new(c)
@@ -836,6 +1086,8 @@ pub async fn execute_crm_intake_command<W: Clock + Sync, G: Clock + Sync, I: Ide
         current,
         command,
         write_clock,
+        recipient_locks: None,
+        recipient: None,
         prepared: None,
         written: None,
     };
@@ -970,6 +1222,24 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
             proof,
             selection,
             CrmIntakeCommand::CreateLead { key, input },
+        )
+        .await
+    }
+
+    pub async fn qualify_lead(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        lead_id: String,
+        input: LeadChangeInput,
+    ) -> Result<CrmCommandHttpReply, Error> {
+        self.execute(
+            host,
+            proof,
+            selection,
+            CrmIntakeCommand::QualifyLead { key, lead_id, input },
         )
         .await
     }
@@ -1254,8 +1524,20 @@ impl<C: Clock + Send + Sync + 'static> CrmLeadIntakeHttpBackend for CrmIntakeBac
         })
     }
 
-    fn qualify_lead<'a>(&'a self, _request: CrmLeadIntakeHttpRequest<'a>) -> CommandHttpFuture<'a> {
-        Box::pin(async move { Err(qualify_pending()) })
+    fn qualify_lead<'a>(&'a self, request: CrmLeadIntakeHttpRequest<'a>) -> CommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let input: LeadChangeInput = serde_json::from_value(request.body.clone())
+                .map_err(|_| command_request_invalid())?;
+            let lead_id = request
+                .lead_id
+                .ok_or_else(command_request_invalid)?
+                .to_owned();
+            self.service
+                .qualify_lead(request.host, proof, selection, request.key.clone(), lead_id, input)
+                .await
+                .map_err(business)
+        })
     }
 }
 
@@ -1353,10 +1635,42 @@ mod tests {
     }
 
     #[test]
-    fn qualify_stub_fails_closed_pending_lead_decision() {
-        let error = qualify_pending();
-        assert_eq!(error.code, "CRM_LEAD_QUALIFY_NOT_NATIVE");
-        assert_eq!(error.kind, FailureKind::Unavailable);
+    fn qualify_descriptor_fingerprints_raw_input_and_receipt_bytes_match_mounted() {
+        let input = LeadChangeInput {
+            action: "qualify".into(),
+            expected_version: 1,
+            owner_id: None,
+            due_date: None,
+            reason: "  Confirmed customer  ".into(),
+            customer_id: Some("customer".into()),
+            expected_value: Some("100.00".into()),
+            close_date: Some("2026-12-01".into()),
+        };
+        let actor = LeadActor {
+            user_id: "owner".into(),
+            company_id: "company".into(),
+            can_read: true,
+            can_sales: true,
+            can_manage: true,
+            can_pms: false,
+            can_support: false,
+            same_person_ids: Vec::new(),
+        };
+        let plan = validate_lead_change(&actor, &input).unwrap();
+        let descriptor =
+            IntakeDescriptor::lead_qualify("key-1", "lead-1", &plan, &input).unwrap();
+        assert_eq!(
+            descriptor.canonical_input,
+            serde_json::to_string(&input).unwrap()
+        );
+        assert!(descriptor
+            .canonical_input
+            .contains(r#""reason":"  Confirmed customer  ""#));
+        let output = receipt_output(&descriptor).unwrap();
+        assert_eq!(
+            output.result.as_str(),
+            r#"{"id":"lead-1","version":2,"opportunityId":"opportunity-key-1"}"#
+        );
     }
 
     #[test]
