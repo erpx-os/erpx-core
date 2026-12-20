@@ -86,7 +86,7 @@ pub const GUARD_INDEPENDENT_QC_SQL: &str =
 
 /// `GUARD_PLAN_ROUTING_SEQUENCE` with `$n` binds:
 /// `[specification_id, ordinal, order_id]`.
-pub const GUARD_ROUTING_SEQUENCE_SQL: &str = "SELECT NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=$1 AND op.ordinal<$2 )AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=$3 AND e.operation_id=op.id))";
+pub const GUARD_ROUTING_SEQUENCE_SQL: &str = "SELECT NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=$1 AND op.ordinal<$2 AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=$3 AND e.operation_id=op.id))";
 
 /// Commerce stock row lock for one warehouse/product (`FOR UPDATE`).
 pub const STOCK_LOCK_SQL: &str =
@@ -102,7 +102,7 @@ pub const STOCK_AVAILABILITY_GUARD_SQL: &str = "SELECT COALESCE((SELECT quantity
 
 /// `GUARD_PLAN_COMPLETED_ROUTING` with `$n` binds:
 /// `[specification_id, order_id]`.
-pub const GUARD_COMPLETED_ROUTING_SQL: &str = "SELECT NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=$1 )AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=$2 AND e.operation_id=op.id))";
+pub const GUARD_COMPLETED_ROUTING_SQL: &str = "SELECT NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=$1 AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=$2 AND e.operation_id=op.id))";
 
 /// `GUARD_PLAN_APPROVED_ACCOUNTING_PROFILE` with `$n` binds:
 /// `[profile_id, company_id, profile_version]`.

@@ -736,7 +736,7 @@ pub const GUARD_PLAN_APPROVED_ACCOUNTING_PROFILE: ReadPlan = ReadPlan {
 pub const GUARD_PLAN_COMPLETED_ROUTING: ReadPlan = ReadPlan {
     kind: GUARD_COMPLETED_ROUTING,
     caller: "production.routing",
-    sql: "NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=? )AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=? AND e.operation_id=op.id))",
+    sql: "NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=? AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=? AND e.operation_id=op.id))",
     binds: &[BindField::SpecificationId, BindField::OrderId],
     scope: ScopeRequirement {
         company: false,
@@ -753,7 +753,7 @@ pub const GUARD_PLAN_COMPLETED_ROUTING: ReadPlan = ReadPlan {
 pub const GUARD_PLAN_ROUTING_SEQUENCE: ReadPlan = ReadPlan {
     kind: GUARD_ROUTING_SEQUENCE,
     caller: "production.routing",
-    sql: "NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=? AND op.ordinal<? )AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=? AND e.operation_id=op.id))",
+    sql: "NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=? AND op.ordinal<? AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=? AND e.operation_id=op.id))",
     binds: &[
         BindField::SpecificationId,
         BindField::Ordinal,
@@ -2501,11 +2501,11 @@ mod tests {
         );
         assert_eq!(
             guard_plan(GUARD_COMPLETED_ROUTING).unwrap().sql,
-            "NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=? )AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=? AND e.operation_id=op.id))"
+            "NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=? AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=? AND e.operation_id=op.id))"
         );
         assert_eq!(
             guard_plan(GUARD_ROUTING_SEQUENCE).unwrap().sql,
-            "NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=? AND op.ordinal<? )AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=? AND e.operation_id=op.id))"
+            "NOT EXISTS(SELECT 1 FROM manufacturing_specification_operations op WHERE op.specification_id=? AND op.ordinal<? AND NOT EXISTS(SELECT 1 FROM manufacturing_operation_events e WHERE e.order_id=? AND e.operation_id=op.id))"
         );
         assert_eq!(
             plan(RD_ATTACHMENT_ORDER_DESCRIPTOR).unwrap().sql,
