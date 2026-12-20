@@ -1772,6 +1772,87 @@ pub struct TaxWorkspace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrialBalanceRow {
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub debit_minor: i64,
+    pub credit_minor: i64,
+    pub balance_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportBalanceSheet {
+    pub assets: String,
+    pub liabilities: String,
+    pub equity: String,
+    pub recorded_equity: String,
+    pub unclosed_profit: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportProfitAndLoss {
+    pub revenue: String,
+    pub expenses: String,
+    pub other_income: String,
+    pub other_expenses: String,
+    pub net_profit: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialReport {
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub balance_sheet: ReportBalanceSheet,
+    pub profit_and_loss: ReportProfitAndLoss,
+    pub trial_balance: Vec<TrialBalanceRow>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodayAmount {
+    pub currency: String,
+    pub amount_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodayAttention {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub count: i64,
+    pub amount_minor: Option<i64>,
+    pub currency: Option<String>,
+    pub amounts: Vec<TodayAmount>,
+    pub href: String,
+    pub tone: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Today {
+    pub can_approve: bool,
+    pub can_pay: bool,
+    pub can_prepare: bool,
+    pub currency: Option<String>,
+    pub total_attention: i64,
+    pub attention: Vec<TodayAttention>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementPackage {
+    pub id: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub comparative_start_date: String,
+    pub comparative_end_date: String,
+    pub edition: i64,
+    pub previous_package_id: Option<String>,
+    pub status: String,
+    pub version: i64,
+    pub prepared_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaxEntryDetail {
     pub entry: TaxEntry,
     pub history: Vec<TaxEntry>,
@@ -3229,6 +3310,38 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "tax package detail is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_financial_report<'a>(
+        &'a self,
+        chart_id: Option<&'a str>,
+        period_id: Option<&'a str>,
+        start_date: Option<&'a str>,
+        end_date: Option<&'a str>,
+    ) -> Fut<'a, FinancialReport> {
+        let _ = (chart_id, period_id, start_date, end_date);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "financial report is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_today<'a>(&'a self) -> Fut<'a, Today> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "today is not available on this connection".into(),
+            ))
+        })
+    }
+    fn list_statement_packages<'a>(
+        &'a self,
+        chart_id: &'a str,
+    ) -> Fut<'a, Vec<StatementPackage>> {
+        let _ = chart_id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "statement packages are not available on this connection".into(),
             ))
         })
     }
@@ -5064,6 +5177,56 @@ impl<T: Transport> HttpFinancePort<T> {
         let suffix = format!("/instrument-runs/{}/reverse", escape(id));
         let reply = self.instrument_post(&suffix, &body, key)?;
         reversed_instrument_of(&data_of(&reply.body)?, id, input.expected_version)
+    }
+
+    fn financial_report_data(
+        &self,
+        chart_id: Option<&str>,
+        period_id: Option<&str>,
+        start_date: Option<&str>,
+        end_date: Option<&str>,
+    ) -> Result<FinancialReport, FinanceError> {
+        let mut suffix = "/reports".to_owned();
+        let mut query: Vec<String> = Vec::new();
+        if let Some(chart_id) = chart_id.filter(|value| !value.trim().is_empty()) {
+            query.push(format!("chart={}", escape(chart_id)));
+        }
+        if let Some(period_id) = period_id.filter(|value| !value.trim().is_empty()) {
+            query.push(format!("periodId={}", escape(period_id)));
+        }
+        if let Some(start_date) = start_date.filter(|value| !value.trim().is_empty()) {
+            query.push(format!("startDate={}", escape(start_date)));
+        }
+        if let Some(end_date) = end_date.filter(|value| !value.trim().is_empty()) {
+            query.push(format!("endDate={}", escape(end_date)));
+        }
+        if !query.is_empty() {
+            suffix.push('?');
+            suffix.push_str(&query.join("&"));
+        }
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        financial_report_of(&data, access_of_body(&reply.body).unwrap_or_default())
+    }
+
+    fn today_data(&self) -> Result<Today, FinanceError> {
+        let reply = self.get("/today")?;
+        let data = data_of(&reply.body)?;
+        today_of(&data)
+    }
+
+    fn statement_packages_data(
+        &self,
+        chart_id: &str,
+    ) -> Result<Vec<StatementPackage>, FinanceError> {
+        let chart_id = chart_id.trim();
+        if chart_id.is_empty() {
+            return Err(FinanceError::Invalid("chart is required".into()));
+        }
+        let suffix = format!("/statement-packages?chartId={}", escape(chart_id));
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        statement_packages_of(&data)
     }
 
     fn tax_workspace_data(
@@ -10234,6 +10397,154 @@ fn tax_workspace_of(
     })
 }
 
+fn trial_balance_row_of(row: &Value) -> Option<TrialBalanceRow> {
+    let minor = |key: &str| -> Option<i64> {
+        let text = req_text(row, key)?;
+        let value: i64 = text.trim().parse().ok()?;
+        (value >= -MAX_MINOR && value <= MAX_MINOR).then_some(value)
+    };
+    Some(TrialBalanceRow {
+        code: req_text(row, "code")?.trim().to_owned(),
+        name: req_text(row, "name")?,
+        category: req_text(row, "category")?,
+        debit_minor: minor("debit")?,
+        credit_minor: minor("credit")?,
+        balance_minor: minor("balance")?,
+    })
+    .filter(|parsed| !parsed.code.is_empty())
+}
+
+fn report_amount(row: &Value, key: &str) -> Option<String> {
+    req_text(row, key).filter(|value| {
+        !value.is_empty()
+            && value
+                .chars()
+                .all(|ch| ch.is_ascii_digit() || ch == '.' || ch == '-')
+    })
+}
+
+fn financial_report_of(data: &Value, access: Access) -> Result<FinancialReport, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed financial report".into());
+    let dates = data.get("dates").ok_or_else(malformed)?;
+    let sheet = data.get("balanceSheet").ok_or_else(malformed)?;
+    let loss = data.get("profitAndLoss").ok_or_else(malformed)?;
+    let trial = data
+        .get("trialBalance")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut trial_balance = Vec::with_capacity(trial.len());
+    for row in trial {
+        trial_balance.push(trial_balance_row_of(row).ok_or_else(malformed)?);
+    }
+    let date = |key: &str| -> Result<Option<String>, FinanceError> {
+        match opt_str(dates, key) {
+            Some(value) if value.is_empty() => Ok(None),
+            Some(value) => Ok(Some(value)),
+            None => Err(malformed()),
+        }
+    };
+    Ok(FinancialReport {
+        start_date: date("startDate")?,
+        end_date: date("endDate")?,
+        balance_sheet: ReportBalanceSheet {
+            assets: report_amount(sheet, "assets").ok_or_else(malformed)?,
+            liabilities: report_amount(sheet, "liabilities").ok_or_else(malformed)?,
+            equity: report_amount(sheet, "equity").ok_or_else(malformed)?,
+            recorded_equity: report_amount(sheet, "recordedEquity").ok_or_else(malformed)?,
+            unclosed_profit: report_amount(sheet, "unclosedProfit").ok_or_else(malformed)?,
+        },
+        profit_and_loss: ReportProfitAndLoss {
+            revenue: report_amount(loss, "revenue").ok_or_else(malformed)?,
+            expenses: report_amount(loss, "expenses").ok_or_else(malformed)?,
+            other_income: report_amount(loss, "otherIncome").ok_or_else(malformed)?,
+            other_expenses: report_amount(loss, "otherExpenses").ok_or_else(malformed)?,
+            net_profit: report_amount(loss, "netProfit").ok_or_else(malformed)?,
+        },
+        trial_balance,
+        access,
+    })
+}
+
+fn today_attention_of(row: &Value) -> Option<TodayAttention> {
+    let count = req_minor(row, "count").filter(|value| *value >= 0)?;
+    let amount_minor = match row.get("amountMinor") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(req_minor(row, "amountMinor")?),
+    };
+    let currency = match row.get("currency") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        Some(_) => return None,
+    };
+    let mut amounts = Vec::new();
+    match row.get("amounts") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(rows)) => {
+            for amount in rows {
+                amounts.push(TodayAmount {
+                    currency: req_text(amount, "currency").filter(|value| !value.is_empty())?,
+                    amount_minor: req_minor(amount, "amountMinor")?,
+                });
+            }
+        }
+        Some(_) => return None,
+    }
+    let tone = req_text(row, "tone")?;
+    if !matches!(tone.as_str(), "urgent" | "attention" | "normal") {
+        return None;
+    }
+    Some(TodayAttention {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        label: req_text(row, "label").filter(|value| !value.is_empty())?,
+        description: req_text(row, "description")?,
+        count,
+        amount_minor,
+        currency,
+        amounts,
+        href: req_text(row, "href").filter(|value| !value.is_empty())?,
+        tone,
+    })
+}
+
+fn today_of(data: &Value) -> Result<Today, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed finance today".into());
+    let flag = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)
+    };
+    let currency = match data.get("currency") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        Some(_) => return Err(malformed()),
+    };
+    let rows = data
+        .get("attention")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut attention = Vec::with_capacity(rows.len());
+    let mut total: i64 = 0;
+    for row in rows {
+        let item = today_attention_of(row).ok_or_else(malformed)?;
+        total = total.checked_add(item.count).ok_or_else(malformed)?;
+        attention.push(item);
+    }
+    let total_attention = req_minor(data, "totalAttention")
+        .filter(|value| *value >= 0)
+        .ok_or_else(malformed)?;
+    if total_attention != total {
+        return Err(malformed());
+    }
+    Ok(Today {
+        can_approve: flag("canApprove")?,
+        can_pay: flag("canPay")?,
+        can_prepare: flag("canPrepare")?,
+        currency,
+        total_attention,
+        attention,
+    })
+}
+
 fn tax_entry_detail_of(
     data: &Value,
     id: &str,
@@ -13507,6 +13818,41 @@ pub fn year_action(action: &str) -> Option<&'static str> {
     }
 }
 
+fn statement_package_of(row: &Value) -> Option<StatementPackage> {
+    let status = req_text(row, "status")?;
+    if !matches!(
+        status.as_str(),
+        "draft" | "issued" | "rejected" | "cancelled"
+    ) {
+        return None;
+    }
+    Some(StatementPackage {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        start_date: req_text(row, "start_date").filter(|value| valid_date(value))?,
+        end_date: req_text(row, "end_date").filter(|value| valid_date(value))?,
+        comparative_start_date: req_text(row, "comparative_start_date")
+            .filter(|value| valid_date(value))?,
+        comparative_end_date: req_text(row, "comparative_end_date")
+            .filter(|value| valid_date(value))?,
+        edition: req_minor(row, "edition")?,
+        previous_package_id: opt_text(row, "previous_package_id")?,
+        status,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        prepared_by: req_text(row, "prepared_by").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn statement_packages_of(data: &Value) -> Result<Vec<StatementPackage>, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed statement packages".into());
+    let rows = data
+        .get("packages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| FinanceError::Unavailable("missing statement packages list".into()))?;
+    rows.iter()
+        .map(|row| statement_package_of(row).ok_or_else(malformed))
+        .collect()
+}
+
 fn year_closing_of(row: &Value) -> Option<YearClosing> {
     let status = req_text(row, "status")?;
     if !matches!(
@@ -15831,6 +16177,29 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.tax_package_detail(id) })
     }
 
+    fn get_financial_report<'a>(
+        &'a self,
+        chart_id: Option<&'a str>,
+        period_id: Option<&'a str>,
+        start_date: Option<&'a str>,
+        end_date: Option<&'a str>,
+    ) -> Fut<'a, FinancialReport> {
+        Box::pin(
+            async move { self.financial_report_data(chart_id, period_id, start_date, end_date) },
+        )
+    }
+
+    fn get_today<'a>(&'a self) -> Fut<'a, Today> {
+        Box::pin(async move { self.today_data() })
+    }
+
+    fn list_statement_packages<'a>(
+        &'a self,
+        chart_id: &'a str,
+    ) -> Fut<'a, Vec<StatementPackage>> {
+        Box::pin(async move { self.statement_packages_data(chart_id) })
+    }
+
     fn prepare_tax_entry<'a>(
         &'a self,
         input: &'a TaxEntryPrepareInput,
@@ -17128,6 +17497,138 @@ mod detail_tests {
         let calls = seen.lock().expect("lock");
         assert_eq!(calls.len(), 1);
         assert!(calls[0].ends_with("/finance/assets"));
+    }
+
+    #[test]
+    fn financial_report_parses_amounts_and_trial_rows() {
+        let body = serde_json::json!({
+            "data": {
+                "dates": {"startDate": "2026-01-01", "endDate": "2026-01-31"},
+                "balanceSheet": {"assets": "1000.00", "liabilities": "250.00", "equity": "750.00", "recordedEquity": "700.00", "unclosedProfit": "50.00"},
+                "profitAndLoss": {"revenue": "50.00", "expenses": "0.00", "otherIncome": "0.00", "otherExpenses": "0.00", "netProfit": "50.00"},
+                "trialBalance": [
+                    {"id": "acct-cash", "code": "1000", "name": "Cash", "category": "asset", "debit": "100000", "credit": "0", "balance": "100000"},
+                    {"id": "acct-sales", "code": "4000", "name": "Sales", "category": "revenue", "debit": "0", "credit": "5000", "balance": "-5000"}
+                ]
+            },
+            "context": {"permissions": ["finance.read"], "role": "accountant"}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let report = run(port.get_financial_report(
+            Some("chart-1"),
+            None,
+            Some("2026-01-01"),
+            Some("2026-01-31"),
+        ))
+        .expect("report");
+        assert_eq!(report.start_date.as_deref(), Some("2026-01-01"));
+        assert_eq!(report.end_date.as_deref(), Some("2026-01-31"));
+        assert_eq!(report.balance_sheet.assets, "1000.00");
+        assert_eq!(report.balance_sheet.unclosed_profit, "50.00");
+        assert_eq!(report.profit_and_loss.net_profit, "50.00");
+        assert_eq!(report.trial_balance.len(), 2);
+        assert_eq!(report.trial_balance[0].code, "1000");
+        assert_eq!(report.trial_balance[0].balance_minor, 100_000);
+        assert_eq!(report.trial_balance[1].balance_minor, -5_000);
+        assert!(report.access.read && !report.access.can_write());
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("/finance/reports?chart=chart-1"), "{}", calls[0]);
+        assert!(calls[0].contains("startDate=2026-01-01"), "{}", calls[0]);
+        assert!(calls[0].contains("endDate=2026-01-31"), "{}", calls[0]);
+    }
+
+    #[test]
+    fn financial_report_rejects_malformed_rows() {
+        let bad_trial = r#"{"data":{"dates":{"startDate":null,"endDate":null},"balanceSheet":{"assets":"0.00","liabilities":"0.00","equity":"0.00","recordedEquity":"0.00","unclosedProfit":"0.00"},"profitAndLoss":{"revenue":"0.00","expenses":"0.00","otherIncome":"0.00","otherExpenses":"0.00","netProfit":"0.00"},"trialBalance":[{"code":"1000","name":"Cash","category":"asset","debit":"soon","credit":"0","balance":"0"}]},"context":{}}"#;
+        assert!(financial_report_of(&data(bad_trial), Access::default()).is_err());
+        let bad_amount = r#"{"data":{"dates":{"startDate":null,"endDate":null},"balanceSheet":{"assets":"1,000.00","liabilities":"0.00","equity":"0.00","recordedEquity":"0.00","unclosedProfit":"0.00"},"profitAndLoss":{"revenue":"0.00","expenses":"0.00","otherIncome":"0.00","otherExpenses":"0.00","netProfit":"0.00"},"trialBalance":[]},"context":{}}"#;
+        assert!(financial_report_of(&data(bad_amount), Access::default()).is_err());
+        let missing = r#"{"data":{"dates":{"startDate":null,"endDate":null},"trialBalance":[]},"context":{}}"#;
+        assert!(financial_report_of(&data(missing), Access::default()).is_err());
+    }
+
+    #[test]
+    fn today_parses_attention_and_calls_today_route() {
+        let body = serde_json::json!({
+            "data": {
+                "canApprove": true,
+                "canPay": false,
+                "canPrepare": true,
+                "currency": "THB",
+                "totalAttention": 5,
+                "attention": [
+                    {"id": "receivable-overdue", "label": "Overdue receivables", "description": "Follow up collection", "count": 2, "amountMinor": null, "currency": null, "amounts": [{"currency": "THB", "amountMinor": 10000}, {"currency": "USD", "amountMinor": 20000}], "href": "finance/invoices?kind=receivable&queue=open", "tone": "urgent"},
+                    {"id": "invoice-review", "label": "Documents to review", "description": "Review before approval", "count": 3, "amountMinor": null, "currency": "THB", "href": "finance/invoices?status=draft", "tone": "attention"}
+                ]
+            },
+            "context": {"permissions": ["finance.read", "finance.write", "finance.approve"], "role": "accountant"}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let today = run(port.get_today()).expect("today");
+        assert!(today.can_approve && today.can_prepare && !today.can_pay);
+        assert_eq!(today.currency.as_deref(), Some("THB"));
+        assert_eq!(today.total_attention, 5);
+        assert_eq!(today.attention.len(), 2);
+        assert_eq!(today.attention[0].amounts.len(), 2);
+        assert_eq!(today.attention[0].amounts[1].currency, "USD");
+        assert_eq!(today.attention[0].amount_minor, None);
+        assert_eq!(today.attention[1].currency.as_deref(), Some("THB"));
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("/finance/today"), "{}", calls[0]);
+    }
+
+    #[test]
+    fn today_rejects_malformed_rows() {
+        let bad_tone = r#"{"data":{"canApprove":false,"canPay":false,"canPrepare":false,"currency":null,"totalAttention":1,"attention":[{"id":"x","label":"X","description":"d","count":1,"amountMinor":null,"currency":null,"href":"finance/bank","tone":"loud"}]}}"#;
+        assert!(today_of(&data(bad_tone)).is_err());
+        let negative = r#"{"data":{"canApprove":false,"canPay":false,"canPrepare":false,"currency":null,"totalAttention":0,"attention":[{"id":"x","label":"X","description":"d","count":-1,"amountMinor":null,"currency":null,"href":"finance/bank","tone":"normal"}]}}"#;
+        assert!(today_of(&data(negative)).is_err());
+        let mismatch = r#"{"data":{"canApprove":false,"canPay":false,"canPrepare":false,"currency":null,"totalAttention":9,"attention":[{"id":"x","label":"X","description":"d","count":1,"amountMinor":null,"currency":null,"href":"finance/bank","tone":"normal"}]}}"#;
+        assert!(today_of(&data(mismatch)).is_err());
+        let missing_flag = r#"{"data":{"canPay":false,"canPrepare":false,"currency":null,"totalAttention":0,"attention":[]}}"#;
+        assert!(today_of(&data(missing_flag)).is_err());
+    }
+
+    #[test]
+    fn statement_packages_parses_rows_and_calls_reporting_route() {
+        let body = serde_json::json!({
+            "data": {
+                "packages": [
+                    {"id": "pkg-2", "start_date": "2026-01-01", "end_date": "2026-01-31", "comparative_start_date": "2025-01-01", "comparative_end_date": "2025-01-31", "edition": 2, "previous_package_id": "pkg-1", "status": "draft", "version": 3, "prepared_by": "user-1", "reviewed_by": null, "source_fingerprint": "abc", "created_at": "2026-02-01T00:00:00Z"},
+                    {"id": "pkg-1", "start_date": "2025-01-01", "end_date": "2025-01-31", "comparative_start_date": "2024-01-01", "comparative_end_date": "2024-01-31", "edition": 1, "previous_package_id": null, "status": "issued", "version": 2, "prepared_by": "user-1", "reviewed_by": "user-2", "source_fingerprint": "def", "created_at": "2025-02-01T00:00:00Z"}
+                ],
+                "closings": [],
+                "accounts": []
+            },
+            "context": {"permissions": ["finance.read"], "role": "accountant"}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let packages = run(port.list_statement_packages("chart-1")).expect("packages");
+        assert_eq!(packages.len(), 2);
+        assert_eq!(packages[0].id, "pkg-2");
+        assert_eq!(packages[0].edition, 2);
+        assert_eq!(packages[0].previous_package_id.as_deref(), Some("pkg-1"));
+        assert_eq!(packages[0].version, 3);
+        assert_eq!(packages[1].status, "issued");
+        assert_eq!(packages[1].previous_package_id, None);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].ends_with("/finance/statement-packages?chartId=chart-1"), "{}", calls[0]);
+    }
+
+    #[test]
+    fn statement_packages_rejects_malformed_rows() {
+        let bad_status = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"posted","version":1,"prepared_by":"user-1"}]},"context":{}}"#;
+        assert!(statement_packages_of(&data(bad_status)).is_err());
+        let bad_date = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"Jan 2026","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"draft","version":1,"prepared_by":"user-1"}]},"context":{}}"#;
+        assert!(statement_packages_of(&data(bad_date)).is_err());
+        let missing = r#"{"data":{"closings":[],"accounts":[]},"context":{}}"#;
+        assert!(statement_packages_of(&data(missing)).is_err());
     }
 
     #[test]

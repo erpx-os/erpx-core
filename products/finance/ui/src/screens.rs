@@ -16,13 +16,14 @@ use crate::port::{
     DecidedBookRule, DecidedDueDraft, DecidedFixedAsset, DecidedFixedDisposal, DecidedPayment,
     DecidedYearClosing, DimensionCreateInput,
     DecidedAccountingProfile, DimensionValueInput, DueDraft, DueDraftPage, DueDraftScheduleInput,
-    EditedJournal, DepreciatedFixedAsset, FixedAsset, FixedAssetActivateInput,
+    EditedJournal, DepreciatedFixedAsset, FinancialReport, FixedAsset, FixedAssetActivateInput,
     FixedAssetCreateInput, FixedAssetDepreciateInput, FixedAssetDetail, FixedAssetDisposal,
     FixedAssetDisposalInput, FixedAssetEditInput, FixedAssetPage, PreparedFixedDisposal,
     DecidedInstrument, DecidedTax, ExportedTaxPackage, InstrumentAccount, InstrumentEdition,
     InstrumentPrepareInput, PreparedTaxCorrection, PreparedTaxEntry, PreparedTaxPackage,
     TaxCandidate, TaxCorrection, TaxCorrectionDetail, TaxCorrectionPrepareInput,
-    TaxEntry, TaxEntryDetail, TaxEntryPrepareInput, TaxFilingInput, TaxPackage,
+    TaxEntry, TaxEntryDetail, TaxEntryPrepareInput, TaxFilingInput, TaxPackage, Today,
+    TodayAttention, TrialBalanceRow,
     BusinessBill, BusinessBillCorrectionInput, BusinessBillInput, BusinessBillRevisionInput,
     BusinessBillingFields, BusinessContract, BusinessContractPrepareInput,
     ContractCorrection, DecidedBillingCorrection, PreparedBillingCorrection,
@@ -34,7 +35,7 @@ use crate::port::{
     SalesDefaultsPrepareInput, SalesDefaultsWorkspaceData, SalesInvoiceCreateInput,
     SalesInvoiceLineInput, SalesInvoiceListData, SalesInvoiceRow, SalesListFilters,
     SalesMoneyRow, SalesPartyRef, SalesReceiptAllocation, SalesReceiptDetail,
-    SalesReceiptExportData,
+    SalesReceiptExportData, StatementPackage,
     CashForecast, CashForecastMonth, CollectionCase, CollectionInvoice, CollectionPage,
     CollectionPrepareInput,
     CollectionReviseInput, CollectionWorkspace, DecidedCollection, PreparedCollection,
@@ -4675,6 +4676,110 @@ pub fn confirm_instrument_reverse(
 
 pub fn thb(minor: i64) -> String {
     money(minor, "THB")
+}
+
+pub fn report_trial_row(row: &TrialBalanceRow) -> Row {
+    Row {
+        id: row.code.clone(),
+        title: format!("{} · {}", row.code, row.name),
+        sub: join_bits(&[
+            &row.category,
+            &format!("debit {}", money(row.debit_minor, "")),
+            &format!("credit {}", money(row.credit_minor, "")),
+        ]),
+        amount: money(row.balance_minor, ""),
+    }
+}
+
+pub fn report_trial_rows(report: &FinancialReport) -> Vec<Row> {
+    report.trial_balance.iter().map(report_trial_row).collect()
+}
+
+pub fn report_dates_line(report: &FinancialReport) -> String {
+    match (&report.start_date, &report.end_date) {
+        (Some(start), Some(end)) => format!("{start} to {end}"),
+        (Some(start), None) => format!("From {start}"),
+        (None, Some(end)) => format!("To {end}"),
+        (None, None) => "All posted entries".to_owned(),
+    }
+}
+
+pub fn statement_package_row(package: &StatementPackage) -> Row {
+    Row {
+        id: package.id.clone(),
+        title: format!("{} to {}", package.start_date, package.end_date),
+        sub: join_bits(&[
+            &format!("edition {}", package.edition),
+            &format!("comparative {} to {}", package.comparative_start_date, package.comparative_end_date),
+            &format!("{} · v{}", package.status, package.version),
+            &format!("prepared by {}", package.prepared_by),
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn statement_package_rows(packages: &[StatementPackage]) -> Vec<Row> {
+    packages.iter().map(statement_package_row).collect()
+}
+
+pub fn today_role_line(today: &Today) -> &'static str {
+    if today.can_approve {
+        "Decisions and exceptions blocking posting or period close"
+    } else if today.can_pay {
+        "Payment obligations, bank results, and unreconciled items"
+    } else if today.can_prepare {
+        "Documents and accounting entries to prepare and submit for approval"
+    } else {
+        "Financial status and records available to review"
+    }
+}
+
+pub fn today_attention_amount(item: &TodayAttention) -> String {
+    if !item.amounts.is_empty() {
+        item.amounts
+            .iter()
+            .map(|amount| money(amount.amount_minor, &amount.currency))
+            .collect::<Vec<String>>()
+            .join(" · ")
+    } else if item.amount_minor.is_some_and(|value| value > 0)
+        && item.currency.is_some()
+    {
+        money(
+            item.amount_minor.expect("amount"),
+            item.currency.as_deref().expect("currency"),
+        )
+    } else {
+        "Open records".to_owned()
+    }
+}
+
+pub fn today_row(item: &TodayAttention) -> Row {
+    Row {
+        id: item.id.clone(),
+        title: item.label.clone(),
+        sub: join_bits(&[&item.description, &item.tone]),
+        amount: format!("{} {}", item.count, today_attention_amount(item)),
+    }
+}
+
+pub fn today_rows(today: &Today) -> Vec<Row> {
+    today.attention.iter().map(today_row).collect()
+}
+
+pub fn account_row(account: &AccountRef) -> Row {
+    Row {
+        id: account.id.clone(),
+        title: format!("{} · {}", account.code, account.name),
+        sub: join_bits(&[
+            &account.status,
+            account.currency.as_deref().unwrap_or(""),
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn account_rows(accounts: &[AccountRef]) -> Vec<Row> {
+    accounts.iter().map(account_row).collect()
 }
 
 pub fn tax_entry_row(entry: &TaxEntry) -> Row {
@@ -16203,6 +16308,66 @@ pub fn InvoiceRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
     }
 }
 
+pub fn record_section(section: Option<&str>) -> Option<&'static str> {
+    match section {
+        None | Some("") | Some("overview") => Some("overview"),
+        Some(_) => None,
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn InvoiceRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Invoice", &holding_slug)}
+                section { class: "fin-card", aria_label: "Invoice record",
+                    {not_found("Invoice not found")}
+                }
+            }
+        }
+    } else {
+        InvoiceRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn InvoiceRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    InvoiceRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn InvoiceRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Invoice", &holding_slug)}
+                section { class: "fin-card", aria_label: "Invoice record",
+                    {not_found("Invoice not found")}
+                }
+            }
+        }
+    } else {
+        InvoiceRecordPane(port, holding_slug, id)
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -16476,6 +16641,59 @@ pub fn JournalRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
 }
 
 #[allow(non_snake_case)]
+pub fn JournalRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Journal", &holding_slug)}
+                section { class: "fin-card", aria_label: "Journal record",
+                    {not_found("Journal not found")}
+                }
+            }
+        }
+    } else {
+        JournalRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn JournalRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    JournalRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn JournalRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Journal", &holding_slug)}
+                section { class: "fin-card", aria_label: "Journal record",
+                    {not_found("Journal not found")}
+                }
+            }
+        }
+    } else {
+        JournalRecordPane(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn BankReconciliation(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "fin-root",
@@ -16635,6 +16853,59 @@ pub fn RefundRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String
                 }
             }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RefundRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Refund", &holding_slug)}
+                section { class: "fin-card", aria_label: "Refund record",
+                    {not_found("Refund not found")}
+                }
+            }
+        }
+    } else {
+        RefundRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RefundRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    RefundRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn RefundRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Refund", &holding_slug)}
+                section { class: "fin-card", aria_label: "Refund record",
+                    {not_found("Refund not found")}
+                }
+            }
+        }
+    } else {
+        RefundRecordPane(port, holding_slug, id)
     }
 }
 
@@ -16801,6 +17072,59 @@ pub fn PaymentRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
                 }
             }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PaymentRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Payment", &holding_slug)}
+                section { class: "fin-card", aria_label: "Payment record",
+                    {not_found("Payment not found")}
+                }
+            }
+        }
+    } else {
+        PaymentRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PaymentRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    PaymentRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn PaymentRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Payment", &holding_slug)}
+                section { class: "fin-card", aria_label: "Payment record",
+                    {not_found("Payment not found")}
+                }
+            }
+        }
+    } else {
+        PaymentRecordPane(port, holding_slug, id)
     }
 }
 
@@ -35647,6 +35971,463 @@ fn TaxFilingForm(
     }
 }
 
+#[allow(non_snake_case)]
+pub fn Reports(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let mut chart_sel = use_signal(String::new);
+    let mut period_in = use_signal(String::new);
+    let mut start_in = use_signal(String::new);
+    let mut end_in = use_signal(String::new);
+    let chart_sig = chart_sel;
+    let period_sig = period_in;
+    let start_sig = start_in;
+    let end_sig = end_in;
+    let first = port.clone();
+    let charts_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_charts().await }
+    });
+    let second = port.clone();
+    let report_res = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let chart = chart_sig.read().clone();
+            let period = period_sig.read().clone();
+            let start = start_sig.read().clone();
+            let end = end_sig.read().clone();
+            p.get_financial_report(
+                if chart.is_empty() { None } else { Some(chart.as_str()) },
+                if period.is_empty() { None } else { Some(period.as_str()) },
+                if start.is_empty() { None } else { Some(start.as_str()) },
+                if end.is_empty() { None } else { Some(end.as_str()) },
+            )
+            .await
+        }
+    });
+    let third = port.clone();
+    let packages_res = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let chart = chart_sig.read().clone();
+            if chart.is_empty() {
+                let charts = p.list_charts().await?;
+                match charts.first() {
+                    Some(first) => p.list_statement_packages(&first.id).await,
+                    None => Ok(Vec::new()),
+                }
+            } else {
+                p.list_statement_packages(&chart).await
+            }
+        }
+    });
+    let apply_cb = Callback::new(move |_: ()| {
+        let mut r = report_res;
+        r.restart();
+        let mut p = packages_res;
+        p.restart();
+    });
+    let retry_charts = Callback::new(move |_: ()| {
+        let mut r = charts_res;
+        r.restart();
+    });
+    let retry_report = Callback::new(move |_: ()| {
+        let mut r = report_res;
+        r.restart();
+    });
+    let retry_packages = Callback::new(move |_: ()| {
+        let mut r = packages_res;
+        r.restart();
+    });
+    let got_charts = charts_res.read();
+    let (charts, charts_error) = match view((*got_charts).as_ref()) {
+        View::Ready(list) => (Some(list.clone()), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let got = report_res.read();
+    let (rows, data, error) = match view((*got).as_ref()) {
+        View::Ready(report) => (report_trial_rows(report), Some(report.clone()), None),
+        View::Fail(err) => (Vec::new(), None, Some(err.clone())),
+        View::Wait => (Vec::new(), None, None),
+    };
+    let waiting = (*got).is_none();
+    let got_packages = packages_res.read();
+    let (package_rows, packages_error) = match view((*got_packages).as_ref()) {
+        View::Ready(list) => (statement_package_rows(list), None),
+        View::Fail(err) => (Vec::new(), Some(err.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let packages_waiting = (*got_packages).is_none();
+    let chart_now = chart_sel.read().clone();
+    let period_now = period_in.read().clone();
+    let start_now = start_in.read().clone();
+    let end_now = end_in.read().clone();
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Reports", &holding_slug)}
+            section { class: "fin-card", aria_label: "Report scope",
+                h2 { class: "fin-h2", "Financial statements" }
+                p { class: "fin-muted", "Trial balance, balance sheet and profit and loss from posted entries for this Company." }
+                if let Some(list) = &charts {
+                    label { class: "fin-label", r#for: "fin-report-chart", "Ledger" }
+                    select { id: "fin-report-chart", class: "fin-select", value: "{chart_now}",
+                        onchange: move |event| { chart_sel.set(event.value()); apply_cb.call(()); },
+                        option { value: "", "Default ledger" }
+                        for chart in list.clone() {
+                            option { key: "{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                        }
+                    }
+                }
+                if let Some(err) = &charts_error {
+                    {fail_block(err, retry_charts)}
+                }
+                div { class: "fin-form-row",
+                    div {
+                        label { class: "fin-label", r#for: "fin-report-period", "Period ID" }
+                        input { id: "fin-report-period", class: "fin-input", value: "{period_now}", oninput: move |event| period_in.set(event.value()) }
+                    }
+                    div {
+                        label { class: "fin-label", r#for: "fin-report-start", "Start date" }
+                        input { id: "fin-report-start", class: "fin-input", value: "{start_now}", placeholder: "YYYY-MM-DD", oninput: move |event| start_in.set(event.value()) }
+                    }
+                    div {
+                        label { class: "fin-label", r#for: "fin-report-end", "End date" }
+                        input { id: "fin-report-end", class: "fin-input", value: "{end_now}", placeholder: "YYYY-MM-DD", oninput: move |event| end_in.set(event.value()) }
+                    }
+                }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| apply_cb.call(()), "Load report" }
+                }
+                if let Some(report) = &data {
+                    p { class: "fin-muted", "{report_dates_line(report)}" }
+                }
+            }
+            section { class: "fin-card", aria_label: "Report result",
+                if waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(err) = &error {
+                    {fail_block(err, retry_report)}
+                }
+                if let Some(report) = &data {
+                    h2 { class: "fin-h2", "Balance sheet" }
+                    p { class: "fin-muted", "Assets {report.balance_sheet.assets}" }
+                    p { class: "fin-muted", "Liabilities {report.balance_sheet.liabilities}" }
+                    p { class: "fin-muted", "Equity {report.balance_sheet.equity}" }
+                    p { class: "fin-muted", "Recorded equity {report.balance_sheet.recorded_equity}" }
+                    p { class: "fin-muted", "Unclosed profit {report.balance_sheet.unclosed_profit}" }
+                    h2 { class: "fin-h2", "Profit and loss" }
+                    p { class: "fin-muted", "Revenue {report.profit_and_loss.revenue}" }
+                    p { class: "fin-muted", "Expenses {report.profit_and_loss.expenses}" }
+                    p { class: "fin-muted", "Other income {report.profit_and_loss.other_income}" }
+                    p { class: "fin-muted", "Other expenses {report.profit_and_loss.other_expenses}" }
+                    p { class: "fin-muted", "Net profit {report.profit_and_loss.net_profit}" }
+                    h2 { class: "fin-h2", "Trial balance" }
+                    if rows.is_empty() {
+                        div { class: "fin-empty",
+                            p { class: "fin-empty-title", "No trial balance rows for this scope" }
+                            p { class: "fin-muted", "Posted entries will appear here as soon as they are recorded for the selected ledger and dates." }
+                        }
+                    }
+                    div { class: "fin-rows",
+                        for row in rows.clone() {
+                            div { class: "fin-row", key: "{row.id}",
+                                span {
+                                    span { class: "fin-row-title", "{row.title}" }
+                                    span { class: "fin-row-sub", "{row.sub}" }
+                                }
+                                span { class: "fin-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                }
+            }
+            section { class: "fin-card", aria_label: "Statement editions",
+                h2 { class: "fin-h2", "Statement editions" }
+                p { class: "fin-muted", "Retained statement editions for the selected ledger, newest first." }
+                if packages_waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(err) = &packages_error {
+                    {fail_block(err, retry_packages)}
+                }
+                if !packages_waiting && packages_error.is_none() {
+                    if package_rows.is_empty() {
+                        div { class: "fin-empty",
+                            p { class: "fin-empty-title", "No statement editions yet" }
+                            p { class: "fin-muted", "Prepared statement editions will appear here as soon as they are recorded for this ledger." }
+                        }
+                    }
+                    div { class: "fin-rows",
+                        for row in package_rows.clone() {
+                            div { class: "fin-row", key: "{row.id}",
+                                span {
+                                    span { class: "fin-row-title", "{row.title}" }
+                                    span { class: "fin-row-sub", "{row.sub}" }
+                                }
+                                span { class: "fin-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn Setup(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let charts = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_charts().await }
+    });
+    let second = port.clone();
+    let books = use_resource(move || {
+        let p = second.clone();
+        async move { p.get_book_workspace().await }
+    });
+    let third = port.clone();
+    let profiles = use_resource(move || {
+        let p = third.clone();
+        async move { p.get_accounting_profile_workspace().await }
+    });
+    let fourth = port.clone();
+    let periods = use_resource(move || {
+        let p = fourth.clone();
+        async move { p.list_periods_all().await }
+    });
+    let got_charts = charts.read();
+    let (chart_value, chart_caption) = tile(view((*got_charts).as_ref()), |list: &Vec<ChartRef>| {
+        (list.len(), false)
+    });
+    let got_books = books.read();
+    let (book_value, book_caption) = tile(view((*got_books).as_ref()), |ws: &BookWorkspace| {
+        (ws.rules.len(), false)
+    });
+    let got_profiles = profiles.read();
+    let (profile_value, profile_caption) =
+        tile(view((*got_profiles).as_ref()), |ws: &AccountingProfileWorkspace| {
+            (ws.profiles.len(), false)
+        });
+    let got_periods = periods.read();
+    let (period_value, period_caption) = tile(view((*got_periods).as_ref()), |page: &PeriodPage| {
+        (page.items.len(), false)
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Setup", &holding_slug)}
+            section { class: "fin-tiles", aria_label: "Finance setup summary",
+                div { class: "fin-tile",
+                    span { class: "fin-tile-label", "Charts" }
+                    span { class: "fin-tile-value", "{chart_value}" }
+                    span { class: "fin-tile-caption", "{chart_caption}" }
+                }
+                div { class: "fin-tile",
+                    span { class: "fin-tile-label", "Book rules" }
+                    span { class: "fin-tile-value", "{book_value}" }
+                    span { class: "fin-tile-caption", "{book_caption}" }
+                }
+                div { class: "fin-tile",
+                    span { class: "fin-tile-label", "Accounting profiles" }
+                    span { class: "fin-tile-value", "{profile_value}" }
+                    span { class: "fin-tile-caption", "{profile_caption}" }
+                }
+                div { class: "fin-tile",
+                    span { class: "fin-tile-label", "Periods" }
+                    span { class: "fin-tile-value", "{period_value}" }
+                    span { class: "fin-tile-caption", "{period_caption}" }
+                }
+            }
+            section { class: "fin-card", aria_label: "Setup areas",
+                h2 { class: "fin-h2", "Setup areas" }
+                p { class: "fin-muted", "Ledgers and accounts are configured under Books. Statutory accounting profiles decide fiscal years. Periods control opening, closing and reopening." }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn Accounts(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let mut chart_sel = use_signal(String::new);
+    let chart_sig = chart_sel;
+    let first = port.clone();
+    let charts_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_charts().await }
+    });
+    let second = port.clone();
+    let accounts_res = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let chart = chart_sig.read().clone();
+            if chart.is_empty() {
+                let charts = p.list_charts().await?;
+                match charts.first() {
+                    Some(first) => p.list_accounts(&first.id).await,
+                    None => Ok(Vec::new()),
+                }
+            } else {
+                p.list_accounts(&chart).await
+            }
+        }
+    });
+    let apply_cb = Callback::new(move |_: ()| {
+        let mut r = accounts_res;
+        r.restart();
+    });
+    let retry_charts = Callback::new(move |_: ()| {
+        let mut r = charts_res;
+        r.restart();
+    });
+    let retry_accounts = Callback::new(move |_: ()| {
+        let mut r = accounts_res;
+        r.restart();
+    });
+    let got_charts = charts_res.read();
+    let (charts, charts_error) = match view((*got_charts).as_ref()) {
+        View::Ready(list) => (Some(list.clone()), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let got = accounts_res.read();
+    let (rows, error) = match view((*got).as_ref()) {
+        View::Ready(list) => (account_rows(list), None),
+        View::Fail(err) => (Vec::new(), Some(err.clone())),
+        View::Wait => (Vec::new(), None),
+    };
+    let waiting = (*got).is_none();
+    let chart_now = chart_sel.read().clone();
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Accounts", &holding_slug)}
+            section { class: "fin-card", aria_label: "Account ledger",
+                h2 { class: "fin-h2", "Chart of accounts" }
+                p { class: "fin-muted", "Accounts in the selected ledger with their status and currency." }
+                if let Some(list) = &charts {
+                    label { class: "fin-label", r#for: "fin-accounts-chart", "Ledger" }
+                    select { id: "fin-accounts-chart", class: "fin-select", value: "{chart_now}",
+                        onchange: move |event| { chart_sel.set(event.value()); apply_cb.call(()); },
+                        option { value: "", "Default ledger" }
+                        for chart in list.clone() {
+                            option { key: "{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                        }
+                    }
+                }
+                if let Some(err) = &charts_error {
+                    {fail_block(err, retry_charts)}
+                }
+                if waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(err) = &error {
+                    {fail_block(err, retry_accounts)}
+                }
+                if !waiting && error.is_none() {
+                    if rows.is_empty() {
+                        div { class: "fin-empty",
+                            p { class: "fin-empty-title", "No accounts in this ledger" }
+                            p { class: "fin-muted", "Accounts will appear here as soon as they are configured for the selected ledger." }
+                        }
+                    }
+                    div { class: "fin-rows",
+                        for row in rows.clone() {
+                            div { class: "fin-row", key: "{row.id}",
+                                span {
+                                    span { class: "fin-row-title", "{row.title}" }
+                                    span { class: "fin-row-sub", "{row.sub}" }
+                                }
+                                span { class: "fin-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn Today(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let today_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_today().await }
+    });
+    let retry_today = Callback::new(move |_: ()| {
+        let mut r = today_res;
+        r.restart();
+    });
+    let got = today_res.read();
+    let (data, error) = match view((*got).as_ref()) {
+        View::Ready(today) => (Some(today.clone()), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got).is_none();
+    let currency_line = data
+        .as_ref()
+        .and_then(|today| today.currency.as_deref())
+        .unwrap_or("Currency not configured");
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Today", &holding_slug)}
+            section { class: "fin-card", aria_label: "Finance today",
+                h2 { class: "fin-h2", "Finance today" }
+                if waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(err) = &error {
+                    {fail_block(err, retry_today)}
+                }
+                if let Some(today) = &data {
+                    p { class: "fin-muted", "{today_role_line(today)}" }
+                    p { class: "fin-muted", "Needs attention {today.total_attention}" }
+                    p { class: "fin-muted", "Current queue ordered by cash impact and period-close impact" }
+                    p { class: "fin-muted", "Company currency {currency_line}" }
+                }
+            }
+            section { class: "fin-card", aria_label: "Next actions",
+                h2 { class: "fin-h2", "Next actions" }
+                p { class: "fin-muted", "Select a card to open the records that need attention" }
+                if let Some(today) = &data {
+                    if today.attention.is_empty() {
+                        div { class: "fin-empty",
+                            p { class: "fin-empty-title", "No pending Finance actions" }
+                            p { class: "fin-muted", "Use Documents, Cash or Accounting to review Company records." }
+                        }
+                    }
+                    div { class: "fin-rows",
+                        for row in today_rows(today) {
+                            div { class: "fin-row", key: "{row.id}",
+                                span {
+                                    span { class: "fin-row-title", "{row.title}" }
+                                    span { class: "fin-row-sub", "{row.sub}" }
+                                }
+                                span { class: "fin-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                }
+            }
+            section { class: "fin-card", aria_label: "Invoice-to-bank workflow",
+                h2 { class: "fin-h2", "Invoice-to-bank workflow" }
+                p { class: "fin-muted", "Capture document — Record the source, party, dates, tax, and amount" }
+                p { class: "fin-muted", "Review and approve — Review the proposal and posting result before confirming" }
+                p { class: "fin-muted", "Schedule payment — Group approved obligations, export the file, and record the bank result" }
+                p { class: "fin-muted", "Reconcile and close — Match bank evidence, resolve differences, and lock the period" }
+            }
+            section { class: "fin-card", aria_label: "Auditable AI",
+                h2 { class: "fin-h2", "Let AI prepare; let people decide" }
+                p { class: "fin-muted", "Receipt proposals pin the source version and evidence that was actually read. A changed document invalidates the old proposal. AI cannot approve, post, pay, reconcile, or close a period, and the normal workflow remains available when AI is unavailable." }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinanceTab {
     Home,
@@ -35671,10 +36452,14 @@ pub enum FinanceTab {
     Collections,
     Contracts,
     Sales,
+    Reports,
+    Setup,
+    Accounts,
+    Today,
 }
 
 impl FinanceTab {
-    pub const ALL: [FinanceTab; 22] = [
+    pub const ALL: [FinanceTab; 26] = [
         FinanceTab::Home,
         FinanceTab::Invoices,
         FinanceTab::Journals,
@@ -35697,6 +36482,10 @@ impl FinanceTab {
         FinanceTab::Collections,
         FinanceTab::Contracts,
         FinanceTab::Sales,
+        FinanceTab::Reports,
+        FinanceTab::Setup,
+        FinanceTab::Accounts,
+        FinanceTab::Today,
     ];
 
     pub fn id(self) -> &'static str {
@@ -35723,6 +36512,10 @@ impl FinanceTab {
             FinanceTab::Collections => "collections",
             FinanceTab::Contracts => "contracts",
             FinanceTab::Sales => "sales",
+            FinanceTab::Reports => "reports",
+            FinanceTab::Setup => "setup",
+            FinanceTab::Accounts => "accounts",
+            FinanceTab::Today => "today",
         }
     }
 
@@ -35750,6 +36543,10 @@ impl FinanceTab {
             FinanceTab::Collections => "Collections",
             FinanceTab::Contracts => "Contracts",
             FinanceTab::Sales => "Sales & collections",
+            FinanceTab::Reports => "Reports",
+            FinanceTab::Setup => "Setup",
+            FinanceTab::Accounts => "Accounts",
+            FinanceTab::Today => "Today",
         }
     }
 }
@@ -35758,12 +36555,13 @@ pub fn finance_tab(id: &str) -> Option<FinanceTab> {
     FinanceTab::ALL.iter().copied().find(|tab| tab.id() == id)
 }
 
-const FIN_TAB_IDS: [&str; 22] = [
+const FIN_TAB_IDS: [&str; 26] = [
     "fx-fin-tab-0", "fx-fin-tab-1", "fx-fin-tab-2", "fx-fin-tab-3", "fx-fin-tab-4",
     "fx-fin-tab-5", "fx-fin-tab-6", "fx-fin-tab-7", "fx-fin-tab-8", "fx-fin-tab-9",
     "fx-fin-tab-10", "fx-fin-tab-11", "fx-fin-tab-12", "fx-fin-tab-13", "fx-fin-tab-14",
     "fx-fin-tab-15", "fx-fin-tab-16", "fx-fin-tab-17", "fx-fin-tab-18", "fx-fin-tab-19",
-    "fx-fin-tab-20", "fx-fin-tab-21",
+    "fx-fin-tab-20", "fx-fin-tab-21", "fx-fin-tab-22", "fx-fin-tab-23", "fx-fin-tab-24",
+    "fx-fin-tab-25",
 ];
 
 fn trap_next(current: usize, count: usize, reverse: bool) -> usize {
@@ -35861,6 +36659,10 @@ pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 FinanceTab::Collections => rsx! { { Collections(port.clone(), holding_slug.clone()) } },
                 FinanceTab::Contracts => rsx! { { Contracts(port.clone(), holding_slug.clone()) } },
                 FinanceTab::Sales => rsx! { { Sales(port.clone(), holding_slug.clone()) } },
+                FinanceTab::Reports => rsx! { { Reports(port.clone(), holding_slug.clone()) } },
+                FinanceTab::Setup => rsx! { { Setup(port.clone(), holding_slug.clone()) } },
+                FinanceTab::Accounts => rsx! { { Accounts(port.clone(), holding_slug.clone()) } },
+                FinanceTab::Today => rsx! { { Today(port.clone(), holding_slug.clone()) } },
             }
         }
     }
@@ -35869,7 +36671,10 @@ pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
 #[cfg(test)]
 mod review_tests {
     use super::*;
-    use crate::port::{DimensionDefinition, DimensionValue, FixedAssetDepreciation, FixedAssetEvent};
+    use crate::port::{
+        DimensionDefinition, DimensionValue, FixedAssetDepreciation, FixedAssetEvent,
+        ReportBalanceSheet, ReportProfitAndLoss,
+    };
 
     fn line(code: &str, name: &str, debit: i64, credit: i64) -> JournalLine {
         JournalLine {
@@ -38727,7 +39532,7 @@ mod review_tests {
         assert_eq!(finance_tab("accruals"), Some(FinanceTab::Accruals));
         assert_eq!(FinanceTab::Accruals.id(), "accruals");
         assert_eq!(FinanceTab::Accruals.label(), "Accruals");
-        assert_eq!(FinanceTab::ALL.len(), 22);
+        assert_eq!(FinanceTab::ALL.len(), 26);
     }
 
     fn year_closing(status: &str, version: i64, prepared_by: &str) -> YearClosing {
@@ -39591,7 +40396,7 @@ mod review_tests {
         assert_eq!(FinanceTab::Engines.label(), "Calculations");
         assert_eq!(finance_tab("engines"), Some(FinanceTab::Engines));
         assert!(FinanceTab::ALL.contains(&FinanceTab::Engines));
-        assert_eq!(FinanceTab::ALL.len(), 22);
+        assert_eq!(FinanceTab::ALL.len(), 26);
     }
 
     fn asset_ref() -> AssetRef {
@@ -40522,7 +41327,7 @@ mod review_tests {
         assert_eq!(FinanceTab::FixedAssets.label(), "Fixed assets");
         assert_eq!(finance_tab("fixed-assets"), Some(FinanceTab::FixedAssets));
         assert!(FinanceTab::ALL.contains(&FinanceTab::FixedAssets));
-        assert_eq!(FinanceTab::ALL.len(), 22);
+        assert_eq!(FinanceTab::ALL.len(), 26);
         let page = FixedAssetPage {
             items: vec![fixed_asset("draft", 1), fixed_asset("in_service", 2)],
             access: full_access(),
@@ -41125,7 +41930,7 @@ mod review_tests {
         assert_eq!(FinanceTab::Instruments.label(), "Instruments");
         assert_eq!(finance_tab("instruments"), Some(FinanceTab::Instruments));
         assert!(FinanceTab::ALL.contains(&FinanceTab::Instruments));
-        assert_eq!(FinanceTab::ALL.len(), 22);
+        assert_eq!(FinanceTab::ALL.len(), 26);
         let ws = instrument_workspace(full_access(), Some("user-9"));
         let clauses = instrument_chart_options(&ws.accounts);
         assert_eq!(clauses.len(), 1);
@@ -41697,7 +42502,7 @@ mod review_tests {
         assert_eq!(FinanceTab::TaxRegister.label(), "VAT register");
         assert_eq!(finance_tab("tax"), Some(FinanceTab::TaxRegister));
         assert!(FinanceTab::ALL.contains(&FinanceTab::TaxRegister));
-        assert_eq!(FinanceTab::ALL.len(), 22);
+        assert_eq!(FinanceTab::ALL.len(), 26);
         let mut ws = tax_workspace(full_access(), Some("user-9"));
         ws.entries = vec![tax_entry("prepared", 1, "user-1")];
         ws.candidates = vec![tax_candidate("inv-1", "receivable")];
@@ -41707,6 +42512,133 @@ mod review_tests {
         assert!(tax_summary(&ws).contains("1 entries"));
         assert!(tax_summary(&ws).contains("1 candidates"));
         assert!(tax_reconciliation_ready(&ws));
+    }
+
+    #[test]
+    fn reports_tab_round_trips() {
+        assert_eq!(FinanceTab::Reports.id(), "reports");
+        assert_eq!(FinanceTab::Reports.label(), "Reports");
+        assert_eq!(finance_tab("reports"), Some(FinanceTab::Reports));
+        assert!(FinanceTab::ALL.contains(&FinanceTab::Reports));
+        assert_eq!(FinanceTab::ALL.len(), 26);
+        let report = FinancialReport {
+            start_date: Some("2026-01-01".to_owned()),
+            end_date: Some("2026-01-31".to_owned()),
+            balance_sheet: ReportBalanceSheet {
+                assets: "1000.00".to_owned(),
+                liabilities: "250.00".to_owned(),
+                equity: "750.00".to_owned(),
+                recorded_equity: "700.00".to_owned(),
+                unclosed_profit: "50.00".to_owned(),
+            },
+            profit_and_loss: ReportProfitAndLoss {
+                revenue: "50.00".to_owned(),
+                expenses: "0.00".to_owned(),
+                other_income: "0.00".to_owned(),
+                other_expenses: "0.00".to_owned(),
+                net_profit: "50.00".to_owned(),
+            },
+            trial_balance: vec![TrialBalanceRow {
+                code: "1000".to_owned(),
+                name: "Cash".to_owned(),
+                category: "asset".to_owned(),
+                debit_minor: 100_000,
+                credit_minor: 0,
+                balance_minor: 100_000,
+            }],
+            access: full_access(),
+        };
+        let rows = report_trial_rows(&report);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "1000 · Cash");
+        assert!(rows[0].sub.contains("asset"));
+        assert_eq!(rows[0].amount, "1,000.00");
+        assert_eq!(report_dates_line(&report), "2026-01-01 to 2026-01-31");
+    }
+
+    #[test]
+    fn setup_tab_round_trips() {
+        assert_eq!(FinanceTab::Setup.id(), "setup");
+        assert_eq!(FinanceTab::Setup.label(), "Setup");
+        assert_eq!(finance_tab("setup"), Some(FinanceTab::Setup));
+        assert!(FinanceTab::ALL.contains(&FinanceTab::Setup));
+        assert_eq!(FinanceTab::ALL.len(), 26);
+    }
+
+    #[test]
+    fn today_tab_round_trips() {
+        assert_eq!(FinanceTab::Today.id(), "today");
+        assert_eq!(FinanceTab::Today.label(), "Today");
+        assert_eq!(finance_tab("today"), Some(FinanceTab::Today));
+        assert!(FinanceTab::ALL.contains(&FinanceTab::Today));
+        assert_eq!(FinanceTab::ALL.len(), 26);
+        let today = Today {
+            can_approve: true,
+            can_pay: false,
+            can_prepare: true,
+            currency: Some("THB".to_owned()),
+            total_attention: 2,
+            attention: vec![TodayAttention {
+                id: "receivable-overdue".to_owned(),
+                label: "Overdue receivables".to_owned(),
+                description: "Follow up collection".to_owned(),
+                count: 2,
+                amount_minor: None,
+                currency: None,
+                amounts: vec![crate::port::TodayAmount {
+                    currency: "THB".to_owned(),
+                    amount_minor: 10_000,
+                }],
+                href: "finance/invoices?kind=receivable&queue=open".to_owned(),
+                tone: "urgent".to_owned(),
+            }],
+        };
+        assert_eq!(
+            today_role_line(&today),
+            "Decisions and exceptions blocking posting or period close"
+        );
+        let rows = today_rows(&today);
+        assert_eq!(rows[0].title, "Overdue receivables");
+        assert_eq!(rows[0].amount, "2 100.00 THB");
+    }
+
+    #[test]
+    fn accounts_tab_round_trips() {
+        assert_eq!(FinanceTab::Accounts.id(), "accounts");
+        assert_eq!(FinanceTab::Accounts.label(), "Accounts");
+        assert_eq!(finance_tab("accounts"), Some(FinanceTab::Accounts));
+        assert!(FinanceTab::ALL.contains(&FinanceTab::Accounts));
+        let package = StatementPackage {
+            id: "pkg-1".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-01-31".to_owned(),
+            comparative_start_date: "2025-01-01".to_owned(),
+            comparative_end_date: "2025-01-31".to_owned(),
+            edition: 2,
+            previous_package_id: Some("pkg-0".to_owned()),
+            status: "draft".to_owned(),
+            version: 3,
+            prepared_by: "user-1".to_owned(),
+        };
+        let row = statement_package_row(&package);
+        assert_eq!(row.id, "pkg-1");
+        assert_eq!(row.title, "2026-01-01 to 2026-01-31");
+        assert!(row.sub.contains("edition 2"));
+        assert!(row.sub.contains("draft · v3"));
+        let rows = statement_package_rows(std::slice::from_ref(&package));
+        assert_eq!(rows.len(), 1);
+        let account = AccountRef {
+            id: "acct-cash".to_owned(),
+            code: "1000".to_owned(),
+            name: "Cash".to_owned(),
+            status: "active".to_owned(),
+            currency: Some("THB".to_owned()),
+        };
+        let row = account_row(&account);
+        assert_eq!(row.title, "1000 · Cash");
+        assert!(row.sub.contains("active"));
+        assert!(row.sub.contains("THB"));
+        assert_eq!(account_rows(std::slice::from_ref(&account)).len(), 1);
     }
 }
 
@@ -49561,6 +50493,120 @@ pub fn Sales(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                         if let Some(edition) = ws.editions.iter().find(|edition| &edition.id == want) {
                             { SalesDefaultsDecideForm(port.clone(), edition.clone(), ws.access.clone(), ws.viewer_id.clone(), done) }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesNew(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let defaults_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_sales_defaults_workspace().await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = defaults_res;
+        r.restart();
+    });
+    let done = Callback::new(move |_: ()| {
+        let mut r = defaults_res;
+        r.restart();
+    });
+    let got = defaults_res.read();
+    let (data, error) = match view((*got).as_ref()) {
+        View::Ready(ws) => (Some(ws.clone()), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got).is_none();
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("New sales invoice", &holding_slug)}
+            p { class: "fin-muted", "Invoice completed services. Viewing this form creates nothing." }
+            if waiting {
+                p { class: "fin-muted", "Loading…" }
+            }
+            if let Some(err) = &error {
+                {fail_block(err, retry)}
+            }
+            if let Some(ws) = &data {
+                if !ws.access.write {
+                    p { class: "fin-muted", "Your role cannot create sales invoices." }
+                }
+                for issue in ws.issues.clone() {
+                    p { class: "fin-error", role: "alert", key: "{issue.currency}", "{issue.currency}: {issue.message}" }
+                }
+                {SalesInvoiceCreateForm(port.clone(), ws.clone(), done)}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesSettings(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let defaults_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_sales_defaults_workspace().await }
+    });
+    let mut picked_edition = use_signal(|| None::<String>);
+    let retry = Callback::new(move |_: ()| {
+        let mut r = defaults_res;
+        r.restart();
+    });
+    let done = Callback::new(move |_: ()| {
+        let mut r = defaults_res;
+        r.restart();
+    });
+    let got = defaults_res.read();
+    let (data, error) = match view((*got).as_ref()) {
+        View::Ready(ws) => (Some(ws.clone()), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got).is_none();
+    let picked_now = picked_edition.read().clone();
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Sales settings", &holding_slug)}
+            p { class: "fin-muted", "Finance approves the accounts used by customer documents." }
+            if waiting {
+                p { class: "fin-muted", "Loading…" }
+            }
+            if let Some(err) = &error {
+                {fail_block(err, retry)}
+            }
+            if let Some(ws) = &data {
+                if !ws.access.write {
+                    p { class: "fin-muted", "Your role cannot prepare sales defaults." }
+                }
+                for issue in ws.issues.clone() {
+                    p { class: "fin-error", role: "alert", key: "{issue.currency}", "{issue.currency}: {issue.message}" }
+                }
+                {SalesDefaultsPrepareForm(port.clone(), ws.clone(), done)}
+                h3 { class: "fin-h2", "Defaults editions" }
+                if ws.editions.is_empty() {
+                    p { class: "fin-muted", "No sales defaults editions yet." }
+                }
+                div { class: "fin-rows",
+                    for edition in ws.editions.clone() {
+                        button {
+                            key: "{edition.id}",
+                            class: "fin-row",
+                            aria_pressed: if picked_now.as_deref() == Some(edition.id.as_str()) { "true" } else { "false" },
+                            onclick: move |_| picked_edition.set(Some(edition.id.clone())),
+                            span { class: "fin-row-title", "{sales_defaults_edition_line(&edition)}" }
+                        }
+                    }
+                }
+                if let Some(want) = &picked_now {
+                    if let Some(edition) = ws.editions.iter().find(|edition| &edition.id == want) {
+                        {SalesDefaultsDecideForm(port.clone(), edition.clone(), ws.access.clone(), ws.viewer_id.clone(), done)}
                     }
                 }
             }
