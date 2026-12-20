@@ -21156,7 +21156,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                 )
                 .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
             );
-            let pair_backend = Arc::new(
+            let pair_backend =
                 crate::pair_command_transport::PairCommandBackend::try_new(
                     agent_pools.clone(),
                     pair_owner,
@@ -21169,11 +21169,11 @@ if !finance_payment_export_stub_targets.is_empty() {
                 .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?
                 .with_detach_pins(pair_detach_pins);
             #[cfg(feature = "existing-business")]
-            let pair_backend_builder = match pair_local_signer_for(&config) {
-                Some(signer) => pair_backend_builder.with_handshake_signer(signer),
-                None => pair_backend_builder,
+            let pair_backend = match pair_local_signer_for(&config) {
+                Some(signer) => pair_backend.with_handshake_signer(signer),
+                None => pair_backend,
             };
-            let pair_backend = Arc::new(pair_backend_builder);
+            let pair_backend = Arc::new(pair_backend);
             pair_worker = PairReplayWorkerHandle::start_with_restore_barrier(
                 pair_backend.clone(),
                 &pair_transport,
@@ -21246,11 +21246,11 @@ if !finance_payment_export_stub_targets.is_empty() {
                     );
                     router = router.merge(
                         pos_pair_submit_router(PosPairSubmitState {
-                            authorizer,
+                            authorizer: authorizer.clone(),
                             policy: config.policy.clone(),
                             backend: pair_backend.clone(),
-                            pool: holding_pool,
-                            holding_id,
+                            pool: holding_pool.clone(),
+                            holding_id: holding_id.clone(),
                             local_installation_id,
                         })
                         .layer(middleware::from_fn_with_state(
