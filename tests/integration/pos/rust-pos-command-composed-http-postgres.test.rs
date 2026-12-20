@@ -1171,10 +1171,18 @@ async fn native_front_projects_operational_sources_and_redacts_finance_and_recip
         let response=app.clone().oneshot(read("sale")).await.unwrap();let value=json(response).await;
         assert_eq!(value["data"]["frontReady"],false);assert_eq!(value["data"]["products"].as_array().unwrap().len(),0);
         let response=app.clone().oneshot(read("settings")).await.unwrap();assert_eq!(response.status(),StatusCode::UNPROCESSABLE_ENTITY);
-        sqlx::raw_sql("INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,config_json,created_by,updated_at) VALUES('hotel','company','branch','Linked property','2027-01-15','{}','fixture-a',0); UPDATE pos_registers SET mode='restaurant',property_id='hotel' WHERE id='register'")
+        sqlx::query("UPDATE pos_register_catalog SET enabled=true WHERE product_id='product'").execute(p.system.holdings[0].raw()).await.unwrap();
+        sqlx::raw_sql("INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,created_by,updated_at) VALUES('hotel','company','branch','Linked property','2027-01-15','setup','{}','fixture-a',0); UPDATE pos_registers SET mode='restaurant',property_id='hotel' WHERE id='register'")
             .execute(p.system.holdings[0].raw()).await.unwrap();
+        let response=app.clone().oneshot(read("sale")).await.unwrap();let status=response.status();let value=json(response).await;
+        assert_eq!(status,StatusCode::OK,"{value}");assert_eq!(value["data"]["frontReady"],false);
+        let blocked=value["data"]["frontSetup"]["blockedRegisters"].as_array().unwrap();
+        assert_eq!(blocked.len(),1);assert_eq!(blocked[0]["register_id"],"register");assert_eq!(blocked[0]["hotel_name"],"Linked property");assert_eq!(blocked[0]["hotel_state"],"setup");
+        let response=app.clone().oneshot(read("kitchen")).await.unwrap();let status=response.status();let value=json(response).await;
+        assert_eq!(status,StatusCode::OK,"{value}");assert_eq!(value["data"]["frontSetup"]["blockedRegisters"].as_array().unwrap().len(),1);
+        sqlx::query("UPDATE pms_properties SET state='open',business_date=(SELECT business_date FROM pos_sales WHERE id=$1) WHERE id='hotel'").bind(id).execute(p.system.holdings[0].raw()).await.unwrap();
         let response=app.oneshot(read("sale")).await.unwrap();let status=response.status();let value=json(response).await;
-        assert_eq!(status,StatusCode::SERVICE_UNAVAILABLE);assert_eq!(value["error"]["code"],"POS_HOTEL_WORKSPACE_UNAVAILABLE");
+        assert_eq!(status,StatusCode::OK,"{value}");assert_eq!(value["data"]["frontReady"],true);assert_eq!(value["data"]["frontSetup"]["blockedRegisters"].as_array().unwrap().len(),0);
     }).await;
 }
 

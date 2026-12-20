@@ -744,8 +744,8 @@ impl PgPosWorkspaceRead<'_> {
                     .await?,
             );
         }
-        source.has_linked_property=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pos_registers WHERE company_id=$1 AND ($2::text IS NULL OR branch_id=$2) AND property_id IS NOT NULL)")
-            .bind(company).bind(branch).fetch_one(&mut *self.connection).await?;
+        source.register_hotels=sqlx::query_scalar::<_,Value>("SELECT to_jsonb(row) FROM(SELECT r.id register_id,p.name hotel_name,p.state hotel_state,p.business_date,(p.config_json::jsonb->>'approvedBy' IS NOT NULL) finance_approved FROM pos_registers r LEFT JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"name\",\"business_date\",\"state\",\"config_json\" FROM pms_properties) p ON p.id=r.property_id AND p.company_id=r.company_id AND p.branch_id=r.branch_id WHERE r.company_id=$1 AND ($2::text IS NULL OR r.branch_id=$2) AND r.active=true ORDER BY r.id LIMIT 1001) row")
+            .bind(company).bind(branch).fetch_all(&mut *self.connection).await?;
         let raw: Option<String> =
             sqlx::query_scalar("SELECT service_policy_json FROM pos_settings WHERE company_id=$1")
                 .bind(company)
