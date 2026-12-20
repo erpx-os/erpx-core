@@ -11605,6 +11605,7 @@ async fn assemble_checked(
         let mut finance_accrual_workspace_targets: Vec<erpx_finance_server::public::finance_accrual_workspace_http::FinanceAccrualWorkspaceHttpTarget> = Vec::new();
         let mut finance_calculation_run_detail_targets: Vec<erpx_finance_server::public::finance_calculation_run_detail_http::FinanceCalculationRunDetailHttpTarget> = Vec::new();
         let mut finance_charts_list_targets: Vec<erpx_finance_server::public::charts_list_http::FinanceChartsListHttpTarget> = Vec::new();
+        let mut finance_today_targets: Vec<erpx_finance_server::public::finance_today_http::FinanceTodayHttpTarget> = Vec::new();
         let mut finance_periods_list_targets: Vec<erpx_finance_server::public::periods_list_http::FinancePeriodsListHttpTarget> = Vec::new();
         let mut finance_aging_targets: Vec<erpx_finance_server::public::finance_aging_http::FinanceAgingHttpTarget> = Vec::new();
         let mut finance_statement_package_targets: Vec<erpx_finance_server::public::finance_statement_package_http::FinanceStatementPackageHttpTarget> = Vec::new();
@@ -12169,12 +12170,18 @@ async fn assemble_checked(
             else {
                 continue;
             };
-            let Some(root) = messaging_files_roots.get(&holding.registration.holding_id) else {
+            let Some(root) = messaging_files_roots
+                .get(&holding.registration.holding_id)
+                .cloned()
+                .or_else(|| {
+                    crate::files_object_store::local_files_root(&holding.registration.holding_id)
+                })
+            else {
                 continue;
             };
             let writer = Arc::new(
                 erpx_files_server::public::portal_attachment_commands::LocalPortalAttachmentQuarantineWriter::new(
-                    erpx_files_server::public::field_visit_upload::LocalFieldQuarantineWriter::open(root, 2)
+                    erpx_files_server::public::field_visit_upload::LocalFieldQuarantineWriter::open(&root, 2)
                         .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
                 ),
             );
@@ -18095,6 +18102,22 @@ finance_charts_list_targets.push(
         }),
     },
 );
+finance_today_targets.push(
+    erpx_finance_server::public::finance_today_http::FinanceTodayHttpTarget {
+        host: holding.host.clone(),
+        holding_slug: holding.registration.slug.clone(),
+        origin: format!("https://{}", holding.host),
+        backend: Arc::new(crate::finance_today::FinanceTodayBackend {
+            policy: config.policy.clone(),
+            scopes: Arc::new(FinanceJournalReadScopeHeaders),
+            authorizer: authorizer.clone(),
+            holding: holding.registration.holding_id.clone(),
+            reader: Arc::new(
+                erpx_finance_server::public::finance_today_http::PgFinanceTodayRead::new(pools[i + 1].clone()),
+            ),
+        }),
+    },
+);
 finance_aging_targets.push(
     erpx_finance_server::public::finance_aging_http::FinanceAgingHttpTarget {
         host: holding.host.clone(),
@@ -18656,6 +18679,10 @@ finance_payment_export_stub_targets.push(
             });
             seen.clear();
             finance_charts_list_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_today_targets.retain(|target| {
                 seen.insert((target.host.clone(), target.holding_slug.clone()))
             });
             seen.clear();
@@ -19735,6 +19762,19 @@ if !finance_charts_list_targets.is_empty() {
             finance_charts_list_targets,
             origin_policy,
         ).map_err(|_| "PRIVATE_API_FINANCE_CHARTS_LIST_CONFIGURATION_INVALID")?,
+    );
+}
+if !finance_today_targets.is_empty() {
+    let origin_policy = if config.environment == "development" {
+        erpx_finance_server::public::finance_today_http::FinanceTodayOriginPolicy::NonProduction
+    } else {
+        erpx_finance_server::public::finance_today_http::FinanceTodayOriginPolicy::Production
+    };
+    router = router.merge(
+        erpx_finance_server::public::finance_today_http::finance_today_http_router_with_origin_policy(
+            finance_today_targets,
+            origin_policy,
+        ).map_err(|_| "PRIVATE_API_FINANCE_TODAY_CONFIGURATION_INVALID")?,
     );
 }
 if !finance_periods_list_targets.is_empty() {

@@ -64,6 +64,7 @@ pub mod finance_charts_list;
 pub mod finance_intercompany_workspace;
 pub mod finance_periods_list;
 pub mod finance_statement_package;
+pub mod finance_today;
 pub mod people_ports;
 pub mod front_catchall;
 pub mod finance_instrument_command;

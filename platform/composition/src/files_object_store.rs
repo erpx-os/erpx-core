@@ -355,6 +355,23 @@ pub(crate) fn minio_config_for_holding(
 }
 
 #[cfg(feature = "private-field-api")]
+pub(crate) fn local_files_root(holding_id: &HoldingId) -> Option<std::path::PathBuf> {
+    if !path_segment(holding_id.as_str()) {
+        return None;
+    }
+    let data = std::env::var_os("ERPX_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(".runtime/local"));
+    Some(
+        std::env::current_dir()
+            .ok()?
+            .join(data)
+            .join("files")
+            .join(holding_id.as_str()),
+    )
+}
+
+#[cfg(feature = "private-field-api")]
 impl HoldingOriginalStore {
     pub(crate) fn from_runtime(
         holding_id: &HoldingId,
@@ -363,17 +380,7 @@ impl HoldingOriginalStore {
         allow_minio: bool,
     ) -> Result<Option<Arc<Self>>, BusinessError> {
         let local = local.or_else(|| {
-            let data = std::env::var_os("ERPX_DATA_DIR")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| std::path::PathBuf::from(".runtime/local"));
-            if !path_segment(holding_id.as_str()) {
-                return None;
-            }
-            let root = std::env::current_dir()
-                .ok()?
-                .join(data)
-                .join("files")
-                .join(holding_id.as_str());
+            let root = local_files_root(holding_id)?;
             LocalOriginalStore::open(&root, 8).ok().map(Arc::new)
         });
         let configured = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
