@@ -25,7 +25,9 @@ use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransaction
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, HoldingId, UserId,
 };
-use erpx_procurement_server::public::finance_supplier_bill_match::stage_procurement_supplier_bill_match_post;
+use erpx_procurement_server::public::finance_supplier_bill_match::{
+    SupplierBillMatchPost, stage_procurement_supplier_bill_match_post,
+};
 use facts::{Prepared, account, setup};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -3043,38 +3045,44 @@ async fn procurement_match_post_rejects_a_stale_version() {
         let mut connection = pool.raw().acquire().await.unwrap();
         let stale = stage_procurement_supplier_bill_match_post(
             &mut connection,
-            "company",
-            "bill-match-cas",
-            2,
-            invoice,
-            "fixture-a",
-            "cas-stale",
-            0,
+            &SupplierBillMatchPost {
+                company_id: "company",
+                match_id: "bill-match-cas",
+                expected_version: 2,
+                invoice_id: invoice,
+                actor_id: "fixture-a",
+                command_id: "cas-stale",
+                now: 0,
+            },
         )
         .await
         .unwrap_err();
         assert_eq!(stale.code, "PROCUREMENT_SUPPLIER_BILL_MATCH_CHANGED");
         stage_procurement_supplier_bill_match_post(
             &mut connection,
-            "company",
-            "bill-match-cas",
-            1,
-            invoice,
-            "fixture-a",
-            "cas-ok",
-            0,
+            &SupplierBillMatchPost {
+                company_id: "company",
+                match_id: "bill-match-cas",
+                expected_version: 1,
+                invoice_id: invoice,
+                actor_id: "fixture-a",
+                command_id: "cas-ok",
+                now: 0,
+            },
         )
         .await
         .unwrap();
         let replay = stage_procurement_supplier_bill_match_post(
             &mut connection,
-            "company",
-            "bill-match-cas",
-            1,
-            invoice,
-            "fixture-a",
-            "cas-replay",
-            0,
+            &SupplierBillMatchPost {
+                company_id: "company",
+                match_id: "bill-match-cas",
+                expected_version: 1,
+                invoice_id: invoice,
+                actor_id: "fixture-a",
+                command_id: "cas-replay",
+                now: 0,
+            },
         )
         .await
         .unwrap_err();
