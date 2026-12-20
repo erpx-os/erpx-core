@@ -481,6 +481,7 @@ pub fn LegalStandalone() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{Entry, Gate, Link, Screen, clean_id, entry_for, gate, lookup_ready};
+    use erpx_legal_product_ui::{HttpLegalPort, LegalError, LegalPort};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -623,5 +624,151 @@ mod tests {
         assert!(Screen::all().contains(&Screen::Create));
         assert_eq!(Screen::Create.key(), "legal-create");
         assert_eq!(Screen::Create.label(), "Create");
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        log: std::sync::Arc<std::sync::Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+        status: u16,
+        body: String,
+    }
+
+    impl Rec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                status,
+                body: body.to_owned(),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl erpx_client::Transport for Rec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            Ok(erpx_client::TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("post is not used here".into())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("patch is not used here".into())
+        }
+    }
+
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(value) => return value,
+                std::task::Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn gated_port(rec: Rec) -> HttpLegalPort<Rec> {
+        let context =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let Gate::Open(open) = gate(Some(context)) else {
+            panic!("held context must open the gate");
+        };
+        HttpLegalPort::new(
+            "https://acme.example.test",
+            "acme",
+            vec![(
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            )],
+            rec,
+        )
+        .with_context(open)
+    }
+
+    #[test]
+    fn gate_open_context_stamps_legal_port_requests() {
+        let rec = Rec::new(200, r#"{"data":{"records":[],"total":0,"page":1,"counts":[],"enabled":true,"can_edit":false,"can_hold":false,"can_release_hold":false,"can_share":false},"context":{}}"#);
+        let port = gated_port(rec.clone());
+        let page = run(port.list_requests(1)).expect("page");
+        assert!(page.items.is_empty());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "https://acme.example.test/api/v1/holdings/acme/legal/records?kind=request&page=1"
+        );
+        let sent = &calls[0].2;
+        assert_eq!(header(sent, "x-erpx-context-company"), Some("co-acme"));
+        assert_eq!(
+            sent.iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+                .count(),
+            1
+        );
+        assert_eq!(header(sent, "x-erpx-context-assignment"), Some("as-7"));
+        assert_eq!(header(sent, "x-erpx-context-revision"), Some("4"));
+        assert_eq!(
+            header(sent, "x-erpx-context-assignment-version"),
+            Some("2")
+        );
+        assert_eq!(header(sent, "x-erpx-workspace-branch"), None);
+        assert_eq!(header(sent, "x-erpx-workspace-department"), None);
+        assert_eq!(header(sent, "accept"), Some("application/json"));
+    }
+
+    #[test]
+    fn legal_port_maps_409_to_conflict() {
+        let rec = Rec::new(
+            409,
+            r#"{"error":{"code":"STALE_VERSION","message":"Reload the record before trying again."}}"#,
+        );
+        let port = gated_port(rec.clone());
+        let err = run(port.list_requests(1)).expect_err("stale read must fail");
+        assert_eq!(
+            err,
+            LegalError::Conflict("Reload the record before trying again.".to_owned())
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            header(&calls[0].2, "x-erpx-context-company"),
+            Some("co-acme")
+        );
     }
 }
