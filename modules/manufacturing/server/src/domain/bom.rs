@@ -234,15 +234,15 @@ pub(crate) fn js_trim(value: &str) -> &str {
 pub(crate) fn text_trimmed(value: &str, minimum: usize, maximum: usize) -> bool {
     let chars = value.chars().count();
     chars >= minimum
-        && chars <= maximum
+        && value.len() <= maximum
         && js_trim(value) == value
         && !value.chars().any(char::is_control)
 }
 
 pub(crate) fn text_bare(value: &str, minimum: usize, maximum: usize) -> bool {
-    let chars = value.chars().count();
-    chars >= minimum
-        && chars <= maximum
+    let bytes = value.len();
+    bytes >= minimum
+        && bytes <= maximum
         && js_trim(value) == value
         && !value.chars().any(char::is_control)
 }
