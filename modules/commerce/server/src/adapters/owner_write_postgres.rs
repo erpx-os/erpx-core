@@ -238,7 +238,7 @@ impl<'c> PgOwnerWrite<'c> {
              VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING",
         )
         .bind(&entry.command_id).bind(entry.operation).bind(entry.actor_id)
-        .bind(entry.request_hash).bind(entry.record_id).bind(entry.result).bind(entry.now).bind(&authority)
+        .bind(entry.request_hash).bind(entry.record_id).bind(entry.result.to_string()).bind(entry.now).bind(authority.to_string())
         .execute(&mut *self.connection).await?.rows_affected();
         if changed != 1 {
             return Err(conflict().into());
@@ -255,7 +255,7 @@ impl<'c> PgOwnerWrite<'c> {
         .bind(entry.record_type)
         .bind(entry.record_id)
         .bind(entry.now)
-        .bind(&authority)
+        .bind(authority.to_string())
         .execute(&mut *self.connection)
         .await?;
         let payload = serde_json::json!({"companyId": &self.company, "recordId": entry.record_id, "result": entry.result});
@@ -265,7 +265,7 @@ impl<'c> PgOwnerWrite<'c> {
              VALUES(gen_random_uuid()::text,$1,$2,$3,$4,1,$5,$6)",
         )
         .bind(entry.key).bind(entry.operation).bind(entry.record_type).bind(entry.record_id)
-        .bind(&payload).bind(entry.now).execute(&mut *self.connection).await?;
+        .bind(payload.to_string()).bind(entry.now).execute(&mut *self.connection).await?;
         Ok(())
     }
     async fn require_parent(
@@ -399,8 +399,12 @@ impl<'c> PgOwnerWrite<'c> {
         self.require_parents(write).await?;
         if write.kind == "supplier_fulfillment_links" {
             let invoice = &write.values[0];
-            let ids: Vec<String> =
-                serde_json::from_value(write.values[1].clone()).map_err(|_| invalid())?;
+            let ids: Vec<String> = match &write.values[1] {
+                Value::String(text) => {
+                    serde_json::from_str(text).map_err(|_| invalid())?
+                }
+                value => serde_json::from_value(value.clone()).map_err(|_| invalid())?,
+            };
             for id in ids {
                 let rows = match invoice {
                     Value::String(value) => {

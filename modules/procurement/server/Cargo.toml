@@ -80,6 +80,10 @@ name = "supplier_bill_command_postgres"
 path = "../../../tests/integration/procurement/rust-supplier-bill-command-postgres.test.rs"
 
 [[test]]
+name = "supplier_bill_settle_postgres"
+path = "../../../tests/integration/procurement/rust-supplier-bill-settle-postgres.test.rs"
+
+[[test]]
 name = "rfq_award"
 path = "../../../tests/unit/procurement/rust-rfq-award.test.rs"
 
