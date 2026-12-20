@@ -361,6 +361,12 @@ impl<T: Transport> HttpInbox<T> {
         error
     }
 
+    fn fail_keep(&mut self, error: HttpError) -> HttpError {
+        self.note(&error);
+        self.work_error = Some(error.to_string());
+        error
+    }
+
     fn role_url(&self, suffix: &str) -> String {
         format!(
             "{}/api/v1/holdings/{}/field-service/work-roles{}",
@@ -410,27 +416,27 @@ impl<T: Transport> HttpInbox<T> {
         }
         let response = match self
             .transport
-            .get(&self.role_url("/context"), &self.send_headers(&[]))
+            .get(&self.role_url("/context"), &self.context_send_headers())
         {
             Ok(response) => response,
-            Err(message) => return Err(self.fail(HttpError::Transport(message))),
+            Err(message) => return Err(self.fail_keep(HttpError::Transport(message))),
         };
         match ensure_ok(&response) {
             Ok(()) => self.hold_work_context(&response.body),
             Err(HttpError::Status { status: 404, .. }) => {
                 let fallback = match self
                     .transport
-                    .get(&self.role_url("/current"), &self.send_headers(&[]))
+                    .get(&self.role_url("/current"), &self.context_send_headers())
                 {
                     Ok(response) => response,
-                    Err(message) => return Err(self.fail(HttpError::Transport(message))),
+                    Err(message) => return Err(self.fail_keep(HttpError::Transport(message))),
                 };
                 match ensure_ok(&fallback) {
                     Ok(()) => self.hold_work_context(&fallback.body),
-                    Err(error) => Err(self.fail(error)),
+                    Err(error) => Err(self.fail_keep(error)),
                 }
             }
-            Err(error) => Err(self.fail(error)),
+            Err(error) => Err(self.fail_keep(error)),
         }
     }
 
@@ -834,6 +840,14 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     fn send_headers(&self, extra: &[(String, String)]) -> Vec<(String, String)> {
+        self.merged(extra, true)
+    }
+
+    fn context_send_headers(&self) -> Vec<(String, String)> {
+        self.merged(&[], false)
+    }
+
+    fn merged(&self, extra: &[(String, String)], stamp: bool) -> Vec<(String, String)> {
         let mut headers = self.headers.clone();
         headers.retain(|(name, _)| {
             !HEADER_NAMES
@@ -843,7 +857,9 @@ impl<T: Transport> HttpInbox<T> {
                 && !name.eq_ignore_ascii_case("origin")
         });
         if let Some(context) = &self.context {
-            headers.extend(context.headers());
+            if stamp {
+                headers.extend(context.headers());
+            }
         } else {
             with_requested_company(&mut headers, self.requested_company.clone());
         }
@@ -2737,7 +2753,7 @@ mod tests {
         );
         assert_eq!(
             header_values(&seen[0].1, "x-erpx-context-company"),
-            vec!["co-a"]
+            Vec::<&str>::new()
         );
     }
 

@@ -1223,6 +1223,84 @@ fn fetch_context_404_falls_back_to_current() {
     );
 }
 
+const VALID_CONTEXT_REV43: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll","collaboration"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":"bangkok","departmentSlug":"payroll"}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":43,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","records.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[],"hrAppointmentVersion":null,"emergencyUntil":null,"freshUntil":null},"modules":["people_payroll","collaboration"],"beta":false,"expiresAt":1893456000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"records","label":"Records"}]}}}"#;
+
+#[test]
+fn refresh_context_fetch_sends_no_stale_stamp_and_held_updates() {
+    let mut inbox = inbox_with_context(Mock::new(
+        vec![ok(VALID_CONTEXT_REV43), ok(PAGE)],
+        vec![],
+    ));
+
+    let work = inbox.fetch_work_context().unwrap();
+
+    assert!(work.valid());
+    let fresh = Context::new(
+        "co-acme",
+        "as-7",
+        43,
+        3,
+        Some("bangkok".to_owned()),
+        Some("payroll".to_owned()),
+    )
+    .unwrap();
+    assert_eq!(inbox.context(), Some(&fresh));
+    assert!(!inbox.context_conflict());
+    {
+        let calls = inbox.transport().calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].url,
+            "https://acme.example.test/api/v1/holdings/acme/field-service/work-roles/context"
+        );
+        assert!(context_headers(&calls[0]).is_empty());
+    }
+
+    inbox.refresh().unwrap();
+
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[1].url,
+        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100"
+    );
+    let sent = context_headers(&calls[1]);
+    assert_eq!(
+        sent.iter()
+            .find(|(name, _)| name == "x-erpx-context-revision")
+            .map(|(_, value)| value.as_str()),
+        Some("43")
+    );
+}
+
+#[test]
+fn context_fetch_conflict_keeps_last_good_context() {
+    let mut inbox = inbox_with_context(Mock::new(
+        vec![
+            status(409, "WORK_CONTEXT_CHANGED", "changed"),
+            ok(PAGE),
+        ],
+        vec![],
+    ));
+
+    let error = inbox.fetch_work_context().unwrap_err();
+
+    assert!(error.to_string().contains("WORK_CONTEXT_CHANGED"));
+    assert!(!inbox.context_conflict());
+    assert_eq!(inbox.context(), Some(&context()));
+    assert_eq!(inbox.work_context(), None);
+    assert_eq!(
+        inbox.work_error(),
+        Some("http 409 WORK_CONTEXT_CHANGED: changed")
+    );
+    assert!(context_headers(&inbox.transport().calls.borrow()[0]).is_empty());
+
+    inbox.refresh().unwrap();
+
+    assert_eq!(inbox.items().len(), 2);
+    assert_eq!(inbox.context(), Some(&context()));
+}
+
 #[test]
 fn fetch_context_401_is_session_expired_without_fallback() {
     let mut inbox = inbox(Mock::new(
