@@ -585,6 +585,7 @@ pub struct HttpQualityPort<T: Transport> {
     transport: T,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    context_user: Option<String>,
 }
 
 impl<T: Transport> HttpQualityPort<T> {
@@ -593,6 +594,7 @@ impl<T: Transport> HttpQualityPort<T> {
             transport,
             headers: Vec::new(),
             context: None,
+            context_user: None,
         }
     }
 
@@ -603,6 +605,17 @@ impl<T: Transport> HttpQualityPort<T> {
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
+        let user_id = user_id.into();
+        if !user_id.is_empty()
+            && user_id.len() <= 256
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+        {
+            self.context_user = Some(user_id);
+        }
         self
     }
 
@@ -662,6 +675,10 @@ impl<T: Transport> HttpQualityPort<T> {
             if let Some(department) = context.department() {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
             }
+        }
+        if let Some(user_id) = &self.context_user {
+            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
+            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
         }
         if for_write {
             if let Some(origin) = &config.origin {
@@ -1728,5 +1745,67 @@ mod tests {
         assert!(!is_iso_date("2026-04-31"));
         assert!(!is_iso_date("2026-1-01"));
         assert!(!is_iso_date("20/12/2026"));
+    }
+
+    #[test]
+    fn http_context_user_stamp_reaches_workspace_and_inspect_once() {
+        fn count(call: &Call, name: &str) -> usize {
+            call.headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .count()
+        }
+        fn context() -> erpx_client::Context {
+            erpx_client::Context::new("co-1", "asg-1", 7, 3, Some("bkk".to_owned()), None)
+                .expect("context")
+        }
+        let rec = Rec::new(vec![Ok((200, workspace_body()))]);
+        let port = HttpQualityPort::new(rec.clone())
+            .with_headers(vec![(
+                "x-erpx-context-user".to_owned(),
+                "stale-user".to_owned(),
+            )])
+            .with_context(context())
+            .with_context_user("u-1");
+        port.workspace(&config()).expect("workspace");
+        let calls = rec.calls();
+        assert_eq!(count(&calls[0], "x-erpx-context-user"), 1);
+        assert_eq!(header(&calls[0], "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(header(&calls[0], "x-erpx-context-company"), Some("co-1"));
+        assert_eq!(header(&calls[0], "x-erpx-workspace-branch"), Some("bkk"));
+        let rec = Rec::new(vec![Ok((
+            200,
+            json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 4}})
+                .to_string(),
+        ))]);
+        let port = HttpQualityPort::new(rec.clone())
+            .with_headers(vec![(
+                "x-erpx-context-user".to_owned(),
+                "stale-user".to_owned(),
+            )])
+            .with_context(context())
+            .with_context_user("u-1");
+        port.inspect(
+            &config(),
+            "hold-1",
+            &inspection_input(),
+            "quality-inspect-key-1",
+        )
+        .expect("inspect");
+        let calls = rec.calls();
+        assert_eq!(count(&calls[0], "x-erpx-context-user"), 1);
+        assert_eq!(header(&calls[0], "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(header(&calls[0], "x-erpx-context-company"), Some("co-1"));
+        let rec = Rec::new(vec![Ok((200, workspace_body()))]);
+        let port = HttpQualityPort::new(rec.clone())
+            .with_headers(vec![(
+                "x-erpx-context-user".to_owned(),
+                "stale-user".to_owned(),
+            )])
+            .with_context(context())
+            .with_context_user("");
+        port.workspace(&config()).expect("workspace");
+        let calls = rec.calls();
+        assert_eq!(header(&calls[0], "x-erpx-context-user"), Some("stale-user"));
     }
 }

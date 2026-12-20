@@ -983,12 +983,16 @@ pub fn QualityRoute<T: Transport + Send + Sync + 'static>(
     origin: Option<String>,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    context_user: Option<String>,
 ) -> Element {
     match route_config(&base_url, &holding_slug, origin.as_deref()) {
         Some(config) => {
             let mut http = HttpQualityPort::new(transport).with_headers(headers);
             if let Some(context) = context {
                 http = http.with_context(context);
+            }
+            if let Some(user_id) = context_user {
+                http = http.with_context_user(user_id);
             }
             let port: Arc<dyn QualityPort> = Arc::new(http);
             QualityScreen(port, config)
