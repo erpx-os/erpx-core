@@ -473,6 +473,7 @@ async fn command_plan_executes_reads_locks_writes_and_keeps_fragments_planned() 
     assert!(body["data"].get("affected").is_none());
     assert_eq!(plan_seen.lock().unwrap().len(), 5);
 
+    let values = [vec!["x"; 24], vec!["FALSE"]].concat();
     for planned_body in [
         serde_json::json!({
             "kind": "benefits_rd_scope_fragment_records_perm_rev_noauth_nohr",
@@ -481,7 +482,7 @@ async fn command_plan_executes_reads_locks_writes_and_keeps_fragments_planned() 
         .to_string(),
         serde_json::json!({
             "kind": "benefits_rd_scope_fragment_eng_records_perm_rev_noauth_nohr",
-            "values": [vec!["x"; 24], vec!["FALSE"]].concat(),
+            "values": values,
         })
         .to_string(),
         serde_json::json!({

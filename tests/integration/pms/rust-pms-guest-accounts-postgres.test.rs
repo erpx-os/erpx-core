@@ -758,6 +758,9 @@ impl PmsGuestAccountHttpBackend for GuestHttpBackend {
             PmsGuestAccountInput::ChargeImport(input) => input.account_id.clone(),
             PmsGuestAccountInput::Adjustment(input) => input.account_id.clone(),
             PmsGuestAccountInput::Transfer(input) => input.to_account_id.clone(),
+            PmsGuestAccountInput::Credit(input) => input.account_id.clone(),
+            PmsGuestAccountInput::Close(input) => input.account_id.clone(),
+            PmsGuestAccountInput::Merge(input) => input.account_id.clone(),
         };
         let property_id = request.command.property_id.clone();
         let version = request.command.expected_version + 1;
