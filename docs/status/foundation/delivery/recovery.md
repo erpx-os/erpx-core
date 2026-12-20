@@ -1,6 +1,6 @@
 # P00-RECOVERY · Recovery Guide and Rollback Rehearsal for Base `d1f9fee6ee`
 
-**Status** This document is an approved plan to prepare, not evidence that recovery or rollback has succeeded, and it does not cover a live installation. This work corresponds to `P00-RECOVERY`, status `planned`, in [queue.json](../queue.json). See [README.md](../README.md) and [architecture.md](../architecture.md). This base is a development base the owner approved for merging code, with existing limitations recorded; it is not a certification of production quality.
+**Status** This document is an approved plan to prepare, not evidence that recovery or rollback has succeeded, and it does not cover a live installation. This work corresponds to `P00-RECOVERY`, status `done` for the rollback-base definition; rollback rehearsal execution remains unproven until §6 evidence is recorded, in [queue.json](../queue.json). See [README.md](../README.md) and [architecture.md](../architecture.md). This base is a development base the owner approved for merging code, with existing limitations recorded; it is not a certification of production quality.
 
 ## 1. Identity of the Base to Pin
 
