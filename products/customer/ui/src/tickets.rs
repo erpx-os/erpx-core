@@ -81,6 +81,7 @@ pub struct HttpTicketPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Arc<Mutex<Option<Context>>>,
+    context_user: Arc<Mutex<Option<String>>>,
     generation: Arc<Mutex<u64>>,
     transport: T,
 }
@@ -97,6 +98,7 @@ impl<T: Transport> HttpTicketPort<T> {
             slug: holding_slug.into(),
             headers,
             context: Arc::new(Mutex::new(None)),
+            context_user: Arc::new(Mutex::new(None)),
             generation: Arc::new(Mutex::new(0)),
             transport,
         }
@@ -114,10 +116,19 @@ impl<T: Transport> HttpTicketPort<T> {
         mut self,
         context: Arc<Mutex<Option<Context>>>,
         generation: Arc<Mutex<u64>>,
+        context_user: Arc<Mutex<Option<String>>>,
     ) -> Self {
         self.context = context;
         self.generation = generation;
+        self.context_user = context_user;
         self
+    }
+
+    fn held_context_user(&self) -> Option<String> {
+        match self.context_user.lock() {
+            Ok(held) => held.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 
     fn held_context(&self) -> Option<Context> {
@@ -176,7 +187,9 @@ impl<T: Transport> HttpTicketPort<T> {
     }
 
     fn base_headers(&self) -> Vec<(String, String)> {
-        scoped_headers(&self.headers, self.held_context().as_ref())
+        let context = self.held_context();
+        let user_id = self.held_context_user();
+        scoped_headers(&self.headers, context.as_ref(), user_id.as_deref())
     }
 
     fn tickets_url(&self) -> String {
@@ -1541,7 +1554,11 @@ mod tests {
                 reply: (200, projection_body(vec![item_value()])),
             },
         )
-        .with_live(contexts.clone(), generation.clone());
+        .with_live(
+            contexts.clone(),
+            generation.clone(),
+            Arc::new(Mutex::new(None)),
+        );
         assert_eq!(
             futures_block(list_port.list_tickets()),
             Err(stale_org_error())
@@ -1555,7 +1572,11 @@ mod tests {
                 reply: (200, ack_body(KEY)),
             },
         )
-        .with_live(contexts.clone(), generation.clone());
+        .with_live(
+            contexts.clone(),
+            generation.clone(),
+            Arc::new(Mutex::new(None)),
+        );
         let ticket = sample_ticket();
         assert_eq!(
             futures_block(ack_port.acknowledge(&ticket, "Confirmed", KEY)),
@@ -1573,7 +1594,11 @@ mod tests {
             stored_headers(),
             Script::default(),
         )
-        .with_live(contexts.clone(), generation.clone());
+        .with_live(
+            contexts.clone(),
+            generation.clone(),
+            Arc::new(Mutex::new(None)),
+        );
         let first = port.scope_stamp();
         assert_eq!(first, port.scope_stamp());
         assert_eq!(first, TicketPort::scope_stamp(&port));
@@ -1600,7 +1625,11 @@ mod tests {
             stored_headers(),
             Script::default(),
         )
-        .with_live(contexts.clone(), generation.clone());
+        .with_live(
+            contexts.clone(),
+            generation.clone(),
+            Arc::new(Mutex::new(None)),
+        );
         assert_ne!(third, other_slug.scope_stamp());
     }
 

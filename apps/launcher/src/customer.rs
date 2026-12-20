@@ -328,7 +328,7 @@ fn live_context(
     slug: &str,
     headers: &[(String, String)],
     fallback: Option<erpx_client::Context>,
-) -> Option<erpx_client::Context> {
+) -> (Option<erpx_client::Context>, Option<String>) {
     let mut inbox = erpx_client::HttpInbox::new(
         base.to_owned(),
         slug.to_owned(),
@@ -337,7 +337,10 @@ fn live_context(
     )
     .with_requested_company(company_selector());
     let _ = inbox.bootstrap();
-    inbox.context().cloned().or(fallback)
+    let user_id = inbox
+        .work_context()
+        .and_then(|work| work.user_id().map(str::to_owned));
+    (inbox.context().cloned().or(fallback), user_id)
 }
 
 #[component]
@@ -481,13 +484,13 @@ pub fn CustomerStandalone() -> Element {
     let boot_slug = stand.slug.clone();
     let boot_headers = stand.headers.clone();
     let decided = use_signal(move || {
-        let staff = live_context(&boot_base, &boot_slug, &boot_headers, fallback);
+        let (staff, held_user) = live_context(&boot_base, &boot_slug, &boot_headers, fallback);
         let portal = staff.is_none()
             && nav_entry
             && portal_session_valid(&boot_base, &boot_slug, &boot_headers);
-        gate(staff, portal)
+        (gate(staff, portal), held_user)
     });
-    let decided_value = decided.read().clone();
+    let (decided_value, held_user) = decided.read().clone();
     let opened = match &decided_value {
         Gate::Open(context) => Some(context.clone()),
         Gate::Portal | Gate::SignInRequired => None,
@@ -511,6 +514,9 @@ pub fn CustomerStandalone() -> Element {
     );
     if let Some(context) = opened {
         http = http.with_context(context);
+    }
+    if let Some(user_id) = held_user {
+        http = http.with_context_user(user_id);
     }
     let port: Arc<dyn CustomerPort> = Arc::new(http);
     let slug = stand.slug.clone();
@@ -1522,6 +1528,7 @@ mod screen_tests {
         let view = mount.find("HomeView").expect("view");
         assert!(boot < probe && probe < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
+        assert!(mount.contains(".with_context_user(user_id)"));
         assert!(mount.contains("Sign in required"));
         assert!(mount.contains("matches!(&entry, Entry::Nav)"));
         assert!(mount.contains("Gate::Portal"));

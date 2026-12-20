@@ -543,6 +543,7 @@ pub struct HttpAttachmentPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Arc<Mutex<Option<Context>>>,
+    context_user: Arc<Mutex<Option<String>>>,
     generation: Arc<Mutex<u64>>,
     transport: T,
     upload_transport: Option<Arc<dyn BytesTransport>>,
@@ -560,6 +561,7 @@ impl<T: Transport> HttpAttachmentPort<T> {
             slug: holding_slug.into(),
             headers,
             context: Arc::new(Mutex::new(None)),
+            context_user: Arc::new(Mutex::new(None)),
             generation: Arc::new(Mutex::new(0)),
             transport,
             upload_transport: None,
@@ -575,10 +577,19 @@ impl<T: Transport> HttpAttachmentPort<T> {
         mut self,
         context: Arc<Mutex<Option<Context>>>,
         generation: Arc<Mutex<u64>>,
+        context_user: Arc<Mutex<Option<String>>>,
     ) -> Self {
         self.context = context;
         self.generation = generation;
+        self.context_user = context_user;
         self
+    }
+
+    fn held_context_user(&self) -> Option<String> {
+        match self.context_user.lock() {
+            Ok(held) => held.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 
     fn held_context(&self) -> Option<Context> {
@@ -611,7 +622,9 @@ impl<T: Transport> HttpAttachmentPort<T> {
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        scoped_headers(&self.headers, self.held_context().as_ref())
+        let context = self.held_context();
+        let user_id = self.held_context_user();
+        scoped_headers(&self.headers, context.as_ref(), user_id.as_deref())
     }
 
     fn evidence_url(&self, suffix: &str) -> String {

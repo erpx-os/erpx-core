@@ -506,6 +506,7 @@ pub(crate) const CTX_HEADERS: [&str; 6] = [
 pub(crate) fn scoped_headers(
     headers: &[(String, String)],
     context: Option<&Context>,
+    context_user: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = headers
         .iter()
@@ -533,6 +534,10 @@ pub(crate) fn scoped_headers(
         if let Some(department) = context.department() {
             out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
         }
+    }
+    if let Some(user_id) = context_user {
+        out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
+        out.push(("x-erpx-context-user".to_owned(), user_id.to_owned()));
     }
     if !out
         .iter()
@@ -597,6 +602,7 @@ pub struct HttpCustomerPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Arc<Mutex<Option<Context>>>,
+    context_user: Arc<Mutex<Option<String>>>,
     generation: Arc<Mutex<u64>>,
     transport: Shared<T>,
     upload_transport: Option<Arc<dyn BytesTransport>>,
@@ -614,6 +620,7 @@ impl<T: Transport> HttpCustomerPort<T> {
             slug: holding_slug.into(),
             headers,
             context: Arc::new(Mutex::new(None)),
+            context_user: Arc::new(Mutex::new(None)),
             generation: Arc::new(Mutex::new(0)),
             transport: Shared(Arc::new(transport)),
             upload_transport: None,
@@ -628,6 +635,27 @@ impl<T: Transport> HttpCustomerPort<T> {
     pub fn with_context(self, context: Context) -> Self {
         self.install_context(context);
         self
+    }
+
+    pub fn with_context_user(self, user_id: impl Into<String>) -> Self {
+        let user_id = user_id.into();
+        if !user_id.is_empty()
+            && user_id.len() <= 256
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+        {
+            match self.context_user.lock() {
+                Ok(mut held) => *held = Some(user_id),
+                Err(poisoned) => *poisoned.into_inner() = Some(user_id),
+            }
+        }
+        self
+    }
+
+    fn held_context_user(&self) -> Option<String> {
+        match self.context_user.lock() {
+            Ok(held) => held.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 
     fn held_context(&self) -> Option<Context> {
@@ -671,11 +699,13 @@ impl<T: Transport> HttpCustomerPort<T> {
     }
 
     fn base_headers(&self) -> Vec<(String, String)> {
-        scoped_headers(&self.headers, None)
+        scoped_headers(&self.headers, None, None)
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        scoped_headers(&self.headers, self.held_context().as_ref())
+        let context = self.held_context();
+        let user_id = self.held_context_user();
+        scoped_headers(&self.headers, context.as_ref(), user_id.as_deref())
     }
 
     fn url(&self, suffix: &str) -> String {
@@ -1640,7 +1670,11 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             self.headers.clone(),
             Shared(self.transport.0.clone()),
         )
-        .with_live(self.context.clone(), self.generation.clone());
+        .with_live(
+            self.context.clone(),
+            self.generation.clone(),
+            self.context_user.clone(),
+        );
         Some(Arc::new(port))
     }
 
@@ -1651,7 +1685,11 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             self.headers.clone(),
             Shared(self.transport.0.clone()),
         )
-        .with_live(self.context.clone(), self.generation.clone());
+        .with_live(
+            self.context.clone(),
+            self.generation.clone(),
+            self.context_user.clone(),
+        );
         Some(Arc::new(port))
     }
 
@@ -1702,7 +1740,11 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             self.headers.clone(),
             Shared(self.transport.0.clone()),
         )
-        .with_live(self.context.clone(), self.generation.clone());
+        .with_live(
+            self.context.clone(),
+            self.generation.clone(),
+            self.context_user.clone(),
+        );
         if let Some(upload) = &self.upload_transport {
             port = port.with_upload_transport(upload.clone());
         }
@@ -2369,6 +2411,111 @@ mod tests {
             header(&calls[1], "x-erpx-context-assignment-version"),
             Some("4")
         );
+    }
+
+    #[derive(Clone, Default)]
+    struct StampRec {
+        calls: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+    }
+
+    impl Transport for StampRec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().unwrap().push(headers.to_vec());
+            let body = if url.contains("/customers") {
+                "{\"data\":{\"items\":[],\"hasMore\":false,\"nextCursor\":null}}"
+            } else {
+                "{\"data\":[]}"
+            };
+            Ok(TransportResponse {
+                status: 200,
+                body: body.to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    #[test]
+    fn http_context_user_stamp_reaches_customers_and_legal_once() {
+        let rec = StampRec::default();
+        let port = HttpCustomerPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            rec.clone(),
+        )
+        .with_context(ctx(None, None))
+        .with_context_user("u-1");
+        futures_block(port.list_customers(None)).expect("customer list");
+        {
+            let calls = rec.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0]
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                    .count(),
+                1
+            );
+            assert_eq!(header(&calls[0], "x-erpx-context-user"), Some("u-1"));
+            assert_eq!(header(&calls[0], "x-erpx-context-company"), Some("co1"));
+        }
+        let legal = port.legal_port().expect("legal port");
+        futures_block(legal.list_shares()).expect("legal shares");
+        {
+            let calls = rec.calls.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(
+                calls[1]
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                    .count(),
+                1
+            );
+            assert_eq!(header(&calls[1], "x-erpx-context-user"), Some("u-1"));
+            assert_eq!(header(&calls[1], "x-erpx-context-company"), Some("co1"));
+        }
+        let rec = StampRec::default();
+        let port = HttpCustomerPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            rec.clone(),
+        )
+        .with_context(ctx(None, None))
+        .with_context_user("");
+        futures_block(port.list_customers(None)).expect("customer list passthrough");
+        let calls = rec.calls.lock().unwrap();
+        assert_eq!(header(&calls[0], "x-erpx-context-user"), Some("stale-user"));
     }
 
     #[test]

@@ -92,7 +92,7 @@ impl<T: Transport> HttpPortalEnrollPort<T> {
     }
 
     fn send_headers(&self, key: &str, keep_cookie: bool) -> Vec<(String, String)> {
-        let kept: Vec<(String, String)> = scoped_headers(&self.headers, None)
+        let kept: Vec<(String, String)> = scoped_headers(&self.headers, None, None)
             .into_iter()
             .filter(|(name, _)| {
                 !(name.eq_ignore_ascii_case("authorization")
