@@ -5,7 +5,7 @@ use erpx_identity_access_server::public::field_sharing::{
     PublicationRegistry, SharingDecision, SnapshotFreshness,
     admit_pair_app_traffic, apply_pair_app_grant_batch, decide_installation_pair,
     field_sharing_decision, pair_app_grant_revision, project_publication,
-    propose_installation_pair,
+    propose_installation_pair, revoke_installation_pair,
 };
 use erpx_identity_access_server::public::permission_catalog::{
     PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
@@ -150,6 +150,103 @@ async fn reread_pair(pool: &DatabasePool) -> Option<InstallationPair> {
         )
         .await
         .unwrap()
+}
+
+async fn run_decide_named(
+    pool: &DatabasePool,
+    pair: &str,
+    input: DecidePair,
+    now: i64,
+) -> Result<InstallationPair, FieldSharingError> {
+    let pair = pair.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run::<InstallationPair, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let input = input.clone();
+                let pair = pair.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    decide_installation_pair(&mut repository, &pair, &input, now).await
+                })
+            },
+        )
+        .await
+}
+
+async fn run_revoke_named(
+    pool: &DatabasePool,
+    pair: &str,
+    expected_version: i64,
+    now: i64,
+) -> Result<InstallationPair, FieldSharingError> {
+    let pair = pair.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run::<InstallationPair, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let pair = pair.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    revoke_installation_pair(&mut repository, &pair, expected_version, now).await
+                })
+            },
+        )
+        .await
+}
+
+async fn run_save_named(
+    pool: &DatabasePool,
+    pair: InstallationPair,
+) -> Result<InstallationPair, FieldSharingError> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<InstallationPair, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let pair = pair.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    repository.save_pair(&pair).await
+                })
+            },
+        )
+        .await
+}
+
+async fn reread_named(pool: &DatabasePool, pair: &str) -> Option<InstallationPair> {
+    let pair = pair.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run::<Option<InstallationPair>, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let pair = pair.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    InstallationPairRepository::load_pair(&mut repository, &pair).await
+                })
+            },
+        )
+        .await
+        .unwrap()
+}
+
+async fn pair_tombstone(pool: &DatabasePool, pair: &str) -> Option<(String, String, i64, String)> {
+    sqlx::query(
+        "SELECT approver_person_id,reason,revoked_at,grant_revision \
+         FROM installation_pair_field_revocations WHERE pair_id=$1 AND scope='pair'",
+    )
+    .bind(pair)
+    .fetch_optional(pool.raw())
+    .await
+    .unwrap()
+    .map(|row| {
+        (
+            row.try_get("approver_person_id").unwrap(),
+            row.try_get("reason").unwrap(),
+            row.try_get("revoked_at").unwrap(),
+            row.try_get("grant_revision").unwrap(),
+        )
+    })
 }
 
 async fn run_batch(
@@ -522,6 +619,118 @@ fn field_sharing_persistence_pair_grants_register_and_projection() {
             assert_eq!(projected[0].key, key("customer.phone"));
             assert_eq!(projected[0].value, "555-0100");
             assert!(!projected[0].masked);
+        })
+    });
+}
+
+#[test]
+fn proposed_pair_revoke_over_postgres_writes_initiator_tombstone() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+
+            let proposed = run_propose(&pool, propose()).await.unwrap();
+            assert_eq!(proposed.state, PairState::Proposed);
+            assert_eq!(proposed.version, 1);
+            assert_eq!(proposed.peer_approver_person_id, None);
+
+            let revoked = run_revoke_named(&pool, "pair-1", 1, 5000).await.unwrap();
+            assert_eq!(revoked.state, PairState::Revoked);
+            assert_eq!(revoked.version, 2);
+            assert_eq!(revoked.terminal_at, Some(5000));
+            assert_eq!(revoked.peer_approver_person_id, None);
+            assert_eq!(reread_named(&pool, "pair-1").await, Some(revoked.clone()));
+            assert_eq!(
+                pair_tombstone(&pool, "pair-1").await,
+                Some((
+                    "person-initiator".to_owned(),
+                    "pair-revoked".to_owned(),
+                    5000,
+                    revision(),
+                ))
+            );
+
+            let mut second = propose();
+            second.id = RecordId::new("pair-2").unwrap();
+            run_propose(&pool, second).await.unwrap();
+            let active = run_decide_named(&pool, "pair-2", decide(), 200)
+                .await
+                .unwrap();
+            assert_eq!(active.state, PairState::Active);
+            let revoked_active = run_revoke_named(&pool, "pair-2", 2, 6000).await.unwrap();
+            assert_eq!(revoked_active.state, PairState::Revoked);
+            assert_eq!(revoked_active.version, 3);
+            assert_eq!(
+                pair_tombstone(&pool, "pair-2").await,
+                Some((
+                    "person-peer".to_owned(),
+                    "pair-revoked".to_owned(),
+                    6000,
+                    revision(),
+                ))
+            );
+
+            let mut third = propose();
+            third.id = RecordId::new("pair-3").unwrap();
+            let proposed_third = run_propose(&pool, third).await.unwrap();
+            let mut forged = proposed_third.clone();
+            forged.state = PairState::Revoked;
+            forged.version = 2;
+            forged.terminal_at = Some(5000);
+            forged.peer_approver_person_id = Some("person-other".to_owned());
+            let error = run_save_named(&pool, forged).await.unwrap_err();
+            assert_eq!(business_code(&error), "FIELD_REVOCATION_INVALID");
+            assert_eq!(
+                reread_named(&pool, "pair-3").await,
+                Some(proposed_third.clone())
+            );
+            assert_eq!(pair_tombstone(&pool, "pair-3").await, None);
+            let revoked_third = run_revoke_named(&pool, "pair-3", 1, 5000).await.unwrap();
+            assert_eq!(revoked_third.state, PairState::Revoked);
+            assert_eq!(
+                pair_tombstone(&pool, "pair-3").await,
+                Some((
+                    "person-initiator".to_owned(),
+                    "pair-revoked".to_owned(),
+                    5000,
+                    revision(),
+                ))
+            );
+
+            let real_now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64;
+            let mut fourth = propose();
+            fourth.id = RecordId::new("pair-4").unwrap();
+            run_propose(&pool, fourth).await.unwrap();
+            let skewed = run_revoke_named(&pool, "pair-4", 1, real_now + 60_000)
+                .await
+                .unwrap();
+            assert_eq!(skewed.state, PairState::Revoked);
+            assert_eq!(skewed.terminal_at, Some(real_now + 60_000));
+            assert_eq!(
+                pair_tombstone(&pool, "pair-4").await,
+                Some((
+                    "person-initiator".to_owned(),
+                    "pair-revoked".to_owned(),
+                    real_now + 60_000,
+                    revision(),
+                ))
+            );
+
+            let mut fifth = propose();
+            fifth.id = RecordId::new("pair-5").unwrap();
+            let proposed_fifth = run_propose(&pool, fifth).await.unwrap();
+            let error = run_revoke_named(&pool, "pair-5", 1, real_now + 3_600_000)
+                .await
+                .unwrap_err();
+            assert_eq!(business_code(&error), "FIELD_REVOCATION_INVALID");
+            assert_eq!(
+                reread_named(&pool, "pair-5").await,
+                Some(proposed_fifth.clone())
+            );
+            assert_eq!(pair_tombstone(&pool, "pair-5").await, None);
         })
     });
 }
