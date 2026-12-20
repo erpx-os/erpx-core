@@ -977,6 +977,11 @@ path = "../../tests/integration/manufacturing/rust-manufacturing-live-round-trip
 required-features = ["existing-business"]
 
 [[test]]
+name = "manufacturing_gateway_review_cas_postgres"
+path = "../../tests/integration/manufacturing/rust-manufacturing-gateway-review-cas-postgres.test.rs"
+required-features = ["existing-business", "private-field-api"]
+
+[[test]]
 name = "service_live_round_trip_postgres"
 path = "../../tests/integration/field_service/rust-service-live-round-trip-postgres.test.rs"
 required-features = ["existing-business"]
