@@ -91,7 +91,14 @@ impl EvidenceQuery {
         assignment_id: &str,
         role: &str,
     ) -> Result<Self, BusinessError> {
-        let mut query = Self::new(metric, record_id, company_id, branch_id, department_id, range)?;
+        let mut query = Self::new(
+            metric,
+            record_id,
+            company_id,
+            branch_id,
+            department_id,
+            range,
+        )?;
         validate_id(actor_id)?;
         validate_optional_scope(Some(assignment_id))?;
         validate_optional_scope(Some(role))?;
@@ -156,61 +163,79 @@ mod tests {
 
     #[test]
     fn query_validates_every_wire_fact_before_reaching_the_owner() {
-        let range = Some(EvidenceRange { from: 1, to_exclusive: 2 });
-        assert!(EvidenceQuery::new(
-            EvidenceMetric::OpenRequisitions,
-            "req-1",
-            "company-1",
-            None,
-            None,
-            None,
-        )
-        .is_ok());
-        assert!(EvidenceQuery::new(
-            EvidenceMetric::ApplicationStageCounts,
-            "app-1",
-            "company-1",
-            Some("branch-1"),
-            None,
-            range,
-        )
-        .is_ok());
-        assert!(EvidenceQuery::new(
-            EvidenceMetric::ApplicationStageCounts,
-            "app-1",
-            "company-1",
-            None,
-            None,
-            None,
-        )
-        .is_err());
-        assert!(EvidenceQuery::new(
-            EvidenceMetric::OpenRequisitions,
-            "bad id!",
-            "company-1",
-            None,
-            None,
-            None,
-        )
-        .is_err());
-        assert!(EvidenceQuery::new(
-            EvidenceMetric::OpenRequisitions,
-            "req-1",
-            "",
-            None,
-            None,
-            None,
-        )
-        .is_err());
-        assert!(EvidenceQuery::new(
-            EvidenceMetric::ApplicationStageCounts,
-            "app-1",
-            "company-1",
-            None,
-            None,
-            Some(EvidenceRange { from: 2, to_exclusive: 1 }),
-        )
-        .is_err());
+        let range = Some(EvidenceRange {
+            from: 1,
+            to_exclusive: 2,
+        });
+        assert!(
+            EvidenceQuery::new(
+                EvidenceMetric::OpenRequisitions,
+                "req-1",
+                "company-1",
+                None,
+                None,
+                None,
+            )
+            .is_ok()
+        );
+        assert!(
+            EvidenceQuery::new(
+                EvidenceMetric::ApplicationStageCounts,
+                "app-1",
+                "company-1",
+                Some("branch-1"),
+                None,
+                range,
+            )
+            .is_ok()
+        );
+        assert!(
+            EvidenceQuery::new(
+                EvidenceMetric::ApplicationStageCounts,
+                "app-1",
+                "company-1",
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            EvidenceQuery::new(
+                EvidenceMetric::OpenRequisitions,
+                "bad id!",
+                "company-1",
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            EvidenceQuery::new(
+                EvidenceMetric::OpenRequisitions,
+                "req-1",
+                "",
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            EvidenceQuery::new(
+                EvidenceMetric::ApplicationStageCounts,
+                "app-1",
+                "company-1",
+                None,
+                None,
+                Some(EvidenceRange {
+                    from: 2,
+                    to_exclusive: 1
+                }),
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -243,7 +268,10 @@ mod tests {
             "company-1",
             None,
             None,
-            Some(EvidenceRange { from: 1, to_exclusive: 2 }),
+            Some(EvidenceRange {
+                from: 1,
+                to_exclusive: 2,
+            }),
         )
         .unwrap();
         assert!(handler.handle(query).await.unwrap().is_none());

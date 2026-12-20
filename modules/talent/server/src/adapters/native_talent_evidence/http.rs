@@ -5,13 +5,13 @@
 //! complete evidence row. Target, host and scope isolation follow the other
 //! mounted Talent owner routes.
 
+use crate::adapters::native_talent_evidence::postgres::PgTalentEvidenceRead;
 use crate::application::native_talent_evidence::{
     EvidenceHandler, EvidenceQuery, EvidenceRange, TalentEvidenceRead,
 };
 use crate::application::native_talent_exec::{
     EvidenceCursor, EvidenceSearchQuery, MetricRowsQuery, TalentExecHandler, TalentExecRead,
 };
-use crate::adapters::native_talent_evidence::postgres::PgTalentEvidenceRead;
 use crate::domain::native_talent_evidence::{EvidenceMetric, MAX_IDENTIFIER, invalid};
 use crate::domain::native_talent_exec::MetricBreakdown;
 use erpx_platform_runtime_server::public::http_support::{
@@ -68,9 +68,9 @@ fn configuration_invalid() -> BusinessError {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.chars().count() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
 }
 
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -148,8 +148,16 @@ fn handlers(
 }
 
 /// Build from one owner pool shared by all targets.
-pub fn router(pool: DatabasePool, targets: Vec<TalentEvidenceTarget>) -> Result<Router, BusinessError> {
-    router_for_holdings(targets.into_iter().map(|target| (target, pool.clone())).collect())
+pub fn router(
+    pool: DatabasePool,
+    targets: Vec<TalentEvidenceTarget>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings(
+        targets
+            .into_iter()
+            .map(|target| (target, pool.clone()))
+            .collect(),
+    )
 }
 
 /// Build with one owner reader per target/pool, keyed by `(host, holding_slug)`.
@@ -235,11 +243,10 @@ async fn read_evidence(
         if has_query {
             return Err(invalid_request());
         }
-        let company = unique_header(&headers, CONTEXT_COMPANY)?
-            .ok_or_else(invalid_request)?;
+        let company = unique_header(&headers, CONTEXT_COMPANY)?.ok_or_else(invalid_request)?;
         let actor = unique_header(&headers, CONTEXT_ACTOR)?.ok_or_else(invalid_request)?;
-        let assignment = unique_header(&headers, CONTEXT_ASSIGNMENT)?
-            .ok_or_else(invalid_request)?;
+        let assignment =
+            unique_header(&headers, CONTEXT_ASSIGNMENT)?.ok_or_else(invalid_request)?;
         let role = unique_header(&headers, CONTEXT_ROLE)?.ok_or_else(invalid_request)?;
         let branch = unique_header(&headers, CONTEXT_BRANCH)?;
         let department = unique_header(&headers, CONTEXT_DEPARTMENT)?;
@@ -261,15 +268,7 @@ async fn read_evidence(
         };
         let metric = EvidenceMetric::parse(&metric)?;
         let query = EvidenceQuery::with_actor(
-            metric,
-            &record_id,
-            company,
-            branch,
-            department,
-            range,
-            actor,
-            assignment,
-            role,
+            metric, &record_id, company, branch, department, range, actor, assignment, role,
         )?;
         let row = handlers.evidence.handle(query).await?;
         Ok::<_, BusinessError>(serde_json::json!({"data": row}))
@@ -362,7 +361,10 @@ fn body_range(body: &Value) -> Result<Option<EvidenceRange>, BusinessError> {
     }
 }
 
-fn body_cursor(body: &Value, metric: EvidenceMetric) -> Result<Option<EvidenceCursor>, BusinessError> {
+fn body_cursor(
+    body: &Value,
+    metric: EvidenceMetric,
+) -> Result<Option<EvidenceCursor>, BusinessError> {
     let cursor = match body.get("cursor") {
         None | Some(Value::Null) => return Ok(None),
         Some(value) => value,
@@ -576,14 +578,19 @@ mod tests {
             .and_then(|value| value.parse().ok())
             .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        (status, serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
     }
 
     async fn serve_probe() -> (u16, tokio::task::JoinHandle<()>) {
         let router = router_with_reader(Arc::new(Probe), Arc::new(Probe), vec![target()]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
         (addr.port(), server)
     }
 
@@ -663,11 +670,7 @@ mod tests {
         let (port, server) = serve_probe().await;
         let raw = request("open-requisitions", "req-1", "")
             .replace("acme.example.test", "attacker.example.test");
-        let (status, body) = http(
-            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            raw,
-        )
-        .await;
+        let (status, body) = http(std::net::SocketAddr::from(([127, 0, 0, 1], port)), raw).await;
         server.abort();
         assert_eq!(status, 404);
         assert_eq!(body["error"]["code"], "NOT_FOUND");
@@ -763,7 +766,9 @@ mod tests {
     fn configuration_requires_exact_distinct_holdings() {
         let probe = Arc::new(Probe);
         assert!(router_with_reader(probe.clone(), probe.clone(), vec![target()]).is_ok());
-        assert!(router_with_reader(probe.clone(), probe.clone(), vec![target(), target()]).is_err());
+        assert!(
+            router_with_reader(probe.clone(), probe.clone(), vec![target(), target()]).is_err()
+        );
         assert!(router_with_reader(probe.clone(), probe, vec![]).is_err());
     }
 }

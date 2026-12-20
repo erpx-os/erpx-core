@@ -220,14 +220,9 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            talent_purchase_controls(
-                &mut fake,
-                "company",
-                TalentEnforcementMode::Disabled,
-                NOW
-            )
-            .await
-            .unwrap(),
+            talent_purchase_controls(&mut fake, "company", TalentEnforcementMode::Disabled, NOW)
+                .await
+                .unwrap(),
             None
         );
         assert!(fake.calls.lock().unwrap().is_empty());
@@ -249,9 +244,7 @@ mod tests {
             *fake.calls.lock().unwrap(),
             TalentCapability::ALL
                 .iter()
-                .map(|capability| {
-                    (*capability, TalentEnforcementMode::Enforced, NOW)
-                })
+                .map(|capability| { (*capability, TalentEnforcementMode::Enforced, NOW) })
                 .collect::<Vec<_>>()
         );
     }
@@ -314,23 +307,14 @@ mod tests {
     #[tokio::test]
     async fn controls_return_one_entry_per_workspace_capability() {
         let mut fake = Fake::new();
-        let controls = talent_purchase_controls(
-            &mut fake,
-            "company",
-            TalentEnforcementMode::Enforced,
-            NOW,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let controls =
+            talent_purchase_controls(&mut fake, "company", TalentEnforcementMode::Enforced, NOW)
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(
             controls,
-            vec![
-                control(true),
-                control(true),
-                control(true),
-                control(false)
-            ]
+            vec![control(true), control(true), control(true), control(false)]
         );
         assert_eq!(
             fake.calls
@@ -361,13 +345,8 @@ mod tests {
 
         let mut fake = Fake::failing(failure.clone());
         assert_eq!(
-            talent_purchase_controls(
-                &mut fake,
-                "company",
-                TalentEnforcementMode::Shadow,
-                NOW
-            )
-            .await,
+            talent_purchase_controls(&mut fake, "company", TalentEnforcementMode::Shadow, NOW)
+                .await,
             Err(failure)
         );
     }

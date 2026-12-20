@@ -65,8 +65,7 @@ fn receipt_value(
         return Ok(None);
     };
     if proposal {
-        let parsed: ProposalReceipt =
-            serde_json::from_str(result_json).map_err(|_| readback())?;
+        let parsed: ProposalReceipt = serde_json::from_str(result_json).map_err(|_| readback())?;
         if parsed.id != id
             || parsed.version < 1
             || !matches!(

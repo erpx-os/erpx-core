@@ -13,8 +13,7 @@ pub use crate::domain::candidate::{
     WITHDRAW_PERMISSION, access_changed, candidate_changed, candidate_id, candidate_not_found,
     company_hr_scope_required, create_identity, create_plan, erasure_blocked, idempotency_conflict,
     privacy_forbidden, privacy_identity, privacy_plan, privacy_state, privacy_view,
-    privacy_view_with_purchase,
-    readback_invalid, request_invalid, require_privacy_permission, require_privacy_scope,
-    require_privacy_view, retention_invalid, self_approval, source_invalid,
+    privacy_view_with_purchase, readback_invalid, request_invalid, require_privacy_permission,
+    require_privacy_scope, require_privacy_view, retention_invalid, self_approval, source_invalid,
 };
 pub use crate::domain::requisition::TalentActor;

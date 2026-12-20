@@ -11,9 +11,7 @@ use crate::application::native_talent_evidence::{
 use crate::domain::native_talent_evidence::{
     EVIDENCE_APPLICATION_SQL, EVIDENCE_REQUISITION_SQL, EvidenceMetric, unavailable,
 };
-use crate::domain::native_talent_exec::{
-    EVIDENCE_ACTOR_AUTHORITY_SQL, metric_source_unavailable,
-};
+use crate::domain::native_talent_exec::{EVIDENCE_ACTOR_AUTHORITY_SQL, metric_source_unavailable};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -67,17 +65,17 @@ impl TalentEvidenceRead for PgTalentEvidenceRead {
                     let assignment_id = assignment_id.clone();
                     let role = role.clone();
                     Box::pin(async move {
-                        let (assignment, actor, role_name) = match (&assignment_id, &actor_id, &role)
-                        {
-                            (Some(assignment), Some(actor), Some(role_name))
-                                if !assignment.is_empty()
-                                    && !actor.is_empty()
-                                    && !role_name.is_empty() =>
-                            {
-                                (assignment.clone(), actor.clone(), role_name.clone())
-                            }
-                            _ => return Err(metric_source_unavailable().into()),
-                        };
+                        let (assignment, actor, role_name) =
+                            match (&assignment_id, &actor_id, &role) {
+                                (Some(assignment), Some(actor), Some(role_name))
+                                    if !assignment.is_empty()
+                                        && !actor.is_empty()
+                                        && !role_name.is_empty() =>
+                                {
+                                    (assignment.clone(), actor.clone(), role_name.clone())
+                                }
+                                _ => return Err(metric_source_unavailable().into()),
+                            };
                         let allowed = sqlx::query_scalar::<_, bool>(EVIDENCE_ACTOR_AUTHORITY_SQL)
                             .bind(assignment.as_str())
                             .bind(actor.as_str())

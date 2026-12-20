@@ -71,11 +71,7 @@ fn gate_binds(
     ]
 }
 
-fn scope_binds(
-    company: &str,
-    branch: &Option<String>,
-    department: &Option<String>,
-) -> Vec<Bind> {
+fn scope_binds(company: &str, branch: &Option<String>, department: &Option<String>) -> Vec<Bind> {
     vec![
         Bind::Text(company.to_owned()),
         Bind::OptText(branch.clone()),
@@ -175,8 +171,14 @@ async fn require_metric_gate(
     department: &Option<String>,
     authority: Authority<'_>,
 ) -> Result<(), Error> {
-    if authority.assignment.as_deref().is_none_or(|value| value.is_empty())
-        || authority.role.as_deref().is_none_or(|value| value.is_empty())
+    if authority
+        .assignment
+        .as_deref()
+        .is_none_or(|value| value.is_empty())
+        || authority
+            .role
+            .as_deref()
+            .is_none_or(|value| value.is_empty())
         || authority.actor.is_empty()
     {
         return Err(metric_source_unavailable().into());
@@ -204,9 +206,7 @@ async fn require_metric_gate(
         .map_err(|_| unavailable_error())?;
     let purchased = match metric {
         EvidenceMetric::OpenRequisitions => row.try_get::<bool, _>("positions_history"),
-        EvidenceMetric::ApplicationStageCounts => {
-            row.try_get::<bool, _>("applications_history")
-        }
+        EvidenceMetric::ApplicationStageCounts => row.try_get::<bool, _>("applications_history"),
     }
     .map_err(|_| unavailable_error())?;
     if !purchased {
@@ -236,9 +236,7 @@ async fn run_variant(
     let mut rows = Vec::with_capacity(texts.len());
     for text in texts {
         let text = text.ok_or_else(unavailable_error)?;
-        rows.push(
-            serde_json::from_str(&text).map_err(|_| unavailable_error())?,
-        );
+        rows.push(serde_json::from_str(&text).map_err(|_| unavailable_error())?);
     }
     Ok(rows)
 }
@@ -303,17 +301,13 @@ impl TalentExecRead for PgTalentEvidenceRead {
         })
     }
 
-    fn metric_rows<'a>(
-        &'a self,
-        query: &'a MetricRowsQuery,
-    ) -> TalentExecFuture<'a, MetricRows> {
+    fn metric_rows<'a>(&'a self, query: &'a MetricRowsQuery) -> TalentExecFuture<'a, MetricRows> {
         let unit = PgUnitOfWork::new(self.pool.clone());
         let query = query.clone();
         Box::pin(async move {
             let binds = metric_binds(&query);
             let values: Vec<Value> = binds.iter().map(Bind::value).collect();
-            let (kind, sql) =
-                metric_variant(query.metric, query.enforced, query.breakdown);
+            let (kind, sql) = metric_variant(query.metric, query.enforced, query.breakdown);
             let (metric, company, branch, department, assignment, actor, role, enforced) = (
                 query.metric,
                 query.company_id.clone(),

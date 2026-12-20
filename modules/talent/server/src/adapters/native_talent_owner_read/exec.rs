@@ -16,9 +16,7 @@ use crate::adapters::native_talent_read_sql::{NativeTalentReadStatement, read_st
 use crate::application::native_talent_owner_read::{
     OwnerReadFuture, OwnerReadQuery, TalentOwnerRead,
 };
-use crate::domain::native_talent_owner_read::{
-    apply_actor, invalid, unavailable, validate_values,
-};
+use crate::domain::native_talent_owner_read::{apply_actor, invalid, unavailable, validate_values};
 use erpx_platform_runtime_server::public::postgres::{
     PgTransactionError, PgUnitOfWork, TransactionOptions,
 };

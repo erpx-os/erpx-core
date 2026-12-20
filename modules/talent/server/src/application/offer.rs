@@ -41,8 +41,7 @@ fn receipt_value(
     let Some(authority_json) = receipt.authority_json.as_deref() else {
         return Ok(None);
     };
-    let authority: Value =
-        serde_json::from_str(authority_json).map_err(|_| readback_invalid())?;
+    let authority: Value = serde_json::from_str(authority_json).map_err(|_| readback_invalid())?;
     if authority["companyId"].as_str() != Some(actor.company_id.as_str())
         || authority["assignmentId"].as_str() != Some(actor.assignment_id.as_str())
     {
@@ -51,8 +50,7 @@ fn receipt_value(
     let Some(result_json) = receipt.result_json.as_deref() else {
         return Ok(None);
     };
-    let parsed: OfferReceipt =
-        serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
+    let parsed: OfferReceipt = serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
     if parsed.id != id
         || parsed.version < 1
         || !matches!(

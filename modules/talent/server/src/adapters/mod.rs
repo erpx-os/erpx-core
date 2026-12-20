@@ -1,4 +1,5 @@
 pub mod candidate;
+pub mod native_lane_38;
 pub mod native_talent_detail;
 pub mod native_talent_evidence;
 pub mod native_talent_owner_read;
@@ -9,8 +10,7 @@ pub mod plan_execute;
 pub mod requisition;
 pub mod requisition_http;
 pub mod talent_application;
-pub mod talent_work;
-pub mod talent_workspace;
 pub mod talent_dispatcher_http;
 pub mod talent_http;
-pub mod native_lane_38;
+pub mod talent_work;
+pub mod talent_workspace;

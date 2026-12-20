@@ -5,10 +5,10 @@
 //! the complete detail payload. Target, host and scope isolation follow the
 //! other mounted Talent owner routes.
 
+use crate::adapters::native_talent_detail::postgres::PgTalentDetailRead;
 use crate::application::native_talent_detail::{
     TalentDetailHandler, TalentDetailPurchases, TalentDetailQuery, TalentDetailRead,
 };
-use crate::adapters::native_talent_detail::postgres::PgTalentDetailRead;
 use crate::domain::native_talent_detail::{MAX_IDENTIFIER, invalid};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -68,9 +68,9 @@ fn configuration_invalid() -> BusinessError {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.chars().count() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
 }
 
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -143,7 +143,10 @@ pub fn router(
 ) -> Result<Router, BusinessError> {
     router_for_holdings(
         authorization,
-        targets.into_iter().map(|target| (target, pool.clone())).collect(),
+        targets
+            .into_iter()
+            .map(|target| (target, pool.clone()))
+            .collect(),
     )
 }
 
@@ -252,8 +255,7 @@ async fn read_detail(
         if has_query {
             return Err(invalid_request());
         }
-        let company = unique_header(&headers, CONTEXT_COMPANY)?
-            .ok_or_else(invalid_request)?;
+        let company = unique_header(&headers, CONTEXT_COMPANY)?.ok_or_else(invalid_request)?;
         let actor = unique_header(&headers, CONTEXT_ACTOR)?.ok_or_else(invalid_request)?;
         let branch = unique_header(&headers, CONTEXT_BRANCH)?;
         let department = unique_header(&headers, CONTEXT_DEPARTMENT)?;
@@ -368,11 +370,15 @@ mod tests {
             .and_then(|value| value.parse().ok())
             .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        (status, serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
     }
 
     fn purchases_probe() -> Probe {
-        let control = json!({"newWork": true, "settleExisting": false, "history": true, "revision": "rev-1"});
+        let control =
+            json!({"newWork": true, "settleExisting": false, "history": true, "revision": "rev-1"});
         Probe {
             purchases: Some(json!({
                 "recruit.positions": control.clone(),
@@ -396,7 +402,9 @@ mod tests {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
         (addr.port(), server)
     }
 

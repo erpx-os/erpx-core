@@ -238,10 +238,7 @@ mod tests {
             owner_read_binds("talent_rd_candidate_source_image_file"),
             None
         );
-        assert_eq!(
-            owner_read_binds("talent_rd_offer_source_image_file"),
-            None
-        );
+        assert_eq!(owner_read_binds("talent_rd_offer_source_image_file"), None);
         for (kind, _) in OWNER_READ_KINDS {
             assert!(company_bind_indexes(kind).is_some(), "{kind}");
         }
@@ -500,8 +497,15 @@ mod tests {
         );
         assert!(OwnerReadActor::new("", "user-1", "assignment-1", "role-1", None, None).is_err());
         assert!(
-            OwnerReadActor::new("company-1", "user-1", "assignment-1", "role-1", Some(""), None)
-                .is_err()
+            OwnerReadActor::new(
+                "company-1",
+                "user-1",
+                "assignment-1",
+                "role-1",
+                Some(""),
+                None
+            )
+            .is_err()
         );
     }
 }

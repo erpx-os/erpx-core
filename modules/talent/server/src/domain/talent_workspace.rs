@@ -51,10 +51,7 @@ impl WorkspaceCandidateRow {
         if self.id.is_empty()
             || self.legal_name.is_empty()
             || self.email.is_empty()
-            || self
-                .phone
-                .as_ref()
-                .is_some_and(String::is_empty)
+            || self.phone.as_ref().is_some_and(String::is_empty)
             || !valid_date(&self.retention_until)
             || self.version < 1
             || self.updated_at < 0

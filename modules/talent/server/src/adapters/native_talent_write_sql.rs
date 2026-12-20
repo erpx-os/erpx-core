@@ -59,8 +59,7 @@ const WRITE_ATTACHMENT_VERSION_OFFER: NativeTalentWriteStatement = NativeTalentW
 /// actor_id, command_id, created_at]` in order, executed by the People
 /// Payroll hire-consume caller on its own unit.
 pub const WR_HIRE_CONSUMPTION_RECEIPT: &str = "talent_write_hire_consumption_receipt";
-const SQL_WR_HIRE_CONSUMPTION_RECEIPT: &str =
-    "INSERT INTO talent_hire_consumption_receipts(id,handoff_id,company_id,person_id,engagement_id,compensation_id,source_offer_version,source_candidate_version,source_digest,purpose,actor_id,command_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)";
+const SQL_WR_HIRE_CONSUMPTION_RECEIPT: &str = "INSERT INTO talent_hire_consumption_receipts(id,handoff_id,company_id,person_id,engagement_id,compensation_id,source_offer_version,source_candidate_version,source_digest,purpose,actor_id,command_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)";
 const WRITE_HIRE_CONSUMPTION_RECEIPT: NativeTalentWriteStatement = NativeTalentWriteStatement {
     kind: WR_HIRE_CONSUMPTION_RECEIPT,
     sql: SQL_WR_HIRE_CONSUMPTION_RECEIPT,
@@ -77,7 +76,9 @@ const WRITE_STATEMENTS: &[NativeTalentWriteStatement] = &[
 /// Resolve an allow-listed owner write kind. Any unregistered kind —
 /// including every read/guard kind — fails closed.
 pub fn write_statement(kind: &str) -> Option<&'static NativeTalentWriteStatement> {
-    WRITE_STATEMENTS.iter().find(|statement| statement.kind == kind)
+    WRITE_STATEMENTS
+        .iter()
+        .find(|statement| statement.kind == kind)
 }
 
 #[cfg(test)]
@@ -118,17 +119,32 @@ mod tests {
             if kind == WR_HIRE_CONSUMPTION_RECEIPT {
                 assert!(sql.contains("source_offer_version,source_candidate_version,source_digest,purpose,actor_id,command_id,created_at"));
             } else {
-                assert!(sql.contains("SET version=version+1,updated_at=? WHERE id=? AND version=?"));
-                assert!(!sql.contains("company_id"), "attachment writes keep no company predicate");
+                assert!(
+                    sql.contains("SET version=version+1,updated_at=? WHERE id=? AND version=?")
+                );
+                assert!(
+                    !sql.contains("company_id"),
+                    "attachment writes keep no company predicate"
+                );
             }
-            for forbidden in ["DELETE", "RETURNING", ";", "FOR UPDATE", "FOR SHARE", "LOCK TABLE"] {
+            for forbidden in [
+                "DELETE",
+                "RETURNING",
+                ";",
+                "FOR UPDATE",
+                "FOR SHARE",
+                "LOCK TABLE",
+            ] {
                 assert!(
                     !sql.contains(forbidden),
                     "write must keep the retired shape: {forbidden}"
                 );
             }
             assert_eq!(
-                WRITE_STATEMENTS.iter().filter(|entry| entry.kind == kind).count(),
+                WRITE_STATEMENTS
+                    .iter()
+                    .filter(|entry| entry.kind == kind)
+                    .count(),
                 1,
                 "write kind must resolve once: {kind}"
             );
@@ -144,7 +160,10 @@ mod tests {
             "UPDATE talent_offers SET version=version+1,updated_at=? WHERE id=? AND version=?",
             "",
         ] {
-            assert!(write_statement(forged).is_none(), "forged write kind must fail closed: {forged}");
+            assert!(
+                write_statement(forged).is_none(),
+                "forged write kind must fail closed: {forged}"
+            );
         }
     }
 }

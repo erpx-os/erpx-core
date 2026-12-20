@@ -79,9 +79,9 @@ pub fn validate_id(value: &str) -> Result<(), BusinessError> {
     if value.is_empty()
         || value.chars().count() > MAX_IDENTIFIER
         || value.contains('\u{0000}')
-        || !value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
-        })
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
     {
         return Err(invalid());
     }
@@ -172,13 +172,35 @@ mod tests {
     #[test]
     fn every_projection_is_owner_local_select_only_with_postgres_binds() {
         for sql in [EVIDENCE_REQUISITION_SQL, EVIDENCE_APPLICATION_SQL] {
-            assert!(sql.starts_with("SELECT "), "evidence read must be SELECT-only: {sql}");
-            for forbidden in ["INSERT", "UPDATE ", "DELETE", "RETURNING", ";", "FOR UPDATE"] {
-                assert!(!sql.contains(forbidden), "evidence read must not mutate: {forbidden}");
+            assert!(
+                sql.starts_with("SELECT "),
+                "evidence read must be SELECT-only: {sql}"
+            );
+            for forbidden in [
+                "INSERT",
+                "UPDATE ",
+                "DELETE",
+                "RETURNING",
+                ";",
+                "FOR UPDATE",
+            ] {
+                assert!(
+                    !sql.contains(forbidden),
+                    "evidence read must not mutate: {forbidden}"
+                );
             }
-            assert!(sql.contains("talent_"), "evidence read must stay on owner tables: {sql}");
-            assert!(!sql.contains('?'), "bind markers must be Postgres positional: {sql}");
-            assert!(sql.contains("to_jsonb(x)"), "row must keep every projected column: {sql}");
+            assert!(
+                sql.contains("talent_"),
+                "evidence read must stay on owner tables: {sql}"
+            );
+            assert!(
+                !sql.contains('?'),
+                "bind markers must be Postgres positional: {sql}"
+            );
+            assert!(
+                sql.contains("to_jsonb(x)"),
+                "row must keep every projected column: {sql}"
+            );
         }
         assert_eq!(EVIDENCE_REQUISITION_SQL.matches("$1").count(), 1);
         assert_eq!(EVIDENCE_REQUISITION_SQL.matches("$4").count(), 2);

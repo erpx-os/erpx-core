@@ -162,10 +162,7 @@ impl<'c> PgTalentWorkspace<'c> {
         Ok(())
     }
 
-    async fn requisitions(
-        &mut self,
-        actor: &TalentActor,
-    ) -> Result<Vec<RequisitionRow>, Error> {
+    async fn requisitions(&mut self, actor: &TalentActor) -> Result<Vec<RequisitionRow>, Error> {
         self.ready().await?;
         let statement = read_statement(RD_WORKSPACE_REQUISITIONS)
             .ok_or_else(|| Error::from(source_invalid()))?;
@@ -190,8 +187,8 @@ impl<'c> PgTalentWorkspace<'c> {
         actor: &TalentActor,
     ) -> Result<Vec<WorkspaceCandidateRow>, Error> {
         self.ready().await?;
-        let statement = read_statement(RD_WORKSPACE_CANDIDATES)
-            .ok_or_else(|| Error::from(source_invalid()))?;
+        let statement =
+            read_statement(RD_WORKSPACE_CANDIDATES).ok_or_else(|| Error::from(source_invalid()))?;
         if statement.bind_count != 1 {
             return Err(source_invalid().into());
         }
@@ -231,8 +228,8 @@ impl<'c> PgTalentWorkspace<'c> {
         now_ms: i64,
     ) -> Result<Vec<WorkspacePersonRow>, Error> {
         self.ready().await?;
-        let statement = read_statement(RD_RECRUITER_REFERENCES)
-            .ok_or_else(|| Error::from(source_invalid()))?;
+        let statement =
+            read_statement(RD_RECRUITER_REFERENCES).ok_or_else(|| Error::from(source_invalid()))?;
         if statement.bind_count != 3 {
             return Err(source_invalid().into());
         }
@@ -334,8 +331,7 @@ mod tests {
         // No status filter: terminal rows belong to the workspace read.
         assert!(!applications.sql.contains("NOT IN"));
 
-        let people =
-            read_statement(RD_RECRUITER_REFERENCES).expect("registered people plan");
+        let people = read_statement(RD_RECRUITER_REFERENCES).expect("registered people plan");
         assert_eq!(people.kind, "talent_rd_recruiter_references");
         assert_eq!(people.bind_count, 3);
         assert_eq!(people.sql.matches('?').count(), 3);
@@ -371,7 +367,10 @@ mod tests {
             let sql = positional(statement.sql);
             assert!(!sql.contains('?'), "{kind}");
             for index in 1..=binds {
-                assert!(sql.contains(&format!("${index}")), "{kind} missing ${index}");
+                assert!(
+                    sql.contains(&format!("${index}")),
+                    "{kind} missing ${index}"
+                );
             }
             assert!(!sql.contains(&format!("${}", binds + 1)), "{kind}");
         }

@@ -48,9 +48,9 @@ pub fn validate_id(value: &str) -> Result<(), BusinessError> {
     if value.is_empty()
         || value.chars().count() > MAX_IDENTIFIER
         || value.contains('\u{0000}')
-        || !value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
-        })
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
     {
         return Err(invalid());
     }
@@ -151,8 +151,7 @@ pub const DETAIL_OWNERS_SQL: &str = concat!(
 /// Native successor of the `talent_rd_consume_hire_handoff_receipt` read
 /// (`native_talent_read_sql.rs`, binds `[handoff_id, company_id]`),
 /// converted to Postgres binds; existence only.
-pub const DETAIL_OFFER_RECEIPT_SQL: &str =
-    "SELECT EXISTS(SELECT 1 FROM talent_hire_consumption_receipts WHERE handoff_id=$1 AND company_id=$2) AS receipt_exists";
+pub const DETAIL_OFFER_RECEIPT_SQL: &str = "SELECT EXISTS(SELECT 1 FROM talent_hire_consumption_receipts WHERE handoff_id=$1 AND company_id=$2) AS receipt_exists";
 
 /// Complete owner-local payload returned by the retired TypeScript
 /// `talentDetail` application operation. Field names are intentionally
@@ -202,9 +201,15 @@ mod tests {
             DETAIL_OWNERS_SQL,
             DETAIL_OFFER_RECEIPT_SQL,
         ] {
-            assert!(sql.starts_with("SELECT "), "detail read must be SELECT-only: {sql}");
+            assert!(
+                sql.starts_with("SELECT "),
+                "detail read must be SELECT-only: {sql}"
+            );
             for forbidden in ["INSERT", "UPDATE ", "DELETE", "RETURNING", ";"] {
-                assert!(!sql.contains(forbidden), "detail read must not mutate: {forbidden}");
+                assert!(
+                    !sql.contains(forbidden),
+                    "detail read must not mutate: {forbidden}"
+                );
             }
             // Owners reads the IAM assignment witness and HR people
             // reference (the registered recruiter-references projection);
@@ -213,7 +218,10 @@ mod tests {
                 sql.contains("talent_") || sql == DETAIL_OWNERS_SQL,
                 "detail read must stay on owner tables: {sql}"
             );
-            assert!(!sql.contains('?'), "bind markers must be Postgres positional: {sql}");
+            assert!(
+                !sql.contains('?'),
+                "bind markers must be Postgres positional: {sql}"
+            );
         }
         assert_eq!(DETAIL_APPLICATION_SQL.matches("$1").count(), 1);
         assert_eq!(DETAIL_APPLICATION_SQL.matches("$2").count(), 1);

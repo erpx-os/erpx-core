@@ -479,7 +479,9 @@ pub(crate) fn legacy_privacy_identity(
         input: Input<'a>,
     }
     let (Some(role), Some(revision), Some(assignment_version)) = (
-        actor.role.as_deref(), actor.authority_revision, actor.assignment_version,
+        actor.role.as_deref(),
+        actor.authority_revision,
+        actor.assignment_version,
     ) else {
         return Ok(None);
     };
@@ -487,7 +489,11 @@ pub(crate) fn legacy_privacy_identity(
         actor: actor.user_id.as_str(),
         assignment: actor.assignment_id.as_str(),
         role,
-        authority: Authority { session_id: session.as_str(), revision, assignment_version },
+        authority: Authority {
+            session_id: session.as_str(),
+            revision,
+            assignment_version,
+        },
         company: actor.company_id.as_str(),
         branch: actor.branch_id.as_ref().map(RecordId::as_str),
         department: actor.department_id.as_ref().map(RecordId::as_str),
@@ -498,7 +504,9 @@ pub(crate) fn legacy_privacy_identity(
             expected_version: input.expected_version,
             reason: &input.reason,
         },
-    }).map(Some).map_err(|_| readback_invalid())
+    })
+    .map(Some)
+    .map_err(|_| readback_invalid())
 }
 
 pub(crate) fn legacy_privacy_authority_matches(
@@ -511,7 +519,8 @@ pub(crate) fn legacy_privacy_authority_matches(
         && authority["revision"].as_i64() == actor.authority_revision
         && authority["assignmentVersion"].as_i64() == actor.assignment_version
         && authority.get("branchId") == Some(&json!(actor.branch_id.as_ref().map(RecordId::as_str)))
-        && authority.get("departmentId") == Some(&json!(actor.department_id.as_ref().map(RecordId::as_str)))
+        && authority.get("departmentId")
+            == Some(&json!(actor.department_id.as_ref().map(RecordId::as_str)))
 }
 
 pub fn create_plan(

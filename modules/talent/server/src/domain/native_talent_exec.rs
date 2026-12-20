@@ -449,7 +449,6 @@ pub const RD_EXEC_EVIDENCE_APPLICATION_STAGE_COUNTS_ENFORCED_QUERY_CURSOR_SQL: &
         OR position(lower($16) in to_char(to_timestamp(a.updated_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM-DD'))>0) AND (a.updated_at<$17 OR (a.updated_at=$18 AND a.id<$19))
       ORDER BY a.updated_at DESC,a.id DESC LIMIT $20"#;
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,11 +519,27 @@ mod tests {
         assert_eq!(ALL_SQL.len(), 32);
         for sql in ALL_SQL {
             assert!(sql.starts_with("SELECT "), "exec read must be SELECT-only");
-            for forbidden in ["INSERT", "UPDATE ", "DELETE", "RETURNING", ";", "FOR UPDATE"] {
-                assert!(!sql.contains(forbidden), "exec read must not mutate: {forbidden}");
+            for forbidden in [
+                "INSERT",
+                "UPDATE ",
+                "DELETE",
+                "RETURNING",
+                ";",
+                "FOR UPDATE",
+            ] {
+                assert!(
+                    !sql.contains(forbidden),
+                    "exec read must not mutate: {forbidden}"
+                );
             }
-            assert!(sql.contains("talent_"), "exec read must stay on owner tables");
-            assert!(!sql.contains('?'), "bind markers must be Postgres positional");
+            assert!(
+                sql.contains("talent_"),
+                "exec read must stay on owner tables"
+            );
+            assert!(
+                !sql.contains('?'),
+                "bind markers must be Postgres positional"
+            );
             let numbers = bind_numbers(sql);
             let max = *numbers.iter().max().expect("at least one bind");
             assert_eq!(numbers.len(), max, "binds must be sequential $1..=${max}");
@@ -537,7 +552,10 @@ mod tests {
     #[test]
     fn variant_selection_covers_every_registered_kind() {
         let mut evidence = BTreeSet::new();
-        for metric in [EvidenceMetric::OpenRequisitions, EvidenceMetric::ApplicationStageCounts] {
+        for metric in [
+            EvidenceMetric::OpenRequisitions,
+            EvidenceMetric::ApplicationStageCounts,
+        ] {
             for enforced in [false, true] {
                 for query in [false, true] {
                     for cursor in [false, true] {
@@ -579,7 +597,10 @@ mod tests {
                 MetricBreakdown::Default,
             )
         );
-        assert_eq!(MetricBreakdown::parse("branch").unwrap(), MetricBreakdown::Branch);
+        assert_eq!(
+            MetricBreakdown::parse("branch").unwrap(),
+            MetricBreakdown::Branch
+        );
         assert!(MetricBreakdown::parse("other").is_err());
     }
 }

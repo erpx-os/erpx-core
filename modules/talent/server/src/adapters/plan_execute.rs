@@ -64,7 +64,10 @@ pub struct TalentPlanActor {
     pub department_id: Option<String>,
 }
 
-fn plan_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<Option<&'a str>, BusinessError> {
+fn plan_header<'a>(
+    headers: &'a HeaderMap,
+    name: HeaderName,
+) -> Result<Option<&'a str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -125,11 +128,7 @@ pub async fn require_plan_authority(
         .fetch_one(&mut *connection)
         .await
         .map_err(|_| unavailable())?;
-    if allowed {
-        Ok(())
-    } else {
-        Err(forbidden())
-    }
+    if allowed { Ok(()) } else { Err(forbidden()) }
 }
 
 fn check_row_company(result: &Value, actor: &TalentPlanActor) -> Result<(), BusinessError> {
@@ -471,8 +470,14 @@ impl TalentPlanExecutePort for PgTalentPlanExecutor {
     ) -> TalentPlanExecuteFuture<'a> {
         Box::pin(async move {
             let actor = TalentPlanActor::from_headers(request.headers)?;
-            self.execute(&actor, request.kind, request.values, request.guard, request.write)
-                .await
+            self.execute(
+                &actor,
+                request.kind,
+                request.values,
+                request.guard,
+                request.write,
+            )
+            .await
         })
     }
 }
@@ -484,16 +489,18 @@ mod tests {
 
     #[test]
     fn bind_values_accept_scalars_and_count_text_in_scalars() {
-        assert!(bind_values(&[
-            Value::Null,
-            Value::Bool(true),
-            json!(42),
-            json!(-7),
-            json!(1.5),
-            json!("\u{0e01}".repeat(MAX_TEXT)),
-            json!("\u{1f600}".repeat(MAX_TEXT)),
-        ])
-        .is_ok());
+        assert!(
+            bind_values(&[
+                Value::Null,
+                Value::Bool(true),
+                json!(42),
+                json!(-7),
+                json!(1.5),
+                json!("\u{0e01}".repeat(MAX_TEXT)),
+                json!("\u{1f600}".repeat(MAX_TEXT)),
+            ])
+            .is_ok()
+        );
         assert!(bind_values(&[json!("\u{0e01}".repeat(MAX_TEXT + 1))]).is_err());
         assert!(bind_values(&[json!("\u{1f600}".repeat(MAX_TEXT + 1))]).is_err());
         assert!(bind_values(&[json!([1, 2])]).is_err());
@@ -514,7 +521,10 @@ mod tests {
     #[test]
     fn resolve_covers_read_guard_witness_and_write_branches() {
         let read = resolve_plan("talent_rd_offers", &[json!("app-1")], false, false).unwrap();
-        assert_eq!(read.sql, "SELECT * FROM talent_offers WHERE application_id=?");
+        assert_eq!(
+            read.sql,
+            "SELECT * FROM talent_offers WHERE application_id=?"
+        );
         assert!(!read.guard && !read.write);
         let guard = resolve_plan(
             "talent_gd_hire_not_consumed",
@@ -565,7 +575,12 @@ mod tests {
                 true,
             ),
             ("talent_gd_hire_not_consumed", vec![json!("h")], true, true),
-            ("talent_rd_offers", vec![json!("a"), json!("b")], false, false),
+            (
+                "talent_rd_offers",
+                vec![json!("a"), json!("b")],
+                false,
+                false,
+            ),
             ("talent_gd_hire_source", vec![json!("h")], true, false),
             ("", vec![], false, false),
         ] {
@@ -623,11 +638,10 @@ mod tests {
 
     #[tokio::test]
     async fn pg_plan_executor_port_re_resolves_kind_before_any_sql() {
-        let config =
-            erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
-                "postgres://erpx:erpx@127.0.0.1:1/erpx",
-            )
-            .unwrap();
+        let config = erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+            "postgres://erpx:erpx@127.0.0.1:1/erpx",
+        )
+        .unwrap();
         let pool = erpx_platform_runtime_server::public::postgres::connect_pool_lazy(
             &config,
             Default::default(),
@@ -697,11 +711,10 @@ mod tests {
 
     #[tokio::test]
     async fn pg_plan_executor_refuses_write_kinds_before_any_sql() {
-        let config =
-            erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
-                "postgres://erpx:erpx@127.0.0.1:1/erpx",
-            )
-            .unwrap();
+        let config = erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+            "postgres://erpx:erpx@127.0.0.1:1/erpx",
+        )
+        .unwrap();
         let pool = erpx_platform_runtime_server::public::postgres::connect_pool_lazy(
             &config,
             Default::default(),
@@ -780,13 +793,8 @@ mod tests {
             );
             if statement.bind_count > 0 {
                 assert!(
-                    resolve_plan(
-                        statement.kind,
-                        &values[..values.len() - 1],
-                        false,
-                        false
-                    )
-                    .is_err(),
+                    resolve_plan(statement.kind, &values[..values.len() - 1], false, false)
+                        .is_err(),
                     "{} must reject short binds",
                     statement.kind
                 );
@@ -818,8 +826,16 @@ mod tests {
             let values = vec![Value::Null; statement.bind_count + 1];
             let resolved = resolve_plan(guard_kind, &values, true, false)
                 .unwrap_or_else(|_| panic!("{guard_kind} must resolve"));
-            assert_eq!(resolved.sql, format!("({})=?", statement.sql), "{guard_kind}");
-            assert_eq!(resolved.binds.len(), statement.bind_count + 1, "{guard_kind}");
+            assert_eq!(
+                resolved.sql,
+                format!("({})=?", statement.sql),
+                "{guard_kind}"
+            );
+            assert_eq!(
+                resolved.binds.len(),
+                statement.bind_count + 1,
+                "{guard_kind}"
+            );
             assert!(
                 resolve_plan(guard_kind, &values[..values.len() - 1], true, false).is_err(),
                 "{guard_kind} must reject short binds"

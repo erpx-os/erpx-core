@@ -10,15 +10,15 @@ use crate::domain::candidate::{
     CREATE_OPERATION, CandidateReceipt, CandidateRequest, CandidateRow, CreatePlan,
     MAX_PRIVACY_EVENTS, PrivacyEventRow, PrivacyPlan, PrivacyRequest, access_changed,
     candidate_not_found, create_identity, create_plan, idempotency_conflict,
-    legacy_privacy_authority_matches, legacy_privacy_identity, privacy_identity,
-    privacy_plan, privacy_view_with_purchase, readback_invalid, require_privacy_permission,
+    legacy_privacy_authority_matches, legacy_privacy_identity, privacy_identity, privacy_plan,
+    privacy_view_with_purchase, readback_invalid, require_privacy_permission,
     require_privacy_scope, require_privacy_view, source_invalid,
-};
-use crate::domain::talent_purchase::{
-    TalentCapability, TalentEnforcementMode, TalentPurchaseControl,
 };
 use crate::domain::receipt::ReceiptSnapshot;
 use crate::domain::requisition::TalentActor;
+use crate::domain::talent_purchase::{
+    TalentCapability, TalentEnforcementMode, TalentPurchaseControl,
+};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, RecordId};
 use serde_json::Value;
 use std::future::Future;
@@ -46,8 +46,7 @@ fn receipt_value(
     let Some(authority_json) = receipt.authority_json.as_deref() else {
         return Ok(None);
     };
-    let authority: Value =
-        serde_json::from_str(authority_json).map_err(|_| readback_invalid())?;
+    let authority: Value = serde_json::from_str(authority_json).map_err(|_| readback_invalid())?;
     if authority["companyId"].as_str() != Some(actor.company_id.as_str())
         || authority["assignmentId"].as_str() != Some(actor.assignment_id.as_str())
     {
@@ -209,7 +208,8 @@ pub async fn change_candidate_privacy_with_legacy_session<R: TalentCandidateComm
     now: i64,
     session: &RecordId,
 ) -> Result<Value, R::Error> {
-    change_candidate_privacy_with_receipt(repository, actor, key, id, input, now, Some(session)).await
+    change_candidate_privacy_with_receipt(repository, actor, key, id, input, now, Some(session))
+        .await
 }
 
 async fn change_candidate_privacy_with_receipt<R: TalentCandidateCommandRepository>(
@@ -252,14 +252,19 @@ async fn change_candidate_privacy_with_receipt<R: TalentCandidateCommandReposito
         if expected == receipt.request_hash
             && let Some(authority_json) = receipt.authority_json.as_deref()
         {
-            let authority =
-                serde_json::from_str(authority_json).map_err(|_| readback_invalid())?;
+            let authority = serde_json::from_str(authority_json).map_err(|_| readback_invalid())?;
             if legacy_privacy_authority_matches(actor, session, &authority) {
                 legacy_hash = Some(expected);
             }
         }
     }
-    if let Some(prior) = receipt_value(actor, id, &operation, legacy_hash.as_deref().unwrap_or(&hash), receipt)? {
+    if let Some(prior) = receipt_value(
+        actor,
+        id,
+        &operation,
+        legacy_hash.as_deref().unwrap_or(&hash),
+        receipt,
+    )? {
         return Ok(prior);
     }
     let row = repository
@@ -415,14 +420,6 @@ pub async fn candidate_privacy_workspace_with_purchase<
     strict_product: bool,
     now: i64,
 ) -> Result<Value, R::Error> {
-    candidate_privacy_workspace_inner(
-        repository,
-        purchases,
-        actor,
-        id,
-        mode,
-        strict_product,
-        now,
-    )
-    .await
+    candidate_privacy_workspace_inner(repository, purchases, actor, id, mode, strict_product, now)
+        .await
 }
