@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_sales_product_ui::{
-    FollowupList, FollowupRecord, HttpSalesPort, InvoiceSettlement, OrderList, OrderRecord,
-    PostingSettings, PricingList, PricingRecord, QuoteList, QuoteRecord, SalesCustomers,
-    SalesHome, SalesPort,
-    SalesReturns, SalesToday, ServiceCatalogue,
+    DocumentNotes, FollowupList, FollowupRecord, HttpSalesPort, InitialStockRecord,
+    InitialStockSettings, InvoiceSettlement, NotificationRecord, NotificationSettings, OrderList,
+    OrderRecord, PostingSettings, PricingList, PricingRecord, QuoteList, QuoteRecord,
+    SalesCustomers, SalesHome, SalesPipeline, SalesPort, SalesReports, SalesReturns, SalesToday,
+    ServiceCatalogue,
 };
 
 #[derive(Clone)]
@@ -34,10 +35,17 @@ enum Screen {
     Settlement,
     PostingSettings,
     SalesToday,
+    DocumentNotes,
+    InitialStockRecord,
+    InitialStockSettings,
+    NotificationRecord,
+    NotificationSettings,
+    SalesPipeline,
+    SalesReports,
 }
 
 impl Screen {
-    fn all() -> [Screen; 15] {
+    fn all() -> [Screen; 22] {
         [
             Screen::Home,
             Screen::Quotes,
@@ -54,6 +62,13 @@ impl Screen {
             Screen::Settlement,
             Screen::PostingSettings,
             Screen::SalesToday,
+            Screen::DocumentNotes,
+            Screen::InitialStockRecord,
+            Screen::InitialStockSettings,
+            Screen::NotificationRecord,
+            Screen::NotificationSettings,
+            Screen::SalesPipeline,
+            Screen::SalesReports,
         ]
     }
 
@@ -74,6 +89,13 @@ impl Screen {
             Screen::Settlement => "sal-settlement",
             Screen::PostingSettings => "sal-posting",
             Screen::SalesToday => "sal-today",
+            Screen::DocumentNotes => "sal-notes",
+            Screen::InitialStockRecord => "sal-initial-stock-count",
+            Screen::InitialStockSettings => "sal-initial-stock",
+            Screen::NotificationRecord => "sal-notification",
+            Screen::NotificationSettings => "sal-notifications",
+            Screen::SalesPipeline => "sal-pipeline",
+            Screen::SalesReports => "sal-reports",
         }
     }
 
@@ -94,6 +116,13 @@ impl Screen {
             Screen::Settlement => "Invoice settlement",
             Screen::PostingSettings => "Posting settings",
             Screen::SalesToday => "Today",
+            Screen::DocumentNotes => "Document notes",
+            Screen::InitialStockRecord => "Initial stock count",
+            Screen::InitialStockSettings => "Initial stock settings",
+            Screen::NotificationRecord => "Notification",
+            Screen::NotificationSettings => "Notifications",
+            Screen::SalesPipeline => "Pipeline",
+            Screen::SalesReports => "Reports",
         }
     }
 }
@@ -407,6 +436,41 @@ fn SalesTodayView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn DocumentNotesView(port: Port, slug: String, id: String) -> Element {
+    DocumentNotes(port.0, slug, id)
+}
+
+#[component]
+fn InitialStockRecordView(port: Port, slug: String, id: String) -> Element {
+    InitialStockRecord(port.0, slug, id)
+}
+
+#[component]
+fn InitialStockSettingsView(port: Port, slug: String) -> Element {
+    InitialStockSettings(port.0, slug)
+}
+
+#[component]
+fn NotificationRecordView(port: Port, slug: String, id: String) -> Element {
+    NotificationRecord(port.0, slug, id)
+}
+
+#[component]
+fn NotificationSettingsView(port: Port, slug: String) -> Element {
+    NotificationSettings(port.0, slug)
+}
+
+#[component]
+fn SalesPipelineView(port: Port, slug: String) -> Element {
+    SalesPipeline(port.0, slug)
+}
+
+#[component]
+fn SalesReportsView(port: Port, slug: String) -> Element {
+    SalesReports(port.0, slug)
+}
+
+#[component]
 pub fn SalesStandalone() -> Element {
     let stand = crate::select::stand("SALES");
     let fallback = match crate::select::context_checked("SALES") {
@@ -499,11 +563,20 @@ pub fn SalesStandalone() -> Element {
     let price_id = use_signal(|| linked_price.clone());
     let followup_text = use_signal(|| linked_followup.clone().unwrap_or_default());
     let followup_id = use_signal(|| linked_followup.clone());
+    let notes_text = use_signal(String::new);
+    let notes_id = use_signal(|| None::<String>);
+    let notification_text = use_signal(String::new);
+    let notification_id = use_signal(|| None::<String>);
+    let stock_text = use_signal(String::new);
+    let stock_id = use_signal(|| None::<String>);
     let active = *screen.read();
     let open_quote = quote_id.read().clone();
     let open_order = order_id.read().clone();
     let open_price = price_id.read().clone();
     let open_followup = followup_id.read().clone();
+    let open_notes = notes_id.read().clone();
+    let open_notification = notification_id.read().clone();
+    let open_stock = stock_id.read().clone();
     let view = Port(port.clone());
     if entry == Entry::Unavailable {
         return rsx! {
@@ -603,6 +676,50 @@ pub fn SalesStandalone() -> Element {
                 SalesTodayView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::DocumentNotes => rsx! {
+            { lookup("Document notes", "Open document notes", notes_text, notes_id) }
+            if let Some(id) = &open_notes {
+                div { key: "sal-notes-{id}",
+                    DocumentNotesView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::InitialStockRecord => rsx! {
+            { lookup("Initial stock count", "Open initial stock count", stock_text, stock_id) }
+            if let Some(id) = &open_stock {
+                div { key: "sal-initial-stock-count-{id}",
+                    InitialStockRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::InitialStockSettings => rsx! {
+            div { key: "{active.key()}",
+                InitialStockSettingsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::NotificationRecord => rsx! {
+            { lookup("Notification", "Open notification", notification_text, notification_id) }
+            if let Some(id) = &open_notification {
+                div { key: "sal-notification-{id}",
+                    NotificationRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::NotificationSettings => rsx! {
+            div { key: "{active.key()}",
+                NotificationSettingsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::SalesPipeline => rsx! {
+            div { key: "{active.key()}",
+                SalesPipelineView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::SalesReports => rsx! {
+            div { key: "{active.key()}",
+                SalesReportsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { aria_label: "Sales screens",
@@ -631,7 +748,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 15);
+        assert_eq!(all.len(), 22);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -952,5 +1069,41 @@ mod tests {
         assert!(gate_at < at, "SalesTodayView must mount behind the gate");
         assert_eq!(Screen::SalesToday.key(), "sal-today");
         assert_eq!(Screen::SalesToday.label(), "Today");
+    }
+
+    #[test]
+    fn standalone_mounts_parity_views_behind_the_gate() {
+        let source = include_str!("sales.rs");
+        let start = source.find("pub fn SalesStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        for view in [
+            "DocumentNotesView",
+            "InitialStockRecordView",
+            "InitialStockSettingsView",
+            "NotificationRecordView",
+            "NotificationSettingsView",
+            "SalesPipelineView",
+            "SalesReportsView",
+        ] {
+            let at = mount.find(view).expect("mounted view");
+            assert!(gate_at < at, "{view} must mount behind the gate");
+        }
+        assert_eq!(Screen::DocumentNotes.key(), "sal-notes");
+        assert_eq!(Screen::DocumentNotes.label(), "Document notes");
+        assert_eq!(Screen::InitialStockRecord.key(), "sal-initial-stock-count");
+        assert_eq!(Screen::InitialStockRecord.label(), "Initial stock count");
+        assert_eq!(Screen::InitialStockSettings.key(), "sal-initial-stock");
+        assert_eq!(Screen::InitialStockSettings.label(), "Initial stock settings");
+        assert_eq!(Screen::NotificationRecord.key(), "sal-notification");
+        assert_eq!(Screen::NotificationRecord.label(), "Notification");
+        assert_eq!(Screen::NotificationSettings.key(), "sal-notifications");
+        assert_eq!(Screen::NotificationSettings.label(), "Notifications");
+        assert_eq!(Screen::SalesPipeline.key(), "sal-pipeline");
+        assert_eq!(Screen::SalesPipeline.label(), "Pipeline");
+        assert_eq!(Screen::SalesReports.key(), "sal-reports");
+        assert_eq!(Screen::SalesReports.label(), "Reports");
     }
 }
