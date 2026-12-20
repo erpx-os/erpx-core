@@ -44,7 +44,7 @@ pub(crate) struct MinioOriginalConfig {
 }
 
 #[cfg(any(feature = "private-field-api", test))]
-pub(crate) struct MinioOriginalStore {
+pub struct MinioOriginalStore {
     client: Client,
     endpoint: Url,
     host: String,
@@ -314,12 +314,24 @@ fn storage_failure() -> BusinessError {
 }
 
 #[cfg(not(feature = "private-field-api"))]
-pub(crate) type HoldingOriginalStore = erpx_files_server::public::canonical_original::LocalOriginalStore;
+pub type HoldingOriginalStore = erpx_files_server::public::canonical_original::LocalOriginalStore;
 
 #[cfg(feature = "private-field-api")]
-pub(crate) enum HoldingOriginalStore {
+pub enum HoldingOriginalStore {
     Local(Arc<LocalOriginalStore>),
     Minio(Box<MinioOriginalStore>),
+}
+
+#[cfg(not(feature = "private-field-api"))]
+pub fn local_holding_original_store(
+    store: std::sync::Arc<erpx_files_server::public::canonical_original::LocalOriginalStore>,
+) -> std::sync::Arc<HoldingOriginalStore> {
+    store
+}
+
+#[cfg(feature = "private-field-api")]
+pub fn local_holding_original_store(store: Arc<LocalOriginalStore>) -> Arc<HoldingOriginalStore> {
+    Arc::new(HoldingOriginalStore::Local(store))
 }
 
 #[cfg(feature = "private-field-api")]

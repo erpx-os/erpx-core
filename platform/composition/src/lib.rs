@@ -116,6 +116,8 @@ mod records_search;
 
 #[cfg(feature = "existing-business")]
 mod files_object_store;
+#[cfg(feature = "existing-business")]
+pub use files_object_store::{HoldingOriginalStore, local_holding_original_store};
 
 #[cfg(feature = "existing-business")]
 pub mod approval_oversight;

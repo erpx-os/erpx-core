@@ -14,6 +14,7 @@ use erpx_identity_access_server::public::effective_authority::{
 use erpx_identity_access_server::public::work_context::{
     ExpectedWorkSelection, HoldingWorkspaceRequest,
 };
+use erpx_platform_composition::local_holding_original_store;
 use erpx_platform_composition::talent_attachment_content::{
     TalentAttachmentContentConfiguration, TalentLinkRead, read_talent_link_content,
 };
@@ -52,9 +53,9 @@ fn write_object(root: &std::path::Path, key: &str, body: &[u8]) {
     .unwrap();
 }
 
-fn config(store: Option<Arc<LocalOriginalStore>>) -> TalentAttachmentContentConfiguration {
+fn config(store: Arc<LocalOriginalStore>) -> TalentAttachmentContentConfiguration {
     TalentAttachmentContentConfiguration {
-        store,
+        store: Some(local_holding_original_store(store)),
         catalogue: Arc::new(current_package_catalogue().unwrap()),
         mode: Ok(PackageEnforcementMode::Enforced),
         scheduled_release: false,
@@ -337,7 +338,7 @@ async fn talent_attachment_lease_postgres_scenarios() {
         write_object(root.path(), "origin/cand-1", BODY);
         write_object(root.path(), "origin/offer-1", BODY);
         let store = Arc::new(LocalOriginalStore::open(root.path(), 2).unwrap());
-        let cfg = config(Some(store));
+        let cfg = config(store);
         let company = CompanyId::new("company").unwrap();
 
         let candidate = run_read(&p, cfg.clone(), company.clone(), p.maker_selection.clone(), candidate_route("1"), "link-cand-1".into()).await.unwrap();
@@ -402,7 +403,7 @@ async fn talent_attachment_denial_witness_and_revoked_actor_postgres() {
         seed_all(pool).await;
         let root = tempfile::tempdir().unwrap();
         write_object(root.path(), "origin/cand-1", BODY);
-        let cfg = config(Some(Arc::new(LocalOriginalStore::open(root.path(), 2).unwrap())));
+        let cfg = config(Arc::new(LocalOriginalStore::open(root.path(), 2).unwrap()));
         let clock = p.system.scenario.clock.clone();
         let company = CompanyId::new("company").unwrap();
 
@@ -495,7 +496,7 @@ async fn talent_attachment_non_transactional_and_two_company_postgres() {
         let root = tempfile::tempdir().unwrap();
         write_object(root.path(), "origin/cand-1", BODY);
         write_object(root.path(), "origin/cand-2", BODY);
-        let cfg = config(Some(Arc::new(LocalOriginalStore::open(root.path(), 2).unwrap())));
+        let cfg = config(Arc::new(LocalOriginalStore::open(root.path(), 2).unwrap()));
         let clock = p.system.scenario.clock.clone();
         let company = CompanyId::new("company").unwrap();
 
