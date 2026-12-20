@@ -864,6 +864,8 @@ pub fn AppsStandalone() -> Element {
         };
     };
     let role_company = context.company().to_owned();
+    let chrome_branch = context.branch().map(str::to_owned);
+    let chrome_department = context.department().map(str::to_owned);
     let role_next = return_to().unwrap_or_else(|| "/".to_owned());
     let role_port: Arc<dyn RolePort> = Arc::new(HttpRolePort::new(
         stand.base.clone(),
@@ -1177,6 +1179,15 @@ pub fn AppsStandalone() -> Element {
         },
     };
     rsx! {
+        div { class: "app-scope-row", aria_label: "Current workspace",
+            strong { "{role_company}" }
+            if let Some(branch) = &chrome_branch {
+                span { class: "app-muted", "{branch}" }
+            }
+            if let Some(department) = &chrome_department {
+                span { class: "app-muted", "{department}" }
+            }
+        }
         nav { class: "app-scope-row", aria_label: "Apps screens",
             for tab in Screen::all() {
                 button {
@@ -1444,4 +1455,20 @@ mod screen_tests {
         assert!(view.contains("StaffTaskList(port.0, slug)"));
     }
 
+    #[test]
+    fn standalone_chrome_shows_gated_scope_before_the_tabs() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let chrome_at = mount.find("Current workspace").expect("chrome");
+        let nav_at = mount.find("Apps screens").expect("tabs");
+        assert!(gate_at < chrome_at && chrome_at < nav_at);
+        assert!(mount.contains("context.branch()"));
+        assert!(mount.contains("context.department()"));
+        assert!(mount.contains("chrome_branch = context.branch()"));
+        assert!(mount.contains("chrome_department = context.department()"));
+    }
 }
