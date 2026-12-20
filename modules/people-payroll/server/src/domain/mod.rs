@@ -23,3 +23,4 @@ pub(crate) mod payroll_run;
 pub(crate) mod payroll_schedule;
 pub(crate) mod payroll_summary;
 pub(crate) mod native_r3_people_explorer_detail;
+pub(crate) mod people_lifecycle_jobs;

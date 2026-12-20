@@ -15,3 +15,4 @@ pub(crate) mod payroll_summary;
 pub(crate) mod roster_position_exit;
 pub(crate) mod workforce;
 pub(crate) mod native_r3_people_explorer_detail;
+pub(crate) mod people_lifecycle_drain;

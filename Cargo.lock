@@ -3006,6 +3006,8 @@ dependencies = [
  "erpx-benefits-server",
  "erpx-collaboration-server",
  "erpx-commercial-server",
+ "erpx-identity-access-server",
+ "erpx-organization-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "erpx-records-server",

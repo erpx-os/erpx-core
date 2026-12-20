@@ -34,6 +34,7 @@ pub(crate) mod overtime_approval;
 pub(crate) mod overtime_flow_facts;
 pub(crate) mod overtime_work;
 pub(crate) mod people_lifecycle_work;
+pub(crate) mod postgres_people_lifecycle_drain;
 pub(crate) mod people_work_source;
 pub(crate) mod retirement_work;
 pub(crate) mod roster_position_exit_postgres;
