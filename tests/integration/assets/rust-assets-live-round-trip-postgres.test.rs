@@ -496,6 +496,135 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         assert_eq!(status, 200, "{detail}");
         assert_eq!(detail["data"]["asset"]["id"], id, "{detail}");
         assert_eq!(detail["data"]["asset"]["version"], 2, "{detail}");
+
+        grant(
+            &p,
+            4,
+            &[
+                "finance.read",
+                "finance.write",
+                "records.read",
+                "records.write",
+                "module.assets.read",
+                "module.finance.read",
+            ],
+            6,
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO company_currency_scales(company_id,currency,scale,configured_by,configured_at) VALUES('company','EUR',2,'fixture-a',0) ON CONFLICT DO NOTHING",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let blocked_code = format!("EUR-BLOCKED-{run}");
+        let blocked_key = format!("assets-live-eur-blocked-{run}");
+        let blocked_id = format!("asset-{blocked_key}");
+        let mut blocked_headers = hdrs(&p, "6", Some(&blocked_key));
+        blocked_headers.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, blocked) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            blocked_headers,
+            Some(
+                serde_json::json!({
+                    "branchId": "branch",
+                    "departmentId": "department",
+                    "code": blocked_code,
+                    "name": "EUR Blocked Asset",
+                    "category": "equipment",
+                    "currency": "EUR",
+                    "costMinor": 1000,
+                    "acquiredDate": "2026-01-15"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 422, "{blocked}");
+        assert_eq!(
+            blocked["error"]["code"], "MANUAL_RATE_REQUIRED",
+            "{blocked}"
+        );
+        let blocked_counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT \
+             (SELECT count(*)::bigint FROM operational_assets WHERE id=$1),\
+             (SELECT count(*)::bigint FROM money_transaction_snapshots WHERE source_type='operational_asset' AND source_id=$1),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2),\
+             (SELECT count(*)::bigint FROM company_fx_rates WHERE company_id='company' AND currency='EUR')",
+        )
+        .bind(&blocked_id)
+        .bind(&blocked_key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(blocked_counts, (0, 0, 0, 0));
+        let eur_code = format!("EUR-CONFIRM-{run}");
+        let rate_id = format!("eur-confirm-rate-{run}");
+        sqlx::query(
+            "INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at) \
+             VALUES($1,'company','EUR','2026-01-01',2,'fixture-a',1)",
+        )
+        .bind(&rate_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let eur_create_key = format!("assets-live-eur-create-{run}");
+        let mut eur_headers = hdrs(&p, "6", Some(&eur_create_key));
+        eur_headers.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, eur_created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            eur_headers,
+            Some(
+                serde_json::json!({
+                    "branchId": "branch",
+                    "departmentId": "department",
+                    "code": eur_code,
+                    "name": "EUR Confirmation Asset",
+                    "category": "equipment",
+                    "currency": "EUR",
+                    "costMinor": 1000,
+                    "acquiredDate": "2026-01-15"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{eur_created}");
+        let eur_id = eur_created["data"]["id"]
+            .as_str()
+            .expect("eur asset id")
+            .to_owned();
+        assert_eq!(eur_id, format!("asset-{eur_create_key}"), "{eur_created}");
+        assert_eq!(eur_created["data"]["version"], 1, "{eur_created}");
+        let snapshot: (String, String, Option<String>) = sqlx::query_as(
+            "SELECT amount_units::text,usd_units::text,fx_rate_id FROM money_transaction_snapshots \
+             WHERE source_type='operational_asset' AND source_id=$1 AND amount_kind='acquisition_cost'",
+        )
+        .bind(&eur_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(snapshot, ("1000".into(), "500".into(), Some(rate_id)));
+        let (status, eur_detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={eur_id}"),
+            hdrs(&p, "6", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{eur_detail}");
+        assert_eq!(eur_detail["data"]["asset"]["code"], eur_code.as_str(), "{eur_detail}");
     })
     .await;
 }
