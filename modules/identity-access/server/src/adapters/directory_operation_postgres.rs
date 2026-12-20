@@ -279,15 +279,17 @@ async fn connection_row(
         provider: row.try_get("provider")?,
         config: row.try_get("config")?,
         status,
-        version: row.try_get("version")?,
+        version: i64::from(row.try_get::<i32, _>("version")?),
     })
 }
 
 fn state_from_row(row: &sqlx::postgres::PgRow) -> Result<State, Error> {
     let inventory: Option<Value> = row.try_get("inventory")?;
     Ok(State {
-        version: row.try_get("version")?,
-        tested_version: row.try_get("tested_version")?,
+        version: i64::from(row.try_get::<i32, _>("version")?),
+        tested_version: row
+            .try_get::<Option<i32>, _>("tested_version")?
+            .map(i64::from),
         write_enabled: row.try_get("write_enabled")?,
         inventory: inventory
             .filter(|value| !value.is_null())
@@ -1069,8 +1071,8 @@ fn job_from_row(row: &sqlx::postgres::PgRow) -> Result<Job, Error> {
         id: row.try_get("id")?,
         company_id: row.try_get("company_id")?,
         connection_id: row.try_get("connection_id")?,
-        connection_version: row.try_get("connection_version")?,
-        state_version: row.try_get("state_version")?,
+        connection_version: i64::from(row.try_get::<i32, _>("connection_version")?),
+        state_version: i64::from(row.try_get::<i32, _>("state_version")?),
         status: row.try_get("status")?,
         definition: serde_json::from_value(definition).map_err(|_| unavailable_row())?,
         evidence: evidence_from_value(evidence),
@@ -1177,9 +1179,9 @@ pub async fn directory_automation_data(
                 "id": row.try_get::<String,_>("id")?,
                 "name": row.try_get::<String,_>("name")?,
                 "provider": row.try_get::<String,_>("provider")?,
-                "version": row.try_get::<i64,_>("version")?,
+                "version": i64::from(row.try_get::<i32,_>("version")?),
                 "writeEnabled": row.try_get::<Option<bool>,_>("write_enabled")?.unwrap_or(false),
-                "testedVersion": row.try_get::<Option<i64>,_>("automation_tested")?,
+                "testedVersion": row.try_get::<Option<i32>,_>("automation_tested")?.map(i64::from),
                 "inventory": inventory.filter(|value| !value.is_null()),
                 "mappings": mappings,
             }))
@@ -1199,7 +1201,7 @@ pub async fn directory_automation_data(
             "id": row.try_get::<String,_>("id")?,
             "connection_id": row.try_get::<String,_>("connection_id")?,
             "status": row.try_get::<String,_>("status")?,
-            "version": row.try_get::<i64,_>("version")?,
+            "version": i64::from(row.try_get::<i32,_>("version")?),
             "definition": row.try_get::<Value,_>("definition")?,
             "last_error": optional_string(&row, "last_error")?,
             "result": row.try_get::<Option<Value>,_>("result")?,
