@@ -938,11 +938,43 @@ impl erpx_people_payroll_server::public::native_r3_learning_worker_startup::Lear
                                 return Err(learning_worker_startup_scope().into());
                             }
                             let assignment = selected.assignment();
+                            let iam =
+                                erpx_identity_access_server::public::command_metadata::project_command_iam(
+                                    &current,
+                                )
+                                .map_err(PgTransactionError::Business)?;
+                            let iam = serde_json::to_value(iam).map_err(|_| {
+                                PgTransactionError::Business(
+                                    learning_worker_startup_unavailable(),
+                                )
+                            })?;
                             Ok(erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupActor {
                                 company_id: workspace.company_id.as_str().to_owned(),
                                 user_id: current.user_id().as_str().to_owned(),
                                 assignment_id: assignment.id.as_str().to_owned(),
                                 permissions: current.command_iam_metadata().permissions.clone(),
+                                role: assignment.role.clone(),
+                                branch_id: workspace
+                                    .branch_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                department_id: workspace
+                                    .department_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                authority: Some(
+                                    erpx_people_payroll_server::public::native_r3_learning_worker_startup::SealedWorkAuthority {
+                                        session_id: current.session_id().as_str().to_owned(),
+                                        revision: selected.revision(),
+                                        assignment_version: assignment.version,
+                                    },
+                                ),
+                                iam,
+                                assignment_scope_kind: assignment.scope_kind.as_str().to_owned(),
+                                assignment_scope_node_id: assignment
+                                    .scope_node_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
                             })
                         })
                     },
