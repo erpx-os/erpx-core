@@ -1624,6 +1624,7 @@ pub struct HttpAssetsPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
+    context_user: Option<String>,
     transport: T,
     upload_transport: Option<std::sync::Arc<dyn BytesTransport>>,
 }
@@ -1640,6 +1641,7 @@ impl<T: Transport> HttpAssetsPort<T> {
             slug: holding_slug.into(),
             headers,
             context: None,
+            context_user: None,
             transport,
             upload_transport: None,
         }
@@ -1655,6 +1657,17 @@ impl<T: Transport> HttpAssetsPort<T> {
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
+        let user_id = user_id.into();
+        if !user_id.is_empty()
+            && user_id.len() <= 256
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+        {
+            self.context_user = Some(user_id);
+        }
         self
     }
 
@@ -1692,6 +1705,10 @@ impl<T: Transport> HttpAssetsPort<T> {
             if let Some(proof) = context.proof() {
                 out.push((CTX_HEADERS[8].to_owned(), proof.to_owned()));
             }
+        }
+        if let Some(user_id) = &self.context_user {
+            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
+            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
         }
         if !out
             .iter()
@@ -6041,6 +6058,115 @@ mod downtime_tests {
         ) -> Result<TransportResponse, String> {
             Err("patch is not used by downtime reads".to_owned())
         }
+    }
+
+    struct HeadRec {
+        seen: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+    }
+
+    impl Transport for HeadRec {
+        fn get(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.seen.lock().expect("seen lock").push(headers.to_vec());
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.seen.lock().expect("seen lock").push(headers.to_vec());
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used".to_owned())
+        }
+    }
+
+    fn head_count(headers: &[(String, String)], name: &str) -> usize {
+        headers
+            .iter()
+            .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .count()
+    }
+
+    fn head<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn http_context_user_stamp_reaches_post_and_headers_once() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let context = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context")
+            .with_module("assets")
+            .with_destination("assets")
+            .with_proof("proof-1");
+        let port = HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            HeadRec { seen: seen.clone() },
+        )
+        .with_context(context)
+        .with_context_user("u-1");
+        port.post("/assets", "idem-1", "{}").expect("post");
+        let sent = seen.lock().expect("seen lock");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(head_count(&sent[0], "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent[0], "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(head(&sent[0], "x-erpx-context-company"), Some("co1"));
+        assert_eq!(head(&sent[0], "x-erpx-context-module"), Some("assets"));
+        assert_eq!(head(&sent[0], "x-erpx-context-proof"), Some("proof-1"));
+        drop(sent);
+        let port = HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            HeadRec {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            },
+        )
+        .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("context"))
+        .with_context_user("u-1");
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("u-1"));
+        let port = HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            HeadRec {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            },
+        )
+        .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("context"))
+        .with_context_user("");
+        let sent = port.send_headers();
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("stale-user"));
     }
 
     fn port(fake: Fake) -> HttpAssetsPort<Fake> {

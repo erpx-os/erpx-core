@@ -182,7 +182,7 @@ fn live_context(
     slug: &str,
     headers: &[(String, String)],
     fallback: Option<erpx_client::Context>,
-) -> Option<erpx_client::Context> {
+) -> (Option<erpx_client::Context>, Option<String>) {
     let mut inbox = erpx_client::HttpInbox::new(
         base.to_owned(),
         slug.to_owned(),
@@ -191,7 +191,10 @@ fn live_context(
     )
     .with_requested_company(company_selector());
     let _ = inbox.bootstrap();
-    inbox.context().cloned().or(fallback)
+    let user_id = inbox
+        .work_context()
+        .and_then(|work| work.user_id().map(str::to_owned));
+    (inbox.context().cloned().or(fallback), user_id)
 }
 
 fn stamp(context: erpx_client::Context) -> erpx_client::Context {
@@ -314,7 +317,8 @@ pub fn AssetsStandalone() -> Element {
     let stand = crate::select::stand("ASSETS");
     let fallback = crate::select::context("ASSETS");
     let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
-    let Gate::Open(context) = gate(held.read().clone()) else {
+    let (held_context, held_user) = held.read().clone();
+    let Gate::Open(context) = gate(held_context) else {
         return rsx! {
             div { class: "ast-root",
                 section { class: "ast-card", aria_label: "Assets sign in required",
@@ -324,13 +328,16 @@ pub fn AssetsStandalone() -> Element {
             }
         };
     };
-    let http = HttpAssetsPort::new(
+    let mut http = HttpAssetsPort::new(
         stand.base,
         stand.slug.clone(),
         stand.headers,
         erpx_ui::live_transport(),
     )
     .with_context(stamp(context));
+    if let Some(user_id) = held_user {
+        http = http.with_context_user(user_id);
+    }
     let port: Arc<dyn AssetsPort> = Arc::new(http);
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
@@ -594,6 +601,7 @@ mod tests {
         let view = mount.find("HomeView").expect("view");
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(stamp(context))"));
+        assert!(mount.contains(".with_context_user(user_id)"));
         assert!(mount.contains("Sign in required"));
     }
 }
