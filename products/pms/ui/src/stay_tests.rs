@@ -397,6 +397,53 @@ fn http_stay_change_dates_and_upgrade_post() {
     assert_eq!(err, PmsError::Forbidden);
 }
 
+#[test]
+fn http_context_user_stamp_reaches_stay_get_and_post_once() {
+    let ctx = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
+    let rec = StayRec::new();
+    let port = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx.clone())
+    .with_context_user("u-1");
+    run(port.stay_action(&stay_intent(change_dates()))).expect("change dates post");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    for call in [&calls[0], &calls[1]] {
+        assert_eq!(
+            call.2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co1"));
+    }
+    let rec = StayRec::new();
+    let port = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx)
+    .with_context_user("");
+    run(port.stay_action(&stay_intent(change_dates()))).expect("change dates passthrough");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-user"),
+        Some("stale-user")
+    );
+}
+
 struct StayRenderPort {
     stay: Stay,
     rooms: Vec<Room>,
