@@ -19983,6 +19983,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             id: "fx-query",
                             class: "fx-input",
                             r#type: "search",
+                            aria_label: "Search tasks",
                             placeholder: "Title, team or reference",
                             value: "{query_text}",
                             oninput: move |evt| {
