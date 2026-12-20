@@ -34217,7 +34217,7 @@ mod local_configuration_tests {
             serde_json::json!([{"holdingId": "h001", "companyId": ""}]),
         ] {
             let mut document = document();
-            document["financeJournalReads"] = reads;
+            document["financeJournalReads"] = reads.clone();
             assert_eq!(
                 LocalApiConfiguration::parse(&document.to_string()).err(),
                 Some("PRIVATE_API_FINANCE_CONFIGURATION_INVALID"),
