@@ -641,6 +641,10 @@
     },
     {
       "method": "GET",
+      "path": "workspace-preference"
+    },
+    {
+      "method": "GET",
       "path": "work/intake"
     },
     {
@@ -4306,6 +4310,26 @@
       "host": "erpx-internal.jesadakorn.com",
       "method": "POST",
       "path": "/api/v1/onboarding"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/auth/sign-out"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/auth/sign-out"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/auth/sign-out"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/auth/sign-out"
     },
     {
       "host": "admin.jesadakorn.com",
