@@ -1533,6 +1533,7 @@ L-e8329d4d18adb0,assets,page.tsx,modules/assets/ui/src/routes/holdings/[holdingS
 L-0573c6794f24fb,assets,page.tsx,modules/assets/ui/src/routes/holdings/[holdingSlug]/services/assets/register/[id]/[recordSection]/page.tsx,,assets,pending_owner_review,,,,,,,
 L-a6da1ebc11529a,assets,page.tsx,modules/assets/ui/src/routes/holdings/[holdingSlug]/services/assets/register/[id]/page.tsx,,assets,pending_owner_review,,,,,,,
 L-05e34c1407b1cc,assets,page.tsx,modules/assets/ui/src/routes/holdings/[holdingSlug]/services/assets/register/page.tsx,,assets,pending_owner_review,,,,,,,
+L-112f6c34b0fb39,crm,page.tsx,modules/crm/ui/src/routes/holdings/[holdingSlug]/crm/leads/page.tsx,,crm,pending_owner_review,,,,,crm.rust-crm-live-http-postgres.integration,,
 L-4f5c87b26d97c0,finance,page.tsx,modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/accounting/assets/[id]/[recordSection]/page.tsx,@record,finance,pending_owner_review,,,,,,,
 L-8ac9fe78d4123f,finance,page.tsx,modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/accounting/assets/[id]/page.tsx,@record,finance,pending_owner_review,,,,,,,
 L-9d6f921abe70fb,finance,page.tsx,modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/accounting/close/[id]/[recordSection]/page.tsx,@record,finance,pending_owner_review,,,,,,,
