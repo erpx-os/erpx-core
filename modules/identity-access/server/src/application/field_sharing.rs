@@ -2150,8 +2150,8 @@ mod tests {
 
     fn catalog() -> PermissionCatalog {
         PermissionCatalog::new(vec![PermissionMetadata {
-            id: "crm.read".to_owned(),
-            label: "crm.read".to_owned(),
+            id: "module.crm.read".to_owned(),
+            label: "module.crm.read".to_owned(),
             module: "crm".to_owned(),
             roles: Vec::new(),
             conditions: Vec::new(),
@@ -2172,7 +2172,7 @@ mod tests {
             changes: vec![AppGrantChange::Upsert {
                 package_id: "crm".to_owned(),
                 directions: vec![direction],
-                permission_ids: vec!["crm.read".to_owned()],
+                permission_ids: vec!["module.crm.read".to_owned()],
                 expected_version: 0,
             }],
             idempotency_key: "app-grant-key-0001".to_owned(),
@@ -2331,7 +2331,7 @@ mod tests {
             pair_id: RecordId::new("pair-1").unwrap(),
             package_id: "crm".to_owned(),
             directions: vec![PairDirection::Send],
-            permission_ids: vec!["crm.read".to_owned()],
+            permission_ids: vec!["module.crm.read".to_owned()],
             grant_revision: revision(),
             state: crate::domain::field_sharing::PairAppGrantState::Active,
             version,
@@ -2525,7 +2525,7 @@ mod tests {
             pair_id: RecordId::new("pair-1").unwrap(),
             package_id: "pos".to_owned(),
             directions: vec![direction],
-            permission_ids: vec!["pos.charge".to_owned()],
+            permission_ids: vec!["pos.sell".to_owned()],
             grant_revision: revision(),
             state: crate::domain::field_sharing::PairAppGrantState::Active,
             version: 1,

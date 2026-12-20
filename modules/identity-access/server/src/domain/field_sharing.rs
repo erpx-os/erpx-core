@@ -2149,8 +2149,13 @@ pub fn apply_app_grant_batch(
         return Err(app_grant_revision_stale());
     }
     for change in &batch.changes {
-        if let AppGrantChange::Upsert { permission_ids, .. } = change {
-            validate_permission_refs(catalog, permission_ids)?;
+        if let AppGrantChange::Upsert {
+            package_id,
+            permission_ids,
+            ..
+        } = change
+        {
+            validate_pair_app_permissions(catalog, package_id, permission_ids)?;
         }
     }
     let mut changed: Vec<String> = Vec::new();
@@ -3794,12 +3799,19 @@ mod tests {
 
     fn catalog() -> PermissionCatalog {
         PermissionCatalog::new(vec![
-            permission("crm.read", PermissionAvailability::Live),
-            permission("crm.write", PermissionAvailability::Live),
+            permission("module.crm.read", PermissionAvailability::Live),
+            permission("pms.cashier", PermissionAvailability::Live),
+            permission("pos.sell", PermissionAvailability::Live),
             permission("pos.charge", PermissionAvailability::Live),
             permission("crm.preview", PermissionAvailability::Preview),
         ])
         .unwrap()
+    }
+
+    fn pilot_permission_ids(package_id: &str) -> Vec<String> {
+        pair_app_permission_ids(package_id)
+            .map(|ids| ids.iter().map(|id| id.to_string()).collect())
+            .unwrap_or_else(|| vec!["module.crm.read".to_owned()])
     }
 
     fn app_grant(
@@ -3812,7 +3824,7 @@ mod tests {
             pair_id: RecordId::new("pair-1").unwrap(),
             package_id: package_id.to_owned(),
             directions: directions.to_vec(),
-            permission_ids: vec!["crm.read".to_owned()],
+            permission_ids: pilot_permission_ids(package_id),
             grant_revision: revision(),
             state,
             version,
@@ -3827,7 +3839,7 @@ mod tests {
         AppGrantChange::Upsert {
             package_id: package_id.to_owned(),
             directions: directions.to_vec(),
-            permission_ids: vec!["crm.read".to_owned()],
+            permission_ids: pilot_permission_ids(package_id),
             expected_version,
         }
     }
@@ -4054,11 +4066,7 @@ mod tests {
             Some(&["module.crm.read"][..])
         );
         assert_eq!(pair_app_permission_ids("unknown"), None);
-        let mut definitions = catalog().definitions().to_vec();
-        for id in ["pos.sell", "pms.cashier", "module.crm.read"] {
-            definitions.push(permission(id, PermissionAvailability::Live));
-        }
-        let catalog = PermissionCatalog::new(definitions).unwrap();
+        let catalog = catalog();
         validate_pair_app_permissions(&catalog, "pos", &["pos.sell".to_owned()]).unwrap();
         validate_pair_app_permissions(&catalog, "pms", &["pms.cashier".to_owned()]).unwrap();
         validate_pair_app_permissions(&catalog, "crm", &["module.crm.read".to_owned()]).unwrap();
@@ -4452,8 +4460,52 @@ mod tests {
                 "PAIR_APP_PERMISSION_UNKNOWN"
             );
         }
-        validate_permission_refs(&catalog, &["crm.read".to_owned()]).unwrap();
+        validate_permission_refs(&catalog, &["module.crm.read".to_owned()]).unwrap();
         validate_permission_refs(&catalog, &[]).unwrap();
+    }
+
+    #[test]
+    fn batch_rejects_permissions_outside_the_pilot_registry() {
+        let pair = active();
+        let catalog = catalog();
+        for (package_id, permission_id) in [
+            ("pos", "pos.charge"),
+            ("crm", "pos.sell"),
+            ("finance", "pos.sell"),
+        ] {
+            let input = batch(
+                vec![AppGrantChange::Upsert {
+                    package_id: package_id.to_owned(),
+                    directions: vec![PairDirection::Send],
+                    permission_ids: vec![permission_id.to_owned()],
+                    expected_version: 0,
+                }],
+                empty_revision(&pair),
+            );
+            assert_eq!(
+                code(&apply_app_grant_batch(&pair, &[], &input, &catalog, 300).unwrap_err()),
+                "PAIR_APP_PERMISSION_UNKNOWN"
+            );
+        }
+        let input = batch(
+            vec![upsert("pos", &[PairDirection::Transact], 0)],
+            empty_revision(&pair),
+        );
+        let outcome = apply_app_grant_batch(&pair, &[], &input, &catalog, 300).unwrap();
+        assert_eq!(outcome.grants[0].permission_ids, ["pos.sell"]);
+        let mut legacy = app_grant("crm", &[PairDirection::Send], 1, PairAppGrantState::Active);
+        legacy.permission_ids = vec!["crm.read".to_owned()];
+        let stamped = pair_app_grant_revision(&pair.id, &[legacy.clone()]).unwrap();
+        legacy.grant_revision = stamped.clone();
+        let revoke = batch(
+            vec![AppGrantChange::Revoke {
+                package_id: "crm".to_owned(),
+                expected_version: 1,
+            }],
+            stamped,
+        );
+        let outcome = apply_app_grant_batch(&pair, &[legacy], &revoke, &catalog, 300).unwrap();
+        assert_eq!(outcome.grants[0].state, PairAppGrantState::Revoked);
     }
 
     #[test]
