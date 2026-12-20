@@ -2671,6 +2671,7 @@ mod tests {
         assert_eq!(body["error"]["code"], "SUPPLEMENTARY_MENU_REQUEST_INVALID");
         let (status, body) = http(addr, get_assessments("?limit=1&limit=2")).await;
         assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "SUPPLEMENTARY_MENU_REQUEST_INVALID");
         ctx.lock().await.has_publish_permission = false;
         let (status, body) = http(addr, get_assessments("")).await;
         assert_eq!(status, 403);
@@ -2722,6 +2723,13 @@ mod tests {
             "MENU_PUBLISH_INITIAL_AWAITING_DECISION"
         );
         assert!(reread_published(&store).await.is_none());
+        let denied_gates = store.lock().await.denied_gates.clone();
+        assert_eq!(denied_gates.len(), 1);
+        assert_eq!(
+            denied_gates[0].reason,
+            MenuPublishGateReason::AwaitingDecision
+        );
+        assert_eq!(denied_gates[0].decision, MenuHumanDecision::Pending);
 
         ctx.lock().await.has_publish_permission = false;
         let approved = publish_body(
@@ -2736,6 +2744,16 @@ mod tests {
             "MENU_PUBLISH_INITIAL_MISSING_PERMISSION"
         );
         assert!(reread_published(&store).await.is_none());
+        let denied_gates = store.lock().await.denied_gates.clone();
+        assert_eq!(denied_gates.len(), 2);
+        assert_eq!(
+            denied_gates[1].reason,
+            MenuPublishGateReason::MissingPermission
+        );
+        assert_eq!(
+            denied_gates[1].decision,
+            MenuHumanDecision::PublishApproved
+        );
         ctx.lock().await.has_publish_permission = true;
 
         let (status, body) = http(addr, post(initial_path, "menu-key-3", &approved)).await;

@@ -2663,6 +2663,7 @@ mod tests {
         assert!(saved.fields[0].required);
         assert_eq!(reread_pending(&mut fake).await.unwrap(), tampered);
         assert!(fake.published_gate.is_none());
+        assert!(fake.denied_gates.is_empty());
     }
 
     #[tokio::test]
@@ -2831,6 +2832,8 @@ mod tests {
         assert_eq!(error.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
         assert_eq!(reread_published(&mut fake).await.version, 1);
         assert!(reread_pending(&mut fake).await.is_none());
+        assert!(fake.denied_gates.is_empty());
+        assert!(fake.published_gate.is_none());
     }
 
     #[tokio::test]
@@ -2865,6 +2868,7 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(reread_pending(&mut fake).await.is_none());
+        assert!(fake.denied_gates.is_empty());
     }
 
     fn empty_store() -> Fake {
@@ -3085,6 +3089,7 @@ mod tests {
         assert_eq!(reread_published(&mut fake).await.title, "Shift record");
         assert!(reread_pending(&mut fake).await.is_none());
         assert!(fake.published_gate.is_none());
+        assert!(fake.denied_gates.is_empty());
     }
 
     #[tokio::test]
@@ -3111,6 +3116,8 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(reread_pending(&mut fake).await.is_none());
+        assert!(fake.denied_gates.is_empty());
+        assert!(fake.published_gate.is_none());
     }
 
     fn medium_draft() -> MenuDefinition {
@@ -3169,6 +3176,7 @@ mod tests {
         assert_eq!(saved.state, MenuDefinitionState::Published);
         assert_eq!(reread_pending(&mut fake).await.unwrap(), pending_before);
         assert!(fake.published_gate.is_none());
+        assert!(fake.denied_gates.is_empty());
     }
 
     #[tokio::test]
@@ -3285,6 +3293,7 @@ mod tests {
         assert_eq!(saved.title, "Shift record");
         assert_eq!(reread_pending(&mut fake).await.unwrap(), tampered);
         assert!(fake.published_gate.is_none());
+        assert!(fake.denied_gates.is_empty());
     }
 
     #[tokio::test]
