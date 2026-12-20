@@ -125,6 +125,8 @@ pub(crate) mod sales_receipts_list_http;
 pub(crate) mod sales_workspace;
 pub(crate) mod sales_workspace_http;
 pub(crate) mod supplier_batch_work;
+pub(crate) mod receivable_post;
+pub(crate) mod receivable_post_http;
 pub(crate) mod supplier_bill;
 pub(crate) mod supplier_bill_attachment_source;
 pub(crate) mod supplier_bill_work;

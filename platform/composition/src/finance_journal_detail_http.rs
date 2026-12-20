@@ -133,6 +133,10 @@ pub fn finance_journal_read_router_with_unregistered_fallback<C: Clock + Send + 
             get(sales_invoice_list::<C>).post(create_sales_invoice::<C>),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/finance/sales/invoices/{id}/post",
+            post(post_receivable_invoice::<C>),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/finance/payables",
             post(create_supplier_bill::<C>),
         )
@@ -2521,6 +2525,80 @@ async fn post_supplier_bill<C: Clock + Send + Sync + 'static>(
         target
             .service
             .post_supplier_bill(
+                &host,
+                proof,
+                move || {
+                    scope?;
+                    captured.resolve()
+                },
+                command,
+                id,
+                input,
+            )
+            .await
+    }
+    .await;
+    let mut response = match result {
+        Ok(reply) => (StatusCode::OK, Json(reply)).into_response(),
+        Err(PgTransactionError::Business(error)) => business_error(error),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    no_store(&mut response);
+    response
+}
+
+async fn post_receivable_invoice<C: Clock + Send + Sync + 'static>(
+    State(state): State<Arc<ReadState<C>>>,
+    Path((slug, id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let result = async {
+        let host = unique_request_header(request.headers(), "host")?
+            .ok_or_else(missing)?
+            .to_owned();
+        let target = crate::http_scope::selected_company_target(
+            &state.targets,
+            &host,
+            &slug,
+            request.headers(),
+        )?;
+        let inbound = parse_inbound_account_request(&state.policy, request.headers())?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(missing().into());
+        }
+        if unique_request_header(request.headers(), "origin")?
+            .is_some_and(|value| value != inbound.expected_origin())
+        {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the application origin.",
+            )
+            .into());
+        }
+        let key = unique_request_header(request.headers(), "idempotency-key")?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                BusinessError::invalid("IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key is required.")
+            })?;
+        let command = CommandKey::new(key.to_owned())?;
+        let scope = state.scopes.slugs(request.headers());
+        let (branch, department) = scope.as_ref().cloned().unwrap_or_default();
+        let captured = CapturedHoldingMutation::capture(request.headers(), branch, department);
+        let body = to_bytes(request.into_body(), 128 * 1024)
+            .await
+            .map_err(|_| BusinessError::invalid("BODY_TOO_LARGE", "Use a smaller request."))?;
+        let input: erpx_finance_server::public::receivable_post::ReceivablePostInput =
+            serde_json::from_slice(&body).map_err(|_| {
+                BusinessError::invalid(
+                    "INVALID_RECEIVABLE_POST",
+                    "Use a valid receivable posting request.",
+                )
+            })?;
+        let proof = inbound.into_proof();
+        target
+            .service
+            .post_receivable_invoice(
                 &host,
                 proof,
                 move || {

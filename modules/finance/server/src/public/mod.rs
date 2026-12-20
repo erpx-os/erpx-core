@@ -244,6 +244,8 @@ pub mod finance_expansion_work;
 pub mod other_flow_work;
 pub mod refund_work;
 pub mod supplier_batch_work;
+pub mod receivable_post;
+pub mod receivable_post_http;
 pub mod supplier_bill;
 pub mod supplier_bill_attachment_source;
 pub mod supplier_bill_work;

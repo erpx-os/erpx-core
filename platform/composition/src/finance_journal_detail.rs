@@ -29,6 +29,10 @@ use erpx_finance_server::public::{
         lock_sales_workspace_sources, read_sales_workspace, SalesDocumentsPageRequest,
         SalesWorkspace, SalesWorkspaceCommercePort, SalesWorkspaceQuery,
     },
+    receivable_post::{
+        PgReceivablePostSource, ReceivablePostResult, ReceivablePostSourceFacts,
+        lock_receivable_post_sources, post_receivable_invoice_with_source,
+    },
     supplier_bill::*,
 };
 use erpx_finance_server::public::{
@@ -261,6 +265,11 @@ pub struct FinanceSupplierBillVoidResponse {
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 pub struct FinanceSupplierBillPostResponse {
     pub data: SupplierBillPostResult,
+}
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
+pub struct FinanceReceivablePostResponse {
+    pub data: ReceivablePostResult,
 }
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
@@ -895,6 +904,20 @@ impl HoldingWorkSourcePreparation for SupplierBillPostSources {
 }
 
 #[derive(Clone)]
+struct ReceivablePostSources;
+impl HoldingWorkSourcePreparation for ReceivablePostSources {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            erpx_commerce_server::public::finance_payable_source::lock_commerce_payable_sources(c)
+                .await?;
+            lock_commercial_authority_sources(c).await?;
+            lock_receivable_post_sources(c).await?;
+            Ok(())
+        })
+    }
+}
+
+#[derive(Clone)]
 struct SupplierBillReadSources;
 impl HoldingWorkSourcePreparation for SupplierBillReadSources {
     fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
@@ -961,6 +984,58 @@ impl PgSupplierBillSource for FinanceSupplierBillSource {
                                 false
                             };
                             Ok(Some(SupplierBillSourceFacts {
+                                source_type: "commerce_fulfillment".into(),
+                                source_id: source.fulfillment_id,
+                                source_version: source.fulfillment_version,
+                                status: source.order_kind,
+                                invoice_id: source.invoice_id,
+                                posted,
+                            }))
+                        }
+                    }
+                }
+                _ => Ok(None),
+            }
+        })
+    }
+}
+
+struct FinanceReceivablePostSource;
+impl PgReceivablePostSource for FinanceReceivablePostSource {
+    fn load(
+        &mut self,
+        c: &mut PgConnection,
+        company_id: &str,
+        source_type: &str,
+        source_id: &str,
+    ) -> impl std::future::Future<Output = Result<Option<ReceivablePostSourceFacts>, Error>> + Send
+    {
+        Box::pin(async move {
+            match source_type {
+                "commerce_fulfillment" => {
+                    let source = erpx_commerce_server::public::finance_payable_source::load_commerce_payable_source(
+                        c, company_id, source_id,
+                    )
+                    .await
+                    .map_err(PgTransactionError::Business)?;
+                    match source {
+                        None => Ok(None),
+                        Some(source) => {
+                            let posted = if source.completion_kind == "service" {
+                                true
+                            } else if let Some(journal_id) = source.journal_id.as_deref() {
+                                sqlx::query_scalar::<_, bool>(
+                                    "SELECT EXISTS(SELECT 1 FROM finance_journals \
+                                     WHERE id=$1 AND company_id=$2 AND status='posted')",
+                                )
+                                .bind(journal_id)
+                                .bind(company_id)
+                                .fetch_one(&mut *c)
+                                .await?
+                            } else {
+                                false
+                            };
+                            Ok(Some(ReceivablePostSourceFacts {
                                 source_type: "commerce_fulfillment".into(),
                                 source_id: source.fulfillment_id,
                                 source_version: source.fulfillment_version,
@@ -4389,6 +4464,109 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                         )
                         .await?;
                         Ok(FinanceSupplierBillPostResponse { data })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn post_receivable_invoice<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        command: CommandKey,
+        id: String,
+        body: erpx_finance_server::public::receivable_post::ReceivablePostInput,
+    ) -> Result<FinanceReceivablePostResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company.clone();
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = true;
+            Ok(request)
+        };
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                WorkAuthorizationRequest {
+                    permission: "finance.write".into(),
+                    module: Some("finance".into()),
+                    destination: "finance/sales-invoices".into(),
+                    api: true,
+                },
+                ReceivablePostSources,
+                move |c, current| {
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    let command = command.clone();
+                    let id = id.clone();
+                    let body = body.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &configuration.holding
+                            || current.selection().workspace().company_id != configuration.company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("finance.write")?;
+                        current.require_permission("finance.approve")?;
+                        current.require_permission("module.finance.read")?;
+                        let workspace = current.selection().workspace();
+                        if workspace.branch_id.is_some() || workspace.department_id.is_some() {
+                            return Err(BusinessError::new(
+                                FailureKind::Forbidden,
+                                "COMPANY_SCOPE_REQUIRED",
+                                "Use a Company Finance assignment to post a receivable invoice.",
+                            )
+                            .into());
+                        }
+                        let now = clock.now();
+                        Self::require_accounting_purchase(
+                            c,
+                            current,
+                            &configuration,
+                            CapabilityPurpose::SettleExisting,
+                            now,
+                        )
+                        .await?;
+                        let creator: Option<String> = sqlx::query_scalar(
+                            "SELECT created_by FROM finance_invoices WHERE company_id=$1 AND id=$2",
+                        )
+                        .bind(configuration.company.as_str())
+                        .bind(&id)
+                        .fetch_optional(&mut *c)
+                        .await?;
+                        let same_person = match creator {
+                            Some(creator) => current.same_person_user(&UserId::new(creator)?),
+                            None => false,
+                        };
+                        let actor = command_actor(current)?;
+                        let journal_actor = finance_actor(current);
+                        let mut authority = SupplierBillJournalAuthority(current);
+                        let mut source = FinanceReceivablePostSource;
+                        let data = post_receivable_invoice_with_source(
+                            c,
+                            &actor,
+                            &journal_actor,
+                            &command,
+                            &id,
+                            same_person,
+                            &body,
+                            clock.as_ref(),
+                            &mut authority,
+                            &mut source,
+                        )
+                        .await?;
+                        Ok(FinanceReceivablePostResponse { data })
                     })
                 },
             )
