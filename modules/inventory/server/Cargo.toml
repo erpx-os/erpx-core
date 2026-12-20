@@ -103,6 +103,10 @@ name = "transit_count_writers_postgres"
 path = "../../../tests/integration/inventory/rust-transit-count-writers-postgres.test.rs"
 
 [[test]]
+name = "inventory_transfer_postgres"
+path = "../../../tests/integration/inventory/rust-inventory-transfer-postgres.test.rs"
+
+[[test]]
 name = "options_postgres"
 path = "tests/options_postgres.rs"
 
