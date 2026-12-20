@@ -134,8 +134,25 @@ pub fn valid_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
+pub(crate) fn is_loopback_http(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = if let Some(bracket) = authority.strip_prefix('[') {
+        bracket.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
 fn authority_of(origin: &str) -> Option<&str> {
-    let authority = origin.strip_prefix("https://")?;
+    let authority = origin.strip_prefix("https://").or_else(|| {
+        origin
+            .strip_prefix("http://")
+            .filter(|_| is_loopback_http(origin))
+    })?;
     let authority = authority.split('/').next()?;
     (!authority.is_empty()).then_some(authority)
 }
@@ -1172,7 +1189,7 @@ mod tests {
     use super::{
         Config, Field, HttpQualityPort, InspectionInput, MeasurementInput, QualityError,
         QualityPort, ReleaseInput, derived_result, is_iso_date, is_measured_value,
-        measurement_passed,
+        measurement_passed, valid_origin,
     };
 
     #[derive(Clone, Debug)]
@@ -1433,6 +1450,33 @@ mod tests {
         assert_eq!(workspace.spec_metrics[0].minimum.as_deref(), Some("2.5"));
         assert!(workspace.can_hold);
         assert!(!workspace.can_manage_specs);
+    }
+
+    #[test]
+    fn http_loopback_base_reaches_transport_and_remote_http_rejected() {
+        assert!(valid_origin("http://127.0.0.1:3100"));
+        assert!(valid_origin("http://[::1]:3100"));
+        assert!(!valid_origin("http://acme.example.test"));
+        assert!(!valid_origin("http://127.0.0.1.evil.test:3100"));
+        let rec = Rec::new(vec![Ok((200, workspace_body()))]);
+        let port = HttpQualityPort::new(rec.clone());
+        let loopback = Config::new("http://127.0.0.1:3100", "acme");
+        port.workspace(&loopback).unwrap();
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].url,
+            "http://127.0.0.1:3100/api/v1/holdings/acme/quality"
+        );
+        assert_eq!(header(&calls[0], "host"), Some("127.0.0.1:3100"));
+        let denied_rec = Rec::new(vec![]);
+        let denied = HttpQualityPort::new(denied_rec.clone());
+        let remote = Config::new("http://acme.example.test", "acme");
+        assert!(matches!(
+            denied.workspace(&remote),
+            Err(QualityError::Invalid(_))
+        ));
+        assert!(denied_rec.calls().is_empty());
     }
 
     #[test]

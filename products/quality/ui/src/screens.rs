@@ -6,8 +6,9 @@ use erpx_client::wire::valid_command_key;
 use erpx_client::{Context, Transport};
 
 use crate::port::{
-    Config, Detail, Field, Hold, HttpQualityPort, InspectionInput, InspectionReceipt, MeasurementInput,
-    Metric, QualityError, QualityPort, ReleaseInput, ReleaseReceipt, derived_result, valid_slug,
+    Config, Detail, Field, Hold, HttpQualityPort, InspectionInput, InspectionReceipt,
+    MeasurementInput, Metric, QualityError, QualityPort, ReleaseInput, ReleaseReceipt,
+    derived_result, is_loopback_http, valid_slug,
 };
 
 const CSS: &str = ".q-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#17202b);background:var(--ui-card,#fff)}\
@@ -257,12 +258,14 @@ pub fn route_config(base_url: &str, holding_slug: &str, origin: Option<&str>) ->
         return None;
     }
     let base = base_url.trim_end_matches('/');
-    if !base.is_empty() && !base.starts_with("https://") {
+    if !base.is_empty() && !base.starts_with("https://") && !is_loopback_http(base) {
         return None;
     }
     let mut config = Config::new(base_url.to_owned(), holding_slug.to_owned());
     if let Some(origin) = origin {
-        if !origin.starts_with("https://") || origin.contains([' ', '?', '#', '@']) {
+        if origin.contains([' ', '?', '#', '@'])
+            || (!origin.starts_with("https://") && !is_loopback_http(origin))
+        {
             return None;
         }
         config = config.with_origin(origin.to_owned());
@@ -1387,5 +1390,29 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn route_config_admits_http_loopback_bases_and_origins() {
+        for base in [
+            "http://127.0.0.1:3100",
+            "http://127.0.0.1:3197",
+            "http://localhost:3100",
+            "http://[::1]:3100",
+        ] {
+            let config = route_config(base, "acme", Some(base)).expect("loopback route");
+            assert_eq!(config.origin.as_deref(), Some(base));
+        }
+        assert!(route_config("", "acme", None).is_some());
+        assert!(
+            route_config(
+                "https://acme.example.test",
+                "acme",
+                Some("http://localhost:3100")
+            )
+            .is_some()
+        );
+        assert!(route_config("http://127.0.0.1.evil.test:3100", "acme", None).is_none());
+        assert!(route_config("http://user@127.0.0.1:3100", "acme", None).is_none());
     }
 }
