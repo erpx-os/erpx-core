@@ -4725,7 +4725,10 @@ impl PartialEq for AssetPort {
     }
 }
 
-fn live_assets_port(held: Option<erpx_client::Context>) -> AssetPort {
+fn live_assets_port(
+    held: Option<erpx_client::Context>,
+    user_id: Option<String>,
+) -> AssetPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
@@ -4759,6 +4762,9 @@ fn live_assets_port(held: Option<erpx_client::Context>) -> AssetPort {
     let mut http = erpx_assets_product_ui::HttpAssetsPort::new(base, slug, headers, transport);
     if let Some(context) = context {
         http = http.with_context(context);
+    }
+    if let Some(user_id) = user_id {
+        http = http.with_context_user(user_id);
     }
     AssetPort(Arc::new(http))
 }
@@ -19635,7 +19641,16 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let signed_out = use_signal(|| false);
     let mut finance_port = use_signal(|| live_finance_port(state.read().3.clone()));
     let mut sales_port = use_signal(|| live_sales_port(state.read().3.clone()));
-    let mut assets_port = use_signal(|| live_assets_port(state.read().3.clone()));
+    let mut assets_port = use_signal(|| {
+        live_assets_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
     let mut pos_port = use_signal(|| live_pos_port(state.read().3.clone()));
     let mut projects_port = use_signal(|| live_projects_port(state.read().3.clone()));
     let mut support_port = use_signal(|| live_support_port(state.read().3.clone()));
@@ -19917,13 +19932,16 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         let legal_user_now = work_now
             .as_ref()
             .and_then(|work| work.user_id().map(str::to_owned));
+        let assets_user_now = work_now
+            .as_ref()
+            .and_then(|work| work.user_id().map(str::to_owned));
         let ports_key = people_key(&held_now);
         let bound_now = ports_bound.read().clone();
         if ports_stale(bound_now.as_deref(), Some(&ports_key)) {
             ports_bound.set(Some(ports_key));
             finance_port.set(live_finance_port(held_now.clone()));
             sales_port.set(live_sales_port(held_now.clone()));
-            assets_port.set(live_assets_port(held_now.clone()));
+            assets_port.set(live_assets_port(held_now.clone(), assets_user_now));
             pos_port.set(live_pos_port(held_now.clone()));
             projects_port.set(live_projects_port(held_now.clone()));
             support_port.set(live_support_port(held_now.clone()));
@@ -22023,6 +22041,27 @@ mod tests {
             .expect("legal portal init");
         let init_rest = &source[init_start..];
         let init_end = init_rest.find("let mut it_port").expect("next port init");
+        let init_body = &init_rest[..init_end];
+        assert!(init_body.contains(".work_context()"));
+        assert!(init_body.contains("work.user_id()"));
+    }
+
+    #[test]
+    fn assets_live_port_wires_the_retained_context_user() {
+        let source = include_str!("foundation.rs");
+        let start = source
+            .find("fn live_assets_port(")
+            .expect("assets port");
+        let rest = &source[start..];
+        let end = rest.find("enum AssetsScreen").expect("assets screen enum");
+        let body = &rest[..end];
+        assert!(body.contains(".with_context_user(user_id)"));
+        assert!(source.contains("live_assets_port(held_now.clone(), assets_user_now)"));
+        let init_start = source
+            .find("let mut assets_port = use_signal")
+            .expect("assets init");
+        let init_rest = &source[init_start..];
+        let init_end = init_rest.find("let mut pos_port").expect("next port init");
         let init_body = &init_rest[..init_end];
         assert!(init_body.contains(".work_context()"));
         assert!(init_body.contains("work.user_id()"));
