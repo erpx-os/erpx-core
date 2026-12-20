@@ -9,6 +9,8 @@ use crate::domain::field_sharing::{
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::Row;
 
+const SKEW_MS: i64 = 300_000;
+
 fn revocation_register_unsupported() -> FieldSharingError {
     BusinessError::new(
         FailureKind::Conflict,
@@ -199,7 +201,7 @@ impl PgFieldSharing<'_> {
         )
         .fetch_one(&mut *self.connection)
         .await?;
-        if terminal_at > now {
+        if terminal_at > now.saturating_add(SKEW_MS) {
             return Err(revocation_tombstone_invalid().into());
         }
         match incoming.state {
@@ -229,11 +231,19 @@ impl PgFieldSharing<'_> {
                 }
                 Ok(proof.centre_approver_person_id)
             }
-            _ => stored
-                .peer_approver_person_id
-                .clone()
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| revocation_tombstone_invalid().into()),
+            _ => match &stored.peer_approver_person_id {
+                Some(peer) if !peer.is_empty() => Ok(peer.clone()),
+                Some(_) => Err(revocation_tombstone_invalid().into()),
+                None if stored.state == PairState::Proposed => {
+                    let initiator = stored.initiator_person_id.clone();
+                    if initiator.is_empty() {
+                        Err(revocation_tombstone_invalid().into())
+                    } else {
+                        Ok(initiator)
+                    }
+                }
+                None => Err(revocation_tombstone_invalid().into()),
+            },
         }
     }
 
@@ -289,7 +299,7 @@ impl PgFieldSharing<'_> {
         )
         .fetch_one(&mut *self.connection)
         .await?;
-        if tombstone.revoked_at > now {
+        if tombstone.revoked_at > now.saturating_add(SKEW_MS) {
             return Err(revocation_tombstone_invalid().into());
         }
         let basis: bool = match &tombstone.scope {
@@ -323,8 +333,10 @@ impl PgFieldSharing<'_> {
                         Err(error) => return Err(error.into()),
                     }
                 } else {
-                    pair.peer_approver_person_id.as_deref()
-                        == Some(tombstone.approver_person_id.as_str())
+                    match pair.peer_approver_person_id.as_deref() {
+                        Some(peer) => peer == tombstone.approver_person_id,
+                        None => tombstone.approver_person_id == pair.initiator_person_id,
+                    }
                 }
             }
             RevocationScope::App { app_id } => {
@@ -592,6 +604,23 @@ mod tests {
         let mut peer_rewritten = revoked.clone();
         peer_rewritten.peer_approver_person_id = Some("person-other".to_owned());
         assert!(!terminal_binding_valid(&stored, &peer_rewritten));
+        let mut proposed_never_approved = pair(PairState::Proposed, 1);
+        proposed_never_approved.peer_approver_person_id = None;
+        proposed_never_approved.peer_approver_user_id = None;
+        let mut proposed_revoked = proposed_never_approved.clone();
+        proposed_revoked.state = PairState::Revoked;
+        proposed_revoked.version = 2;
+        proposed_revoked.terminal_at = Some(500);
+        assert!(terminal_binding_valid(
+            &proposed_never_approved,
+            &proposed_revoked
+        ));
+        let mut proposed_peer_rewritten = proposed_revoked.clone();
+        proposed_peer_rewritten.peer_approver_person_id = Some("person-other".to_owned());
+        assert!(!terminal_binding_valid(
+            &proposed_never_approved,
+            &proposed_peer_rewritten
+        ));
     }
 
     #[test]
@@ -621,5 +650,14 @@ mod tests {
             terminal_tombstone(&stored, "person-peer"),
             Err(error) if code(&error) == "FIELD_REVOCATION_INVALID"
         ));
+        let mut proposed_revoked = pair(PairState::Proposed, 1);
+        proposed_revoked.peer_approver_person_id = None;
+        proposed_revoked.peer_approver_user_id = None;
+        proposed_revoked.state = PairState::Revoked;
+        proposed_revoked.version = 2;
+        proposed_revoked.terminal_at = Some(500);
+        let tombstone = terminal_tombstone(&proposed_revoked, "person-init").unwrap();
+        assert_eq!(tombstone.approver_person_id, "person-init");
+        assert_eq!(tombstone.reason, "pair-revoked");
     }
 }
