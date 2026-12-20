@@ -99,7 +99,6 @@ async function financePlanStatements(
         }, config.timeoutMs);
   } catch { return unavailable(); }
   if (response.status !== 200) {
-    void response.body?.cancel().catch(() => undefined);
     const payload = await response.json().catch((): unknown => null);
     const err = record(payload) ? (payload as { error?: { code?: string; message?: string } }).error : undefined;
     if (response.status >= 400 && response.status < 500) {

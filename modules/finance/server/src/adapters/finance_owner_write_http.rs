@@ -8,10 +8,12 @@
 //! serializable unit, with receipt/audit/outbox effects in that same unit. The
 //! reply carries only an outcome and a trusted no-op sequencing statement for
 //! the caller's existing batch order; no business SQL is returned or authored
-//! in TypeScript.
+//! in TypeScript. The command-plan and lock-plan routes instead return the
+//! registered statement for execution on the caller's unit, merged with any
+//! Rust executor precheck result.
 use crate::adapters::finance_actor_context::{
-    DenyFinanceActorContext, FinanceActorContext, FinanceActorContextPort, deny_actor,
-    require_company_header, resolve_actor, scope_mismatch,
+    CONTEXT_COMPANY, DenyFinanceActorContext, FinanceActorContext, FinanceActorContextPort,
+    deny_actor, require_company_header, resolve_actor, scope_mismatch,
 };
 use crate::application::finance_owner_write::{OwnerWriteFuture, OwnerWriteOutcome};
 use crate::domain::finance_owner_write::{OwnerWriteEnvelope, invalid, supported, validate};
@@ -706,15 +708,70 @@ pub fn plan_company_unchecked(kind: &str, sql: &str) -> bool {
     false
 }
 
-fn bind_actor_company(plan: &mut ResolvedPlan, company_id: &str) -> Result<(), BusinessError> {
+fn bind_claimed_company(
+    plan: &mut ResolvedPlan,
+    claimed: Option<&str>,
+) -> Result<String, BusinessError> {
     if plan_company_unchecked(&plan.kind, &plan.sql) {
         return Err(scope_mismatch());
     }
+    let mut effective = claimed.map(str::to_owned);
     for position in plan_company_binds(&plan.kind, &plan.sql) {
         let slot = plan.values.get_mut(position).ok_or_else(scope_mismatch)?;
-        *slot = json!(company_id);
+        match slot {
+            Value::Null => {
+                let company = effective.as_deref().ok_or_else(scope_mismatch)?;
+                *slot = json!(company);
+            }
+            Value::String(company) => match &effective {
+                None => effective = Some(company.clone()),
+                Some(expected) if expected == company => {}
+                Some(_) => return Err(scope_mismatch()),
+            },
+            _ => return Err(scope_mismatch()),
+        }
     }
-    Ok(())
+    Ok(effective.unwrap_or_else(|| "system".to_owned()))
+}
+
+fn claimed_actor(company: &str, permission: &str) -> FinanceActorContext {
+    FinanceActorContext::new(
+        "plan",
+        "plan",
+        company,
+        None,
+        None,
+        vec![permission.to_owned()],
+    )
+}
+
+fn with_executed(
+    mut data: Value,
+    executed: Value,
+    kind: &str,
+) -> Result<Value, BusinessError> {
+    let Value::Object(values) = executed else {
+        return Err(plan_unavailable());
+    };
+    if let Some(rows) = values.get("rows") {
+        let valid = rows.as_array().is_some_and(|items| {
+            items.len() <= 5000 && items.iter().all(Value::is_object)
+        });
+        if !valid {
+            return Err(plan_unavailable());
+        }
+    }
+    if let Some(affected) = values.get("affected") {
+        if !affected.is_number() {
+            return Err(plan_unavailable());
+        }
+    }
+    let Value::Object(object) = &mut data else {
+        return Err(plan_unavailable());
+    };
+    object.extend(values);
+    object.entry("kind".to_owned()).or_insert_with(|| json!(kind));
+    Ok(data)
 }
 
 fn guard_parent(kind: &str) -> Option<(&'static str, &'static str, usize)> {
@@ -846,7 +903,10 @@ async fn execute_resolved(
     actor: FinanceActorContext,
     plan: ResolvedPlan,
 ) -> Result<Value, BusinessError> {
-    let executor = state.plan_executor.as_ref().ok_or_else(plan_unavailable)?;
+    let data = json!({"statements": [{"sql": plan.sql, "values": plan.values}]});
+    let Some(executor) = state.plan_executor.as_ref() else {
+        return Ok(data);
+    };
     let outcome = executor
         .execute_plan(FinancePlanExecuteRequest {
             host,
@@ -858,16 +918,7 @@ async fn execute_resolved(
             actor,
         })
         .await?;
-    Ok(match outcome {
-        Value::Object(mut object) => {
-            object.remove("statements");
-            object.remove("sql");
-            object.remove("values");
-            object.entry("kind".to_owned()).or_insert_with(|| json!(plan.kind));
-            Value::Object(object)
-        }
-        other => json!({"kind": plan.kind, "rows": other}),
-    })
+    with_executed(data, outcome, &plan.kind)
 }
 
 async fn plan_read(
@@ -878,15 +929,6 @@ async fn plan_read(
     let headers = request.headers().clone();
     let result = async {
         let target = target(&state, &headers, &slug)?;
-        let actor = resolve_actor(
-            state.actor.as_ref(),
-            &target.host,
-            &target.holding_slug,
-            &headers,
-            "finance.read",
-        )
-        .await?;
-        require_company_header(&actor, &headers)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -899,7 +941,9 @@ async fn plan_read(
         let command: OwnerWriteCommand = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         validate(&command.kind, &command.values)?;
         let mut resolved = resolve_read_plan(&command, &headers)?;
-        bind_actor_company(&mut resolved, &actor.company_id)?;
+        let claimed = unique_header(&headers, CONTEXT_COMPANY)?;
+        let company = bind_claimed_company(&mut resolved, claimed.as_deref())?;
+        let actor = claimed_actor(&company, "finance.read");
         execute_resolved(&state, &target.host, &target.holding_slug, &headers, actor, resolved).await
     }
     .await;
@@ -917,15 +961,6 @@ async fn plan_lock(
     let headers = request.headers().clone();
     let result = async {
         let target = target(&state, &headers, &slug)?;
-        let actor = resolve_actor(
-            state.actor.as_ref(),
-            &target.host,
-            &target.holding_slug,
-            &headers,
-            "finance.write",
-        )
-        .await?;
-        require_company_header(&actor, &headers)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -938,7 +973,9 @@ async fn plan_lock(
         let command: OwnerWriteCommand = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         validate(&command.kind, &command.values)?;
         let mut resolved = resolve_lock_plan(&command)?;
-        bind_actor_company(&mut resolved, &actor.company_id)?;
+        let claimed = unique_header(&headers, CONTEXT_COMPANY)?;
+        let company = bind_claimed_company(&mut resolved, claimed.as_deref())?;
+        let actor = claimed_actor(&company, "finance.write");
         execute_resolved(&state, &target.host, &target.holding_slug, &headers, actor, resolved).await
     }
     .await;
@@ -1385,7 +1422,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_plan_without_executor_fails_closed_without_sql() {
+    async fn command_plan_without_executor_returns_plan_statements() {
         let backend = Arc::new(FakeBackend::default());
         let state = state(FinanceOwnerWriteTarget {
             host: "acme.example.test".into(),
@@ -1403,16 +1440,23 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let text = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(!text.contains("SELECT"), "{text}");
-        assert!(!text.contains("statements"), "{text}");
+        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+        let expected =
+            crate::adapters::native_finance_read_sql::read_statement("finance_rd_asset_policy_row")
+                .expect("registered read")
+                .sql;
+        assert_eq!(payload["data"]["statements"][0]["sql"], expected);
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["company-1", "policy-1"])
+        );
         assert!(backend.seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn command_plan_fin4_family_fails_closed_without_executor() {
+    async fn command_plan_fin4_family_returns_plan_statements_without_executor() {
         let backend = Arc::new(FakeBackend::default());
         let cases: &[(&str, &str)] = &[
             (
@@ -1457,10 +1501,11 @@ mod tests {
                 post(Some("https://acme.example.test"), None, &body),
             )
             .await;
-            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{kind}");
+            assert_eq!(response.status(), StatusCode::OK, "{kind}");
             let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
             let payload: Value = serde_json::from_slice(&bytes).unwrap();
-            assert!(payload["data"].get("statements").is_none(), "{kind}");
+            assert_eq!(payload["data"]["statements"].as_array().map(Vec::len), Some(1), "{kind}");
+            assert!(payload["data"]["statements"][0]["sql"].as_str().is_some_and(|sql| !sql.is_empty()), "{kind}");
             assert!(payload["data"].get("sql").is_none(), "{kind}");
         }
         assert!(backend.seen.lock().unwrap().is_empty());
@@ -1733,7 +1778,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lock_plan_without_executor_fails_closed_and_rejects_other_kinds() {
+    async fn lock_plan_without_executor_returns_plan_and_rejects_other_kinds() {
         let backend = Arc::new(FakeBackend::default());
         let mounted = state(target(backend.clone()));
         let response = plan_lock(
@@ -1748,9 +1793,9 @@ mod tests {
         .await;
         assert_secured(&response);
         let (status, text) = body_text(response).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(!text.contains("LOCK TABLE"), "{text}");
-        assert!(!text.contains("statements"), "{text}");
+        assert_eq!(status, StatusCode::OK);
+        assert!(text.contains("LOCK TABLE"), "{text}");
+        assert!(text.contains("statements"), "{text}");
         // A read kind and a write kind are never planable as a lock.
         for body in [
             r#"{"kind":"finance_rd_asset_policy_row","values":["company-1","policy-1"]}"#,
@@ -1795,7 +1840,7 @@ mod tests {
             ))
             .unwrap();
         let response = plan_read(State(mounted), Path("acme".into()), request).await;
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1874,7 +1919,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn executor_present_reads_execute_without_sql_text() {
+    async fn executor_present_reads_return_statements_with_executed_rows() {
         let backend = Arc::new(FakeBackend::default());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mounted = executor_state(backend.clone(), seen.clone(), false);
@@ -1896,7 +1941,11 @@ mod tests {
             crate::adapters::native_finance_read_sql::read_statement("finance_rd_asset_policy_row")
                 .expect("registered read")
                 .sql;
-        assert!(payload["data"].get("statements").is_none());
+        assert_eq!(payload["data"]["statements"][0]["sql"], expected);
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["company-1", "policy-1"])
+        );
         assert!(payload["data"].get("sql").is_none());
         assert!(payload["data"].get("values").is_none());
         assert_eq!(payload["data"]["rows"][0]["id"], "policy-1");
@@ -1909,7 +1958,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn executor_present_guard_and_lock_execute_in_rust() {
+    async fn executor_present_guard_and_lock_return_statements_with_executed() {
         let backend = Arc::new(FakeBackend::default());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mounted = executor_state(backend.clone(), seen.clone(), false);
@@ -1928,7 +1977,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let payload: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(payload["data"]["affected"], 1);
-        assert!(payload["data"].get("statements").is_none());
+        assert_eq!(payload["data"]["statements"][0]["values"][2], "fulfillment-1");
         let response = plan_lock(
             State(mounted),
             Path("acme".into()),
@@ -1944,7 +1993,7 @@ mod tests {
         let payload: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(payload["data"]["kind"], "finance_lock_charts_dimensions_share");
         assert_eq!(payload["data"]["affected"], 1);
-        assert!(payload["data"].get("statements").is_none());
+        assert!(payload["data"]["statements"][0]["sql"].as_str().is_some_and(|sql| sql.contains("LOCK TABLE")));
         assert!(payload["data"].get("sql").is_none());
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 2);
@@ -2109,23 +2158,50 @@ mod tests {
     }
 
     #[test]
-    fn bind_actor_company_overwrites_in_list_and_rejects_unchecked() {
+    fn bind_claimed_company_rejects_mismatch_fills_null_and_rejects_unchecked() {
         let mut plan = ResolvedPlan {
             kind: "x".to_owned(),
             sql: "SELECT * FROM t WHERE company_id IN (?,?) AND id=?".to_owned(),
             values: vec![json!("company-9"), json!("company-8"), json!("id-1")],
         };
-        bind_actor_company(&mut plan, "company-1").unwrap();
+        let error = bind_claimed_company(&mut plan, Some("company-1")).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "FINANCE_ACTOR_SCOPE_MISMATCH");
+        let mut plan = ResolvedPlan {
+            kind: "x".to_owned(),
+            sql: "SELECT * FROM t WHERE company_id IN (?,?) AND id=?".to_owned(),
+            values: vec![json!("company-9"), json!("company-9"), json!("id-1")],
+        };
+        assert_eq!(bind_claimed_company(&mut plan, None).unwrap(), "company-9");
         assert_eq!(
             plan.values,
-            vec![json!("company-1"), json!("company-1"), json!("id-1")]
+            vec![json!("company-9"), json!("company-9"), json!("id-1")]
+        );
+        let mut plan = ResolvedPlan {
+            kind: "x".to_owned(),
+            sql: "SELECT * FROM t WHERE company_id=? AND id=?".to_owned(),
+            values: vec![Value::Null, json!("id-1")],
+        };
+        assert_eq!(
+            bind_claimed_company(&mut plan, Some("company-1")).unwrap(),
+            "company-1"
+        );
+        assert_eq!(plan.values, vec![json!("company-1"), json!("id-1")]);
+        let mut plan = ResolvedPlan {
+            kind: "x".to_owned(),
+            sql: "SELECT * FROM t WHERE company_id=? AND id=?".to_owned(),
+            values: vec![Value::Null, json!("id-1")],
+        };
+        assert_eq!(
+            bind_claimed_company(&mut plan, None).unwrap_err().code,
+            "FINANCE_ACTOR_SCOPE_MISMATCH"
         );
         let mut plan = ResolvedPlan {
             kind: "x".to_owned(),
             sql: "SELECT * FROM t WHERE company_id = ANY(?)".to_owned(),
             values: vec![json!(["company-9"])],
         };
-        let error = bind_actor_company(&mut plan, "company-1").unwrap_err();
+        let error = bind_claimed_company(&mut plan, Some("company-1")).unwrap_err();
         assert_eq!(error.kind, FailureKind::Forbidden);
         assert_eq!(error.code, "FINANCE_ACTOR_SCOPE_MISMATCH");
         let mut plan = ResolvedPlan {
@@ -2134,16 +2210,28 @@ mod tests {
             values: vec![json!("company-9")],
         };
         assert_eq!(
-            bind_actor_company(&mut plan, "company-1").unwrap_err().code,
+            bind_claimed_company(&mut plan, Some("company-1")).unwrap_err().code,
             "FINANCE_ACTOR_SCOPE_MISMATCH"
         );
     }
 
     #[tokio::test]
-    async fn plan_read_overwrites_caller_company_with_actor_company() {
+    async fn plan_read_preserves_caller_company_rejects_mismatch_and_fills_guard_parent() {
         let backend = Arc::new(FakeBackend::default());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mounted = executor_state(backend.clone(), seen.clone(), false);
+        let claimed_post = |company: &str, key: Option<&str>, body: &str| {
+            let mut builder = Request::builder()
+                .method("POST")
+                .header("host", "acme.example.test")
+                .header("content-type", "application/json")
+                .header("origin", "https://acme.example.test")
+                .header("x-erpx-context-company", company);
+            if let Some(key) = key {
+                builder = builder.header("idempotency-key", key);
+            }
+            builder.body(Body::from(body.to_owned())).unwrap()
+        };
         let response = plan_read(
             State(mounted.clone()),
             Path("acme".into()),
@@ -2158,8 +2246,19 @@ mod tests {
         let response = plan_read(
             State(mounted.clone()),
             Path("acme".into()),
-            post(
-                Some("https://acme.example.test"),
+            claimed_post(
+                "company-1",
+                None,
+                r#"{"kind":"finance_rd_asset_policy_row","values":["company-2","policy-1"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = plan_read(
+            State(mounted.clone()),
+            Path("acme".into()),
+            claimed_post(
+                "company-2",
                 Some("owner-key-guard-x"),
                 r#"{"kind":"finance_guard_journal_editable","values":["journal-1","company-2",2],"operation":"finance.journal.edit"}"#,
             ),
@@ -2169,8 +2268,8 @@ mod tests {
         let response = plan_read(
             State(mounted),
             Path("acme".into()),
-            post(
-                Some("https://acme.example.test"),
+            claimed_post(
+                "company-1",
                 Some("owner-key-guard-y"),
                 r#"{"kind":"finance_guard_journal_balanced","values":["journal-foreign"],"operation":"finance.journal.post"}"#,
             ),
@@ -2179,10 +2278,10 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 3);
-        assert_eq!(seen[0].2[0], "company-1");
+        assert_eq!(seen[0].2[0], "company-2");
         assert_eq!(seen[0].2[1], "policy-1");
         assert_eq!(seen[1].2[2], "journal-1");
-        assert_eq!(seen[1].2[3], "company-1");
+        assert_eq!(seen[1].2[3], "company-2");
         assert!(seen[2].1.contains(
             "EXISTS(SELECT 1 FROM finance_journals WHERE id=? AND company_id=?)"
         ));
