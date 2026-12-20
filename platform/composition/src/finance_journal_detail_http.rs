@@ -3330,6 +3330,19 @@ fn serialization() -> PgTransactionError<BusinessError> {
     .into()
 }
 
+fn revrec_proof(
+    policy: &AccountPolicy,
+    scopes: &dyn BusinessScopeSlugs,
+    headers: &HeaderMap,
+) -> Result<(DeviceProof, Option<String>, Option<String>), BusinessError> {
+    let inbound = parse_inbound_account_request(policy, headers)?;
+    if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+        return Err(missing());
+    }
+    let (branch, department) = scopes.slugs(headers)?;
+    Ok((inbound.into_proof(), branch, department))
+}
+
 /// Composition backend for the native revenue-obligation recognition command.
 pub struct RevenueRecognitionBackend<C> {
     policy: Arc<AccountPolicy>,
@@ -3374,25 +3387,15 @@ impl<C: Clock + Send + Sync + 'static>
         erpx_finance_server::public::revenue_recognition::RevenueRecognitionResponse,
     > {
         Box::pin(async move {
-            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
-            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
-                return Err(missing());
-            }
-            let (branch, department) = self.scopes.slugs(request.headers)?;
-            let selection =
-                erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest {
-                    company_id: self.service.company_id().clone(),
-                    branch_slug: branch,
-                    department_slug: department,
-                    expected: None,
-                    mutation: true,
-                };
+            let (proof, branch, department) =
+                revrec_proof(&self.policy, &*self.scopes, request.headers)?;
+            let captured = CapturedHoldingMutation::capture(request.headers, branch, department);
             let data = self
                 .service
                 .recognize_revenue(
                     request.host,
-                    inbound.into_proof(),
-                    move || Ok(selection),
+                    proof,
+                    move || captured.resolve(),
                     request.key.clone(),
                     request.obligation_id.to_owned(),
                     request.input,
@@ -3784,7 +3787,7 @@ mod tests {
         assert!(matches!(pick(None, false, true, true), Pick::Legacy));
     }
 
-    use super::{FinanceJournalReadScopeHeaders, money_proof};
+    use super::{FinanceJournalReadScopeHeaders, money_proof, revrec_proof};
     use axum::http::{HeaderMap, HeaderValue};
     use erpx_identity_access_server::public::{AccountPolicy, HoldingOrigin};
     use erpx_platform_shared_server::public::FailureKind;
@@ -3861,6 +3864,53 @@ mod tests {
         ] {
             let headers = money_headers(stamps);
             let error = money_captured(&headers).resolve().unwrap_err();
+            assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+    }
+
+    fn revrec_captured(headers: &HeaderMap) -> super::CapturedHoldingMutation {
+        let (_, branch, department) =
+            revrec_proof(&money_policy(), &FinanceJournalReadScopeHeaders, headers).unwrap();
+        super::CapturedHoldingMutation::capture(headers, branch, department)
+    }
+
+    #[test]
+    fn revrec_mutation_selection_carries_stamped_expected() {
+        let headers = money_headers(&[
+            ("x-erpx-context-company", "acme-co"),
+            ("x-erpx-context-revision", "1"),
+            (
+                "x-erpx-context-assignment",
+                "dev_usr_jesadakorn_acme-co_holding_owner",
+            ),
+            ("x-erpx-context-assignment-version", "2"),
+        ]);
+        let resolved = revrec_captured(&headers).resolve().unwrap();
+        assert!(resolved.mutation);
+        assert_eq!(resolved.company_id.as_str(), "acme-co");
+        let expected = resolved.expected.unwrap();
+        assert_eq!(expected.revision, 1);
+        assert_eq!(
+            expected.assignment_id.as_str(),
+            "dev_usr_jesadakorn_acme-co_holding_owner"
+        );
+        assert_eq!(expected.assignment_version, 2);
+    }
+
+    #[test]
+    fn revrec_mutation_without_complete_stamps_is_context_changed() {
+        for stamps in [
+            &[][..],
+            &[("x-erpx-context-company", "acme-co")][..],
+            &[
+                ("x-erpx-context-company", "acme-co"),
+                ("x-erpx-context-revision", "1"),
+                ("x-erpx-context-assignment", "grant"),
+            ][..],
+        ] {
+            let headers = money_headers(stamps);
+            let error = revrec_captured(&headers).resolve().unwrap_err();
             assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
             assert_eq!(error.kind, FailureKind::Conflict);
         }
