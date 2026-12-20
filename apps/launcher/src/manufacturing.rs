@@ -2,8 +2,10 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_manufacturing_product_ui::{
-    Access, HttpManufacturingPort, ManufacturingHome, ManufacturingPort, OrderPanel, OrderRecord,
-    ScenarioList, ScenarioRecord, SpecList, SpecRecord,
+    Access, ExistingPostingSetup, HttpManufacturingPort, InitialStockRecord, InitialStockSettings,
+    ManufacturingHome, ManufacturingPort, ManufacturingSettings, OrderList, OrderPanel, OrderRecord,
+    PostingPreparation, PostingSettings, ResourceList, ScenarioList, ScenarioRecord, SpecList,
+    SpecRecord,
 };
 
 #[derive(Clone)]
@@ -24,10 +26,18 @@ enum Screen {
     Scenario,
     Order,
     Orders,
+    OrderList,
+    Resources,
+    Settings,
+    PostingSettings,
+    PostingPreparation,
+    ExistingPostingSetup,
+    InitialStock,
+    InitialStockRecord,
 }
 
 impl Screen {
-    fn all() -> [Screen; 7] {
+    fn all() -> [Screen; 15] {
         [
             Screen::Home,
             Screen::Specs,
@@ -36,6 +46,14 @@ impl Screen {
             Screen::Scenario,
             Screen::Order,
             Screen::Orders,
+            Screen::OrderList,
+            Screen::Resources,
+            Screen::Settings,
+            Screen::PostingSettings,
+            Screen::PostingPreparation,
+            Screen::ExistingPostingSetup,
+            Screen::InitialStock,
+            Screen::InitialStockRecord,
         ]
     }
 
@@ -48,6 +66,14 @@ impl Screen {
             Screen::Scenario => "mfg-scenario",
             Screen::Order => "mfg-order",
             Screen::Orders => "mfg-orders",
+            Screen::OrderList => "mfg-order-list",
+            Screen::Resources => "mfg-resources",
+            Screen::Settings => "mfg-settings",
+            Screen::PostingSettings => "mfg-posting-settings",
+            Screen::PostingPreparation => "mfg-posting-preparation",
+            Screen::ExistingPostingSetup => "mfg-existing-posting-setup",
+            Screen::InitialStock => "mfg-initial-stock",
+            Screen::InitialStockRecord => "mfg-initial-stock-record",
         }
     }
 
@@ -60,6 +86,14 @@ impl Screen {
             Screen::Scenario => "Scenario",
             Screen::Order => "Work order",
             Screen::Orders => "Work orders",
+            Screen::OrderList => "Work order list",
+            Screen::Resources => "Resources",
+            Screen::Settings => "Settings",
+            Screen::PostingSettings => "Posting settings",
+            Screen::PostingPreparation => "Posting preparation",
+            Screen::ExistingPostingSetup => "Existing posting setup",
+            Screen::InitialStock => "Initial stock settings",
+            Screen::InitialStockRecord => "Initial stock count",
         }
     }
 }
@@ -275,6 +309,46 @@ fn OrdersView(port: Port) -> Element {
 }
 
 #[component]
+fn OrderListView(port: Port, slug: String) -> Element {
+    OrderList(port.0, slug)
+}
+
+#[component]
+fn ResourcesView(port: Port, slug: String) -> Element {
+    ResourceList(port.0, slug)
+}
+
+#[component]
+fn SettingsView(port: Port, slug: String) -> Element {
+    ManufacturingSettings(port.0, slug)
+}
+
+#[component]
+fn PostingSettingsView(port: Port, slug: String) -> Element {
+    PostingSettings(port.0, slug)
+}
+
+#[component]
+fn PostingPreparationView(port: Port, slug: String) -> Element {
+    PostingPreparation(port.0, slug)
+}
+
+#[component]
+fn ExistingPostingSetupView(port: Port, slug: String) -> Element {
+    ExistingPostingSetup(port.0, slug)
+}
+
+#[component]
+fn InitialStockView(port: Port, slug: String) -> Element {
+    InitialStockSettings(port.0, slug)
+}
+
+#[component]
+fn InitialStockRecordView(port: Port, slug: String, id: String) -> Element {
+    InitialStockRecord(port.0, slug, id)
+}
+
+#[component]
 pub fn ManufacturingStandalone() -> Element {
     let stand = crate::select::stand("MANUFACTURING");
     let fallback = crate::select::context("MANUFACTURING");
@@ -324,10 +398,13 @@ pub fn ManufacturingStandalone() -> Element {
     let mut scenario_id = use_signal(|| linked_scenario.clone());
     let mut order_text = use_signal(|| linked_order.clone().unwrap_or_default());
     let mut order_id = use_signal(|| linked_order.clone());
+    let mut stock_text = use_signal(String::new);
+    let mut stock_id = use_signal(|| None::<String>);
     let active = *screen.read();
     let open_spec = spec_id.read().clone();
     let open_scenario = scenario_id.read().clone();
     let open_order = order_id.read().clone();
+    let open_stock = stock_id.read().clone();
     let view = Port(port.clone());
     if entry == Entry::Unavailable {
         return rsx! {
@@ -384,6 +461,49 @@ pub fn ManufacturingStandalone() -> Element {
                 OrdersView { port: view.clone() }
             }
         },
+        Screen::OrderList => rsx! {
+            div { key: "{active.key()}",
+                OrderListView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Resources => rsx! {
+            div { key: "{active.key()}",
+                ResourcesView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Settings => rsx! {
+            div { key: "{active.key()}",
+                SettingsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::PostingSettings => rsx! {
+            div { key: "{active.key()}",
+                PostingSettingsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::PostingPreparation => rsx! {
+            div { key: "{active.key()}",
+                PostingPreparationView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::ExistingPostingSetup => rsx! {
+            div { key: "{active.key()}",
+                ExistingPostingSetupView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::InitialStock => rsx! {
+            div { key: "{active.key()}",
+                InitialStockView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::InitialStockRecord => rsx! {
+            { lookup("Initial stock count", "Open initial stock count", stock_text, stock_id) }
+            if let Some(id) = &open_stock {
+                div { key: "mfg-initial-stock-record-{id}",
+                    InitialStockRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
     };
     rsx! {
         nav { aria_label: "Manufacturing screens",
@@ -409,7 +529,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 15);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
