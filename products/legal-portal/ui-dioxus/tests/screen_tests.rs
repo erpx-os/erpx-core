@@ -1967,10 +1967,7 @@ fn http_enroll_posts_trimmed_body_to_unscoped_route() {
         header_value(&posts[0].1, "content-type"),
         Some("application/json")
     );
-    assert_eq!(
-        header_value(&posts[0].1, "x-erpx-context-company"),
-        Some("company-1")
-    );
+    assert_eq!(header_value(&posts[0].1, "x-erpx-context-company"), None);
     let key = header_value(&posts[0].1, "idempotency-key").expect("enroll idempotency key");
     assert!(valid_uuid(key), "{key}");
 }
@@ -1984,6 +1981,30 @@ fn http_enroll_never_sends_context_user() {
         vec![
             ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
             ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale-company".to_owned(),
+            ),
+            (
+                "x-erpx-context-assignment".to_owned(),
+                "stale-assignment".to_owned(),
+            ),
+            (
+                "x-erpx-context-revision".to_owned(),
+                "stale-revision".to_owned(),
+            ),
+            (
+                "x-erpx-context-assignment-version".to_owned(),
+                "stale-version".to_owned(),
+            ),
+            (
+                "x-erpx-workspace-branch".to_owned(),
+                "stale-branch".to_owned(),
+            ),
+            (
+                "x-erpx-workspace-department".to_owned(),
+                "stale-department".to_owned(),
+            ),
         ],
         map.clone(),
     )
@@ -1997,17 +2018,30 @@ fn http_enroll_never_sends_context_user() {
     .expect("enroll");
     let posts = map.post_calls();
     assert_eq!(posts.len(), 1);
-    assert!(
-        !posts[0]
-            .1
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
-    );
+    for absent in [
+        "x-erpx-context-user",
+        "x-erpx-context-company",
+        "x-erpx-context-assignment",
+        "x-erpx-context-revision",
+        "x-erpx-context-assignment-version",
+        "x-erpx-workspace-branch",
+        "x-erpx-workspace-department",
+    ] {
+        assert_eq!(header_value(&posts[0].1, absent), None, "{absent}");
+        assert!(
+            !posts[0]
+                .1
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(absent)),
+            "{absent}"
+        );
+    }
     assert_eq!(
-        header_value(&posts[0].1, "x-erpx-context-company"),
-        Some("company-1")
+        header_value(&posts[0].1, "content-type"),
+        Some("application/json")
     );
-    assert!(header_value(&posts[0].1, "idempotency-key").is_some());
+    let key = header_value(&posts[0].1, "idempotency-key").expect("enroll idempotency key");
+    assert!(valid_uuid(key), "{key}");
 }
 
 #[test]

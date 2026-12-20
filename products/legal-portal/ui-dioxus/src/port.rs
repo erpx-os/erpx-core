@@ -742,7 +742,12 @@ impl<T: Transport> HttpLegalPortalPort<T> {
 
     fn enroll_headers(&self, key: &str, content_type: &str) -> Vec<(String, String)> {
         let mut out = self.write_headers(key, content_type, None);
-        out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
+        out.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("x-erpx-context-user")
+                && !CTX_HEADERS
+                    .iter()
+                    .any(|seen| seen.eq_ignore_ascii_case(name))
+        });
         out
     }
 
