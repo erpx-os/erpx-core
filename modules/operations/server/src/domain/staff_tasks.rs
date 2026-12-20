@@ -93,19 +93,21 @@ impl StaffTaskActor {
 }
 
 /// Selected Company/branch/department scope. A task without a branch or
-/// department is Company-wide; a task with one must match the selected scope.
+/// department is Company-wide; a scoped task must match a scoped actor,
+/// while a branchless or departmentless actor matches any row scope.
+pub fn scope_mismatch(actor_scope: &Option<String>, row_scope: &Option<String>) -> bool {
+    matches!(
+        (actor_scope.as_deref(), row_scope.as_deref()),
+        (Some(actor), Some(row)) if actor != row
+    )
+}
+
 pub fn require_scope(actor: &StaffTaskActor, row: &TaskRow) -> Result<(), BusinessError> {
     if row.company_id != actor.company_id {
         return Err(not_found());
     }
-    if row
-        .branch_id
-        .as_deref()
-        .is_some_and(|branch| actor.branch_id.as_deref() != Some(branch))
-        || row
-            .department_id
-            .as_deref()
-            .is_some_and(|department| actor.department_id.as_deref() != Some(department))
+    if scope_mismatch(&actor.branch_id, &row.branch_id)
+        || scope_mismatch(&actor.department_id, &row.department_id)
     {
         return Err(forbidden(
             "TASK_SCOPE_REQUIRED",

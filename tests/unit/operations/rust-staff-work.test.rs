@@ -165,6 +165,24 @@ fn scope_rejects_foreign_company_and_selected_branch() {
         require_scope(&actor, &branch).is_ok(),
         "company-wide tasks remain visible"
     );
+    let mut wide = actor.clone();
+    wide.branch_id = None;
+    wide.department_id = None;
+    assert!(
+        require_scope(&wide, &task()).is_ok(),
+        "branchless actor matches branch-scoped tasks"
+    );
+    let mut other_department = task();
+    other_department.department_id = Some("other-department".into());
+    assert_eq!(
+        require_scope(&wide, &other_department).is_ok(),
+        true,
+        "departmentless actor matches department-scoped tasks"
+    );
+    assert_eq!(
+        require_scope(&actor, &other_department).unwrap_err().code,
+        "TASK_SCOPE_REQUIRED"
+    );
 }
 
 #[test]
