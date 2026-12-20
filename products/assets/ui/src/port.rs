@@ -6169,6 +6169,39 @@ mod downtime_tests {
         assert_eq!(head(&sent, "x-erpx-context-user"), Some("stale-user"));
     }
 
+    #[test]
+    fn http_context_user_stamp_reaches_assets_get_and_post_once() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let context = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context")
+            .with_module("assets")
+            .with_destination("assets")
+            .with_proof("proof-1");
+        let port = HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            HeadRec { seen: seen.clone() },
+        )
+        .with_context(context)
+        .with_context_user("u-1");
+        port.get("/assets").expect("get");
+        port.post("/assets", "idem-2", "{}").expect("post");
+        let sent = seen.lock().expect("seen lock");
+        assert_eq!(sent.len(), 2);
+        for headers in sent.iter() {
+            assert_eq!(head_count(headers, "x-erpx-context-user"), 1);
+            assert_eq!(head(headers, "x-erpx-context-user"), Some("u-1"));
+            assert_eq!(head(headers, "x-erpx-context-company"), Some("co1"));
+            assert_eq!(head(headers, "x-erpx-context-module"), Some("assets"));
+            assert_eq!(head(headers, "x-erpx-context-destination"), Some("assets"));
+            assert_eq!(head(headers, "x-erpx-context-proof"), Some("proof-1"));
+        }
+    }
+
     fn port(fake: Fake) -> HttpAssetsPort<Fake> {
         let context =
             Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
