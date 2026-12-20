@@ -17,6 +17,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub const WORKSPACE_CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 pub const WORKSPACE_CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+pub const WORKSPACE_CONTEXT_ASSIGNMENT: HeaderName =
+    HeaderName::from_static("x-erpx-context-assignment");
 pub const WORKSPACE_CONTEXT_PERMISSIONS: HeaderName =
     HeaderName::from_static("x-erpx-context-permissions");
 pub const WORKSPACE_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
