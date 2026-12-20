@@ -1,3 +1,4 @@
+use crate::domain::effective_authority::AuthorizedWorkContext;
 use crate::domain::permission_catalog::{PermissionAvailability, PermissionCatalog};
 use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
@@ -2224,6 +2225,41 @@ pub fn pair_management_permission_ids() -> [&'static str; 3] {
     ]
 }
 
+pub fn installation_public_key(seed: &[u8; 32]) -> Option<[u8; 32]> {
+    use ring::signature::KeyPair;
+    let key_pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(seed).ok()?;
+    let bytes = key_pair.public_key().as_ref();
+    let mut public_key = [0u8; 32];
+    public_key.copy_from_slice(bytes);
+    Some(public_key)
+}
+
+pub fn installation_fingerprint(public_key: &[u8; 32]) -> String {
+    Sha256::digest(public_key)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub fn sign_installation_payload(seed: &[u8; 32], payload: &[u8]) -> Option<Vec<u8>> {
+    let key_pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(seed).ok()?;
+    Some(key_pair.sign(payload).as_ref().to_vec())
+}
+
+pub fn verify_installation_signature(
+    public_key: &[u8; 32],
+    payload: &[u8],
+    signature: &[u8],
+) -> bool {
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+        .verify(payload, signature)
+        .is_ok()
+}
+
+pub fn require_pair_manage(context: &AuthorizedWorkContext) -> Result<(), BusinessError> {
+    context.require_permission(PAIR_MANAGE_PERMISSION)
+}
+
 pub fn pair_app_permission_ids(package_id: &str) -> Option<&'static [&'static str]> {
     match package_id {
         "crm" => Some(&["module.crm.read"]),
@@ -3859,6 +3895,128 @@ mod tests {
             code(&validate_permission_refs(&catalog, &["pair.unknown".to_owned()]).unwrap_err()),
             "PAIR_APP_PERMISSION_UNKNOWN"
         );
+    }
+
+    fn pair_manage_context(permissions: &[&str]) -> AuthorizedWorkContext {
+        use crate::domain::{
+            effective_authority::{
+                CommandIamMetadata, WorkAuthorizationRequest, WorkPermissionRequirement,
+            },
+            work_context::{
+                CurrentWorkSelection, WorkAssignmentFact, WorkScopeKind, WorkspaceLineageFact,
+            },
+        };
+        use erpx_platform_shared_server::public::AssignmentId;
+        use std::collections::BTreeSet;
+
+        const NOW: i64 = 1_800_000_000_000;
+        let user = UserId::new("user-1").unwrap();
+        AuthorizedWorkContext {
+            prepared_holding_token: None,
+            admitted_access: WorkAuthorizationRequest {
+                permission: WorkPermissionRequirement::Exact(PAIR_MANAGE_PERMISSION.into()),
+                module: Some("identity_access".into()),
+                destination: "installation-pairs/decide".into(),
+                api: true,
+            },
+            selected_unit: None,
+            selected_request: None,
+            #[cfg(feature = "directory-ldaps")]
+            directory_administration: None,
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            user_id: user.clone(),
+            session_id: RecordId::new("session-1").unwrap(),
+            selection: CurrentWorkSelection {
+                workspace: WorkspaceLineageFact {
+                    company_id: CompanyId::new("company-1").unwrap(),
+                    branch_id: None,
+                    department_id: None,
+                    branch_slug: None,
+                    department_slug: None,
+                },
+                assignment: WorkAssignmentFact {
+                    id: AssignmentId::new("assignment-1").unwrap(),
+                    user_id: user.clone(),
+                    company_id: CompanyId::new("company-1").unwrap(),
+                    role: "counter".into(),
+                    modules: vec!["identity_access".into()],
+                    scope_kind: WorkScopeKind::Holding,
+                    scope_node_id: None,
+                    version: 2,
+                    valid_from: NOW - 1_000,
+                    valid_until: NOW + 3_600_000,
+                    revoked: false,
+                },
+                revision: 5,
+                role_revision: 2,
+                expires_at: NOW + 60_000,
+            },
+            beta: false,
+            edition: PermissionEdition::Community,
+            permissions: permissions.iter().map(|id| (*id).to_owned()).collect(),
+            grantable_permissions: vec![],
+            modules: vec!["identity_access".to_owned()],
+            person_user_ids: BTreeSet::from([user]),
+            person_id: None,
+            principal_id: "principal-1".into(),
+            identity_version: 3,
+            hr_appointment_version: Some(2),
+            emergency_until: None,
+            expires_at: NOW + 60_000,
+            command_iam: CommandIamMetadata {
+                person_user_ids: vec![],
+                emergency_until: None,
+                role_revision: 2,
+                identity_version: 3,
+                permissions: permissions.iter().map(|id| (*id).to_owned()).collect(),
+                hr_appointment_version: Some(2),
+                grantable_permissions: vec![],
+                principal_id: "principal-1".into(),
+                person_id: None,
+                fresh_until: None,
+            },
+        }
+    }
+
+    #[test]
+    fn require_pair_manage_allows_only_pair_manage_holders() {
+        let allowed = pair_manage_context(&[PAIR_MANAGE_PERMISSION]);
+        require_pair_manage(&allowed).unwrap();
+        let denied = pair_manage_context(&["pair.read"]);
+        assert_eq!(
+            code(&require_pair_manage(&denied).unwrap_err()),
+            "PERMISSION_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn installation_signing_round_trip_and_denials() {
+        let seed = [7u8; 32];
+        let public_key = installation_public_key(&seed).unwrap();
+        let payload = b"erpx-pair-handshake-propose-v1:pair-1";
+        let signature = sign_installation_payload(&seed, payload).unwrap();
+        assert!(verify_installation_signature(&public_key, payload, &signature));
+        assert!(!verify_installation_signature(&public_key, b"tampered", &signature));
+        let other_public_key = installation_public_key(&[9u8; 32]).unwrap();
+        assert!(!verify_installation_signature(
+            &other_public_key,
+            payload,
+            &signature
+        ));
+        let mut tampered = signature.clone();
+        tampered[0] ^= 1;
+        assert!(!verify_installation_signature(
+            &public_key,
+            payload,
+            &tampered
+        ));
+        let skeleton_public = Sha256::digest(seed);
+        assert_ne!(public_key.as_slice(), skeleton_public.as_slice());
+        let expected_fingerprint = Sha256::digest(public_key)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert_eq!(installation_fingerprint(&public_key), expected_fingerprint);
     }
 
     #[test]

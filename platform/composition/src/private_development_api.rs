@@ -3604,6 +3604,9 @@ impl LocalInstallationIdentity {
     }
 
     fn derive(secret: &[u8]) -> (String, String) {
+        if let Some(pair) = Self::ed25519_pair(secret) {
+            return pair;
+        }
         use sha2::{Digest, Sha256};
         let public = Sha256::digest(secret);
         let fingerprint = Sha256::digest(public);
@@ -3614,6 +3617,26 @@ impl LocalInstallationIdentity {
                 .collect::<String>()
         };
         (encode(&public), encode(&fingerprint))
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn ed25519_pair(secret: &[u8]) -> Option<(String, String)> {
+        let seed: [u8; 32] = secret.try_into().ok()?;
+        let public_key =
+            erpx_identity_access_server::public::field_sharing::installation_public_key(&seed)?;
+        let fingerprint = erpx_identity_access_server::public::field_sharing::installation_fingerprint(
+            &public_key,
+        );
+        let public = public_key
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        Some((public, fingerprint))
+    }
+
+    #[cfg(not(feature = "existing-business"))]
+    fn ed25519_pair(_secret: &[u8]) -> Option<(String, String)> {
+        None
     }
 
     fn from_secret(installation_id: String, secret_key: String) -> Self {
@@ -3649,6 +3672,71 @@ impl LocalInstallationIdentity {
 
     fn to_json(&self) -> Result<String, &'static str> {
         serde_json::to_string(self).map_err(|_| "LOCAL_INSTALLATION_IDENTITY_INVALID")
+    }
+
+    fn legacy_skeleton(json: &str) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        if json.len() > 8192 {
+            return None;
+        }
+        let identity: Self = serde_json::from_str(json).ok()?;
+        let secret = decode_hex64(&identity.secret_key)?;
+        let public = Sha256::digest(&secret);
+        let fingerprint = Sha256::digest(public);
+        let encode = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        if identity.installation_id.is_empty()
+            || identity.installation_id.len() > 200
+            || identity.installation_id.chars().any(char::is_control)
+            || identity.public_key != encode(&public)
+            || identity.fingerprint != encode(&fingerprint)
+        {
+            return None;
+        }
+        Some(identity)
+    }
+
+    #[cfg(feature = "existing-business")]
+    pub fn sign(&self, payload: &[u8]) -> Result<Vec<u8>, &'static str> {
+        let secret =
+            decode_hex64(&self.secret_key).ok_or("LOCAL_INSTALLATION_IDENTITY_INVALID")?;
+        let seed: [u8; 32] = secret
+            .as_slice()
+            .try_into()
+            .map_err(|_| "LOCAL_INSTALLATION_IDENTITY_INVALID")?;
+        erpx_identity_access_server::public::field_sharing::sign_installation_payload(
+            &seed, payload,
+        )
+        .ok_or("LOCAL_INSTALLATION_IDENTITY_INVALID")
+    }
+
+    #[cfg(not(feature = "existing-business"))]
+    pub fn sign(&self, _payload: &[u8]) -> Result<Vec<u8>, &'static str> {
+        Err("LOCAL_INSTALLATION_IDENTITY_INVALID")
+    }
+
+    #[cfg(feature = "existing-business")]
+    pub fn verify(public_key: &str, payload: &[u8], signature: &[u8]) -> bool {
+        let Some(bytes) = decode_hex64(public_key) else {
+            return false;
+        };
+        let Ok(public_key) = <[u8; 32]>::try_from(bytes.as_slice()) else {
+            return false;
+        };
+        erpx_identity_access_server::public::field_sharing::verify_installation_signature(
+            &public_key,
+            payload,
+            signature,
+        )
+    }
+
+    #[cfg(not(feature = "existing-business"))]
+    pub fn verify(_public_key: &str, _payload: &[u8], _signature: &[u8]) -> bool {
+        false
     }
 }
 
@@ -3702,7 +3790,28 @@ fn load_local_installation_identity(path: &Path) -> Result<LocalInstallationIden
     }
     let json = fs::read_to_string(path)
         .map_err(|_| "LOCAL_INSTALLATION_IDENTITY_UNAVAILABLE")?;
-    LocalInstallationIdentity::parse(&json)
+    match LocalInstallationIdentity::parse(&json) {
+        Ok(identity) => Ok(identity),
+        Err(error) => {
+            let Some(legacy) = LocalInstallationIdentity::legacy_skeleton(&json) else {
+                return Err(error);
+            };
+            let regenerated =
+                LocalInstallationIdentity::from_secret(legacy.installation_id, legacy.secret_key);
+            let regenerated_json = regenerated.to_json()?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).truncate(true);
+            let mut file = options
+                .open(path)
+                .map_err(|_| "LOCAL_INSTALLATION_IDENTITY_UNAVAILABLE")?;
+            use std::io::Write;
+            file.write_all(regenerated_json.as_bytes())
+                .and_then(|()| file.write_all(b"\n"))
+                .and_then(|()| file.sync_all())
+                .map_err(|_| "LOCAL_INSTALLATION_IDENTITY_UNAVAILABLE")?;
+            Ok(regenerated)
+        }
+    }
 }
 
 fn ensure_local_installation_identity(
@@ -3873,6 +3982,88 @@ mod local_installation_identity_tests {
         assert_eq!(fingerprint.len(), 64);
         configuration.ensure_installation_identity().unwrap();
         assert_eq!(configuration.installation_id(), Some(installation_id.as_str()));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn hex(bytes: &[u8]) -> String {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn derived_identity_uses_ed25519_public_key_and_sha256_fingerprint() {
+        use sha2::{Digest, Sha256};
+        let identity = generate_local_installation_identity();
+        let secret = decode_hex64(&identity.secret_key).unwrap();
+        assert_ne!(identity.public_key(), hex(&Sha256::digest(&secret)));
+        let public = decode_hex64(identity.public_key()).unwrap();
+        assert_eq!(identity.fingerprint(), hex(&Sha256::digest(&public)));
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn identity_signatures_verify_and_tampering_is_denied() {
+        let identity = generate_local_installation_identity();
+        let other = generate_local_installation_identity();
+        let payload = b"erpx-pair-handshake-propose-v1:pair-1";
+        let signature = identity.sign(payload).unwrap();
+        assert!(LocalInstallationIdentity::verify(
+            identity.public_key(),
+            payload,
+            &signature
+        ));
+        assert!(!LocalInstallationIdentity::verify(
+            identity.public_key(),
+            b"tampered",
+            &signature
+        ));
+        assert!(!LocalInstallationIdentity::verify(
+            other.public_key(),
+            payload,
+            &signature
+        ));
+        let mut tampered = signature.clone();
+        tampered[0] ^= 1;
+        assert!(!LocalInstallationIdentity::verify(
+            identity.public_key(),
+            payload,
+            &tampered
+        ));
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn skeleton_identity_file_is_regenerated_on_load() {
+        use sha2::{Digest, Sha256};
+        let home = temp_home();
+        let secret_key = "07".repeat(32);
+        let secret = decode_hex64(&secret_key).unwrap();
+        let skeleton_public = Sha256::digest(&secret);
+        let skeleton_fingerprint = Sha256::digest(skeleton_public);
+        let legacy = LocalInstallationIdentity {
+            installation_id: "install-legacy".to_owned(),
+            secret_key: secret_key.clone(),
+            public_key: hex(&skeleton_public),
+            fingerprint: hex(&skeleton_fingerprint),
+        };
+        let path = local_installation_identity_path(&home);
+        fs::write(&path, format!("{}\n", legacy.to_json().unwrap())).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let regenerated = ensure_local_installation_identity(&home).unwrap();
+        assert_eq!(regenerated.installation_id(), "install-legacy");
+        assert_eq!(regenerated.secret_key, secret_key);
+        assert_ne!(regenerated.public_key(), legacy.public_key);
+        assert_ne!(regenerated.fingerprint(), legacy.fingerprint);
+        let reloaded = load_local_installation_identity(&path).unwrap();
+        assert_eq!(reloaded, regenerated);
         let _ = fs::remove_dir_all(&home);
     }
 }
