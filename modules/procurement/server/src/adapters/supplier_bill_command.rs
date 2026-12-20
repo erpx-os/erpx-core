@@ -178,20 +178,43 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
     fn posting_config<'a>(
         &'a mut self,
         actor: &'a SupplierBillCommandActor,
+        journal_chart_id: &'a str,
+        currency: &'a str,
     ) -> SupplierBillCommandFuture<'a, Option<PostingConfig>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            let row: Option<(String, String, String)> = sqlx::query_as(
-                "SELECT chart_id,payable_account_id,input_tax_account_id \
-                 FROM commerce_settings WHERE company_id=$1",
+            let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT c.id,\
+                 (SELECT a.id FROM finance_accounts a \
+                  WHERE a.company_id=$1 AND a.chart_id=c.id AND a.code=src_pay.code \
+                    AND a.status='active' \
+                    AND COALESCE(a.currency,c.base_currency)=c.base_currency \
+                  ORDER BY a.id LIMIT 1),\
+                 (SELECT a.id FROM finance_accounts a \
+                  WHERE a.company_id=$1 AND a.chart_id=c.id AND a.code=src_tax.code \
+                    AND a.status='active' \
+                    AND COALESCE(a.currency,c.base_currency)=c.base_currency \
+                  ORDER BY a.id LIMIT 1) \
+                 FROM commerce_settings s \
+                 JOIN finance_charts c ON c.id=$2 AND c.company_id=s.company_id \
+                   AND c.status='active' AND c.base_currency=$3 \
+                 JOIN finance_accounts src_pay ON src_pay.id=s.payable_account_id \
+                   AND src_pay.company_id=s.company_id \
+                 JOIN finance_accounts src_tax ON src_tax.id=s.input_tax_account_id \
+                   AND src_tax.company_id=s.company_id \
+                 WHERE s.company_id=$1",
             )
             .bind(actor.company_id.as_str())
+            .bind(journal_chart_id)
+            .bind(currency)
             .fetch_optional(&mut *self.connection)
             .await?;
-            Ok(row.map(|(chart_id, payable_account_id, input_tax_account_id)| PostingConfig {
-                chart_id,
-                payable_account_id,
-                input_tax_account_id,
+            Ok(row.and_then(|(chart_id, payable_account_id, input_tax_account_id)| {
+                Some(PostingConfig {
+                    chart_id,
+                    payable_account_id: payable_account_id?,
+                    input_tax_account_id: input_tax_account_id?,
+                })
             }))
         })
     }

@@ -1509,8 +1509,14 @@ impl<'c> SupplierBillCommandRepository for BillCommandUnit<'c> {
     fn posting_config<'a>(
         &'a mut self,
         actor: &'a SupplierBillCommandActor,
+        journal_chart_id: &'a str,
+        currency: &'a str,
     ) -> SupplierBillCommandFuture<'a, Option<PostingConfig>, Self::Error> {
-        Box::pin(async move { self.repository.posting_config(actor).await })
+        Box::pin(async move {
+            self.repository
+                .posting_config(actor, journal_chart_id, currency)
+                .await
+        })
     }
 
     fn receipt_postings<'a>(

@@ -228,6 +228,8 @@ pub trait SupplierBillCommandRepository: Send {
     fn posting_config<'a>(
         &'a mut self,
         actor: &'a SupplierBillCommandActor,
+        journal_chart_id: &'a str,
+        currency: &'a str,
     ) -> SupplierBillCommandFuture<'a, Option<PostingConfig>, Self::Error>;
 
     /// Journal posting lines for one receipt journal, ordered.
@@ -650,13 +652,55 @@ pub async fn capture_supplier_bill<R: SupplierBillCommandRepository, S: Supplier
         )
         .into());
     }
-    let config = repository.posting_config(actor).await?.ok_or_else(|| {
+    let mut journal_chart: Option<String> = None;
+    for fact in ordered.iter() {
+        let chart_id = fact.journal_chart_id.as_deref().ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "BILL_POSTING_PROFILE_REQUIRED",
+                "Post every selected receipt GL with a compatible Company posting profile first.",
+            )
+        })?;
+        if fact.journal_status.as_deref() != Some("posted")
+            || fact.journal_currency.as_deref() != Some(primary_order.currency.as_str())
+        {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "BILL_POSTING_PROFILE_REQUIRED",
+                "Post every selected receipt GL with a compatible Company posting profile first.",
+            )
+            .into());
+        }
+        match (&journal_chart, chart_id) {
+            (None, chart) => journal_chart = Some(chart.to_owned()),
+            (Some(held), chart) if held == chart => {}
+            _ => {
+                return Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "BILL_POSTING_PROFILE_REQUIRED",
+                    "Post every selected receipt GL with a compatible Company posting profile first.",
+                )
+                .into());
+            }
+        }
+    }
+    let journal_chart = journal_chart.ok_or_else(|| {
         BusinessError::new(
             FailureKind::Conflict,
             "BILL_POSTING_PROFILE_REQUIRED",
-            "Review the Company posting profile before matching supplier invoices.",
+            "Post every selected receipt GL with a compatible Company posting profile first.",
         )
     })?;
+    let config = repository
+        .posting_config(actor, &journal_chart, &primary_order.currency)
+        .await?
+        .ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "BILL_POSTING_PROFILE_REQUIRED",
+                "Review the Company posting profile before matching supplier invoices.",
+            )
+        })?;
     // Clearing source: every selected receipt posts through the same
     // reviewed clearing account.
     let mut clearing: Option<String> = None;
@@ -669,17 +713,6 @@ pub async fn capture_supplier_bill<R: SupplierBillCommandRepository, S: Supplier
             )
         })?;
         let postings = repository.receipt_postings(journal_id).await?;
-        if fact.journal_status.as_deref() != Some("posted")
-            || fact.journal_currency.as_deref() != Some(primary_order.currency.as_str())
-            || fact.journal_chart_id.as_deref() != Some(config.chart_id.as_str())
-        {
-            return Err(BusinessError::new(
-                FailureKind::Conflict,
-                "BILL_POSTING_PROFILE_REQUIRED",
-                "Post every selected receipt GL with a compatible Company posting profile first.",
-            )
-            .into());
-        }
         let candidate = postings
             .iter()
             .find(|posting| posting.credit_minor > 0)
