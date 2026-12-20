@@ -1080,9 +1080,9 @@ struct ConfigurationDocument {
     #[serde(default)]
     finance_journal_reads: Vec<FinanceReadDocument>,
     #[serde(default)]
-    pos_companies: Vec<FinanceReadDocument>,
+    pos_companies: Option<Vec<FinanceReadDocument>>,
     #[serde(default)]
-    crm_companies: Vec<FinanceReadDocument>,
+    crm_companies: Option<Vec<FinanceReadDocument>>,
     #[serde(default)]
     operations_companies: Vec<FinanceReadDocument>,
     #[serde(default)]
@@ -1126,7 +1126,7 @@ struct ConfigurationDocument {
     #[serde(default)]
     field_service_reads: Vec<FinanceReadDocument>,
     #[serde(default)]
-    inventory_availability_reads: Vec<FinanceReadDocument>,
+    inventory_availability_reads: Option<Vec<FinanceReadDocument>>,
     #[serde(default)]
     field_service_workspace_reads: Vec<String>,
     #[serde(default)]
@@ -2164,28 +2164,52 @@ impl DevelopmentApiConfiguration {
             }
         }
         let mut pos_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>> = BTreeMap::new();
-        for read in doc.pos_companies {
-            let holding = HoldingId::new(&read.holding_id)
-                .map_err(|_| "PRIVATE_API_POS_CONFIGURATION_INVALID")?;
-            let company = CompanyId::new(&read.company_id)
-                .map_err(|_| "PRIVATE_API_POS_CONFIGURATION_INVALID")?;
-            if !ids.contains(&read.holding_id)
-                || !pos_companies.entry(holding).or_default().insert(company)
-            {
-                return Err("PRIVATE_API_POS_CONFIGURATION_INVALID");
+        match doc.pos_companies {
+            Some(reads) => {
+                for read in reads {
+                    let holding = HoldingId::new(&read.holding_id)
+                        .map_err(|_| "PRIVATE_API_POS_CONFIGURATION_INVALID")?;
+                    let company = CompanyId::new(&read.company_id)
+                        .map_err(|_| "PRIVATE_API_POS_CONFIGURATION_INVALID")?;
+                    if !ids.contains(&read.holding_id)
+                        || !pos_companies.entry(holding).or_default().insert(company)
+                    {
+                        return Err("PRIVATE_API_POS_CONFIGURATION_INVALID");
+                    }
+                }
             }
+            None if matches!(profile, Profile::Development) => {
+                for (holding, companies) in &finance_journal_reads {
+                    if companies.len() == 1 {
+                        pos_companies.insert(holding.clone(), companies.clone());
+                    }
+                }
+            }
+            None => {}
         }
         let mut crm_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>> = BTreeMap::new();
-        for read in doc.crm_companies {
-            let holding = HoldingId::new(&read.holding_id)
-                .map_err(|_| "PRIVATE_API_CRM_CONFIGURATION_INVALID")?;
-            let company = CompanyId::new(&read.company_id)
-                .map_err(|_| "PRIVATE_API_CRM_CONFIGURATION_INVALID")?;
-            if !ids.contains(&read.holding_id)
-                || !crm_companies.entry(holding).or_default().insert(company)
-            {
-                return Err("PRIVATE_API_CRM_CONFIGURATION_INVALID");
+        match doc.crm_companies {
+            Some(reads) => {
+                for read in reads {
+                    let holding = HoldingId::new(&read.holding_id)
+                        .map_err(|_| "PRIVATE_API_CRM_CONFIGURATION_INVALID")?;
+                    let company = CompanyId::new(&read.company_id)
+                        .map_err(|_| "PRIVATE_API_CRM_CONFIGURATION_INVALID")?;
+                    if !ids.contains(&read.holding_id)
+                        || !crm_companies.entry(holding).or_default().insert(company)
+                    {
+                        return Err("PRIVATE_API_CRM_CONFIGURATION_INVALID");
+                    }
+                }
             }
+            None if matches!(profile, Profile::Development) => {
+                for (holding, companies) in &finance_journal_reads {
+                    if companies.len() == 1 {
+                        crm_companies.insert(holding.clone(), companies.clone());
+                    }
+                }
+            }
+            None => {}
         }
         let mut operations_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>> = BTreeMap::new();
         for read in doc.operations_companies {
@@ -2395,19 +2419,34 @@ impl DevelopmentApiConfiguration {
         }
         let mut inventory_availability_reads: BTreeMap<HoldingId, BTreeSet<CompanyId>> =
             BTreeMap::new();
-        for read in doc.inventory_availability_reads {
-            let holding = HoldingId::new(&read.holding_id)
-                .map_err(|_| "PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID")?;
-            let company = CompanyId::new(&read.company_id)
-                .map_err(|_| "PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID")?;
-            if !ids.contains(&read.holding_id)
-                || !inventory_availability_reads
-                    .entry(holding)
-                    .or_default()
-                    .insert(company)
-            {
-                return Err("PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID");
+        match doc.inventory_availability_reads {
+            Some(reads) => {
+                for read in reads {
+                    let holding = HoldingId::new(&read.holding_id).map_err(|_| {
+                        "PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID"
+                    })?;
+                    let company = CompanyId::new(&read.company_id).map_err(|_| {
+                        "PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID"
+                    })?;
+                    if !ids.contains(&read.holding_id)
+                        || !inventory_availability_reads
+                            .entry(holding)
+                            .or_default()
+                            .insert(company)
+                    {
+                        return Err("PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID");
+                    }
+                }
             }
+            None if matches!(profile, Profile::Development) => {
+                for (holding, companies) in &finance_journal_reads {
+                    if companies.len() == 1 {
+                        inventory_availability_reads
+                            .insert(holding.clone(), companies.clone());
+                    }
+                }
+            }
+            None => {}
         }
         let mut field_attachment_links = BTreeMap::new();
         for target in doc.field_attachment_links {
@@ -33633,6 +33672,54 @@ mod directory_configuration_tests {
         assert_eq!(creates, vec!["h001".to_owned()]);
     }
 
+    #[test]
+    fn absent_crm_companies_derive_single_company_read_holdings() {
+        let mut derived_document = document();
+        derived_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-1"},
+            {"holdingId": "h002", "companyId": "co-1"},
+            {"holdingId": "h002", "companyId": "co-2"}
+        ]);
+        let parsed = DevelopmentApiConfiguration::parse(&derived_document.to_string()).unwrap();
+        let crm: Vec<(String, String)> = parsed
+            .crm_companies
+            .iter()
+            .flat_map(|(holding, companies)| {
+                companies.iter().map(|company| {
+                    (holding.as_str().to_owned(), company.as_str().to_owned())
+                })
+            })
+            .collect();
+        assert_eq!(crm, vec![("h001".to_owned(), "co-1".to_owned())]);
+        let mut empty_document = document();
+        empty_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-1"}
+        ]);
+        empty_document["crmCompanies"] = serde_json::json!([]);
+        let parsed = DevelopmentApiConfiguration::parse(&empty_document.to_string()).unwrap();
+        assert!(parsed.crm_companies.is_empty());
+        let mut explicit_document = document();
+        explicit_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-1"}
+        ]);
+        explicit_document["crmCompanies"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-9"}
+        ]);
+        let parsed = DevelopmentApiConfiguration::parse(&explicit_document.to_string()).unwrap();
+        let crm: Vec<(String, String)> = parsed
+            .crm_companies
+            .iter()
+            .flat_map(|(holding, companies)| {
+                companies.iter().map(|company| {
+                    (holding.as_str().to_owned(), company.as_str().to_owned())
+                })
+            })
+            .collect();
+        assert_eq!(crm, vec![("h001".to_owned(), "co-9".to_owned())]);
+        let parsed = DevelopmentApiConfiguration::parse(&document().to_string()).unwrap();
+        assert!(parsed.crm_companies.is_empty());
+    }
+
     #[cfg(feature = "directory-ldaps")]
     #[test]
     fn an_explicit_absolute_profile_and_provenance_ring_configure_the_router() {
@@ -33688,6 +33775,84 @@ mod directory_configuration_tests {
                 "{document}"
             );
         }
+    }
+
+    #[test]
+    fn absent_pos_companies_derive_single_company_read_holdings() {
+        let mut derived_document = document();
+        derived_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-1"},
+            {"holdingId": "h002", "companyId": "co-1"},
+            {"holdingId": "h002", "companyId": "co-2"}
+        ]);
+        let parsed = DevelopmentApiConfiguration::parse(&derived_document.to_string()).unwrap();
+        let pos: Vec<(String, String)> = parsed
+            .pos_companies
+            .iter()
+            .flat_map(|(holding, companies)| {
+                companies.iter().map(|company| {
+                    (holding.as_str().to_owned(), company.as_str().to_owned())
+                })
+            })
+            .collect();
+        assert_eq!(pos, vec![("h001".to_owned(), "co-1".to_owned())]);
+        let mut empty_document = document();
+        empty_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-1"}
+        ]);
+        empty_document["posCompanies"] = serde_json::json!([]);
+        let parsed = DevelopmentApiConfiguration::parse(&empty_document.to_string()).unwrap();
+        assert!(parsed.pos_companies.is_empty());
+        let mut explicit_document = document();
+        explicit_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-1"}
+        ]);
+        explicit_document["posCompanies"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-9"}
+        ]);
+        let parsed = DevelopmentApiConfiguration::parse(&explicit_document.to_string()).unwrap();
+        let pos: Vec<(String, String)> = parsed
+            .pos_companies
+            .iter()
+            .flat_map(|(holding, companies)| {
+                companies.iter().map(|company| {
+                    (holding.as_str().to_owned(), company.as_str().to_owned())
+                })
+            })
+            .collect();
+        assert_eq!(pos, vec![("h001".to_owned(), "co-9".to_owned())]);
+        let parsed = DevelopmentApiConfiguration::parse(&document().to_string()).unwrap();
+        assert!(parsed.pos_companies.is_empty());
+    }
+
+    #[test]
+    fn absent_inventory_reads_derive_single_company_read_holdings() {
+        let mut derived_document = document();
+        derived_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-1"},
+            {"holdingId": "h002", "companyId": "co-1"},
+            {"holdingId": "h002", "companyId": "co-2"}
+        ]);
+        let parsed = DevelopmentApiConfiguration::parse(&derived_document.to_string()).unwrap();
+        let reads: Vec<(String, String)> = parsed
+            .inventory_availability_reads
+            .iter()
+            .flat_map(|(holding, companies)| {
+                companies.iter().map(|company| {
+                    (holding.as_str().to_owned(), company.as_str().to_owned())
+                })
+            })
+            .collect();
+        assert_eq!(reads, vec![("h001".to_owned(), "co-1".to_owned())]);
+        let mut empty_document = document();
+        empty_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-1"}
+        ]);
+        empty_document["inventoryAvailabilityReads"] = serde_json::json!([]);
+        let parsed = DevelopmentApiConfiguration::parse(&empty_document.to_string()).unwrap();
+        assert!(parsed.inventory_availability_reads.is_empty());
+        let parsed = DevelopmentApiConfiguration::parse(&document().to_string()).unwrap();
+        assert!(parsed.inventory_availability_reads.is_empty());
     }
 }
 
