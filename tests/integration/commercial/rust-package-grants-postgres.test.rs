@@ -1,6 +1,6 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
-use erpx_commercial_server::public::owner_write::{PgOwnerWritePlan, execute_owner_write};
+use erpx_commercial_server::public::owner_write::{PgOwnerWrite, execute_owner_write};
 use erpx_commercial_server::public::purchases::*;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -281,42 +281,6 @@ async fn package_grant_preview_and_apply_replay_their_exact_receipt() {
     .await;
 }
 
-/// Bind one planned (owner-route) JSON value onto a sqlx query, mirroring the
-/// TS plan executor's positional semantics for the scalar shapes these plans
-/// carry (text / integer / boolean; objects and arrays never occur here).
-fn bind_planned<'q>(
-    query: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
-    value: &serde_json::Value,
-) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
-    match value {
-        serde_json::Value::String(text) => query.bind(text.clone()),
-        serde_json::Value::Number(number) => match number.as_i64() {
-            Some(integer) => query.bind(integer),
-            None => query.bind(number.to_string()),
-        },
-        serde_json::Value::Bool(flag) => query.bind(*flag),
-        serde_json::Value::Null => query.bind(Option::<String>::None),
-        other => query.bind(other.to_string()),
-    }
-}
-
-/// Owner plan statements use expanded `?` placeholders (the TS pg executor
-/// converts them back to `$n`); sqlx wants `$n` directly, in the same order.
-fn dollar_sql(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len() + 8);
-    let mut index = 0usize;
-    for ch in sql.chars() {
-        if ch == '?' {
-            index += 1;
-            out.push('$');
-            out.push_str(&index.to_string());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 async fn execute_review_evidence_plan(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     change_set_id: &str,
@@ -333,7 +297,7 @@ async fn execute_review_evidence_plan(
         ],
     });
     let command_key = CommandKey::new(key).unwrap();
-    let mut repository = PgOwnerWritePlan::new("company");
+    let mut repository = PgOwnerWrite::new(&mut **tx, "company");
     let result = execute_owner_write(
         "synthetic-actor",
         &body,
@@ -347,14 +311,6 @@ async fn execute_review_evidence_plan(
         result,
         serde_json::json!({"id": "company", "kind": "review_evidence"})
     );
-    for statement in &repository.statements {
-        let converted = dollar_sql(&statement.sql);
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(converted));
-        for value in &statement.values {
-            query = bind_planned(query, value);
-        }
-        query.execute(&mut **tx).await.unwrap();
-    }
 }
 
 async fn insert_change_set(
@@ -393,7 +349,11 @@ async fn review_evidence_plan_satisfies_uncommitted_change_set_fk() {
         setup(&pool).await;
 
         // Rollback phase: plan + change-set vanish together.
-        let mut tx = pool.raw().begin().await.unwrap();
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
         insert_change_set(&mut tx, "review-plan-rollback-1").await;
         execute_review_evidence_plan(&mut tx, "review-plan-rollback-1", "review-plan-rollback-key")
             .await;
@@ -426,7 +386,11 @@ async fn review_evidence_plan_satisfies_uncommitted_change_set_fk() {
         assert_eq!(remaining, 0);
 
         // Commit phase: evidence, change-set and receipt persist atomically.
-        let mut tx = pool.raw().begin().await.unwrap();
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
         insert_change_set(&mut tx, "review-plan-commit-1").await;
         execute_review_evidence_plan(&mut tx, "review-plan-commit-1", "review-plan-commit-key")
             .await;
