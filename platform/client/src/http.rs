@@ -88,7 +88,7 @@ impl Browser {
 fn text(error: web_sys::wasm_bindgen::JsValue) -> String {
     error
         .as_string()
-        .unwrap_or_else(|| format!("browser request failed: {error:?}"))
+        .unwrap_or_else(|| "browser request failed: network unavailable".to_owned())
 }
 
 #[derive(Clone, Debug, PartialEq)]
