@@ -5813,8 +5813,8 @@ fn ProjectAttachmentsView(port: ProjectsPort, slug: String, id: String) -> Eleme
 }
 
 #[component]
-fn ProjectWorkersView(port: ProjectsPort, slug: String) -> Element {
-    erpx_projects_product_ui::ProjectWorkers(port.0, slug, String::new())
+fn ProjectWorkersView(port: ProjectsPort, slug: String, person: String) -> Element {
+    erpx_projects_product_ui::ProjectWorkers(port.0, slug, person)
 }
 
 #[component]
@@ -5822,9 +5822,13 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
     let mut screen = use_signal(|| ProjectsScreen::Home);
     let mut text = use_signal(String::new);
     let mut picked = use_signal(|| None::<String>);
+    let mut worker_text = use_signal(String::new);
+    let mut worker_pick = use_signal(|| None::<String>);
     let now = *screen.read();
     let value = text.read().clone();
     let picked_id = picked.read().clone();
+    let worker_value = worker_text.read().clone();
+    let worker_picked = worker_pick.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Projects",
             nav { class: "fx-tiles", aria_label: "Projects screens",
@@ -6201,7 +6205,32 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     }
                 },
                 ProjectsScreen::Workers => rsx! {
-                    ProjectWorkersView { port: port.clone(), slug: slug.clone() }
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{worker_value}",
+                            placeholder: "Person ID",
+                            aria_label: "Person ID",
+                            oninput: move |evt| worker_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: projects_id(&worker_value).is_none(),
+                            onclick: move |_| worker_pick.set(projects_id(&worker_text.read())),
+                            "Open worker detail"
+                        }
+                    }
+                    if let Some(person) = &worker_picked {
+                        div { key: "{person}",
+                            ProjectWorkersView { port: port.clone(), slug: slug.clone(), person: person.clone() }
+                        }
+                    } else {
+                        div { key: "worker-startup-{slug}",
+                            ProjectWorkersView { port: port.clone(), slug: slug.clone(), person: String::new() }
+                        }
+                    }
                 },
             }
         }
@@ -27037,6 +27066,44 @@ mod tests {
         }
     }
 
+    struct WorkerStartupTransport(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl erpx_client::Transport for WorkerStartupTransport {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.0.lock().expect("urls").push(url.to_owned());
+            let key = "a".repeat(64);
+            let body = format!(
+                r#"{{"data":{{"companyId":"company-1","available":true,"schemaAvailable":true,"contextKey":"{key}","account":{{"id":"account-1","name":"Ada Lovelace","email":"ada@example.com"}},"person":{{"id":"person-1","legalName":"Ada Lovelace","version":2}},"engagement":{{"id":"engagement-1","version":3,"status":"active","branchId":"branch-1","departmentId":null,"positionId":null,"levelId":null,"managerPersonId":null,"startDate":"2026-01-05","currency":"THB","jobTitle":"Builder"}},"placement":null,"readiness":"link-required","canPrepare":false,"canLink":true,"canPreviewPlacement":false,"canSubmitPlacement":false,"canCancelPlacement":false,"branches":[{{"id":"branch-1","name":"Bangkok"}}],"departments":[],"levels":[{{"id":"level-1","name":"Level 1"}}],"positions":[{{"id":"position-1","title":"Builder","branchId":"branch-1","departmentId":null,"levelId":"level-1","isCeo":false}}],"managers":[{{"id":"manager-1","name":"Grace Hopper"}}]}}}}"#
+            );
+            Ok(erpx_client::TransportResponse {
+                status: 200,
+                body,
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("transport down".into())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("transport down".into())
+        }
+    }
+
     struct SupplyDetailTransport;
 
     impl erpx_client::Transport for SupplyDetailTransport {
@@ -27944,6 +28011,64 @@ mod tests {
         assert!(!live.text().is_empty());
         live.click("Open home");
         assert!(!live.text().is_empty());
+    }
+
+    #[test]
+    fn projects_panel_workers_and_tasks_screens_render_their_surfaces() {
+        let http = erpx_projects_product_ui::HttpProjectsPort::new(
+            "https://localhost:57325",
+            "local",
+            Vec::new(),
+            FailTransport,
+        );
+        let mut live = PanelLive::start(
+            projects_root,
+            ProjectsRootProps {
+                port: ProjectsPort(Arc::new(http)),
+                slug: "local".to_owned(),
+            },
+        );
+        live.click("Open project tasks");
+        assert!(
+            live.text()
+                .contains("Enter a project ID to open the project tasks."),
+            "{}",
+            live.text()
+        );
+        live.click("Open project workers");
+        assert!(live.text().contains("Open worker detail"), "{}", live.text());
+        assert!(
+            live.text().contains("Prepare a Project worker"),
+            "{}",
+            live.text()
+        );
+        assert!(live.text().contains("Worker status"), "{}", live.text());
+    }
+
+    #[test]
+    fn projects_panel_worker_detail_opens_picked_person_startup() {
+        let urls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let http = erpx_projects_product_ui::HttpProjectsPort::new(
+            "https://localhost:57325",
+            "local",
+            Vec::new(),
+            WorkerStartupTransport(urls.clone()),
+        );
+        let mut live = PanelLive::start(
+            projects_root,
+            ProjectsRootProps {
+                port: ProjectsPort(Arc::new(http)),
+                slug: "local".to_owned(),
+            },
+        );
+        live.click("Open project workers");
+        live.send_form("Person ID", "input", "person-9");
+        live.click_text("Open worker detail");
+        let got = urls.lock().expect("urls").clone();
+        assert!(
+            got.iter().any(|url| url.contains("personId=person-9")),
+            "{got:?}"
+        );
     }
 
     #[test]
