@@ -3,12 +3,12 @@ use crate::adapters::portal_binding_http::{
     PortalBindingRequest,
 };
 use crate::adapters::portal_binding_postgres::PgPortalBinding;
+use crate::adapters::portal_enrollment_http::session_cookie;
+use crate::adapters::portal_session::PgPortalEnrollment;
 use crate::application::portal_binding::{
     PortalBindingFuture, PortalBindingSource, portal_attachment_withdraw_proof,
     read_portal_binding_facts, read_portal_binding_scope,
 };
-use crate::adapters::portal_enrollment_http::session_cookie;
-use crate::adapters::portal_session::PgPortalEnrollment;
 use crate::application::portal_session::{
     PortalSessionFuture, PortalSessionVerifier, resolve_portal_customer,
 };
@@ -501,11 +501,7 @@ impl PortalBindingActorPort for PgPortalBindingActors {
             let holding_id = holding_id
                 .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                 .ok_or_else(unavailable)?;
-            let mut holding_conn = holding
-                .raw()
-                .acquire()
-                .await
-                .map_err(|_| unavailable())?;
+            let mut holding_conn = holding.raw().acquire().await.map_err(|_| unavailable())?;
             let customer = PortalCustomerRequest {
                 token: &token,
                 audience,

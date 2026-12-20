@@ -5,8 +5,7 @@ use crate::{
     },
     adapters::read_execute::{MAX_ROWS, bind_values, positional_sql, row_to_json},
     application::customer_authority_wave3::{
-        CustomerAuthorityWave3Command, CustomerAuthorityWave3Port,
-        plan_customer_authority_wave3,
+        CustomerAuthorityWave3Command, CustomerAuthorityWave3Port, plan_customer_authority_wave3,
     },
     domain::customer_authority_wave3::{
         CustomerAuthorityWave3Statement, EVIDENCE_BINDING_VERSION, PORTAL_ACCESS_AUDIT,
@@ -82,7 +81,10 @@ fn scope_of(holding_slug: &str, headers: &HeaderMap) -> Result<String, BusinessE
     let scope = if !holding_slug.is_empty() {
         holding_slug.to_owned()
     } else {
-        match unique_header(headers, header::HeaderName::from_static("x-erpx-context-company"))? {
+        match unique_header(
+            headers,
+            header::HeaderName::from_static("x-erpx-context-company"),
+        )? {
             Some(company) => company.to_owned(),
             None => unique_header(
                 headers,
@@ -156,9 +158,9 @@ impl CustomerAuthorityWave3Backend for PgCustomerAuthorityWave3 {
             let value = PgUnitOfWork::new(pool)
                 .run_once(TransactionOptions::default(), move |connection| {
                     let command = command.clone();
-                    Box::pin(async move {
-                        execute_customer_authority_wave3(connection, &command).await
-                    })
+                    Box::pin(
+                        async move { execute_customer_authority_wave3(connection, &command).await },
+                    )
                 })
                 .await
                 .map_err(persistence)?;
@@ -323,7 +325,12 @@ mod tests {
         let empty = HeaderMap::new();
         let values = event_values();
         let error = backend
-            .execute_plan(wave3_request(&empty, "unknown-tenant", "bogus.kind", &values))
+            .execute_plan(wave3_request(
+                &empty,
+                "unknown-tenant",
+                "bogus.kind",
+                &values,
+            ))
             .await
             .unwrap_err();
         assert_eq!(error.code, "CUSTOMER_AUTHORITY_WAVE3_WRITE_INVALID");
@@ -410,9 +417,11 @@ mod tests {
             values: vec![],
             now: 0,
         };
-        assert!(CustomerAuthorityWave3Port::statement(&backend, &bad)
-            .await
-            .is_err());
+        assert!(
+            CustomerAuthorityWave3Port::statement(&backend, &bad)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

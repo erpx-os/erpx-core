@@ -267,7 +267,9 @@ mod tests {
             ..binding_email
         };
         assert_eq!(
-            bind(kinds::RD_SUPPORT_REQUEST_ID, &with_user).unwrap().binds,
+            bind(kinds::RD_SUPPORT_REQUEST_ID, &with_user)
+                .unwrap()
+                .binds,
             vec![Some("binding-1".to_owned()), Some("customer".to_owned())]
         );
         assert_eq!(

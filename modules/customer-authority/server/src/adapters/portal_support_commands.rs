@@ -129,8 +129,11 @@ impl<'c> PgPortalSupportCommands<'c> {
         .map_err(Into::into)
     }
     async fn response(&mut self, request_id: &str) -> Result<Option<ResponseRow>, Error> {
-        let sql=pg_sql(RD_SUPPORT_LATEST_RESPONSE).expect("registered portal read plan");
-        let row=sqlx::query(AssertSqlSafe(sql)).bind(request_id).fetch_optional(&mut *self.connection).await?;
+        let sql = pg_sql(RD_SUPPORT_LATEST_RESPONSE).expect("registered portal read plan");
+        let row = sqlx::query(AssertSqlSafe(sql))
+            .bind(request_id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
         row.map(|r| {
             Ok::<_, sqlx::Error>(ResponseRow {
                 id: r.try_get("id")?,

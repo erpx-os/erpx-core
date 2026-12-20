@@ -63,9 +63,7 @@ where
     if session.expires_at <= now {
         return Err(session_revoked().into());
     }
-    if session.authenticated_at > now
-        || session.session_id.is_empty()
-        || session.user_id.is_empty()
+    if session.authenticated_at > now || session.session_id.is_empty() || session.user_id.is_empty()
     {
         return Err(session_required().into());
     }

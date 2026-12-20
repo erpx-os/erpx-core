@@ -135,8 +135,7 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 fn success(value: Value) -> Response {
-    let mut response =
-        (StatusCode::OK, Json(serde_json::json!({"data": value}))).into_response();
+    let mut response = (StatusCode::OK, Json(serde_json::json!({"data": value}))).into_response();
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
         (header::REFERRER_POLICY, "no-referrer"),

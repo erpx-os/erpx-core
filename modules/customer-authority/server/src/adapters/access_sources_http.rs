@@ -280,9 +280,15 @@ mod tests {
 
     #[test]
     fn payload_validation_requires_all_four_fields() {
-        assert!(valid_source(&json!({"id":"a","number":"SO-1","name":"Acme","version":1})));
-        assert!(!valid_source(&json!({"id":"a","number":"SO-1","version":1})));
-        assert!(!valid_source(&json!({"id":"a","number":"SO-1","name":"Acme","version":0})));
+        assert!(valid_source(
+            &json!({"id":"a","number":"SO-1","name":"Acme","version":1})
+        ));
+        assert!(!valid_source(
+            &json!({"id":"a","number":"SO-1","version":1})
+        ));
+        assert!(!valid_source(
+            &json!({"id":"a","number":"SO-1","name":"Acme","version":0})
+        ));
     }
 
     #[test]

@@ -99,7 +99,10 @@ mod tests {
         assert!(query().validate().is_ok());
         let mut bad = query();
         bad.company_id.clear();
-        assert_eq!(bad.validate().unwrap_err().code, "CUSTOMER_ACCESS_SOURCES_INVALID");
+        assert_eq!(
+            bad.validate().unwrap_err().code,
+            "CUSTOMER_ACCESS_SOURCES_INVALID"
+        );
     }
 
     #[test]
@@ -116,8 +119,20 @@ mod tests {
     fn rows_reject_duplicates_empty_fields_and_bad_versions() {
         assert!(validate_rows(vec![row("a"), row("b")]).is_ok());
         assert!(validate_rows(vec![row("a"), row("a")]).is_err());
-        assert!(validate_rows(vec![AccessSourceRow { version: 0, ..row("a") }]).is_err());
-        assert!(validate_rows(vec![AccessSourceRow { name: String::new(), ..row("a") }]).is_err());
+        assert!(
+            validate_rows(vec![AccessSourceRow {
+                version: 0,
+                ..row("a")
+            }])
+            .is_err()
+        );
+        assert!(
+            validate_rows(vec![AccessSourceRow {
+                name: String::new(),
+                ..row("a")
+            }])
+            .is_err()
+        );
     }
 
     #[test]
@@ -125,6 +140,9 @@ mod tests {
         let rows = (0..=MAX_SOURCE_ROWS)
             .map(|n| row(&format!("source-{n}")))
             .collect();
-        assert_eq!(validate_rows(rows).unwrap_err().code, "CUSTOMER_ACCESS_SOURCES_UNAVAILABLE");
+        assert_eq!(
+            validate_rows(rows).unwrap_err().code,
+            "CUSTOMER_ACCESS_SOURCES_UNAVAILABLE"
+        );
     }
 }
