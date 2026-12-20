@@ -313,6 +313,66 @@
     },
     {
       "method": "GET",
+      "path": "crm/work"
+    },
+    {
+      "method": "GET",
+      "path": "crm/case-events"
+    },
+    {
+      "method": "GET",
+      "path": "crm/leads"
+    },
+    {
+      "method": "GET",
+      "path": "crm/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "crm/workspace/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "crm/identities"
+    },
+    {
+      "method": "GET",
+      "path": "crm/collaboration-lead"
+    },
+    {
+      "method": "GET",
+      "path": "crm/calendar-lead-facts"
+    },
+    {
+      "method": "GET",
+      "path": "crm/sales-projection/opportunity-counts"
+    },
+    {
+      "method": "GET",
+      "path": "crm/sales-projection/open-opportunities"
+    },
+    {
+      "method": "GET",
+      "path": "crm/attachment-policy/account"
+    },
+    {
+      "method": "GET",
+      "path": "crm/attachment-policy/opportunity"
+    },
+    {
+      "method": "POST",
+      "path": "crm/leads/{id}/changes"
+    },
+    {
+      "method": "POST",
+      "path": "crm/leads/{id}/opportunity/changes"
+    },
+    {
+      "method": "POST",
+      "path": "crm/activities/{id}/changes"
+    },
+    {
+      "method": "GET",
       "path": "customer-duplicates"
     },
     {
@@ -2626,6 +2686,10 @@
     {
       "method": "GET",
       "path": "reports/crm-marketing"
+    },
+    {
+      "method": "GET",
+      "path": "reports/sales-crm"
     },
     {
       "method": "POST",
