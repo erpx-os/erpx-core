@@ -290,6 +290,131 @@ mod tests {
     // Every revocation statement stays scoped to the presenting
     // session's user (the BA ownership check), and the credential
     // read keeps the local-credential predicates of `SQL_CREDENTIAL`.
+    use crate::adapters::account_holding_bindings::ConfiguredAccountHolding;
+    use crate::application::account_ports::AccountRepository;
+    use crate::domain::account_revocation::{AccountRevocationTarget, RetiredAccountChild};
+    use crate::domain::account_auth::{AccountPolicy, HoldingOrigin, UserProfileUpdate};
+    use crate::people_fixture as fixture;
+    use erpx_platform_runtime_server::public::postgres::{
+        MigrationTrack, load_migrations, migrate_database,
+    };
+    use erpx_platform_shared_server::public::{Clock, HoldingId, TimestampMillis};
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    const NOW: i64 = 1_800_000_000_000;
+    const AUTH: i64 = NOW - 60_000;
+    const T1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const T2: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+    const T3: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    const TC: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    const TF: &str = "9999999999999999999999999999999999999999999999999999999999999999";
+    const BROWSER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const COOKIE: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    const AUDIENCE: &str = "holding:development:h001:acme.example.test";
+
+    struct StubInvalidation {
+        children: Mutex<Vec<usize>>,
+    }
+    impl AccountWorkContextInvalidation for StubInvalidation {
+        fn invalidate<'a>(
+            &'a self,
+            _: &'a [AccountRevocationTarget],
+            children: &'a [RetiredAccountChild],
+        ) -> AccountFuture<'a, ()> {
+            Box::pin(async move {
+                self.children.lock().unwrap().push(children.len());
+                Ok(())
+            })
+        }
+    }
+
+    struct FixedClock;
+    impl Clock for FixedClock {
+        fn now(&self) -> TimestampMillis {
+            TimestampMillis::new(NOW)
+        }
+    }
+
+    fn registry() -> Arc<ConfiguredHoldingRegistry> {
+        let policy = AccountPolicy {
+            account_origin: "https://account.example.test".into(),
+            account_host: "account.example.test".into(),
+            environment: "development".into(),
+            require_email_verification: true,
+            holdings: vec![HoldingOrigin {
+                origin: "https://acme.example.test".into(),
+                host: "acme.example.test".into(),
+                audience: AUDIENCE.into(),
+            }],
+            products: vec![],
+        };
+        Arc::new(
+            ConfiguredHoldingRegistry::new(
+                &policy,
+                vec![ConfiguredAccountHolding {
+                    holding_id: HoldingId::new("h001").unwrap(),
+                    slug: "acme".into(),
+                    write_binding: "HOLDING_H001_DB".into(),
+                    read_binding: "HOLDING_H001_READ_DB".into(),
+                    files_binding: "HOLDING_H001_FILES".into(),
+                }],
+            )
+            .unwrap(),
+        )
+    }
+
+    fn proof() -> DeviceProof {
+        DeviceProof {
+            browser: Some(SecretDigest::new(COOKIE.into()).unwrap()),
+            active: Some(SecretDigest::new(T1.into()).unwrap()),
+            saved: Vec::new(),
+        }
+    }
+
+    async fn seed_session(pool: &DatabasePool, id: &str, token: &str, user: &str, expires: i64) {
+        sqlx::query(
+            "INSERT INTO session(id,token,\"userId\",\"createdAt\",\"updatedAt\",\"expiresAt\") \
+             VALUES($1,$2,$3,to_char(to_timestamp($4::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),to_char(to_timestamp($4::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),to_char(to_timestamp($5::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))",
+        )
+        .bind(id)
+        .bind(token)
+        .bind(user)
+        .bind(AUTH)
+        .bind(expires)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+
+    async fn seed_binding(
+        pool: &DatabasePool,
+        session: &str,
+        audience: &str,
+        parent: Option<&str>,
+        absolute: i64,
+    ) {
+        sqlx::query(
+            "INSERT INTO sso_session_bindings(session_id,audience,environment,parent_session_id,authenticated_at,absolute_expires_at) VALUES($1,$2,'development',$3,$4,$5)",
+        )
+        .bind(session)
+        .bind(audience)
+        .bind(parent)
+        .bind(AUTH)
+        .bind(absolute)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+
+    async fn session_exists(pool: &DatabasePool, id: &str) -> bool {
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM session WHERE id=$1)")
+            .bind(id)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap()
+    }
+
     #[test]
     fn revocation_sql_scopes_to_the_presenting_user() {
         assert!(SQL_SESSION_ID_BY_TOKEN.contains("token=$1"));
@@ -300,5 +425,167 @@ mod tests {
         assert!(SQL_CREDENTIAL_PASSWORD.contains("a.\"providerId\"='credential'"));
         assert!(SQL_CREDENTIAL_PASSWORD.contains("a.issuer='local:credential'"));
         assert!(SQL_CREDENTIAL_PASSWORD.contains("u.id=$1"));
+    }
+
+    #[tokio::test]
+    async fn revoke_and_self_legs_over_postgres() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(4, |pool| async move {
+            let root =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+            let files = load_migrations(root, MigrationTrack::Control).await.unwrap();
+            migrate_database(&pool, MigrationTrack::Control, &files)
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO \"user\"(id,name,email,\"emailVerified\",image,\"createdAt\",\"updatedAt\") \
+                 VALUES('user-1','Worker','user@example.test',1,'https://example.test/w.png',0,0),\
+                 ('user-2','Other','other@example.test',1,NULL,0,0);\
+                 INSERT INTO account(id,\"accountId\",\"providerId\",\"userId\",password,\"createdAt\",\"updatedAt\",issuer) \
+                 VALUES('acc-1','user-1','credential','user-1',\
+                 '$argon2id$v=19$m=19456,t=2,p=1$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',0,0,'local:credential');\
+                 INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) \
+                 VALUES('h001','acme','Acme','HOLDING_H001_DB','HOLDING_H001_READ_DB','HOLDING_H001_FILES','active');",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            seed_session(&pool, "parent-1", T1, "user-1", NOW + 5_000_000).await;
+            seed_session(&pool, "parent-2", T2, "user-1", NOW + 5_000_000).await;
+            seed_session(&pool, "parent-3", T3, "user-1", NOW + 5_000_000).await;
+            seed_session(&pool, "child-1", TC, "user-1", NOW + 7_200_000).await;
+            seed_session(&pool, "foreign-1", TF, "user-2", NOW + 5_000_000).await;
+            seed_binding(&pool, "parent-1", "account", None, AUTH + 43_200_000).await;
+            seed_binding(&pool, "parent-2", "account", None, AUTH + 43_200_000).await;
+            seed_binding(&pool, "parent-3", "account", None, AUTH + 43_200_000).await;
+            seed_binding(&pool, "child-1", AUDIENCE, Some("parent-1"), AUTH + 4_000_000).await;
+            seed_binding(&pool, "foreign-1", "account", None, AUTH + 43_200_000).await;
+            sqlx::query(
+                "INSERT INTO account_device_browsers(id,active_session_id,revision,updated_at) VALUES($1,'parent-1',1,$2)",
+            )
+            .bind(BROWSER)
+            .bind(NOW)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO account_device_accounts(session_id,browser_id,handle) VALUES('parent-1',$1,'worker-1')",
+            )
+            .bind(BROWSER)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO native_account_device_group_keys(cookie_digest,browser_id,created_at) VALUES($1,$2,$3)",
+            )
+            .bind(COOKIE)
+            .bind(BROWSER)
+            .bind(NOW)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+
+            let invalidation = Arc::new(StubInvalidation {
+                children: Mutex::new(Vec::new()),
+            });
+            let ops = PostgresSessionOpsRepository::from_control_database(
+                pool.clone(),
+                "development".into(),
+                invalidation.clone(),
+                registry(),
+            )
+            .unwrap();
+            let account = crate::adapters::account_postgres::PostgresAccountRepository::from_control_database(
+                pool.clone(),
+                "development".into(),
+                true,
+                invalidation.clone(),
+                Arc::new(FixedClock),
+                registry(),
+            )
+            .unwrap();
+            let audience = RequestAudience::Account;
+
+            let stored = ops
+                .credential_password(proof(), audience.clone(), NOW)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                stored.as_str(),
+                "$argon2id$v=19$m=19456,t=2,p=1$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            );
+
+            ops.revoke_session(
+                proof(),
+                audience.clone(),
+                Some(SecretDigest::new(T2.into()).unwrap()),
+                NOW,
+            )
+            .await
+            .unwrap();
+            assert!(!session_exists(&pool, "parent-2").await);
+            assert!(session_exists(&pool, "parent-1").await);
+            assert!(session_exists(&pool, "child-1").await);
+
+            ops.revoke_session(
+                proof(),
+                audience.clone(),
+                Some(SecretDigest::new(TF.into()).unwrap()),
+                NOW,
+            )
+            .await
+            .unwrap();
+            assert!(session_exists(&pool, "foreign-1").await);
+
+            ops.revoke_other_sessions(proof(), audience.clone(), NOW)
+                .await
+                .unwrap();
+            assert!(!session_exists(&pool, "parent-3").await);
+            assert!(session_exists(&pool, "parent-1").await);
+            assert!(!session_exists(&pool, "child-1").await);
+
+            let listed = account
+                .list_sessions(proof(), audience.clone(), NOW)
+                .await
+                .unwrap();
+            let mut ids = listed.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
+            ids.sort_unstable();
+            assert_eq!(ids, vec!["parent-1"]);
+
+            let updated = account
+                .update_user(
+                    proof(),
+                    audience.clone(),
+                    UserProfileUpdate {
+                        name: Some("Renamed Worker".into()),
+                        image: Some(None),
+                    },
+                    NOW,
+                )
+                .await
+                .unwrap();
+            assert_eq!(updated.name, "Renamed Worker");
+            assert_eq!(updated.image, None);
+            let stamp: i64 = sqlx::query_scalar("SELECT \"updatedAt\" FROM \"user\" WHERE id='user-1'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(stamp, NOW);
+
+            seed_session(&pool, "child-2", "7777777777777777777777777777777777777777777777777777777777777777", "user-1", NOW + 7_200_000).await;
+            seed_binding(&pool, "child-2", AUDIENCE, Some("parent-1"), AUTH + 4_000_000).await;
+
+            ops.revoke_sessions(proof(), audience.clone(), NOW)
+                .await
+                .unwrap();
+            assert!(!session_exists(&pool, "parent-1").await);
+            assert!(!session_exists(&pool, "child-2").await);
+            assert!(session_exists(&pool, "foreign-1").await);
+            assert!(invalidation.children.lock().unwrap().iter().any(|n| *n > 0));
+        })
+        .await;
     }
 }
