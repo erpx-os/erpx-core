@@ -91,6 +91,7 @@ pub mod work_admission;
 
 pub mod effective_authority;
 pub mod field_sharing;
+pub mod pair_inbox_sync;
 pub mod field_sharing_replay {
     pub use crate::application::field_sharing::{
         QueuedReplayOutcome, QueuedReplayReport, QueuedReplayTrigger, drain_pair_command_queue,

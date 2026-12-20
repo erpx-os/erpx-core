@@ -7,11 +7,11 @@ use erpx_identity_access_server::public::field_sharing::{
     PgFieldSharing,
 };
 use erpx_identity_access_server::public::field_sharing_replay::QueuedReplayOutcome;
+use erpx_identity_access_server::public::pair_inbox_sync::InboxSyncOutcome;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{AssignmentId, BusinessError, FailureKind};
-use erpx_workflow_server::public::branch_offline::InboxSyncOutcome;
 
 pub fn submit_actor(
     authority: &PosPairSubmitAuthority,

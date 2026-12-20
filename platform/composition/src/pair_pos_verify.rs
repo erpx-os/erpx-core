@@ -23,13 +23,13 @@ use erpx_identity_access_server::public::{
     work_context::{assignment_applies, HoldingWorkspaceRequest},
     AccountPolicy, RequestAudience,
 };
+use erpx_identity_access_server::public::pair_inbox_sync::InboxSyncOutcome;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
-use erpx_workflow_server::public::branch_offline::InboxSyncOutcome;
 use sqlx::PgConnection;
 use std::{
     collections::BTreeMap,

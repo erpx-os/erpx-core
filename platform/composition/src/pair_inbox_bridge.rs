@@ -9,11 +9,11 @@ use erpx_identity_access_server::public::field_sharing::{
 use erpx_identity_access_server::public::field_sharing_replay::{
     QueuedReplayOutcome, QueuedReplayReport, QueuedReplayTrigger,
 };
+use erpx_identity_access_server::public::pair_inbox_sync::InboxSyncOutcome;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
-use erpx_workflow_server::public::branch_offline::InboxSyncOutcome;
 use std::sync::Arc;
 
 const PAYLOAD_MAX: usize = 65_536;
