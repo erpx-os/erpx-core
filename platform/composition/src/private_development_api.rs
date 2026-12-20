@@ -1085,6 +1085,8 @@ struct ConfigurationDocument {
     #[serde(default)]
     operations_companies: Vec<FinanceReadDocument>,
     #[serde(default)]
+    legal_companies: Vec<FinanceReadDocument>,
+    #[serde(default)]
     commerce_companies: Vec<FinanceReadDocument>,
     #[serde(default)]
     assets_companies: Vec<FinanceReadDocument>,
@@ -1228,6 +1230,7 @@ pub struct DevelopmentApiConfiguration {
     pos_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     crm_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     operations_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
+    legal_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     commerce_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     assets_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     platform_administration_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
@@ -2195,6 +2198,21 @@ impl DevelopmentApiConfiguration {
                 return Err("PRIVATE_API_OPERATIONS_CONFIGURATION_INVALID");
             }
         }
+        let mut legal_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>> = BTreeMap::new();
+        for read in doc.legal_companies {
+            let holding = HoldingId::new(&read.holding_id)
+                .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?;
+            let company = CompanyId::new(&read.company_id)
+                .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?;
+            if !ids.contains(&read.holding_id)
+                || !legal_companies
+                    .entry(holding)
+                    .or_default()
+                    .insert(company)
+            {
+                return Err("PRIVATE_API_LEGAL_CONFIGURATION_INVALID");
+            }
+        }
         let mut commerce_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>> = BTreeMap::new();
         for read in doc.commerce_companies {
             let holding = HoldingId::new(&read.holding_id)
@@ -3018,6 +3036,7 @@ impl DevelopmentApiConfiguration {
             pos_companies,
             crm_companies,
             operations_companies,
+            legal_companies,
             commerce_companies,
             assets_companies,
             platform_administration_companies,
@@ -4158,6 +4177,11 @@ impl LocalApiConfiguration {
                     .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
             )]),
             operations_companies: BTreeMap::from([(
+                holding_id.clone(),
+                BTreeSet::from([CompanyId::new("local-co")
+                    .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
+            )]),
+            legal_companies: BTreeMap::from([(
                 holding_id.clone(),
                 BTreeSet::from([CompanyId::new("local-co")
                     .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
@@ -12593,11 +12617,6 @@ async fn assemble_checked(
                     format!("https://{}", holding.host),
                     pools[i + 1].clone(),
                 ));
-                legal_read_targets.push((
-                    holding.host.clone(),
-                    holding.registration.slug.clone(),
-                    format!("https://{}", holding.host),
-                ));
                 let mut pms_service = crate::pms::PmsService::new(
                     authorizer.clone(),
                     crate::pms::PmsConfiguration::new(
@@ -12710,406 +12729,6 @@ async fn assemble_checked(
                         backend: pms_backend,
                     },
                 );
-                {
-                    let legal_backend = Arc::new(crate::legal::LegalBackend::new(
-                        config.policy.clone(),
-                        Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(crate::legal::LegalService::new(
-                            authorizer.clone(),
-                            crate::legal::LegalConfiguration::new(
-                                holding.registration.holding_id.clone(),
-                                holding.registration.slug.clone(),
-                                company.clone(),
-                            ),
-                            Arc::new(SharedClock(clock.clone())),
-                        )),
-                    ));
-                    legal_trust_targets.push(
-                        erpx_legal_server::public::trust_http::LegalTrustHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            backend: legal_backend.clone(),
-                        },
-                    );
-                    legal_retention_targets.push(
-                        erpx_legal_server::public::auxiliary::LegalRetentionHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: Arc::new(crate::legal::LegalRetentionBackend::new(
-                                config.policy.clone(),
-                                Arc::new(FinanceJournalReadScopeHeaders),
-                                authorizer.clone(),
-                                crate::legal::LegalConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    holding.registration.slug.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
-                            )),
-                        },
-                    );
-                    legal_auxiliary_targets.push(
-                        erpx_legal_server::public::auxiliary::LegalAuxiliaryHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            backend: legal_backend.clone(),
-                        },
-                    );
-                    legal_targets.push(erpx_legal_server::public::legal_records::LegalHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::legal::LegalBackend::new(
-                            config.policy.clone(),
-                            Arc::new(FinanceJournalReadScopeHeaders),
-                            Arc::new(crate::legal::LegalService::new(
-                                authorizer.clone(),
-                                crate::legal::LegalConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    holding.registration.slug.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
-                            )),
-                        )),
-                    });
-                    legal_trust_service_targets.push(
-                        erpx_legal_server::public::trust_http::LegalTrustHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            backend: legal_backend.clone(),
-                        },
-                    );
-                    legal_retention_service_targets.push(
-                        erpx_legal_server::public::auxiliary::LegalRetentionHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: Arc::new(crate::legal::LegalRetentionBackend::new(
-                                config.policy.clone(),
-                                Arc::new(FinanceJournalReadScopeHeaders),
-                                authorizer.clone(),
-                                crate::legal::LegalConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    holding.registration.slug.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
-                            )),
-                        },
-                    );
-                    legal_records_service_targets.push(
-                        erpx_legal_server::public::legal_records::LegalHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            backend: legal_backend.clone(),
-                        },
-                    );
-                    let legal_family = Arc::new(crate::legal::LegalFamilyBackend::new(
-                        config.policy.clone(),
-                        Arc::new(FinanceJournalReadScopeHeaders),
-                        authorizer.clone(),
-                        crate::legal::LegalConfiguration::new(
-                            holding.registration.holding_id.clone(),
-                            holding.registration.slug.clone(),
-                            company.clone(),
-                        ),
-                        Arc::new(SharedClock(clock.clone())),
-                    ));
-                    legal_features_targets.push(
-                        erpx_legal_server::public::legal_features_http::LegalFeaturesHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_features_router_targets.push(
-                        erpx_legal_server::public::legal_features_http::LegalFeaturesHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_governance_targets.push(
-                        erpx_legal_server::public::legal_governance_http::LegalGovernanceHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_governance_router_targets.push(
-                        erpx_legal_server::public::legal_governance_http::LegalGovernanceHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_lawcorpus_targets.push(
-                        erpx_legal_server::public::legal_lawcorpus_http::LegalLawCorpusHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_lawcorpus_router_targets.push(
-                        erpx_legal_server::public::legal_lawcorpus_http::LegalLawCorpusHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_signing_targets.push(
-                        erpx_legal_server::public::legal_signing_http::LegalSigningHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_signing_router_targets.push(
-                        erpx_legal_server::public::legal_signing_http::LegalSigningHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_ai_targets.push(
-                        erpx_legal_server::public::legal_ai_http::LegalAiHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_ai_router_targets.push(
-                        erpx_legal_server::public::legal_ai_http::LegalAiHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_records_write_targets.push(
-                        erpx_legal_server::public::legal_records_write_http::LegalRecordsWriteHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_records_write_router_targets.push(
-                        erpx_legal_server::public::legal_records_write_http::LegalRecordsWriteHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_operations_targets.push(
-                        erpx_legal_server::public::operations::LegalOperationsHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_references_targets.push(
-                        erpx_legal_server::public::legal_references_http::LegalReferencesHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_references_router_targets.push(
-                        erpx_legal_server::public::legal_references_http::LegalReferencesHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: legal_family.clone(),
-                        },
-                    );
-                    legal_sources_targets.push(
-                        erpx_legal_server::public::legal_sources_http::LegalSourcesHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: Arc::new(
-                                erpx_legal_server::public::legal_sources_http::FailClosedLegalSourcesHttpBackend,
-                            ),
-                            attachments_read_only: false,
-                            attachments_readable: false,
-                        },
-                    );
-                    legal_sources_service_targets.push(
-                        erpx_legal_server::public::legal_sources_http::LegalSourcesHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            pool: pools[i + 1].clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            backend: Arc::new(
-                                erpx_legal_server::public::legal_sources_http::FailClosedLegalSourcesHttpBackend,
-                            ),
-                            attachments_read_only: false,
-                            attachments_readable: false,
-                        },
-                    );
-                    {
-                        let legal_purchase_controls = erpx_legal_server::public::auxiliary::PgLegalPurchaseControls::with_current_catalogue(
-                            Arc::new(SharedClock(clock.clone())),
-                        )
-                        .ok()
-                        .map(|controls| {
-                            Arc::new(controls)
-                                as Arc<
-                                    dyn erpx_legal_server::public::auxiliary::LegalPurchaseControlsPort,
-                                >
-                        });
-                        legal_uploads_targets.push(
-                            erpx_legal_server::public::legal_uploads_http::LegalUploadsHttpTarget {
-                                host: holding.host.clone(),
-                                holding_slug: holding.registration.slug.clone(),
-                                origin: format!("https://{}", holding.host),
-                                pool: pools[i + 1].clone(),
-                                clock: Arc::new(SharedClock(clock.clone())),
-                                backend: Arc::new(crate::legal::LegalUploadsBackend::new(
-                                    config.policy.clone(),
-                                    Arc::new(FinanceJournalReadScopeHeaders),
-                                    authorizer.clone(),
-                                    crate::legal::LegalConfiguration::new(
-                                        holding.registration.holding_id.clone(),
-                                        holding.registration.slug.clone(),
-                                        company.clone(),
-                                    ),
-                                    Arc::new(SharedClock(clock.clone())),
-                                    Arc::new(
-                                        erpx_legal_server::public::legal_uploads_http::FailClosedLegalUploadStagingPorts,
-                                    ),
-                                    legal_purchase_controls,
-                                )),
-                            },
-                        );
-                        #[cfg(feature = "files-scan-worker")]
-                        let legal_local_store = project_files_stores
-                            .get(&holding.registration.holding_id)
-                            .cloned();
-                        #[cfg(not(feature = "files-scan-worker"))]
-                        let legal_local_store = None;
-                        if let Ok(Some(original)) =
-                            crate::files_object_store::HoldingOriginalStore::from_runtime(
-                                &holding.registration.holding_id,
-                                &attachment_storage_environment,
-                                legal_local_store,
-                                config.profile != Profile::Test,
-                            )
-                        {
-                            legal_download_targets.push(
-                                erpx_legal_server::public::legal_downloads::LegalDownloadHttpTarget {
-                                    host: holding.host.clone(),
-                                    holding_slug: holding.registration.slug.clone(),
-                                    origin: format!("https://{}", holding.host),
-                                    backend: Arc::new(crate::legal::LegalDownloadsBackend::new(
-                                        config.policy.clone(),
-                                        Arc::new(FinanceJournalReadScopeHeaders),
-                                        authorizer.clone(),
-                                        crate::legal::LegalConfiguration::new(
-                                            holding.registration.holding_id.clone(),
-                                            holding.registration.slug.clone(),
-                                            company.clone(),
-                                        ),
-                                        Arc::new(SharedClock(clock.clone())),
-                                        Arc::new(crate::legal::FilesLegalByteStore::new(original)),
-                                    )),
-                                },
-                            );
-                        }
-                    }
-                    let legal_portal_product = config.policy.products.iter().find(|product| {
-                        product.holding_id == holding.registration.holding_id
-                            && product.audience == "legal-portal"
-                    });
-                    let legal_portal_configured =
-                        native_legal_portal_holdings.iter().any(|configured| {
-                            configured.holding_slug == holding.registration.slug
-                                && configured.holding == holding.registration.holding_id
-                                && (configured.host == holding.host
-                                    || legal_portal_product
-                                        .is_some_and(|portal| portal.host == configured.host))
-                        });
-                    if legal_portal_configured {
-                        legal_portal_targets.push(
-                            erpx_legal_server::public::native_r3_legal_portal::PortalTarget {
-                                host: holding.host.clone(),
-                                holding_slug: holding.registration.slug.clone(),
-                                origin: format!("https://{}", holding.host),
-                                context_key: holding.registration.holding_id.as_str().to_owned(),
-                            },
-                        );
-                        if let Some(legal_portal) = legal_portal_product {
-                            legal_portal_targets.push(
-                                erpx_legal_server::public::native_r3_legal_portal::PortalTarget {
-                                    host: legal_portal.host.clone(),
-                                    holding_slug: holding.registration.slug.clone(),
-                                    origin: legal_portal.origin.clone(),
-                                    context_key: holding
-                                        .registration
-                                        .holding_id
-                                        .as_str()
-                                        .to_owned(),
-                                },
-                            );
-                        }
-                    }
-                }
                 #[cfg(feature = "existing-business")]
                 {
                     notification_statement_targets.push(
@@ -14735,6 +14354,438 @@ async fn assemble_checked(
                         ),
                     },
                 );
+            }
+        }
+        #[cfg(feature = "existing-business")]
+        for (i, holding) in config.holdings.iter().enumerate() {
+            let Some(companies) = config
+                .legal_companies
+                .get(&holding.registration.holding_id)
+                .or_else(|| {
+                    config
+                        .operations_companies
+                        .get(&holding.registration.holding_id)
+                })
+            else {
+                continue;
+            };
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.policy).clone(),
+                    clock.clone(),
+                    config.holdings_registry.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_LEGAL_CONFIGURATION_INVALID")?,
+            );
+            for company in companies {
+            legal_read_targets.push((
+                holding.host.clone(),
+                holding.registration.slug.clone(),
+                format!("https://{}", holding.host),
+            ));
+            {
+                let legal_backend = Arc::new(crate::legal::LegalBackend::new(
+                    config.policy.clone(),
+                    Arc::new(FinanceJournalReadScopeHeaders),
+                    Arc::new(crate::legal::LegalService::new(
+                        authorizer.clone(),
+                        crate::legal::LegalConfiguration::new(
+                            holding.registration.holding_id.clone(),
+                            holding.registration.slug.clone(),
+                            company.clone(),
+                        ),
+                        Arc::new(SharedClock(clock.clone())),
+                    )),
+                ));
+                legal_trust_targets.push(
+                    erpx_legal_server::public::trust_http::LegalTrustHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: legal_backend.clone(),
+                    },
+                );
+                legal_retention_targets.push(
+                    erpx_legal_server::public::auxiliary::LegalRetentionHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: Arc::new(crate::legal::LegalRetentionBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            authorizer.clone(),
+                            crate::legal::LegalConfiguration::new(
+                                holding.registration.holding_id.clone(),
+                                holding.registration.slug.clone(),
+                                company.clone(),
+                            ),
+                            Arc::new(SharedClock(clock.clone())),
+                        )),
+                    },
+                );
+                legal_auxiliary_targets.push(
+                    erpx_legal_server::public::auxiliary::LegalAuxiliaryHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: legal_backend.clone(),
+                    },
+                );
+                legal_targets.push(erpx_legal_server::public::legal_records::LegalHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(crate::legal::LegalBackend::new(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        Arc::new(crate::legal::LegalService::new(
+                            authorizer.clone(),
+                            crate::legal::LegalConfiguration::new(
+                                holding.registration.holding_id.clone(),
+                                holding.registration.slug.clone(),
+                                company.clone(),
+                            ),
+                            Arc::new(SharedClock(clock.clone())),
+                        )),
+                    )),
+                });
+                legal_trust_service_targets.push(
+                    erpx_legal_server::public::trust_http::LegalTrustHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: legal_backend.clone(),
+                    },
+                );
+                legal_retention_service_targets.push(
+                    erpx_legal_server::public::auxiliary::LegalRetentionHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: Arc::new(crate::legal::LegalRetentionBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            authorizer.clone(),
+                            crate::legal::LegalConfiguration::new(
+                                holding.registration.holding_id.clone(),
+                                holding.registration.slug.clone(),
+                                company.clone(),
+                            ),
+                            Arc::new(SharedClock(clock.clone())),
+                        )),
+                    },
+                );
+                legal_records_service_targets.push(
+                    erpx_legal_server::public::legal_records::LegalHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: legal_backend.clone(),
+                    },
+                );
+                let legal_family = Arc::new(crate::legal::LegalFamilyBackend::new(
+                    config.policy.clone(),
+                    Arc::new(FinanceJournalReadScopeHeaders),
+                    authorizer.clone(),
+                    crate::legal::LegalConfiguration::new(
+                        holding.registration.holding_id.clone(),
+                        holding.registration.slug.clone(),
+                        company.clone(),
+                    ),
+                    Arc::new(SharedClock(clock.clone())),
+                ));
+                legal_features_targets.push(
+                    erpx_legal_server::public::legal_features_http::LegalFeaturesHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_features_router_targets.push(
+                    erpx_legal_server::public::legal_features_http::LegalFeaturesHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_governance_targets.push(
+                    erpx_legal_server::public::legal_governance_http::LegalGovernanceHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_governance_router_targets.push(
+                    erpx_legal_server::public::legal_governance_http::LegalGovernanceHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_lawcorpus_targets.push(
+                    erpx_legal_server::public::legal_lawcorpus_http::LegalLawCorpusHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_lawcorpus_router_targets.push(
+                    erpx_legal_server::public::legal_lawcorpus_http::LegalLawCorpusHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_signing_targets.push(
+                    erpx_legal_server::public::legal_signing_http::LegalSigningHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_signing_router_targets.push(
+                    erpx_legal_server::public::legal_signing_http::LegalSigningHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_ai_targets.push(
+                    erpx_legal_server::public::legal_ai_http::LegalAiHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_ai_router_targets.push(
+                    erpx_legal_server::public::legal_ai_http::LegalAiHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_records_write_targets.push(
+                    erpx_legal_server::public::legal_records_write_http::LegalRecordsWriteHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_records_write_router_targets.push(
+                    erpx_legal_server::public::legal_records_write_http::LegalRecordsWriteHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_operations_targets.push(
+                    erpx_legal_server::public::operations::LegalOperationsHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_references_targets.push(
+                    erpx_legal_server::public::legal_references_http::LegalReferencesHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_references_router_targets.push(
+                    erpx_legal_server::public::legal_references_http::LegalReferencesHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: legal_family.clone(),
+                    },
+                );
+                legal_sources_targets.push(
+                    erpx_legal_server::public::legal_sources_http::LegalSourcesHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: Arc::new(
+                            erpx_legal_server::public::legal_sources_http::FailClosedLegalSourcesHttpBackend,
+                        ),
+                        attachments_read_only: false,
+                        attachments_readable: false,
+                    },
+                );
+                legal_sources_service_targets.push(
+                    erpx_legal_server::public::legal_sources_http::LegalSourcesHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        pool: pools[i + 1].clone(),
+                        clock: Arc::new(SharedClock(clock.clone())),
+                        backend: Arc::new(
+                            erpx_legal_server::public::legal_sources_http::FailClosedLegalSourcesHttpBackend,
+                        ),
+                        attachments_read_only: false,
+                        attachments_readable: false,
+                    },
+                );
+                {
+                    let legal_purchase_controls = erpx_legal_server::public::auxiliary::PgLegalPurchaseControls::with_current_catalogue(
+                        Arc::new(SharedClock(clock.clone())),
+                    )
+                    .ok()
+                    .map(|controls| {
+                        Arc::new(controls)
+                            as Arc<
+                                dyn erpx_legal_server::public::auxiliary::LegalPurchaseControlsPort,
+                            >
+                    });
+                    legal_uploads_targets.push(
+                        erpx_legal_server::public::legal_uploads_http::LegalUploadsHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            pool: pools[i + 1].clone(),
+                            clock: Arc::new(SharedClock(clock.clone())),
+                            backend: Arc::new(crate::legal::LegalUploadsBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                authorizer.clone(),
+                                crate::legal::LegalConfiguration::new(
+                                    holding.registration.holding_id.clone(),
+                                    holding.registration.slug.clone(),
+                                    company.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                                Arc::new(
+                                    erpx_legal_server::public::legal_uploads_http::FailClosedLegalUploadStagingPorts,
+                                ),
+                                legal_purchase_controls,
+                            )),
+                        },
+                    );
+                    #[cfg(feature = "files-scan-worker")]
+                    let legal_local_store = project_files_stores
+                        .get(&holding.registration.holding_id)
+                        .cloned();
+                    #[cfg(not(feature = "files-scan-worker"))]
+                    let legal_local_store = None;
+                    if let Ok(Some(original)) =
+                        crate::files_object_store::HoldingOriginalStore::from_runtime(
+                            &holding.registration.holding_id,
+                            &attachment_storage_environment,
+                            legal_local_store,
+                            config.profile != Profile::Test,
+                        )
+                    {
+                        legal_download_targets.push(
+                            erpx_legal_server::public::legal_downloads::LegalDownloadHttpTarget {
+                                host: holding.host.clone(),
+                                holding_slug: holding.registration.slug.clone(),
+                                origin: format!("https://{}", holding.host),
+                                backend: Arc::new(crate::legal::LegalDownloadsBackend::new(
+                                    config.policy.clone(),
+                                    Arc::new(FinanceJournalReadScopeHeaders),
+                                    authorizer.clone(),
+                                    crate::legal::LegalConfiguration::new(
+                                        holding.registration.holding_id.clone(),
+                                        holding.registration.slug.clone(),
+                                        company.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                    Arc::new(crate::legal::FilesLegalByteStore::new(original)),
+                                )),
+                            },
+                        );
+                    }
+                }
+                let legal_portal_product = config.policy.products.iter().find(|product| {
+                    product.holding_id == holding.registration.holding_id
+                        && product.audience == "legal-portal"
+                });
+                let legal_portal_configured =
+                    native_legal_portal_holdings.iter().any(|configured| {
+                        configured.holding_slug == holding.registration.slug
+                            && configured.holding == holding.registration.holding_id
+                            && (configured.host == holding.host
+                                || legal_portal_product
+                                    .is_some_and(|portal| portal.host == configured.host))
+                    });
+                if legal_portal_configured {
+                    legal_portal_targets.push(
+                        erpx_legal_server::public::native_r3_legal_portal::PortalTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            context_key: holding.registration.holding_id.as_str().to_owned(),
+                        },
+                    );
+                    if let Some(legal_portal) = legal_portal_product {
+                        legal_portal_targets.push(
+                            erpx_legal_server::public::native_r3_legal_portal::PortalTarget {
+                                host: legal_portal.host.clone(),
+                                holding_slug: holding.registration.slug.clone(),
+                                origin: legal_portal.origin.clone(),
+                                context_key: holding
+                                    .registration
+                                    .holding_id
+                                    .as_str()
+                                    .to_owned(),
+                            },
+                        );
+                    }
+                }
+            }
             }
         }
         #[cfg(feature = "existing-business")]
@@ -32908,6 +32959,29 @@ mod local_configuration_tests {
         );
         assert!(converted
             .crm_companies
+            .get(holding)
+            .is_some_and(|companies| companies
+                .iter()
+                .any(|company| company.as_str() == "local-co")));
+    }
+
+    #[test]
+    fn local_configuration_populates_legal_companies() {
+        let parsed =
+            LocalApiConfiguration::parse(&document().to_string()).expect("valid local document");
+        let converted = parsed
+            .into_development_configuration()
+            .expect("local conversion");
+        let holding = &converted.holdings[0].registration.holding_id;
+        assert_eq!(
+            converted
+                .legal_companies
+                .get(holding)
+                .map(|companies| companies.len()),
+            Some(1)
+        );
+        assert!(converted
+            .legal_companies
             .get(holding)
             .is_some_and(|companies| companies
                 .iter()
