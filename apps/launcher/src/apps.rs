@@ -8,7 +8,8 @@ use erpx_apps_product_ui::{
     ExecutiveList, ExecutiveRecord, HandbookCompose, HandbookEditorList, HandbookList,
     HandbookRecord, HierarchyList, HttpAppsPort, MenuForm, NoticeCompose, NoticeList,
     NoticeRecord, NotificationList, PeopleList, PostActions, PostComments, PostCompose,
-    PostList, PostRecord, RoomCompose, StoryCompose, StoryList, TeamCompose, TeamScreen,
+    PostList, PostRecord, RoomCompose, StaffTaskList, StoryCompose, StoryList, TeamCompose,
+    TeamScreen,
     TopicFollowForm, valid_plan_date,
 };
 use crate::role_choice::{
@@ -68,10 +69,11 @@ enum Screen {
     RoleChoice,
     RoleConfirm,
     WorkspaceChoice,
+    StaffTasks,
 }
 
 impl Screen {
-    fn all() -> [Screen; 38] {
+    fn all() -> [Screen; 39] {
         [
             Screen::Home,
             Screen::Posts,
@@ -111,6 +113,7 @@ impl Screen {
             Screen::RoleChoice,
             Screen::RoleConfirm,
             Screen::WorkspaceChoice,
+            Screen::StaffTasks,
         ]
     }
 
@@ -154,6 +157,7 @@ impl Screen {
             Screen::RoleChoice => "apps-role-choice",
             Screen::RoleConfirm => "apps-role-confirm",
             Screen::WorkspaceChoice => "apps-workspace-choice",
+            Screen::StaffTasks => "apps-staff-tasks",
         }
     }
 
@@ -197,6 +201,7 @@ impl Screen {
             Screen::RoleChoice => "Work role",
             Screen::RoleConfirm => "Confirm role",
             Screen::WorkspaceChoice => "Workspace",
+            Screen::StaffTasks => "Staff tasks",
         }
     }
 }
@@ -476,6 +481,11 @@ fn ExecutiveView(port: Port, slug: String) -> Element {
 #[component]
 fn ExecutiveRecordView(port: Port, slug: String, id: String) -> Element {
     ExecutiveRecord(port.0, slug, id)
+}
+
+#[component]
+fn StaffTasksView(port: Port, slug: String) -> Element {
+    StaffTaskList(port.0, slug)
 }
 
 #[component]
@@ -1160,6 +1170,11 @@ pub fn AppsStandalone() -> Element {
                 WorkspaceChoiceView { port: ChoiceWrap(choice_port.clone()), epoch: choice_epoch, open: choice_open }
             }
         },
+        Screen::StaffTasks => rsx! {
+            div { key: "{Screen::StaffTasks.key()}",
+                StaffTasksView { port: view.clone(), slug: slug.clone() }
+            }
+        },
     };
     rsx! {
         nav { class: "app-scope-row", aria_label: "Apps screens",
@@ -1185,7 +1200,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 38);
+        assert_eq!(all.len(), 39);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -1409,4 +1424,24 @@ mod screen_tests {
         assert!(chooser.contains("go_to(&opener)"));
         assert!(!chooser.contains(".post("));
     }
+
+    #[test]
+    fn standalone_mounts_staff_tasks_behind_the_gate() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let at = mount.find("StaffTasksView").expect("mounted view");
+        assert!(gate_at < at, "StaffTasksView must mount behind the gate");
+        assert!(mount.contains("Screen::StaffTasks"));
+        assert_eq!(Screen::StaffTasks.key(), "apps-staff-tasks");
+        assert_eq!(Screen::StaffTasks.label(), "Staff tasks");
+        let view_at = source.find("fn StaffTasksView").expect("view");
+        let next_at = source.find("fn RoleChoiceView").expect("next");
+        let view = &source[view_at..next_at];
+        assert!(view.contains("StaffTaskList(port.0, slug)"));
+    }
+
 }

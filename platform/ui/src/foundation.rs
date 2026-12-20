@@ -16403,6 +16403,7 @@ enum AppsScreen {
     RoleChoice,
     RoleConfirm,
     WorkspaceChoice,
+    StaffTasks,
 }
 
 fn apps_id(text: &str) -> Option<String> {
@@ -17226,6 +17227,11 @@ fn ApsExecutiveRecordView(port: AppsPort, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn ApsStaffTaskListView(port: AppsPort, slug: String) -> Element {
+    erpx_apps_product_ui::StaffTaskList(port.0, slug)
+}
+
+#[component]
 fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -> Element {
     let live = port.0.clone();
     let mut screen = use_signal(|| {
@@ -17743,6 +17749,14 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
                     aria_label: "Open workspace",
                     onclick: move |_| screen.set(AppsScreen::WorkspaceChoice),
                     span { class: "fx-tile-label", "Workspace" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == AppsScreen::StaffTasks { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == AppsScreen::StaffTasks { "true" } else { "false" },
+                    aria_label: "Open staff tasks",
+                    onclick: move |_| screen.set(AppsScreen::StaffTasks),
+                    span { class: "fx-tile-label", "Staff tasks" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
@@ -18418,6 +18432,9 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
                 },
                 AppsScreen::WorkspaceChoice => rsx! {
                     AppsWorkspaceChoiceView { port: choice.clone(), epoch: choice_epoch, open: choice_launcher_open() }
+                },
+                AppsScreen::StaffTasks => rsx! {
+                    ApsStaffTaskListView { port: AppsPort(live.clone()), slug: slug.clone() }
                 },
             }
         }
@@ -26109,6 +26126,7 @@ mod tests {
         live.click("Open work role");
         live.click("Open confirm role");
         live.click("Open workspace");
+        live.click("Open staff tasks");
         live.click("Open apps home");
         assert!(!live.text().is_empty());
     }
@@ -27164,7 +27182,7 @@ mod tests {
     #[test]
     fn apps_role_screens_mount_in_apps_panel_behind_tiles() {
         let source = include_str!("foundation.rs");
-        assert!(source.contains("    RoleChoice,\n    RoleConfirm,\n    WorkspaceChoice,\n}"));
+        assert!(source.contains("    RoleChoice,\n    RoleConfirm,\n    WorkspaceChoice,\n    StaffTasks,\n}"));
         let choice_at = source.find("fn AppsRoleChoiceView").expect("chooser");
         let confirm_at = source.find("fn AppsRoleConfirmView").expect("confirm");
         let choice = &source[choice_at..confirm_at];
@@ -27380,7 +27398,7 @@ mod tests {
     #[test]
     fn apps_workspace_choice_mounts_in_apps_panel_behind_tile() {
         let source = include_str!("foundation.rs");
-        assert!(source.contains("    RoleConfirm,\n    WorkspaceChoice,\n}"));
+        assert!(source.contains("    RoleConfirm,\n    WorkspaceChoice,\n    StaffTasks,\n}"));
         let row_at = source.find("fn AppsWorkspaceChoiceRow").expect("row");
         let next_at = source.find("fn AppsCommentActionsView").expect("next");
         let block = &source[row_at..next_at];
@@ -27400,5 +27418,23 @@ mod tests {
         assert!(panel.contains("Open workspace"));
         assert!(panel.contains("AppsWorkspaceChoiceView"));
         assert!(panel.contains("choice_launcher_open()"));
+    }
+
+    #[test]
+    fn apps_staff_tasks_mount_in_apps_panel_behind_tile() {
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("    WorkspaceChoice,\n    StaffTasks,\n}"));
+        let view_at = source.find("fn ApsStaffTaskListView").expect("view");
+        let panel_at = source.find("fn AppsPanel").expect("panel");
+        let view = &source[view_at..panel_at];
+        assert!(view.contains("StaffTaskList(port.0, slug)"));
+        let panel_end = panel_at
+            + source[panel_at..]
+                .find("\n#[derive(Clone)]\nstruct BookPort")
+                .expect("panel end");
+        let panel = &source[panel_at..panel_end];
+        assert!(panel.contains("AppsScreen::StaffTasks"));
+        assert!(panel.contains("Open staff tasks"));
+        assert!(panel.contains("ApsStaffTaskListView"));
     }
 }
