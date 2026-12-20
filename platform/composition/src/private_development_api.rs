@@ -8644,6 +8644,174 @@ impl erpx_finance_server::public::asset_accounting::AssetAccountingAuthorityPort
     }
 }
 
+#[cfg(feature = "existing-business")]
+struct PosStartupSessionSource {
+    policy: Arc<AccountPolicy>,
+    targets: BTreeMap<(String, String), (Arc<HoldingWorkAuthorizer>, HoldingId)>,
+}
+
+#[cfg(feature = "existing-business")]
+impl PosStartupSessionSource {
+    fn new(
+        policy: Arc<AccountPolicy>,
+        targets: BTreeMap<(String, String), (Arc<HoldingWorkAuthorizer>, HoldingId)>,
+    ) -> Self {
+        Self { policy, targets }
+    }
+
+    fn target(
+        &self,
+        host: &str,
+        holding_slug: &str,
+        inbound_host: &str,
+    ) -> Option<((String, String), (Arc<HoldingWorkAuthorizer>, HoldingId))> {
+        if !host.is_empty() && !holding_slug.is_empty() {
+            return self
+                .targets
+                .get(&(host.to_owned(), holding_slug.to_owned()))
+                .map(|target| ((host.to_owned(), holding_slug.to_owned()), target.clone()));
+        }
+        fn bare(value: &str) -> &str {
+            value.rsplit_once(':').map_or(value, |(name, _)| name)
+        }
+        let mut candidates = self
+            .targets
+            .iter()
+            .filter(|((candidate_host, candidate_slug), _)| {
+                (candidate_host == inbound_host || bare(candidate_host) == bare(inbound_host))
+                    && (holding_slug.is_empty() || candidate_slug == holding_slug)
+            });
+        let (key, target) = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        Some((key.clone(), target.clone()))
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn pos_startup_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_STARTUP_UNAVAILABLE",
+        "The native POS startup service is unavailable.",
+    )
+}
+
+#[cfg(feature = "existing-business")]
+fn pos_startup_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => pos_startup_unavailable(),
+    }
+}
+
+#[cfg(feature = "existing-business")]
+impl erpx_pos_server::public::startup_http::StartupSessionPort for PosStartupSessionSource {
+    fn actor<'a>(
+        &'a self,
+        request: erpx_pos_server::public::startup_http::StartupSessionRequest<'a>,
+    ) -> erpx_pos_server::public::startup_http::StartupPortFuture<
+        'a,
+        erpx_pos_server::public::startup_workspace::StartupWorkspaceActor,
+    > {
+        Box::pin(async move {
+            use erpx_pos_server::public::actor_context::{
+                scope_mismatch, session_required, valid_id,
+            };
+            let mut values = request
+                .headers
+                .get_all(axum::http::HeaderName::from_static(
+                    "x-erpx-context-company",
+                ))
+                .iter();
+            let company = values
+                .next()
+                .and_then(|value| value.to_str().ok())
+                .filter(|value| valid_id(value))
+                .map(str::to_owned);
+            if values.next().is_some() {
+                return Err(session_required());
+            }
+            let claimed = company.ok_or_else(session_required)?;
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(session_required());
+            }
+            let inbound_host = inbound.host().to_owned();
+            let ((target_host, _), (authorizer, holding_id)) = self
+                .target(request.host, request.holding_slug, &inbound_host)
+                .ok_or_else(pos_startup_unavailable)?;
+            let holding = holding_id.clone();
+            let claimed_company = claimed.clone();
+            authorizer
+                .execute(
+                    &target_host,
+                    inbound.into_proof(),
+                    HoldingWorkspaceRequest {
+                        company_id: CompanyId::new(claimed)?,
+                        branch_slug: None,
+                        department_slug: None,
+                        expected: None,
+                        mutation: false,
+                    },
+                    WorkAuthorizationRequest {
+                        permission: WorkPermissionRequirement::SelectedAssignment,
+                        module: None,
+                        destination: "pos".to_owned(),
+                        api: true,
+                    },
+                    move |_connection, current| {
+                        let holding = holding.clone();
+                        let claimed_company = claimed_company.clone();
+                        Box::pin(async move {
+                            let selected = current.selection();
+                            let workspace = selected.workspace();
+                            if current.holding_id() != &holding
+                                || workspace.company_id.as_str() != claimed_company.as_str()
+                            {
+                                return Err(PgTransactionError::Business(scope_mismatch()));
+                            }
+                            let assignment = selected.assignment();
+                            let iam = serde_json::to_value(
+                                project_queued_command_iam(current)
+                                    .map_err(PgTransactionError::Business)?,
+                            )
+                            .map_err(|_| {
+                                PgTransactionError::Business(pos_startup_unavailable())
+                            })?;
+                            Ok(
+                                erpx_pos_server::public::startup_workspace::StartupWorkspaceActor {
+                                    company_id: workspace.company_id.as_str().to_owned(),
+                                    branch_id: workspace
+                                        .branch_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                    department_id: workspace
+                                        .department_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                    user_id: current.user_id().as_str().to_owned(),
+                                    assignment_id: assignment.id.as_str().to_owned(),
+                                    role: assignment.role.clone(),
+                                    authority: Some(serde_json::json!({
+                                        "sessionId": current.session_id().as_str(),
+                                        "revision": selected.revision(),
+                                        "assignmentVersion": assignment.version,
+                                    })),
+                                    iam: Some(iam),
+                                    permissions: current.command_iam_metadata().permissions.clone(),
+                                },
+                            )
+                        })
+                    },
+                )
+                .await
+                .map_err(pos_startup_business)
+        })
+    }
+}
+
 /// Release-acceptance backend for the business-readiness releases cutover:
 /// resolves the holding session through the work authorizer, then runs the
 /// owner application over the holding pool (status via PgReleaseAcceptanceRead,
@@ -11363,6 +11531,7 @@ async fn assemble_checked(
         let mut pms_import_targets = Vec::new();
         let mut pos_day_close_targets = Vec::new();
         let mut pos_startup_facts_targets = Vec::new();
+        let mut pos_startup_targets = Vec::new();
         let mut pos_checkout_return_targets = Vec::new();
         let mut member_profile_targets = Vec::new();
         let mut member_profile_view_targets = Vec::new();
@@ -13028,6 +13197,51 @@ async fn assemble_checked(
                     },
                     pools[i + 1].clone(),
                 ));
+                {
+                    let pos_startup_session: Arc<
+                        dyn erpx_pos_server::public::startup_http::StartupSessionPort,
+                    > = Arc::new(PosStartupSessionSource::new(
+                        config.policy.clone(),
+                        BTreeMap::from([(
+                            (
+                                holding.host.clone(),
+                                holding.registration.slug.clone(),
+                            ),
+                            (
+                                authorizer.clone(),
+                                holding.registration.holding_id.clone(),
+                            ),
+                        )]),
+                    ));
+                    for company in companies {
+                        pos_startup_targets.push(
+                            erpx_pos_server::public::startup_http::PosStartupHttpTarget {
+                                host: holding.host.clone(),
+                                holding_slug: holding.registration.slug.clone(),
+                                origin: format!("https://{}", holding.host),
+                                backend: Arc::new(
+                                    erpx_pos_server::public::startup_http::PgPosStartupHttpBackend::new(
+                                        company.as_str().to_owned(),
+                                        pools[i + 1].clone(),
+                                        pos_startup_session.clone(),
+                                        Arc::new(
+                                            erpx_pos_server::public::startup_reads_pg::PgStartupPrerequisitesPort::new(
+                                                pools[i + 1].clone(),
+                                                holding.registration.holding_id.as_str().to_owned(),
+                                            ),
+                                        ),
+                                        Arc::new(
+                                            erpx_pos_server::public::startup_reads_pg::PgStartupMappingPort::new(
+                                                pools[i + 1].clone(),
+                                                holding.registration.holding_id.as_str().to_owned(),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            },
+                        );
+                    }
+                }
                 pos_checkout_return_targets.push(
                     erpx_pos_server::public::native_checkout_return::CheckoutReturnTarget {
                         host: holding.host.clone(),
@@ -21902,6 +22116,14 @@ if !finance_payment_export_stub_targets.is_empty() {
                         pos_startup_facts_targets,
                     )
                     .map_err(|_| "PRIVATE_API_POS_STARTUP_FACTS_CONFIGURATION_INVALID")?,
+                );
+            }
+            if !pos_startup_targets.is_empty() {
+                router = router.merge(
+                    erpx_pos_server::public::startup_http::pos_startup_router(
+                        pos_startup_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_POS_STARTUP_CONFIGURATION_INVALID")?,
                 );
             }
             if !pos_checkout_return_targets.is_empty() {
