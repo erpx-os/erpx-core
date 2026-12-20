@@ -1409,7 +1409,7 @@ if [ "$have_sec" = 1 ]; then
       printf 'WROTE: control-jobs password appended to %s (0600, value never printed)\n' "$SEC"
     fi
     hjpw="$(sed -n 's/^ERPX_LOCAL_HOLDING_JOBS_PASSWORD=//p' "$SEC" | head -n 1)"
-    if hexpw "$hjp"; then
+    if hexpw "$hjpw"; then
       :
     elif grep -q '^ERPX_LOCAL_HOLDING_JOBS_PASSWORD=' "$SEC"; then
       die "secrets file has a malformed holding-jobs password (expected 64 hex chars); refusing: $SEC"
