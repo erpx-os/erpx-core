@@ -953,7 +953,14 @@ if [ "$VER" = 1 ]; then
     fi
     cli_ver=0
     if command -v python3 >/dev/null 2>&1; then
-      if python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if type(d.get("version")) is int and d.get("version") == 1 else 1)' "$CLI" 2>/dev/null; then
+      if python3 -c 'import json,sys
+def _hook(pairs):
+    d={}
+    for k,v in pairs:
+        if k in d: raise ValueError(k)
+        d[k]=v
+    return d
+d=json.load(open(sys.argv[1],encoding="utf-8"),object_pairs_hook=_hook); sys.exit(0 if type(d.get("version")) is int and d.get("version") == 1 else 1)' "$CLI" 2>/dev/null; then
         cli_ver=1
       fi
     elif grep -Eq '"version"[[:space:]]*:[[:space:]]*1([^0-9.]|$)' "$CLI"; then
@@ -1017,7 +1024,14 @@ if [ "$VER" = 1 ]; then
       fi
       jm_ver=0
       if command -v python3 >/dev/null 2>&1; then
-        if python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if type(d.get("version")) is int and d.get("version") == 1 else 1)' "$JMAN" 2>/dev/null; then
+        if python3 -c 'import json,sys
+def _hook(pairs):
+    d={}
+    for k,v in pairs:
+        if k in d: raise ValueError(k)
+        d[k]=v
+    return d
+d=json.load(open(sys.argv[1],encoding="utf-8"),object_pairs_hook=_hook); sys.exit(0 if type(d.get("version")) is int and d.get("version") == 1 else 1)' "$JMAN" 2>/dev/null; then
           jm_ver=1
         fi
       elif grep -Eq '"version"[[:space:]]*:[[:space:]]*1([^0-9.]|$)' "$JMAN"; then
