@@ -3481,6 +3481,19 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_repo
     }
 }
 
+fn money_proof(
+    policy: &AccountPolicy,
+    scopes: &dyn BusinessScopeSlugs,
+    request: &erpx_finance_server::public::finance_money_http::FinanceMoneyHttpRequest<'_>,
+) -> Result<(DeviceProof, Option<String>, Option<String>), BusinessError> {
+    let inbound = parse_inbound_account_request(policy, request.headers)?;
+    if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+        return Err(missing());
+    }
+    let (branch, department) = scopes.slugs(request.headers)?;
+    Ok((inbound.into_proof(), branch, department))
+}
+
 pub struct FinanceMoneyBackend<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
@@ -3514,22 +3527,30 @@ impl<C: Clock + Send + Sync + 'static> FinanceMoneyBackend<C> {
     fn selection(
         &self,
         request: &erpx_finance_server::public::finance_money_http::FinanceMoneyHttpRequest<'_>,
-        mutation: bool,
     ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
-        let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
-        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
-            return Err(missing());
-        }
-        let (branch, department) = self.scopes.slugs(request.headers)?;
+        let (proof, branch, department) =
+            money_proof(&self.policy, &*self.scopes, request)?;
         Ok((
-            inbound.into_proof(),
+            proof,
             HoldingWorkspaceRequest {
                 company_id: self.service.company_id().clone(),
                 branch_slug: branch,
                 department_slug: department,
                 expected: None,
-                mutation,
+                mutation: false,
             },
+        ))
+    }
+
+    fn captured(
+        &self,
+        request: &erpx_finance_server::public::finance_money_http::FinanceMoneyHttpRequest<'_>,
+    ) -> Result<(DeviceProof, CapturedHoldingMutation), BusinessError> {
+        let (proof, branch, department) =
+            money_proof(&self.policy, &*self.scopes, request)?;
+        Ok((
+            proof,
+            CapturedHoldingMutation::capture(request.headers, branch, department),
         ))
     }
 }
@@ -3545,7 +3566,7 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_mone
         erpx_finance_server::public::finance_money_http::ResolvedFinanceMoneyActor,
     > {
         Box::pin(async move {
-            let (proof, selection) = self.selection(&request, false)?;
+            let (proof, selection) = self.selection(&request)?;
             let inspector = self.service.receipt_entry_inspector().ok_or_else(missing)?;
             let current = inspector
                 .inspect(request.host, proof, selection)
@@ -3570,7 +3591,7 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_mone
         erpx_finance_server::public::company_money::MoneyContext,
     > {
         Box::pin(async move {
-            let (proof, selection) = self.selection(&request, false)?;
+            let (proof, selection) = self.selection(&request)?;
             self.service
                 .money_context(request.host, proof, move || Ok(selection))
                 .await
@@ -3587,7 +3608,7 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_mone
         erpx_finance_server::public::company_money::ConversionQuote,
     > {
         Box::pin(async move {
-            let (proof, selection) = self.selection(&request, false)?;
+            let (proof, selection) = self.selection(&request)?;
             self.service
                 .money_quote(request.host, proof, move || Ok(selection), input)
                 .await
@@ -3605,10 +3626,10 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_mone
         erpx_finance_server::public::company_money::PreferenceResult,
     > {
         Box::pin(async move {
-            let (proof, selection) = self.selection(&request, true)?;
+            let (proof, captured) = self.captured(&request)?;
             let command = CommandKey::new(key)?;
             self.service
-                .money_preference(request.host, proof, move || Ok(selection), command, input)
+                .money_preference(request.host, proof, move || captured.resolve(), command, input)
                 .await
                 .map_err(Self::business)
         })
@@ -3624,10 +3645,10 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_mone
         erpx_finance_server::public::ManualRate,
     > {
         Box::pin(async move {
-            let (proof, selection) = self.selection(&request, true)?;
+            let (proof, captured) = self.captured(&request)?;
             let command = CommandKey::new(key)?;
             self.service
-                .money_rate(request.host, proof, move || Ok(selection), command, input)
+                .money_rate(request.host, proof, move || captured.resolve(), command, input)
                 .await
                 .map_err(Self::business)
         })
@@ -3643,10 +3664,10 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_mone
         erpx_finance_server::public::company_money::ScaleResult,
     > {
         Box::pin(async move {
-            let (proof, selection) = self.selection(&request, true)?;
+            let (proof, captured) = self.captured(&request)?;
             let command = CommandKey::new(key)?;
             self.service
-                .money_scale(request.host, proof, move || Ok(selection), command, input)
+                .money_scale(request.host, proof, move || captured.resolve(), command, input)
                 .await
                 .map_err(Self::business)
         })
@@ -3761,5 +3782,87 @@ mod tests {
     #[test]
     fn no_stamp_is_legacy_even_with_factory() {
         assert!(matches!(pick(None, false, true, true), Pick::Legacy));
+    }
+
+    use super::{FinanceJournalReadScopeHeaders, money_proof};
+    use axum::http::{HeaderMap, HeaderValue};
+    use erpx_identity_access_server::public::{AccountPolicy, HoldingOrigin};
+    use erpx_platform_shared_server::public::FailureKind;
+
+    fn money_policy() -> AccountPolicy {
+        AccountPolicy {
+            account_origin: "https://account.example.test".into(),
+            account_host: "account.example.test".into(),
+            environment: "development".into(),
+            require_email_verification: false,
+            holdings: vec![HoldingOrigin {
+                origin: "https://acme.example.test".into(),
+                host: "acme.example.test".into(),
+                audience: "holding:development:h001:acme.example.test".into(),
+            }],
+            products: vec![],
+        }
+    }
+
+    fn money_headers(stamps: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("acme.example.test"));
+        for (name, value) in stamps {
+            headers.insert(*name, HeaderValue::from_str(value).unwrap());
+        }
+        headers
+    }
+
+    fn money_captured(headers: &HeaderMap) -> super::CapturedHoldingMutation {
+        let request =
+            erpx_finance_server::public::finance_money_http::FinanceMoneyHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers,
+            };
+        let (_, branch, department) =
+            money_proof(&money_policy(), &FinanceJournalReadScopeHeaders, &request).unwrap();
+        super::CapturedHoldingMutation::capture(headers, branch, department)
+    }
+
+    #[test]
+    fn money_mutation_selection_carries_stamped_expected() {
+        let headers = money_headers(&[
+            ("x-erpx-context-company", "acme-co"),
+            ("x-erpx-context-revision", "1"),
+            (
+                "x-erpx-context-assignment",
+                "dev_usr_jesadakorn_acme-co_holding_owner",
+            ),
+            ("x-erpx-context-assignment-version", "2"),
+        ]);
+        let resolved = money_captured(&headers).resolve().unwrap();
+        assert!(resolved.mutation);
+        assert_eq!(resolved.company_id.as_str(), "acme-co");
+        let expected = resolved.expected.unwrap();
+        assert_eq!(expected.revision, 1);
+        assert_eq!(
+            expected.assignment_id.as_str(),
+            "dev_usr_jesadakorn_acme-co_holding_owner"
+        );
+        assert_eq!(expected.assignment_version, 2);
+    }
+
+    #[test]
+    fn money_mutation_without_complete_stamps_is_context_changed() {
+        for stamps in [
+            &[][..],
+            &[("x-erpx-context-company", "acme-co")][..],
+            &[
+                ("x-erpx-context-company", "acme-co"),
+                ("x-erpx-context-revision", "1"),
+                ("x-erpx-context-assignment", "grant"),
+            ][..],
+        ] {
+            let headers = money_headers(stamps);
+            let error = money_captured(&headers).resolve().unwrap_err();
+            assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
     }
 }
