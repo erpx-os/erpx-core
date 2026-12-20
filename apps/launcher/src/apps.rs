@@ -804,7 +804,7 @@ fn live_context(
     slug: &str,
     headers: &[(String, String)],
     fallback: Option<erpx_client::Context>,
-) -> Option<erpx_client::Context> {
+) -> (Option<erpx_client::Context>, Option<String>) {
     let mut inbox = erpx_client::HttpInbox::new(
         base.to_owned(),
         slug.to_owned(),
@@ -813,7 +813,10 @@ fn live_context(
     )
     .with_requested_company(company_selector());
     let _ = inbox.bootstrap();
-    inbox.context().cloned().or(fallback)
+    let user_id = inbox
+        .work_context()
+        .and_then(|work| work.user_id().map(str::to_owned));
+    (inbox.context().cloned().or(fallback), user_id)
 }
 
 fn return_to() -> Option<String> {
@@ -838,7 +841,8 @@ pub fn AppsStandalone() -> Element {
     let stand = crate::select::stand("APPS");
     let fallback = crate::select::context("APPS");
     let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
-    let Gate::Open(context) = gate(held.read().clone()) else {
+    let (held_context, held_user) = held.read().clone();
+    let Gate::Open(context) = gate(held_context) else {
         let front = crate::select::account_origin()
             .and_then(|origin| erpx_ui::live_front_access(&origin));
         return match front {
@@ -880,13 +884,16 @@ pub fn AppsStandalone() -> Element {
         erpx_ui::live_transport(),
     ));
     let choice_open = crate::select::launcher_open();
-    let http = HttpAppsPort::new(
+    let mut http = HttpAppsPort::new(
         stand.base,
         stand.slug.clone(),
         stand.headers,
         erpx_ui::live_transport(),
     )
     .with_context(context);
+    if let Some(user_id) = held_user {
+        http = http.with_context_user(user_id);
+    }
     let port: Arc<dyn AppsPort> = Arc::new(http);
     let slug = stand.slug;
     let mut screen = use_signal(|| {
@@ -1255,6 +1262,7 @@ mod screen_tests {
         let view = mount.find("HomeView").expect("view");
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
+        assert!(mount.contains(".with_context_user(user_id)"));
         assert!(mount.contains("Sign in required"));
         let login = mount.find("erpx_ui::Login").expect("login");
         assert!(gate_at < login && login < port);
