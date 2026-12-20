@@ -6615,6 +6615,202 @@ async fn people_access_gate(
 }
 
 #[cfg(feature = "existing-business")]
+pub(crate) struct PayrollStampGate {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    holding: HoldingId,
+    company: CompanyId,
+}
+
+#[cfg(feature = "existing-business")]
+struct PayrollStampVerified {
+    company: String,
+    user: String,
+    assignment: String,
+    permissions: Vec<String>,
+    role: String,
+    scope_kind: String,
+    scope_node: Option<String>,
+}
+
+#[cfg(feature = "existing-business")]
+impl PayrollStampGate {
+    pub(crate) fn new(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        holding: HoldingId,
+        company: CompanyId,
+    ) -> Self {
+        Self {
+            authorizer,
+            policy,
+            scopes,
+            holding,
+            company,
+        }
+    }
+
+    async fn mint(
+        &self,
+        host: &str,
+        headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+    ) -> Result<PayrollStampVerified, BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(people_access_not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        let workspace = CapturedHoldingMutation::capture(headers, branch, department)
+            .resolve_read(self.company.clone())?;
+        let holding = self.holding.clone();
+        let company = self.company.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                inbound.into_proof(),
+                move || Ok(workspace),
+                WorkAuthorizationRequest {
+                    permission: "iam.read".into(),
+                    module: Some("identity_access".to_owned()),
+                    destination: "iam".to_owned(),
+                    api: true,
+                },
+                PeopleAccessSources,
+                move |_connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(PgTransactionError::Business(people_access_scope()));
+                        }
+                        current.require_permission("iam.read")?;
+                        let selected = current.selection();
+                        let workspace = selected.workspace();
+                        let assignment = selected.assignment();
+                        Ok(PayrollStampVerified {
+                            company: workspace.company_id.as_str().to_owned(),
+                            user: current.user_id().as_str().to_owned(),
+                            assignment: assignment.id.as_str().to_owned(),
+                            permissions: current.command_iam_metadata().permissions.clone(),
+                            role: assignment.role.clone(),
+                            scope_kind: match assignment.scope_kind {
+                                WorkScopeKind::Holding => "holding",
+                                WorkScopeKind::Branch => "branch",
+                                WorkScopeKind::Department => "department",
+                            }
+                            .to_owned(),
+                            scope_node: assignment
+                                .scope_node_id
+                                .as_ref()
+                                .map(|value| value.as_str().to_owned()),
+                        })
+                    })
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => people_access_unavailable(),
+            })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+const PAYROLL_STAMP_ROLE: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-erpx-context-role");
+
+#[cfg(feature = "existing-business")]
+fn payroll_stamp(
+    headers: &mut axum::http::HeaderMap,
+    verified: &PayrollStampVerified,
+) -> Result<(), BusinessError> {
+    for name in [
+        PEOPLE_ACCESS_COMPANY,
+        PEOPLE_ACCESS_USER,
+        PEOPLE_ACCESS_ASSIGNMENT,
+        PEOPLE_ACCESS_PERMISSIONS,
+        PAYROLL_STAMP_ROLE,
+        PEOPLE_ACCESS_SCOPE_KIND,
+        PEOPLE_ACCESS_SCOPE_NODE,
+    ] {
+        headers.remove(name);
+    }
+    let mut insert =
+        |name: axum::http::HeaderName, value: &str| -> Result<(), BusinessError> {
+            let value =
+                HeaderValue::try_from(value).map_err(|_| people_access_unavailable())?;
+            headers.insert(name, value);
+            Ok(())
+        };
+    insert(PEOPLE_ACCESS_COMPANY, &verified.company)?;
+    insert(PEOPLE_ACCESS_USER, &verified.user)?;
+    insert(PEOPLE_ACCESS_ASSIGNMENT, &verified.assignment)?;
+    if !verified.permissions.is_empty() {
+        insert(PEOPLE_ACCESS_PERMISSIONS, &verified.permissions.join(","))?;
+    }
+    if !verified.role.is_empty() {
+        insert(PAYROLL_STAMP_ROLE, &verified.role)?;
+    }
+    insert(PEOPLE_ACCESS_SCOPE_KIND, &verified.scope_kind)?;
+    if let Some(node) = &verified.scope_node {
+        insert(PEOPLE_ACCESS_SCOPE_NODE, node)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "existing-business")]
+pub(crate) type PayrollStampGates =
+    Arc<BTreeMap<(String, String), Arc<PayrollStampGate>>>;
+
+#[cfg(feature = "existing-business")]
+fn payroll_stamp_slug(path: &str) -> Option<String> {
+    let mut parts = path.split('/');
+    if parts.next() != Some("")
+        || parts.next() != Some("api")
+        || parts.next() != Some("v1")
+        || parts.next() != Some("holdings")
+    {
+        return None;
+    }
+    let slug = parts.next().filter(|value| !value.is_empty())?.to_owned();
+    if parts.next() != Some("people") || parts.next() != Some("payroll") {
+        return None;
+    }
+    parts.next().filter(|value| !value.is_empty())?;
+    Some(slug)
+}
+
+#[cfg(feature = "existing-business")]
+pub(crate) async fn payroll_stamp_gate(
+    State(gates): State<PayrollStampGates>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let Some(slug) = payroll_stamp_slug(request.uri().path()) else {
+        return next.run(request).await;
+    };
+    let host = match unique_request_header(request.headers(), "host") {
+        Ok(Some(value)) if !value.is_empty() && value.len() <= 253 => value.to_owned(),
+        _ => return people_access_error(people_access_not_found()),
+    };
+    let Some(gate) = gates.get(&(host.clone(), slug)).cloned() else {
+        return people_access_error(people_access_not_found());
+    };
+    let verified = match gate.mint(&host, request.headers()).await {
+        Ok(verified) => verified,
+        Err(error) => return people_access_error(error),
+    };
+    if let Err(error) = payroll_stamp(request.headers_mut(), &verified) {
+        return people_access_error(error);
+    }
+    next.run(request).await
+}
+
+#[cfg(feature = "existing-business")]
 struct MenuAccessVerified {
     company: String,
     user: String,

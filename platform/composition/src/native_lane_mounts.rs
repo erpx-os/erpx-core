@@ -4320,17 +4320,18 @@ pub fn mount(
         Arc::new(crate::people_ports::FailClosedPayrollFileRead),
     )?;
     router = mount_payroll_money_reads(router, config, pools)?;
-    router = mount_payroll_deferred(
-        router,
-        config,
-        pools,
-        crate::people_ports::fail_closed_composition_ports(),
-    )?;
+    router = mount_payroll_deferred(router, config, pools, &|i| {
+        crate::people_ports::payroll_composition_ports(
+            &pools[i + 1],
+            payroll_holding_company(config, i),
+        )
+    })?;
     router = mount_people_country_packs(router, config, pools)?;
     router = mount_people_catchall_reads(router, config, pools)?;
-    router = mount_payroll_run_writes(router, config, pools, &|_i| {
-        crate::people_ports::fail_closed_run_write_ports(
-            crate::people_ports::fail_closed_deferred_ports(),
+    router = mount_payroll_run_writes(router, config, pools, &|i| {
+        crate::people_ports::payroll_run_write_ports(
+            &pools[i + 1],
+            payroll_holding_company(config, i),
         )
     })?;
     router = mount_people_lifecycle_writes(
@@ -4863,12 +4864,61 @@ pub fn mount_payroll_tail_reads(
     ))
 }
 
+fn payroll_holding_company(
+    config: &DevelopmentApiConfiguration,
+    i: usize,
+) -> Option<CompanyId> {
+    let holding = &config.holdings[i];
+    let company = config.holding_company(&holding.registration.holding_id)?;
+    CompanyId::new(&company).ok()
+}
+
+#[cfg(feature = "existing-business")]
+fn payroll_stamp_gates(
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+) -> Result<crate::private_development_api::PayrollStampGates, &'static str> {
+    let mut gates = BTreeMap::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        let Some(company) = payroll_holding_company(config, i) else {
+            continue;
+        };
+        let authorizer = Arc::new(
+            HoldingWorkAuthorizer::new(
+                pools[0].clone(),
+                pools[i + 1].clone(),
+                holding.registration.holding_id.clone(),
+                (*config.account_policy()).clone(),
+                Arc::new(SystemAccountClock),
+                config.configured_holdings(),
+            )
+            .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_STAMP_INVALID")?,
+        );
+        if gates
+            .insert(
+                (holding.host.clone(), holding.registration.slug.clone()),
+                Arc::new(crate::private_development_api::PayrollStampGate::new(
+                    authorizer,
+                    config.account_policy(),
+                    Arc::new(crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders),
+                    holding.registration.holding_id.clone(),
+                    company,
+                )),
+            )
+            .is_some()
+        {
+            return Err("PRIVATE_API_PEOPLE_PAYROLL_STAMP_INVALID");
+        }
+    }
+    Ok(Arc::new(gates))
+}
+
 pub fn mount_payroll_money_reads(
     router: Router,
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
 ) -> Result<Router, &'static str> {
-    Ok(router.merge(
+    let money_reads =
         erpx_people_payroll_server::public::native_r3_payroll_money_reads::router(
             config
                 .holdings
@@ -4885,36 +4935,47 @@ pub fn mount_payroll_money_reads(
                 })
                 .collect(),
         )
-        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_MONEY_READS_INVALID")?,
-    ))
+        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_MONEY_READS_INVALID")?;
+    #[cfg(feature = "existing-business")]
+    let money_reads = money_reads.layer(middleware::from_fn_with_state(
+        payroll_stamp_gates(config, pools)?,
+        crate::private_development_api::payroll_stamp_gate,
+    ));
+    Ok(router.merge(money_reads))
 }
 
 pub fn mount_payroll_deferred(
     router: Router,
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
-    composition_ports: erpx_people_payroll_server::public::native_r3_payroll_deferred::CompositionPorts,
+    composition_ports_for: &dyn Fn(
+        usize,
+    ) -> erpx_people_payroll_server::public::native_r3_payroll_deferred::CompositionPorts,
 ) -> Result<Router, &'static str> {
-    Ok(router.merge(
-        erpx_people_payroll_server::public::native_r3_payroll_deferred::router(
-            config
-                .holdings
-                .iter()
-                .enumerate()
-                .map(|(i, holding)| {
-                    (
-                        erpx_people_payroll_server::public::native_r3_payroll_deferred::DeferredTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                        },
-                        pools[i + 1].clone(),
-                        composition_ports.clone(),
-                    )
-                })
-                .collect(),
-        )
-        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_DEFERRED_INVALID")?,
-    ))
+    let deferred = erpx_people_payroll_server::public::native_r3_payroll_deferred::router(
+        config
+            .holdings
+            .iter()
+            .enumerate()
+            .map(|(i, holding)| {
+                (
+                    erpx_people_payroll_server::public::native_r3_payroll_deferred::DeferredTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                    },
+                    pools[i + 1].clone(),
+                    composition_ports_for(i),
+                )
+            })
+            .collect(),
+    )
+    .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_DEFERRED_INVALID")?;
+    #[cfg(feature = "existing-business")]
+    let deferred = deferred.layer(middleware::from_fn_with_state(
+        payroll_stamp_gates(config, pools)?,
+        crate::private_development_api::payroll_stamp_gate,
+    ));
+    Ok(router.merge(deferred))
 }
 
 pub fn mount_people_country_packs(
@@ -4977,27 +5038,31 @@ pub fn mount_payroll_run_writes(
         usize,
     ) -> erpx_people_payroll_server::public::native_r3_payroll_run_writes::RunWritePorts,
 ) -> Result<Router, &'static str> {
-    Ok(router.merge(
-        erpx_people_payroll_server::public::native_r3_payroll_run_writes::router(
-            config
-                .holdings
-                .iter()
-                .enumerate()
-                .map(|(i, holding)| {
-                    (
-                        erpx_people_payroll_server::public::native_r3_payroll_run_writes::RunWritesTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                        },
-                        pools[i + 1].clone(),
-                        run_write_ports_for(i),
-                    )
-                })
-                .collect(),
-        )
-        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_RUN_WRITES_INVALID")?,
-    ))
+    let run_writes = erpx_people_payroll_server::public::native_r3_payroll_run_writes::router(
+        config
+            .holdings
+            .iter()
+            .enumerate()
+            .map(|(i, holding)| {
+                (
+                    erpx_people_payroll_server::public::native_r3_payroll_run_writes::RunWritesTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                    },
+                    pools[i + 1].clone(),
+                    run_write_ports_for(i),
+                )
+            })
+            .collect(),
+    )
+    .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_RUN_WRITES_INVALID")?;
+    #[cfg(feature = "existing-business")]
+    let run_writes = run_writes.layer(middleware::from_fn_with_state(
+        payroll_stamp_gates(config, pools)?,
+        crate::private_development_api::payroll_stamp_gate,
+    ));
+    Ok(router.merge(run_writes))
 }
 
 pub fn mount_people_lifecycle_writes(
