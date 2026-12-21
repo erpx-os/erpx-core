@@ -46,12 +46,14 @@ use erpx_pos_server::public::commands::{
     PosCatalogProduct as PosCatalogSnapshotProduct, PosCatalogSnapshot, PosCommand,
     PosCommandInput, PosCommandRepository, PosConsumptionPart, PosFinancePort, PosFuture,
     PosHospitalityPort, PosInventoryPort, PosInvoiceAllocationRequest, PosInvoiceRequest,
-    PosJournalRequest, PosOrganizationPort, PosReceiptRequest, PosRefundPaymentRequest, PosResult,
-    PosReturnPart, PosSaleMoneyRequest, PosStockRow, SettingsSaveInput, execute_pos_command,
+    PosJournalRequest, PosOrganizationPort, PosPmsPropertyFacts, PosPmsSourceFacts,
+    PosReceiptRequest, PosRefundPaymentRequest, PosResult, PosReturnPart, PosSaleMoneyRequest,
+    PosStockRow, SettingsSaveInput, execute_pos_command,
 };
 use erpx_pos_server::public::commands_http::{
     PosCommandHttpBackend, PosCommandHttpFuture, PosCommandHttpRequest, PosCommandHttpResponse,
 };
+use erpx_pos_server::public::hospitality_pg::PgPosHospitality;
 use erpx_pos_server::public::read::{
     PgPosWorkspaceRead, PosReadActor, PosWorkspaceEntitlements, PosWorkspaceQuery, PosWorkspaceTab,
     pos_workspace,
@@ -519,17 +521,26 @@ impl PosFinancePort for PosFinanceQueue {
 
 struct PosHospitalitySnapshot {
     hotel: bool,
+    days: Vec<(String, String, String, bool)>,
+    room_charge: Option<(String, bool)>,
+    properties: Vec<(String, Option<PosPmsPropertyFacts>)>,
+    sources: Vec<(String, String, Option<PosPmsSourceFacts>)>,
 }
 
 impl PosHospitalityPort for PosHospitalitySnapshot {
     fn hotel_day_open<'a>(
         &'a mut self,
         _: &'a CompanyId,
-        _: &'a str,
-        _: &'a str,
-        _: &'a str,
+        property_id: &'a str,
+        branch_id: &'a str,
+        date: &'a str,
     ) -> PosFuture<'a, bool> {
         Box::pin(async move {
+            for (property, branch, day, open) in &self.days {
+                if property == property_id && branch == branch_id && day == date {
+                    return Ok(*open);
+                }
+            }
             if self.hotel {
                 return Err(BusinessError::new(
                     FailureKind::Unavailable,
@@ -541,8 +552,13 @@ impl PosHospitalityPort for PosHospitalitySnapshot {
         })
     }
 
-    fn room_charge_exists<'a>(&'a mut self, _: &'a str) -> PosFuture<'a, bool> {
+    fn room_charge_exists<'a>(&'a mut self, sale_id: &'a str) -> PosFuture<'a, bool> {
         Box::pin(async move {
+            if let Some((sale, exists)) = &self.room_charge {
+                if sale == sale_id {
+                    return Ok(*exists);
+                }
+            }
             if self.hotel {
                 return Err(BusinessError::new(
                     FailureKind::Unavailable,
@@ -551,6 +567,45 @@ impl PosHospitalityPort for PosHospitalitySnapshot {
                 ));
             }
             Ok(false)
+        })
+    }
+
+    fn pms_property<'a>(
+        &'a mut self,
+        _: &'a CompanyId,
+        property_id: &'a str,
+    ) -> PosFuture<'a, Option<PosPmsPropertyFacts>> {
+        Box::pin(async move {
+            for (property, facts) in &self.properties {
+                if property == property_id {
+                    return Ok(facts.clone());
+                }
+            }
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_ROOM_CHARGE_SOURCE_REQUIRED",
+                "The hotel property facts need native PMS validation.",
+            ))
+        })
+    }
+
+    fn pms_source_property<'a>(
+        &'a mut self,
+        _: &'a CompanyId,
+        source_key: &'a str,
+        branch_id: &'a str,
+    ) -> PosFuture<'a, Option<PosPmsSourceFacts>> {
+        Box::pin(async move {
+            for (key, branch, facts) in &self.sources {
+                if key == source_key && branch == branch_id {
+                    return Ok(facts.clone());
+                }
+            }
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_ROOM_CHARGE_SOURCE_REQUIRED",
+                "The linked hotel charge needs native PMS validation.",
+            ))
         })
     }
 }
@@ -1355,6 +1410,104 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
                             .company_hotel_registers(&company)
                             .await
                             .map_err(business)?;
+                        let mut days = Vec::new();
+                        let mut room_charge = None;
+                        let mut properties = Vec::new();
+                        let mut sources = Vec::new();
+                        match &command.input {
+                            PosCommandInput::ShiftOpen(input) => {
+                                let register = PgPosCommandRepository::new(connection).register(&company, &input.register_id).await.map_err(business)?;
+                                if let Some(register) = register {
+                                    if let Some(property_id) = &register.property_id {
+                                        let open = PgPosHospitality::new(connection, company.clone()).hotel_day_open(&company, property_id, &register.branch_id, &business_date).await?;
+                                        days.push((property_id.clone(), register.branch_id.clone(), business_date.clone(), open));
+                                    }
+                                }
+                            }
+                            PosCommandInput::SaleCreate(input) => {
+                                let shift = PgPosCommandRepository::new(connection).shift(&company, &input.shift_id).await.map_err(business)?;
+                                if let Some(shift) = shift {
+                                    let register = PgPosCommandRepository::new(connection).register(&company, &shift.register_id).await.map_err(business)?;
+                                    if let Some(register) = register {
+                                        if let Some(property_id) = &register.property_id {
+                                            let open = PgPosHospitality::new(connection, company.clone()).hotel_day_open(&company, property_id, &register.branch_id, &business_date).await?;
+                                            days.push((property_id.clone(), register.branch_id.clone(), business_date.clone(), open));
+                                        }
+                                    }
+                                }
+                            }
+                            PosCommandInput::Kitchen(input) => {
+                                let fulfillment = PgPosCommandRepository::new(connection).kitchen_fulfillment(&company, &input.id).await.map_err(business)?;
+                                if let Some(fulfillment) = fulfillment {
+                                    for property_id in &fulfillment.property_ids {
+                                        let open = PgPosHospitality::new(connection, company.clone()).hotel_day_open(&company, property_id, &fulfillment.branch_id, &fulfillment.business_date).await?;
+                                        days.push((property_id.clone(), fulfillment.branch_id.clone(), fulfillment.business_date.clone(), open));
+                                    }
+                                }
+                            }
+                            PosCommandInput::RefundRequest(input) => {
+                                if hotel {
+                                    let sale = PgPosCommandRepository::new(connection).sale(&company, &input.id).await.map_err(business)?;
+                                    if let Some(sale) = sale {
+                                        let exists = PgPosHospitality::new(connection, company.clone()).room_charge_exists(&sale.id).await?;
+                                        room_charge = Some((sale.id.clone(), exists));
+                                    }
+                                }
+                            }
+                            PosCommandInput::SaleChargeToRoom(input) => {
+                                if hotel {
+                                    let sale = PgPosCommandRepository::new(connection).sale(&company, &input.id).await.map_err(business)?;
+                                    if let Some(sale) = sale {
+                                        let register = PgPosCommandRepository::new(connection).register(&company, &sale.register_id).await.map_err(business)?;
+                                        if let Some(register) = register {
+                                            if let Some(property_id) = &register.property_id {
+                                                let open = PgPosHospitality::new(connection, company.clone()).hotel_day_open(&company, property_id, &sale.branch_id, &sale.business_date).await?;
+                                                days.push((property_id.clone(), sale.branch_id.clone(), sale.business_date.clone(), open));
+                                            }
+                                        }
+                                        let property = PgPosHospitality::new(connection, company.clone()).pms_property(&company, &input.property_id).await?;
+                                        properties.push((input.property_id.clone(), property));
+                                    }
+                                }
+                            }
+                            PosCommandInput::RoomChargeReversalRequest(input) => {
+                                if hotel {
+                                    let sale = PgPosCommandRepository::new(connection).sale(&company, &input.id).await.map_err(business)?;
+                                    if let Some(sale) = sale {
+                                        let source_key = format!("pos:{}:{}", sale.id, sale.id);
+                                        let source = PgPosHospitality::new(connection, company.clone()).pms_source_property(&company, &source_key, &sale.branch_id).await?;
+                                        sources.push((source_key, sale.branch_id.clone(), source));
+                                        let property = PgPosHospitality::new(connection, company.clone()).pms_property(&company, &input.property_id).await?;
+                                        properties.push((input.property_id.clone(), property));
+                                    }
+                                }
+                            }
+                            PosCommandInput::RoomChargeReversalReview(input) => {
+                                if hotel {
+                                    let request = PgPosCommandRepository::new(connection).reversal_request_locked(&input.id).await.map_err(business)?;
+                                    if let Some(request) = request {
+                                        let property = PgPosHospitality::new(connection, company.clone()).pms_property(&company, &request.property_id).await?;
+                                        properties.push((request.property_id.clone(), property));
+                                        if command.operation() == "room_charge_reversal.approve_pms" {
+                                            let sale = PgPosCommandRepository::new(connection).sale(&company, &request.sale_id).await.map_err(business)?;
+                                            if let Some(sale) = sale {
+                                                let source_key = format!("pos:{}:{}", sale.id, sale.id);
+                                                let source = PgPosHospitality::new(connection, company.clone()).pms_source_property(&company, &source_key, &sale.branch_id).await?;
+                                                sources.push((source_key, sale.branch_id.clone(), source));
+                                                let register = PgPosCommandRepository::new(connection).register(&company, &sale.register_id).await.map_err(business)?;
+                                                if let Some(register) = register {
+                                                    if let Some(property_id) = &register.property_id {
+                                                        let open = PgPosHospitality::new(connection, company.clone()).hotel_day_open(&company, property_id, &sale.branch_id, &business_date).await?;
+                                                        days.push((property_id.clone(), sale.branch_id.clone(), business_date.clone(), open));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
                         let settings_setup = if let PosCommandInput::SettingsSave(input) = &command.input {
                             let accounts: Value = serde_json::from_str(&input.accounts_json).map_err(|_| BusinessError::invalid("POS_ACCOUNT_INVALID", "Review the POS accounts."))?;
                             let chart = accounts.get("chartId").and_then(Value::as_str).ok_or_else(|| BusinessError::invalid("POS_ACCOUNT_INVALID", "Choose the POS chart."))?;
@@ -1429,7 +1582,7 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
                             bank_matches: Vec::new(),
                         };
                         let mut inventory = PosInventoryQueue { warehouse_setup, products_setup, ..PosInventoryQueue::default() };
-                        let mut hospitality = PosHospitalitySnapshot { hotel };
+                        let mut hospitality = PosHospitalitySnapshot { hotel, days, room_charge, properties, sources };
                         let mut organization = PosOrganizationSnapshot(issuer);
                         let result: PosResult = execute_pos_command(
                             &actor,
@@ -1866,9 +2019,27 @@ fn _router(targets: Vec<CashMovementHttpTarget>) -> Result<axum::Router, Busines
 
 #[cfg(test)]
 mod tests {
-    use super::workspace_access;
+    use super::{PosHospitalitySnapshot, workspace_access};
     use erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement;
+    use erpx_platform_shared_server::public::CompanyId;
+    use erpx_pos_server::public::commands::{
+        PosHospitalityPort, PosPmsPropertyFacts, PosPmsSourceFacts,
+    };
     use std::collections::BTreeSet;
+
+    fn company() -> CompanyId {
+        CompanyId::new("company-1").unwrap()
+    }
+
+    fn snapshot(hotel: bool) -> PosHospitalitySnapshot {
+        PosHospitalitySnapshot {
+            hotel,
+            days: Vec::new(),
+            room_charge: None,
+            properties: Vec::new(),
+            sources: Vec::new(),
+        }
+    }
 
     fn granted(values: &[&str]) -> BTreeSet<String> {
         values.iter().map(|value| value.to_string()).collect()
@@ -1914,5 +2085,126 @@ mod tests {
         assert_eq!(request.module.as_deref(), Some("pos"));
         assert_eq!(request.destination, "pos");
         assert!(request.api);
+    }
+
+    #[tokio::test]
+    async fn non_hotel_snapshot_answers_without_pms_reads() {
+        let company = company();
+        let mut snapshot = snapshot(false);
+        assert!(
+            snapshot
+                .hotel_day_open(&company, "prop-1", "branch-1", "2026-01-01")
+                .await
+                .unwrap()
+        );
+        assert!(!snapshot.room_charge_exists("sale-1").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn hotel_day_open_requires_exact_property_branch_and_date() {
+        let company = company();
+        let mut snapshot = snapshot(true);
+        snapshot.days = vec![(
+            "prop-1".into(),
+            "branch-1".into(),
+            "2026-01-01".into(),
+            false,
+        )];
+        assert!(
+            !snapshot
+                .hotel_day_open(&company, "prop-1", "branch-1", "2026-01-01")
+                .await
+                .unwrap()
+        );
+        for (property, branch, date) in [
+            ("prop-2", "branch-1", "2026-01-01"),
+            ("prop-1", "branch-2", "2026-01-01"),
+            ("prop-1", "branch-1", "2026-01-02"),
+        ] {
+            let error = snapshot
+                .hotel_day_open(&company, property, branch, date)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "POS_HOSPITALITY_PORT_REQUIRED");
+        }
+    }
+
+    #[tokio::test]
+    async fn room_charge_exists_matches_exact_sale_and_fails_closed_for_hotel() {
+        let mut snapshot = snapshot(true);
+        snapshot.room_charge = Some(("sale-1".into(), true));
+        assert!(snapshot.room_charge_exists("sale-1").await.unwrap());
+        let error = snapshot.room_charge_exists("sale-2").await.unwrap_err();
+        assert_eq!(error.code, "POS_HOSPITALITY_PORT_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn pms_property_returns_stored_facts_none_and_fails_closed_on_miss() {
+        let company = company();
+        let mut snapshot = snapshot(true);
+        snapshot.properties = vec![
+            (
+                "prop-1".into(),
+                Some(PosPmsPropertyFacts {
+                    branch_id: "branch-1".into(),
+                    business_date: "2026-01-01".into(),
+                    version: 3,
+                    state: "open".into(),
+                }),
+            ),
+            ("prop-2".into(), None),
+        ];
+        assert_eq!(
+            snapshot.pms_property(&company, "prop-1").await.unwrap(),
+            Some(PosPmsPropertyFacts {
+                branch_id: "branch-1".into(),
+                business_date: "2026-01-01".into(),
+                version: 3,
+                state: "open".into(),
+            })
+        );
+        assert_eq!(
+            snapshot.pms_property(&company, "prop-2").await.unwrap(),
+            None
+        );
+        let error = snapshot.pms_property(&company, "prop-3").await.unwrap_err();
+        assert_eq!(error.code, "POS_ROOM_CHARGE_SOURCE_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn pms_source_property_requires_exact_source_and_branch() {
+        let company = company();
+        let mut snapshot = snapshot(true);
+        snapshot.sources = vec![
+            (
+                "pos:sale-1:sale-1".into(),
+                "branch-1".into(),
+                Some(PosPmsSourceFacts {
+                    property_id: "prop-1".into(),
+                }),
+            ),
+            ("pos:sale-2:sale-2".into(), "branch-1".into(), None),
+        ];
+        assert_eq!(
+            snapshot
+                .pms_source_property(&company, "pos:sale-1:sale-1", "branch-1")
+                .await
+                .unwrap(),
+            Some(PosPmsSourceFacts {
+                property_id: "prop-1".into(),
+            })
+        );
+        assert_eq!(
+            snapshot
+                .pms_source_property(&company, "pos:sale-2:sale-2", "branch-1")
+                .await
+                .unwrap(),
+            None
+        );
+        let error = snapshot
+            .pms_source_property(&company, "pos:sale-1:sale-1", "branch-2")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "POS_ROOM_CHARGE_SOURCE_REQUIRED");
     }
 }

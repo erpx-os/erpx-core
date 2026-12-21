@@ -6,7 +6,8 @@
 //! maps these owner facts onto the work-projection Front ingress.
 
 pub use crate::adapters::front_authority::{
-    front_has_permission, FrontAccessFacts, FrontActorFacts, FrontAssignmentFact,
+    front_has_permission, front_has_permission_in_edition, FrontAccessFacts, FrontActorFacts,
+    FrontAssignmentFact,
     FrontPreferenceChange, FrontPreferenceFacts, FrontPreferenceReply, FrontSelectReply,
     FrontSelectionFact, FrontWorkspaceFact, PgFrontAuthority,
 };

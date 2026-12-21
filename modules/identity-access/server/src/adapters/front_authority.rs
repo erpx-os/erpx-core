@@ -18,6 +18,7 @@
 //! `rememberPreference: false` (the restore path is `restoring`, which
 //! the native transport also excludes from remember).
 use super::account_holding_bindings::ConfiguredHoldingRegistry;
+use super::deployment_edition::PgDeploymentEditionReader;
 use crate::adapters::account_inbound_http::parse_inbound_account_request;
 use crate::adapters::account_work_roles::{
     lock_account_work_roles, read_account_work_roles, CurrentAccountWorkRoles,
@@ -34,7 +35,9 @@ use crate::adapters::private_session_preferences_http::{
     SessionPreferenceCommandPort, SessionPreferenceScope,
 };
 use crate::domain::account_auth::AccountPolicy;
-use crate::domain::permission_catalog::{PermissionAvailability, PermissionCatalog};
+use crate::domain::permission_catalog::{
+    PermissionAvailability, PermissionCatalog, PermissionEdition,
+};
 use crate::domain::work_context::{HoldingWorkspaceRequest, WorkScopeKind};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
@@ -156,6 +159,7 @@ pub struct FrontActorFacts {
     pub role: String,
     pub authority: Value,
     pub iam: Value,
+    pub deployment_edition: PermissionEdition,
 }
 
 /// One validated quick-access change.
@@ -877,6 +881,10 @@ async fn work_context_in(
         }
     }
     let workspace = roles.workspace();
+    let deployment_edition = PgDeploymentEditionReader::new(&mut *connection)
+        .company_deployment_edition(workspace.company_id.as_str())
+        .await?
+        .edition;
     let mut iam_value = json!({
         "roleRevision": iam.role_revision,
         "identityVersion": iam.identity_version,
@@ -911,6 +919,7 @@ async fn work_context_in(
             "assignmentVersion": selection.assignment_version,
         }),
         iam: iam_value,
+        deployment_edition,
     })
 }
 
@@ -927,10 +936,32 @@ pub fn front_has_permission(
     iam_permissions: Option<&[String]>,
     permission: &str,
 ) -> bool {
+    front_has_permission_in_edition(
+        catalog,
+        user_id,
+        role,
+        workspace_kind,
+        iam_permissions,
+        permission,
+        PermissionEdition::Community,
+    )
+}
+pub fn front_has_permission_in_edition(
+    catalog: &PermissionCatalog,
+    user_id: &str,
+    role: &str,
+    workspace_kind: &str,
+    iam_permissions: Option<&[String]>,
+    permission: &str,
+    deployment: PermissionEdition,
+) -> bool {
     let Some(definition) = catalog.definition(permission) else {
         return false;
     };
     if definition.availability != PermissionAvailability::Live {
+        return false;
+    }
+    if !definition.edition.admits(deployment) {
         return false;
     }
     if let Some(scopes) = &definition.permitted_scopes
@@ -1102,6 +1133,119 @@ mod tests {
             "holding",
             Some(&["pos.read".to_owned()]),
             "unknown.permission"
+        ));
+    }
+
+    #[test]
+    fn front_has_permission_in_edition_denies_enterprise_in_community() {
+        let mut enterprise = meta(
+            "enterprise.read",
+            PermissionAvailability::Live,
+            &["holding_owner"],
+            None,
+            false,
+        );
+        enterprise.edition = PermissionEdition::Enterprise;
+        let mut enterprise_identity = meta(
+            "enterprise.profile.read",
+            PermissionAvailability::Live,
+            &[],
+            None,
+            true,
+        );
+        enterprise_identity.edition = PermissionEdition::Enterprise;
+        let catalog = PermissionCatalog::new(vec![
+            meta(
+                "community.read",
+                PermissionAvailability::Live,
+                &["cashier"],
+                None,
+                false,
+            ),
+            enterprise,
+            enterprise_identity,
+        ])
+        .unwrap();
+        let held = Some(&["enterprise.read".to_owned(), "community.read".to_owned()][..]);
+        assert!(!front_has_permission_in_edition(
+            &catalog,
+            "u-1",
+            "holding_owner",
+            "holding",
+            held,
+            "enterprise.read",
+            PermissionEdition::Community,
+        ));
+        assert!(!front_has_permission(
+            &catalog,
+            "u-1",
+            "holding_owner",
+            "holding",
+            held,
+            "enterprise.read"
+        ));
+        assert!(front_has_permission_in_edition(
+            &catalog,
+            "u-1",
+            "holding_owner",
+            "holding",
+            held,
+            "enterprise.read",
+            PermissionEdition::Enterprise,
+        ));
+        assert!(front_has_permission_in_edition(
+            &catalog,
+            "u-1",
+            "holding_owner",
+            "holding",
+            held,
+            "community.read",
+            PermissionEdition::Community,
+        ));
+        assert!(front_has_permission_in_edition(
+            &catalog,
+            "u-1",
+            "holding_owner",
+            "holding",
+            held,
+            "community.read",
+            PermissionEdition::Enterprise,
+        ));
+        assert!(!front_has_permission_in_edition(
+            &catalog,
+            "u-1",
+            "holding_owner",
+            "holding",
+            None,
+            "enterprise.read",
+            PermissionEdition::Community,
+        ));
+        assert!(front_has_permission_in_edition(
+            &catalog,
+            "u-1",
+            "holding_owner",
+            "holding",
+            None,
+            "enterprise.read",
+            PermissionEdition::Enterprise,
+        ));
+        assert!(!front_has_permission_in_edition(
+            &catalog,
+            "u-1",
+            "anyone",
+            "holding",
+            Some(&[]),
+            "enterprise.profile.read",
+            PermissionEdition::Community,
+        ));
+        assert!(front_has_permission_in_edition(
+            &catalog,
+            "u-1",
+            "anyone",
+            "holding",
+            Some(&[]),
+            "enterprise.profile.read",
+            PermissionEdition::Enterprise,
         ));
     }
 }
