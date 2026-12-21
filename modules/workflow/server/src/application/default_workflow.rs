@@ -36,6 +36,22 @@ fn source_invalid() -> PgTransactionError<BusinessError> {
     ))
 }
 
+fn selection_missing() -> PgTransactionError<BusinessError> {
+    PgTransactionError::Business(BusinessError::new(
+        FailureKind::Unavailable,
+        "DEFAULT_WORKFLOW_SELECTION_MISSING",
+        "No active workflow selection is installed for this company and product.",
+    ))
+}
+
+fn selection_stale() -> PgTransactionError<BusinessError> {
+    PgTransactionError::Business(BusinessError::new(
+        FailureKind::Unavailable,
+        "DEFAULT_WORKFLOW_SELECTION_STALE",
+        "The active workflow selection is no longer supported by the catalogue.",
+    ))
+}
+
 impl SelectionStore<()> for () {
     fn current<'a>(
         &'a mut self,
@@ -113,6 +129,31 @@ pub async fn initialize<C>(
         }
         Plan::Keep(selection) => Ok(Outcome::Preserved(selection)),
         Plan::Current(selection) => Ok(Outcome::AlreadyDefault(selection)),
+    }
+}
+
+pub async fn require_active_selection<C>(
+    connection: &mut C,
+    store: &mut impl SelectionStore<C>,
+    company: &CompanyId,
+    product: &str,
+    catalogue: &Catalogue,
+) -> Result<Selection, PgTransactionError<BusinessError>> {
+    let current = store.current(connection, company, product).await?;
+    let selection = current.ok_or_else(selection_missing)?;
+    match plan(product, catalogue, Some(&selection)).map_err(PgTransactionError::Business)? {
+        Plan::Keep(selection) => Ok(selection),
+        Plan::Current(selection) => {
+            let supported = catalogue
+                .default_for(product)
+                .map_err(PgTransactionError::Business)?;
+            if selection.workflow == supported.workflow && selection.version == supported.version {
+                Ok(selection)
+            } else {
+                Err(selection_stale())
+            }
+        }
+        Plan::Install(_) => Err(source_invalid()),
     }
 }
 
@@ -385,5 +426,392 @@ mod tests {
         };
         assert_eq!(error.code, "DEFAULT_WORKFLOW_PRODUCT_MISMATCH");
         assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn require_rejects_missing_store() {
+        let mut connection = ();
+        let mut store = ();
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_STORE_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn require_rejects_missing_selection_without_install() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_MISSING");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(store.installs, 0);
+        assert!(store.values.is_empty());
+    }
+
+    #[tokio::test]
+    async fn require_rejects_selection_for_other_company_without_install() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-2".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "finance".to_owned(),
+                workflow: "approve".to_owned(),
+                version: 3,
+                origin: Origin::Default,
+            },
+        );
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_MISSING");
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn require_rejects_invalid_selection_without_install() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "finance".to_owned(),
+                workflow: "custom".to_owned(),
+                version: 0,
+                origin: Origin::Published,
+            },
+        );
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(store.installs, 0);
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "finance".to_owned(),
+                workflow: String::new(),
+                version: 2,
+                origin: Origin::Published,
+            },
+        );
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_INVALID");
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn require_rejects_invalid_product_without_install() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-1".to_owned(), String::new()),
+            Selection {
+                product: String::new(),
+                workflow: "custom".to_owned(),
+                version: 1,
+                origin: Origin::Published,
+            },
+        );
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "",
+            &catalogue(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn require_rejects_wrong_product_without_install() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "people".to_owned(),
+                workflow: "review".to_owned(),
+                version: 1,
+                origin: Origin::Published,
+            },
+        );
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_PRODUCT_MISMATCH");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn require_rejects_stale_default_version_without_install() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "finance".to_owned(),
+                workflow: "approve".to_owned(),
+                version: 2,
+                origin: Origin::Default,
+            },
+        );
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn require_rejects_stale_default_workflow_without_install() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "finance".to_owned(),
+                workflow: "legacy".to_owned(),
+                version: 3,
+                origin: Origin::Default,
+            },
+        );
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn require_rejects_default_without_catalogue_default() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "finance".to_owned(),
+                workflow: "approve".to_owned(),
+                version: 3,
+                origin: Origin::Default,
+            },
+        );
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &Catalogue::default(),
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_ABSENT");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn require_rejects_default_with_ambiguous_catalogue() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "finance".to_owned(),
+                workflow: "a".to_owned(),
+                version: 1,
+                origin: Origin::Default,
+            },
+        );
+        let ambiguous = Catalogue::new([
+            WorkflowDefault::new("finance", "a", 1).unwrap(),
+            WorkflowDefault::new("finance", "b", 1).unwrap(),
+        ])
+        .unwrap();
+        let error = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &ambiguous,
+        )
+        .await
+        .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_AMBIGUOUS");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn require_accepts_current_default() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "finance".to_owned(),
+                workflow: "approve".to_owned(),
+                version: 3,
+                origin: Origin::Default,
+            },
+        );
+        let selection = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(selection.workflow, "approve");
+        assert_eq!(selection.version, 3);
+        assert_eq!(selection.origin, Origin::Default);
+        assert_eq!(store.installs, 0);
+    }
+
+    #[tokio::test]
+    async fn require_accepts_valid_published_choice() {
+        let mut connection = ();
+        let mut store = MemoryStore::default();
+        store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "finance".to_owned(),
+                workflow: "custom".to_owned(),
+                version: 2,
+                origin: Origin::Published,
+            },
+        );
+        let selection = require_active_selection(
+            &mut connection,
+            &mut store,
+            &company(),
+            "finance",
+            &catalogue(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(selection.workflow, "custom");
+        assert_eq!(selection.version, 2);
+        assert_eq!(selection.origin, Origin::Published);
+        assert_eq!(store.installs, 0);
+        let mut empty_connection = ();
+        let mut empty_store = MemoryStore::default();
+        empty_store.values.insert(
+            ("company-1".to_owned(), "finance".to_owned()),
+            Selection {
+                product: "finance".to_owned(),
+                workflow: "custom".to_owned(),
+                version: 2,
+                origin: Origin::Published,
+            },
+        );
+        let selection = require_active_selection(
+            &mut empty_connection,
+            &mut empty_store,
+            &company(),
+            "finance",
+            &Catalogue::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(selection.workflow, "custom");
+        assert_eq!(empty_store.installs, 0);
     }
 }
