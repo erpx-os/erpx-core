@@ -119,11 +119,13 @@ pub(super) async fn assemble(
                 eprintln!("FFA_89_HOLDING");
                 "FIELD_FILES_CONFIGURATION_INVALID"
             })?;
+        if h.registration.files_binding != t.files_binding {
+            eprintln!("FFA_94_ROOT");
+            return Err("FIELD_FILES_CONFIGURATION_INVALID");
+        }
         let root = t
-            .providers
-            .files_roots
-            .get(&h.registration.files_binding)
-            .ok_or_else(|| {
+            .files_root_for(&t.files_binding)
+            .map_err(|_| {
                 eprintln!("FFA_94_ROOT");
                 "FIELD_FILES_CONFIGURATION_INVALID"
             })?
@@ -429,20 +431,8 @@ pub(super) async fn run_workers(
                         {
                             return Err("FIELD_FILES_CONFIGURATION_INVALID");
                         }
-                        let h = config
-                            .holdings
-                            .iter()
-                            .find(|h| h.registration.holding_id == target.holding_id)
-                            .ok_or("FIELD_FILES_CONFIGURATION_INVALID")?;
-                        let root = target
-                            .providers
-                            .files_roots
-                            .get(&h.registration.files_binding)
-                            .ok_or("FIELD_FILES_CONFIGURATION_INVALID")?;
-                        let writer = LocalFieldQuarantineWriter::open(root, 2)
-                            .map_err(|_| "FIELD_FILES_STORE_UNAVAILABLE")?;
                         worker
-                            .cleanup_worker(writer)
+                            .cleanup_worker(&target)
                             .map_err(|_| "FIELD_FILES_CONFIGURATION_INVALID")
                     })
                     .collect::<Result<Vec<_>, &'static str>>()

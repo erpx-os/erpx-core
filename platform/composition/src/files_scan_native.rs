@@ -1,5 +1,6 @@
 //! Actual unmounted native Files worker. Operator mapping/provider paths are
 //! trusted configuration; jobs select none of these roots, binaries or argv.
+use crate::field_files_runtime_configuration::FieldFilesProviderTarget;
 use crate::files_system_scan::{
     DevelopmentFilesScanConfiguration, DevelopmentFilesScanTransactions,
     assemble_development_files_scan,
@@ -103,17 +104,15 @@ impl<C: Clock + Send + Sync + 'static> NativeFilesScanWorker<C> {
     #[allow(dead_code)]
     pub(crate) fn cleanup_worker(
         &self,
-        writer: erpx_files_server::public::field_visit_upload::LocalFieldQuarantineWriter,
+        target: &FieldFilesProviderTarget,
     ) -> Result<crate::field_files_cleanup_worker::FieldFilesCleanupWorker<C>, BusinessError> {
         if !self.field_only {
             return Err(unavailable());
         }
-        Ok(
-            crate::field_files_cleanup_worker::FieldFilesCleanupWorker::new(
-                self.transactions.clone(),
-                writer,
-                self.clock.clone(),
-            ),
+        crate::field_files_cleanup_worker::FieldFilesCleanupWorker::bound(
+            self.transactions.clone(),
+            target,
+            self.clock.clone(),
         )
     }
     #[allow(dead_code)]

@@ -17,10 +17,23 @@ use std::{
 pub struct FieldFilesProviderTarget {
     pub holding_id: HoldingId,
     pub company_id: CompanyId,
+    pub files_binding: String,
     /// Canonical private files root for this Holding. Reused by other owner
     /// ports (Messaging attachments) so they never invent a storage path.
     pub files_root: PathBuf,
     pub providers: NativeFilesScanConfiguration,
+}
+impl FieldFilesProviderTarget {
+    pub fn files_root_for(&self, files_binding: &str) -> Result<&PathBuf, BusinessError> {
+        if files_binding != self.files_binding {
+            return Err(invalid());
+        }
+        let root = self.providers.files_roots.get(files_binding).ok_or_else(invalid)?;
+        if root != &self.files_root {
+            return Err(invalid());
+        }
+        Ok(root)
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -139,10 +152,11 @@ pub fn parse_field_files_runtime_configuration(
         ClamAvScanner::new(scanner.clone()).map_err(|_| invalid())?;
         let files_root = t.files_root.clone();
         let mut files_roots = BTreeMap::new();
-        files_roots.insert(t.files_binding, t.files_root);
+        files_roots.insert(t.files_binding.clone(), t.files_root.clone());
         output.push(FieldFilesProviderTarget {
             holding_id: holding,
             company_id: company,
+            files_binding: t.files_binding,
             files_root,
             providers: NativeFilesScanConfiguration {
                 files_roots,
@@ -258,5 +272,38 @@ mod tests {
         let mut bad = target(fixture.path());
         bad["commandTimeoutMs"] = 6000.into();
         assert!(parse(serde_json::json!({"targets":[bad]})).is_err());
+    }
+    #[test]
+    fn carries_validated_files_binding_and_resolves_only_that_root() {
+        let fixture = tempfile::tempdir().unwrap();
+        let result = parse(serde_json::json!({"targets":[target(fixture.path())]})).unwrap();
+        let parsed = &result[0];
+        assert_eq!(parsed.files_binding, "H001_FILES");
+        assert_eq!(parsed.providers.files_roots.len(), 1);
+        assert_eq!(
+            parsed.files_root_for(&parsed.files_binding).unwrap(),
+            &parsed.files_root
+        );
+        assert!(parsed.files_root_for("OTHER").is_err());
+        assert!(parsed.files_root_for("").is_err());
+        assert!(parsed.files_root_for("h001_files").is_err());
+    }
+    #[test]
+    fn rejects_provider_root_drift_from_carried_binding() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut result = parse(serde_json::json!({"targets":[target(fixture.path())]})).unwrap();
+        let parsed = &mut result[0];
+        parsed.providers.files_roots.insert(
+            "H001_FILES".into(),
+            fixture.path().join("other"),
+        );
+        assert!(parsed.files_root_for(&parsed.files_binding).is_err());
+        parsed.providers.files_roots.remove("H001_FILES");
+        assert!(parsed.files_root_for(&parsed.files_binding).is_err());
+        parsed
+            .providers
+            .files_roots
+            .insert("OTHER".into(), parsed.files_root.clone());
+        assert!(parsed.files_root_for(&parsed.files_binding).is_err());
     }
 }

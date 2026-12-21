@@ -2157,15 +2157,18 @@ mod service_invoice_posting_cases {
         .await
         .unwrap();
         assert_eq!(legacy_claim, 0);
-        let candidate = worker
-            .next_field_candidate()
-            .await
-            .expect("automatic native Finance scan discovery")
-            .expect("pending proof");
+        let candidate = tokio::time::timeout(
+            Duration::from_secs(120),
+            worker.next_field_candidate(),
+        )
+        .await
+        .expect("actual_payment_proof diagnostic: native Finance scan discovery timed out")
+        .expect("automatic native Finance scan discovery")
+        .expect("pending proof");
         assert_eq!(candidate.as_str(), source);
-        let outcome = worker
-            .run_next(Some(&candidate))
+        let outcome = tokio::time::timeout(Duration::from_secs(120), worker.run_next(Some(&candidate)))
             .await
+            .expect("actual_payment_proof diagnostic: actual scan and preview timed out")
             .expect("actual scan and preview");
         assert!(matches!(outcome, AttachmentScanRunOutcome::Settled(_)));
         let available:(String,i64)=sqlx::query_as("SELECT source_state,(SELECT count(*) FROM attachment_storage_ledger WHERE attachment_id=a.id AND variant='preview') FROM attachments a WHERE id=$1").bind(source).fetch_one(p.pool().raw()).await.unwrap();
@@ -2349,12 +2352,18 @@ mod service_invoice_posting_cases {
         ))
         .await;
         drop(router);
-        worker.shutdown_and_drain().await;
-        Arc::try_unwrap(worker)
-            .ok()
-            .expect("owned worker clones released")
-            .close()
-            .await;
+        tokio::time::timeout(Duration::from_secs(120), worker.shutdown_and_drain())
+            .await
+            .expect("actual_payment_proof diagnostic: worker shutdown_and_drain timed out");
+        let worker = Arc::try_unwrap(worker).unwrap_or_else(|arc| {
+            panic!(
+                "actual_payment_proof diagnostic: owned worker clones released violated: strong_count={}",
+                Arc::strong_count(&arc)
+            )
+        });
+        tokio::time::timeout(Duration::from_secs(120), worker.close())
+            .await
+            .expect("actual_payment_proof diagnostic: worker close timed out");
         let transactions =
             erpx_platform_composition::files_system_scan::assemble_development_files_scan(
                 db(),
@@ -2362,12 +2371,29 @@ mod service_invoice_posting_cases {
             )
             .await
             .unwrap();
+        let provider = payment_files_provider_paths();
+        let temporary_root = directory.path().join("compute");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&temporary_root).unwrap();
+        let registry = account::fixture::account::holding_registry();
+        let configuration = serde_json::json!({"targets": [{"holdingId": "h001", "companyId": "company", "filesBinding": "HOLDING_H001_FILES", "filesRoot": root, "temporaryRoot": temporary_root, "previewBinary": provider.preview, "heifConvert": provider.heif, "pdftoppm": provider.pdf, "clamavSocket": provider.socket, "clamavDatabaseDirectory": provider.definitions, "maximumDefinitionAgeMs": 604800000, "commandTimeoutMs": 5000, "scanTimeoutMs": 30000, "concurrentScans": 1}]});
+        let targets = erpx_platform_composition::field_files_runtime_configuration::parse_field_files_runtime_configuration(
+            &serde_json::to_vec(&configuration).unwrap(),
+            &registry,
+        )
+        .expect("parsed Field Files provider target");
+        assert_eq!(targets.len(), 1);
+        let target = &targets[0];
+        assert_eq!(target.holding_id, transactions.scope().holding_id);
+        assert_eq!(target.company_id, transactions.scope().company_id);
+        assert_eq!(target.files_binding.as_str(), transactions.files_binding());
         let cleanup =
-            erpx_platform_composition::field_files_cleanup_worker::FieldFilesCleanupWorker::new(
+            erpx_platform_composition::field_files_cleanup_worker::FieldFilesCleanupWorker::bound(
                 transactions,
-                LocalFieldQuarantineWriter::open(&root, 1).unwrap(),
+                target,
                 clock,
-            );
+            )
+            .expect("bound Field Files cleanup worker");
         (set, link, store, directory, cleanup)
     }
 
@@ -4088,6 +4114,10 @@ mod service_invoice_posting_cases {
                 .uri("/api/v1/holdings/acme/field-service/inbox-candidates?all=true&limit=100")
                 .header("host", "acme.example.test")
                 .header("cookie", cookie_d)
+                .header("x-erpx-context-company", "company")
+                .header("x-erpx-context-assignment", "finance-fixture-d")
+                .header("x-erpx-context-assignment-version", "3")
+                .header("x-erpx-context-revision", "1")
                 .body(Body::empty())
                 .unwrap(),
             StatusCode::OK,
@@ -4229,11 +4259,7 @@ mod service_invoice_posting_cases {
         };
         use erpx_platform_runtime_server::public::postgres::LeasedDevelopmentDatabase;
         use erpx_platform_shared_server::public::{CompanyId, HoldingId};
-        use std::{
-            collections::BTreeMap,
-            path::{Path, PathBuf},
-            time::Duration,
-        };
+        use std::{collections::BTreeMap, time::Duration};
         let doc =
             private_configuration::document(&p.review.system.control, &p.review.system.holdings)
                 .await;
@@ -4269,6 +4295,7 @@ mod service_invoice_posting_cases {
         )
         .unwrap();
         // Existing real native scan composition and the runtime's same private roots.
+        let provider = payment_files_provider_paths();
         let worker = Box::pin(assemble_native_field_files_scan(
             databases,
             NativeFilesScanConfiguration {
@@ -4277,18 +4304,12 @@ mod service_invoice_posting_cases {
                     directory.path().join("objects"),
                 )]),
                 temporary_root: directory.path().join("compute"),
-                preview_binary: PathBuf::from(
-                    std::env::var("ERPX_NATIVE_PREVIEW_BIN")
-                        .expect("qualified preview CLI required"),
-                ),
-                preview_tools: PreviewToolConfiguration::new(
-                    Path::new("/usr/bin/heif-convert"),
-                    Path::new("/usr/bin/pdftoppm"),
-                )
-                .unwrap(),
+                preview_binary: provider.preview,
+                preview_tools: PreviewToolConfiguration::new(&provider.heif, &provider.pdf)
+                    .unwrap(),
                 scanner: ClamAvConfig {
-                    socket: PathBuf::from("/erpx-clam/clamd.sock"),
-                    database_directory: PathBuf::from("/erpx-definitions"),
+                    socket: provider.socket,
+                    database_directory: provider.definitions,
                     maximum_definition_age: Duration::from_secs(7 * 86400),
                     command_timeout: Duration::from_secs(5),
                     scan_timeout: Duration::from_secs(30),
@@ -5619,6 +5640,65 @@ mod service_invoice_posting_cases {
                 read.rollback().await.unwrap();
                 facts
             };
+            let current_facts = read_batch().await;
+            let reactivate_input = GrantBatch {
+                company_id: company.as_str().into(),
+                expected_revision: package_grant_revision(company.as_str(), &current_facts.grants).unwrap(),
+                idempotency_key: "native-service-obligated-reactivate".into(),
+                changes: current_facts
+                    .grants
+                    .iter()
+                    .filter(|g| {
+                        matches!(g.package_id.as_str(), "service" | "service-parts-assets")
+                            && g.state == "draining"
+                    })
+                    .map(|g| BatchChange {
+                        expected_version: g.version,
+                        grant: CompanyPackageGrant {
+                            state: "active".into(),
+                            version: g.version + 1,
+                            reason: "Native obligated denial reactivation".into(),
+                            evidence: "test:native-service-obligated-denial".into(),
+                            ..g.clone()
+                        },
+                    })
+                    .collect(),
+            };
+            if !reactivate_input.changes.is_empty() {
+                let reactivate_value = serde_json::to_value(&reactivate_input).unwrap();
+                let reactivate_preview = no_charge_response(
+                    runtime.router(),
+                    commercial_post(
+                        "POST",
+                        "/api/v1/platform/commercial/packages/preview".into(),
+                        &commercial_cookie_b,
+                        "native-obligated-reactivate-preview",
+                        serde_json::to_vec(&json!({"holdingId":"h001","request":reactivate_value.clone()}))
+                            .unwrap(),
+                    ),
+                    StatusCode::OK,
+                )
+                .await;
+                let reactivate_token = reactivate_preview["data"]["review"]["token"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                no_charge_response(
+                    runtime.router(),
+                    commercial_post(
+                        "POST",
+                        "/api/v1/platform/commercial/packages/apply".into(),
+                        &commercial_cookie_b,
+                        "native-service-obligated-reactivate",
+                        serde_json::to_vec(
+                            &json!({"holdingId":"h001","request":reactivate_value,"token":reactivate_token}),
+                        )
+                        .unwrap(),
+                    ),
+                    StatusCode::OK,
+                )
+                .await;
+            }
             let refs:(String,String,String)=sqlx::query_as("SELECT branch_id,customer_id,currency FROM field_service_agreements WHERE id='agreement'").fetch_one(db).await.unwrap();
             let draft_body=json!({"entity":"agreement","branchId":refs.0,"customerId":refs.1,"assetId":null,"title":"Native obligated denial draft","startDate":"2026-01-01","endDate":"2027-12-31","currency":refs.2,"visitRateMinor":150000,"warrantyDiscountBps":0}).to_string();
             let created = send(
@@ -6269,7 +6349,7 @@ mod service_invoice_posting_cases {
             let mut no_keys=config.clone();no_keys.as_object_mut().unwrap().remove("accountSecurityKeys");assert!(DevelopmentApiConfiguration::parse(&no_keys.to_string()).is_err());
             let mut shadow=config.clone();shadow["fieldServiceSourceRecordReads"]=json!([{"holdingId":"h001","mode":"shadow"}]);assert!(DevelopmentApiConfiguration::parse(&shadow.to_string()).is_err());
         }let mut no_post=config.clone();no_post["financeFieldServiceInvoicePosts"]=serde_json::json!([]);assert!(DevelopmentApiConfiguration::parse(&no_post.to_string()).is_err());let mut duplicate=config.clone();duplicate["financeFieldServiceReceiptWrites"]=serde_json::json!(["h001","h001"]);assert!(DevelopmentApiConfiguration::parse(&duplicate.to_string()).is_err());
-        if zero_demand {for flag in ["fieldServiceReservations","fieldServiceIssues","financeJournalPosts","financeFieldServiceJournalPosts","fieldServiceAgreementCreates"]{config[flag]=json!(["h001"]);}config["fieldServiceRequests"]=json!(["h001"]);config["fieldServiceAgreementReviews"]=json!(["h001"]);config["financeJournalReads"]=json!([{"holdingId":"h001","companyId":"company"},{"holdingId":"h001","companyId":"company-two"}]);}
+        if zero_demand {for flag in ["fieldServiceReservations","fieldServiceIssues","financeJournalPosts","financeFieldServiceJournalPosts","fieldServiceAgreementCreates"]{config[flag]=json!(["h001"]);}config["fieldServiceRequests"]=json!(["h001"]);config["fieldServiceAgreementReviews"]=json!(["h001"]);config["financeJournalReads"]=json!([{"holdingId":"h001","companyId":"company"},{"holdingId":"h001","companyId":"company-two"}]);config["operationsCompanies"]=json!([{"holdingId":"h001","companyId":"company"}]);}
         #[cfg(feature="files-scan-worker")]
         let mut native_directory=if actual_files {
             use std::os::unix::fs::DirBuilderExt;
@@ -6547,7 +6627,11 @@ mod service_invoice_posting_cases {
         #[cfg(not(feature="files-scan-worker"))]
         assert!(!actual_files,"actual payment Files requires provider feature");
         if withdrawal_only {
-            runtime.close().await;
+            #[cfg(feature="files-scan-worker")]
+            if let Some((_,_,_store,_directory,cleanup))=actual_file.take() {
+                tokio::time::timeout(std::time::Duration::from_secs(120),cleanup.transactions.close()).await.expect("actual_payment_proof diagnostic: withdrawal cleanup transactions close timed out");
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(120),runtime.close()).await.expect("actual_payment_proof diagnostic: withdrawal runtime close timed out");
             return;
         }
         let proof_set_id=if actual_files {
@@ -6660,12 +6744,12 @@ mod service_invoice_posting_cases {
         if let Some((set,link,_store,_directory,mut cleanup))=actual_file.take() {
             let expires:i64=sqlx::query_scalar("SELECT max(u.expires_at) FROM upload_intents u JOIN attachment_sets s ON s.id=u.attachment_set_id WHERE s.target_type='finance_payment' AND s.target_id=$1").bind(receipt_id).fetch_one(db).await.unwrap();
             let before_cleanup=clock.now().get();clock.0.store(expires+1,Ordering::SeqCst);
-            for _ in 0..3 {cleanup.run_once().await.expect("actual native payment Files scheduled cleanup");}
+            for _ in 0..3 {tokio::time::timeout(std::time::Duration::from_secs(120),cleanup.run_once()).await.expect("actual_payment_proof diagnostic: scheduled cleanup run_once timed out").expect("actual native payment Files scheduled cleanup");}
             clock.0.store(before_cleanup,Ordering::SeqCst);
             let retained:(String,String,String)=sqlx::query_as("SELECT s.state,l.state,a.source_state FROM attachment_sets s JOIN attachment_links l ON l.set_id=s.id JOIN attachments a ON a.id=l.attachment_id WHERE s.id=$1 AND l.id=$2").bind(&set).bind(&link).fetch_one(db).await.unwrap();assert_eq!(retained,("bound".into(),"bound".into(),"available".into()));
             let withdrawn:(String,String)=sqlx::query_as("SELECT l.state,u.status FROM attachment_sets s JOIN attachment_links l ON l.set_id=s.id JOIN upload_intents u ON u.id=l.upload_intent_id WHERE s.id=$1 AND l.state='withdrawn'").bind(&set).fetch_one(db).await.unwrap();assert_eq!(withdrawn,("withdrawn".into(),"expired".into()));
             let claims:i64=sqlx::query_scalar("SELECT count(*) FROM field_upload_object_cleanup_claims WHERE company_id='company'").fetch_one(db).await.unwrap();assert_eq!(claims,0);
-            cleanup.transactions.close().await;
+            tokio::time::timeout(std::time::Duration::from_secs(120),cleanup.transactions.close()).await.expect("actual_payment_proof diagnostic: cleanup transactions close timed out");
         }
 
         // Finance receipt/Files and invoice Flow successors use the same native projection
@@ -6764,7 +6848,7 @@ mod service_invoice_posting_cases {
             assert_eq!(denied_code,"FINANCE_ACCESS_CHANGED","revoked Treasury must not replay a settled Field receipt");
             let after:serde_json::Value=sqlx::query_scalar(image).bind(receipt_id).fetch_one(db).await.unwrap();assert_eq!(after,before);
         }
-        runtime.close().await;
+        tokio::time::timeout(std::time::Duration::from_secs(120),runtime.close()).await.expect("actual_payment_proof diagnostic: runtime close timed out");
     })).await;
     }
 }
