@@ -1307,7 +1307,7 @@ mod tests {
         let all = enabled_production_modules_with(true, &[]);
         assert_eq!(all.len(), MODULE_REGISTRY_IDS.len());
         assert_eq!(all.first().map(String::as_str), Some("brand"));
-        assert_eq!(all.last().map(String::as_str), Some("manage_erpx"));
+        assert_eq!(all.last().map(String::as_str), Some("catalogue"));
         // Non-engineering: release filter, dedup, first-occurrence order.
         assert_eq!(
             enabled_production_modules_with(

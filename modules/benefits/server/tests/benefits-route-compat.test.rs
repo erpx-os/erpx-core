@@ -372,18 +372,13 @@ impl BenefitsPlanExecutePort for PlanProbe {
                     "Denied.",
                 ));
             }
-            if request.kind.starts_with("benefits_lk_")
-                || request.kind.starts_with("benefits_write_")
-            {
-                return Ok(serde_json::json!({"affected": 1}));
-            }
             Ok(serde_json::json!([{"label": "Published plans", "value": "2"}]))
         })
     }
 }
 
 #[tokio::test]
-async fn command_plan_executes_reads_locks_writes_and_keeps_fragments_planned() {
+async fn command_plan_executes_reads_and_guards_and_keeps_locks_writes_fragments_planned() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let plan_seen = Arc::new(Mutex::new(Vec::new()));
     let router = benefits_command_http_router_with_plan_executor(
@@ -442,21 +437,33 @@ async fn command_plan_executes_reads_locks_writes_and_keeps_fragments_planned() 
     assert_eq!(plan_seen.lock().unwrap().len(), 2);
     assert_eq!(plan_seen.lock().unwrap()[1].matches("\"FALSE\"").count(), 1);
 
-    for executed_body in [
-        r#"{"kind":"benefits_lk_package_obligations_share","values":[]}"#.to_owned(),
-        r#"{"kind":"benefits_write_attachment_version_step_plan","values":[123456,"target-1",7]}"#
-            .to_owned(),
+    for (planned_body, sql_prefix, planned_values) in [
+        (
+            r#"{"kind":"benefits_lk_package_obligations_share","values":[]}"#.to_owned(),
+            "LOCK TABLE ",
+            serde_json::json!([]),
+        ),
+        (
+            r#"{"kind":"benefits_write_attachment_version_step_plan","values":[123456,"target-1",7]}"#
+                .to_owned(),
+            "UPDATE benefit_plans",
+            serde_json::json!([123456, "target-1", 7]),
+        ),
     ] {
-        let (status, body, _) = http(addr, post(&plan, HOST, origin, &executed_body)).await;
-        assert_eq!(status, 200, "{executed_body}");
+        let (status, body, _) = http(addr, post(&plan, HOST, origin, &planned_body)).await;
+        assert_eq!(status, 200, "{planned_body}");
         assert!(
-            body["data"]["statements"][0]["sql"].is_string(),
-            "{executed_body}"
+            body["data"]["statements"][0]["sql"]
+                .as_str()
+                .expect("planned sql")
+                .starts_with(sql_prefix),
+            "{planned_body}"
         );
-        assert_eq!(body["data"]["affected"], serde_json::json!(1), "{executed_body}");
-        assert!(body["data"].get("rows").is_none(), "{executed_body}");
+        assert_eq!(body["data"]["statements"][0]["values"], planned_values, "{planned_body}");
+        assert!(body["data"].get("rows").is_none(), "{planned_body}");
+        assert!(body["data"].get("affected").is_none(), "{planned_body}");
     }
-    assert_eq!(plan_seen.lock().unwrap().len(), 4);
+    assert_eq!(plan_seen.lock().unwrap().len(), 2);
 
     let (status, body, _) = http(
         addr,
@@ -471,7 +478,7 @@ async fn command_plan_executes_reads_locks_writes_and_keeps_fragments_planned() 
     assert_eq!(status, 200);
     assert_eq!(body["data"]["rows"][0]["label"], "Published plans");
     assert!(body["data"].get("affected").is_none());
-    assert_eq!(plan_seen.lock().unwrap().len(), 5);
+    assert_eq!(plan_seen.lock().unwrap().len(), 3);
 
     let values = [vec!["x"; 24], vec!["FALSE"]].concat();
     for planned_body in [
@@ -518,7 +525,7 @@ async fn command_plan_executes_reads_locks_writes_and_keeps_fragments_planned() 
         assert!(body["data"].get("rows").is_none(), "{planned_body}");
         assert!(body["data"].get("affected").is_none(), "{planned_body}");
     }
-    assert_eq!(plan_seen.lock().unwrap().len(), 5);
+    assert_eq!(plan_seen.lock().unwrap().len(), 3);
     assert!(seen.lock().unwrap().is_empty());
 
     let (status, body, _) = http(
@@ -546,7 +553,7 @@ async fn command_plan_executes_reads_locks_writes_and_keeps_fragments_planned() 
     .await;
     assert_eq!(status, 422);
     assert_eq!(body["error"]["code"], "BENEFITS_COMMAND_REQUEST_INVALID");
-    assert_eq!(plan_seen.lock().unwrap().len(), 5);
+    assert_eq!(plan_seen.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]
