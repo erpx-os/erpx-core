@@ -111,3 +111,7 @@ Lane 483 traced the lane 480 Blitz `409 COMPANY_REQUIRED` differential to state,
 - Workspace-preference PASS: GET `200` both renderers (was 404); UI save radio → `POST 200 {sectionId:finance, revision}` (lane 486 registration). Lane 486's synthetic-body API probe `422 INVALID_WORKSPACE` was a malformed-body artifact, not a route defect.
 
 Row 7 is now PASS on both renderers at the registered origin (DOM lane 480, Blitz lane 487). Canvas count 0 in all headless captures remains a separate unproven risk. Remaining: bundle rebuild/repoint/PDA restart when lane 484 lands (verdicts bind to lane 451 bundles), optional persisted-selection hardening ticket (lane 483 §spec, undecided), `/staff-tasks/…` destination (row 22). Evidence: `.scratch/dev/ember-native/lane487/REPORT.md`.
+
+#### Rebuilt-bundle spot-drive (lane 519, 2026-12-21)
+
+Lane 519 drove the lane 517 bundles (bind `f2d25afd4c`, lead-repointed and restarted) in a real browser: Shell row 7 PASS on both renderers (29 tiles, finance reads 200, Blitz signed-in identical to DOM, gateway sign-out `200`, 0 pageerrors); People leave PASS (leave click renders the assigned-policy surface with `GET /leave/summary 200`); Legal home PASS (`legal/records 200`). Canvas-0 risk retired: no canvas element exists in DOM/Blitz surfaces to sample; non-blank render proven by inspected screenshots. Assets data legs FAIL via gateway (`405`/`404`, lane 520 tracing). Evidence: `.scratch/dev/ember-native/lane519/REPORT.md`.
